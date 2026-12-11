@@ -1,94 +1,129 @@
-import { createHash } from "node:crypto";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
-export type DiaryPosition = {
-  sha256: string;
-  start: number;
-  end: number;
-  startLine: number;
-  endLine: number;
-  uniqueQuote: boolean;
-  heading: string;
-  context: string;
+export type DiaryEntry = { heading: string; text: string; firstLine: number };
+export type DiaryObservation = {
+  entry: number;
+  quote: string;
+  excerpt: string;
   offset: number;
-  coversHeading: boolean;
-  coversDiary: boolean;
 };
+export type DiaryBatch = { entries: DiaryEntry[]; observations: DiaryObservation[] };
 
-function diaryMarker(line: string, anchor = ""): string | undefined {
-  const text = line.trimEnd();
-  if (text === "---" || /^<!-- openclaw:dreaming:diary:(?:start|end) -->$/.test(text)) {
-    return "";
-  }
-  if (
-    (!anchor.startsWith("*") && /^#{1,6}[ \t]+\S/.test(text)) ||
-    /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:,? [^*]+)?\*$/.test(text)
-  ) {
-    return text;
-  }
-  return undefined;
-}
-
-export class DiaryLines {
-  private tail: Buffer = Buffer.alloc(0);
-  private anchor = "";
-  private entry = 0;
-  private number = 1;
-  private lineStart = true;
-  private first = true;
-  private afterDivider = false;
-
-  *read(chunk?: Uint8Array) {
-    const input = chunk && Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-    const bytes = input
-      ? this.tail.length
-        ? Buffer.concat([this.tail, input])
-        : input
-      : this.tail;
-    let from = 0;
-    while (from < bytes.length) {
-      const newline = bytes.indexOf(10, from);
-      if (chunk && newline < 0 && bytes.length - from <= REMEMBER_EXCERPT_MAX_BYTES) {
-        break;
-      }
-      const end = newline < 0 ? bytes.length : newline + 1;
-      const part = bytes.subarray(from, end);
-      const line =
-        this.lineStart && part.length <= REMEMBER_EXCERPT_MAX_BYTES
-          ? part.toString("utf8")
-          : undefined;
-      const marker =
-        line === undefined
-          ? undefined
-          : diaryMarker(this.first ? line.replace(/^\uFEFF/u, "") : line, this.anchor);
-      if (marker !== undefined) {
-        if (!(this.afterDivider && marker)) {
-          this.entry++;
-        }
-        this.anchor = marker;
-        this.afterDivider = marker === "";
-      } else if (line === undefined || line.trim()) {
-        this.afterDivider = false;
-      }
-      yield {
-        bytes: part,
-        anchor: this.anchor,
-        entry: this.entry,
-        number: this.number,
-        prose: marker === undefined && (line === undefined || Boolean(line.trim())),
-      };
-      this.first = false;
-      this.lineStart = newline >= 0;
-      this.number += Number(this.lineStart);
-      from = end;
-    }
-    this.tail = Buffer.from(bytes.subarray(from));
-  }
-}
-
-export function diaryHeading(anchor: string) {
-  return (
-    (anchor.length > 1000 ? createHash("sha256").update(anchor).digest("hex") : anchor) ||
-    "DREAMS.md"
+const months =
+  "January February March April May June July August September October November December".split(
+    " ",
   );
+export function diaryHeading(label: string): string {
+  const date = label.trim().replace(/^\*|\*$/g, "");
+  const named = /^(\w+) (\d{1,2}), (\d{4})(.*)$/.exec(date);
+  const month = named && months.indexOf(named[1]!);
+  if (named && month !== null && month >= 0) {
+    return (
+      named[3] +
+      "-" +
+      String(month + 1).padStart(2, "0") +
+      "-" +
+      named[2]!.padStart(2, "0") +
+      named[4]
+    );
+  }
+  return date;
+}
+
+export function diaryEntries(source: string): DiaryEntry[] {
+  const entries: DiaryEntry[] = [];
+  let heading = "",
+    firstLine = 1;
+  let lines: string[] = [];
+  const finish = () => {
+    if (lines.some((line) => line.trim()))
+      entries.push({ heading, text: lines.join("\n"), firstLine });
+    lines = [];
+  };
+  for (const [index, line] of source
+    .replace(/^\uFEFF/, "")
+    .replaceAll("\r\n", "\n")
+    .split("\n")
+    .entries()) {
+    const marker = line.trim();
+    const dated = /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:[,\s][^*]*)?\*$/.test(
+      marker,
+    );
+    if (
+      dated ||
+      marker === "---" ||
+      marker === "# Dream Diary" ||
+      /^<!-- openclaw:dreaming:diary:(?:start|end) -->$/.test(marker)
+    ) {
+      finish();
+      heading = dated ? diaryHeading(marker) : "";
+      firstLine = index + 2;
+    } else {
+      lines.push(line);
+    }
+  }
+  finish();
+  return entries;
+}
+
+export function verifyDiaryBatch(
+  source: string,
+  reviews: readonly {
+    entry: number;
+    observations: readonly { quote: string; excerpt?: string }[];
+  }[],
+  complete: boolean,
+): DiaryBatch {
+  const entries = diaryEntries(source),
+    reviewed = new Set<number>();
+  const observations: DiaryObservation[] = [];
+  for (const review of reviews) {
+    const entry = entries[review.entry - 1];
+    if (!entry || reviewed.has(review.entry))
+      throw new Error(`Review each diary entry once using its number from 1 to ${entries.length}.`);
+    reviewed.add(review.entry);
+    for (const item of review.observations) {
+      const quote = item.quote.trim().replaceAll("\r\n", "\n");
+      const locator = (item.excerpt ?? quote).trim().replaceAll("\r\n", "\n");
+      const at = entry.text.indexOf(locator),
+        inside = locator.indexOf(quote);
+      if (
+        !quote ||
+        at < 0 ||
+        inside < 0 ||
+        locator.includes(quote, inside + 1) ||
+        entry.text.includes(locator, at + 1)
+      ) {
+        throw new Error(
+          `Entry ${review.entry} must contain a unique passage with the exact quote "${quote}". Correct the batch and submit it again.`,
+        );
+      }
+      const offset = at + inside;
+      const nextLine = entry.text.indexOf("\n", offset + quote.length);
+      const line = entry.text
+        .slice(
+          entry.text.lastIndexOf("\n", Math.max(0, offset - 1)) + 1,
+          nextLine < 0 ? undefined : nextLine,
+        )
+        .trim();
+      const excerpt =
+        item.excerpt === undefined && Buffer.byteLength(line) <= REMEMBER_EXCERPT_MAX_BYTES
+          ? line
+          : locator;
+      if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES)
+        throw new Error(`Shorten the excerpt for entry ${review.entry}.`);
+      observations.push({ entry: review.entry, quote, excerpt, offset });
+    }
+  }
+  if (complete && reviewed.size !== entries.length) {
+    throw new Error(
+      `Review all ${entries.length} diary entries before completing the file. Entry ${entries.findIndex((_, i) => !reviewed.has(i + 1)) + 1} is missing.`,
+    );
+  }
+  if (!observations.length || observations.length > 20) {
+    throw new Error(
+      "Submit 1–20 observations per batch. For an empty diary review, give a noGroundedObservations reason.",
+    );
+  }
+  return { entries, observations };
 }

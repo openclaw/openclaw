@@ -387,7 +387,7 @@ export const contract = defineFeatureContract({
     memory_import_progress: {
       kind: "action",
       description:
-        "Learn from Memory. Start with check and follow nextAction and nextCursor. For the diary, record_observation saves what was observed about a subject, including what was absent or uncertain. Use no_grounded_observations only for a diary without such a finding. Other Memory files use save and complete.",
+        "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches.",
       input: MemoryImportProgressInput,
       output: MemoryImportProgressOutput,
       tool: {

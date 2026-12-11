@@ -44,9 +44,12 @@ const feature = defineFeaturePlugin({
         return toolBindings?.knowledge_scribe === "conversations";
       case "memory_import_progress":
         return isMemoryScribe(toolBindings?.knowledge_scribe);
-      case "scribe_checkpoint":
       case "create_claim":
       case "publish_batch":
+        return (
+          !hasMemorySourceSelection(toolBindings?.knowledge_scribe) ||
+          !toolBindings.knowledge_scribe.sources.includes("dreams")
+        );
       case "remember":
         return Boolean(memoryFlush) || !hasMemorySourceSelection(toolBindings?.knowledge_scribe);
       default:

@@ -12,7 +12,6 @@ import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { attachWorkspaceFile } from "./attachment-file.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
-import type { DiaryPosition } from "./diary-passage.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
 import {
   RECORD_MAX_BYTES,
@@ -22,9 +21,7 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import { memoryImportWrite } from "./memory-import-progress-contract.js";
 import {
-  DiaryQuoteMismatch,
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
@@ -92,20 +89,6 @@ const operatorOnly = () =>
   new Error(
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
-
-type PendingDiaryAttempt = { reason: string; observation: string; about: string; locator: string };
-type MemoryImportCheckpoint =
-  | string
-  | { sha256?: string; completed?: string; pending: Record<string, PendingDiaryAttempt> };
-const retryWords = (text: string) => text.trim().replaceAll("’", "'").replaceAll(/\s+/gu, " ");
-
-function diaryRetryNotice(pending: Record<string, PendingDiaryAttempt>) {
-  const first = Object.entries(pending)[0];
-  return (
-    first &&
-    `${first[1].reason} Retry ${JSON.stringify(first[1].observation)} with retryOf "${first[0]}". DREAMS.md is still pending.`
-  );
-}
 
 export function createKnowledgeService(
   api: OpenClawPluginApi,
@@ -394,12 +377,17 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        const finishing = input.operation === "check" ? undefined : memoryImportWrite(input);
+        const finishing =
+          input.operation === "complete" || input.operation === "save" ? input : undefined;
         const decision = finishing?.result;
-        const checkpointHash = finishing?.checkpointHash;
         const learning = decision && "items" in decision ? decision : undefined;
-        const reviewed = decision && !("items" in decision) ? decision : undefined;
+        const diaryReview = decision && "entries" in decision ? decision : undefined;
+        const emptyDiary =
+          decision && "noGroundedObservations" in decision
+            ? decision.noGroundedObservations.trim()
+            : undefined;
+        const reviewReason =
+          decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
         let dailyInventory: Promise<string[] | undefined> | undefined;
@@ -410,7 +398,7 @@ export function createKnowledgeService(
         );
         const result = await withStore(
           context,
-          learning ? "write" : "progress",
+          learning || diaryReview ? "write" : "progress",
           async (runtime, access) => {
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
@@ -418,8 +406,28 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
+            let diary: Awaited<ReturnType<typeof verifyMemoryImportSource>>;
+            if (finishing && decision) {
+              if (
+                !hasMemorySourceSelection(selection) ||
+                (finishing.file.path === "DREAMS.md") !== Boolean(diaryReview || emptyDiary)
+              ) {
+                throw new Error(
+                  "Use the selected source’s outcome: entries or noGroundedObservations for DREAMS.md, and excerpt/items or noDurableFacts for a note.",
+                );
+              }
+              diary = await verifyMemoryImportSource(
+                tool,
+                finishing.file,
+                learning?.excerpt,
+                context.signal,
+                diaryReview
+                  ? { review: diaryReview, complete: finishing.operation === "complete" }
+                  : undefined,
+              );
+            }
             return await runtime.enqueue(access.assertCurrent, async () => {
-              const progress = api.runtime.state.openKeyedStoreV2<MemoryImportCheckpoint>(
+              const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
               );
@@ -428,133 +436,46 @@ export function createKnowledgeService(
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
-                const previous = await progress.lookup(sourceKey);
-                const partial = previous && typeof previous !== "string" ? previous : undefined;
-                const previousHash = typeof previous === "string" ? previous : partial?.completed;
-                if (!decision && sha256 && previousHash === sha256) {
+                if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (!decision && hasMemorySourceSelection(selection)) {
+                if (
+                  !learning &&
+                  !reviewReason &&
+                  !diaryReview &&
+                  !emptyDiary &&
+                  hasMemorySourceSelection(selection)
+                ) {
                   throw new Error(
-                    `Cannot complete ${path} without a source outcome. Use the result described by the file check.`,
+                    `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
                 }
-                const attempt = input.operation === "record_observation" ? input : undefined;
-                const pending = { ...partial?.pending };
-                const savePartial = (sourceHash?: string) =>
-                  progress.register(sourceKey, {
-                    ...(previousHash && { completed: previousHash }),
-                    ...(sourceHash && { sha256: sourceHash }),
-                    pending: { ...pending },
-                  });
-                const submitted = attempt && {
-                  about: attempt.about.trim(),
-                  observation: retryWords(attempt.observation),
-                  locator: publicationRequestId(attempt.excerpt ?? attempt.observation),
-                };
-                const ownId = attempt
-                  ? publicationRequestId(
-                      canonical([
-                        attempt.about,
-                        attempt.observation,
-                        attempt.excerpt ?? attempt.observation,
-                        attempt.occurred_at,
-                      ]),
-                    )
-                  : "";
-                const id = attempt?.retryOf && pending[attempt.retryOf] ? attempt.retryOf : ownId;
-                if (attempt?.retryOf && !pending[attempt.retryOf] && diaryRetryNotice(pending)) {
-                  throw new Error(`That retry ID is not pending. ${diaryRetryNotice(pending)}`);
-                }
-                let verified = learning;
-                let entry: DiaryPosition | undefined;
-                if (decision) {
-                  if (!hasMemorySourceSelection(selection)) {
-                    throw new Error("Use the file-only import workflow for this source.");
-                  }
-                  const source = await verifyMemoryImportSource(
-                    tool,
-                    finishing.file,
-                    learning?.excerpt,
-                    context.signal,
-                    attempt && { text: attempt.observation, about: attempt.about },
-                  ).catch(async (error: unknown) => {
-                    const failedHash = error instanceof DiaryQuoteMismatch ? error.sha256 : sha256;
-                    if (
-                      submitted &&
-                      !(error instanceof DiaryQuoteMismatch && previousHash === error.sha256)
-                    ) {
-                      const reason =
-                        error instanceof DiaryQuoteMismatch
-                          ? error.message
-                          : "The selected diary or quotation could not be verified.";
-                      pending[id] ??= { ...submitted, reason };
-                      await savePartial(failedHash ?? partial?.sha256);
-                      throw new Error(
-                        `${error instanceof Error ? error.message : reason} Retry that observation with retryOf "${id}".`,
-                        { cause: error },
-                      );
-                    }
-                    throw error;
-                  });
-                  entry = source.entry;
-                  const original = pending[id];
-                  if (entry && submitted && original && id !== ownId) {
-                    const sameSubject = original.about === submitted.about;
-                    const sameWords = original.observation === submitted.observation;
-                    if (
-                      !(sameSubject && original.observation.includes(submitted.observation)) &&
-                      !(sameWords && (entry.uniqueQuote || original.locator === submitted.locator))
-                    ) {
-                      throw new Error(
-                        "That retry ID belongs to a different observation. Save this finding separately and retry the original.",
-                      );
-                    }
-                  }
-                  if (
-                    (sha256 && previousHash === sha256) ||
-                    (entry && previousHash === entry.sha256)
-                  ) {
-                    return { completed: [path], unchanged: true as const };
-                  }
-                  if (learning && source.excerpt !== undefined) {
-                    verified = { ...learning, excerpt: source.excerpt };
-                  }
-                }
                 let counts;
-                if (verified) {
+                const batch = diary
+                  ? {
+                      excerpt: diary.observations[0]!.excerpt,
+                      items: diary.observations.map((item) => ({
+                        kind: "belief" as const,
+                        text: item.quote,
+                      })),
+                    }
+                  : learning;
+                if (batch) {
                   const requestId = publicationRequestId(
                     canonical([
                       "memory-import",
                       sourceKey,
-                      entry ? [entry.sha256, entry.start, entry.end] : sha256,
-                      verified,
+                      sha256,
+                      diary ? [diary.sha256, diary.observations] : batch,
                     ]),
                   );
-                  if (entry && submitted && !pending[id]) {
-                    pending[id] = {
-                      ...submitted,
-                      reason: "A diary observation has not finished saving.",
-                    };
-                    await savePartial(entry.sha256);
-                  }
-                  const saved = await runtime.client
-                    .call("remember", access, {
-                      value: { ...verified, attribution: path, requestId },
-                      diaryEntry: entry,
-                    })
-                    .catch((error: unknown) => {
-                      if (entry && error instanceof Error) {
-                        throw new Error(
-                          `${error.message} Retry that observation with retryOf "${id}".`,
-                          { cause: error },
-                        );
-                      }
-                      throw error;
-                    });
+                  const saved = await runtime.client.call("remember", access, {
+                    value: { ...batch, attribution: path, requestId },
+                    ...(diary && { diary }),
+                  });
                   if (
-                    saved.items.length !== verified.items.length ||
-                    ((entry || saved.receipt) && saved.receipt?.state !== "published")
+                    saved.items.length !== batch.items.length ||
+                    (saved.receipt && saved.receipt.state !== "published")
                   ) {
                     throw new Error(
                       `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
@@ -562,36 +483,16 @@ export function createKnowledgeService(
                   }
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
                   counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
-                  if (entry) {
-                    delete pending[id];
-                    const nextAction = diaryRetryNotice(pending);
-                    if (nextAction || !checkpointHash) {
-                      await savePartial(entry.sha256);
-                      return { completed: [], ...counts, ...(nextAction && { nextAction }) };
-                    }
-                  }
                 }
-                if (!checkpointHash) {
+                if (finishing.operation === "save") {
                   return { completed: [], ...counts };
                 }
-                if (!verified && partial) {
-                  const retry = diaryRetryNotice(pending);
-                  if (retry) {
-                    throw new Error(retry);
-                  }
-                  if (!partial.sha256 || partial.sha256 === checkpointHash) {
-                    return {
-                      completed: [],
-                      nextAction:
-                        "DREAMS.md already has a saved observation for this hash. Complete it with its final record_observation call.",
-                    };
-                  }
-                }
-                await progress.register(sourceKey, checkpointHash);
+                await progress.register(sourceKey, finishing.file.sha256);
                 return {
                   completed: [path],
                   ...counts,
-                  ...reviewed,
+                  ...(reviewReason ? { noDurableFacts: reviewReason } : {}),
+                  ...(emptyDiary ? { noGroundedObservations: emptyDiary } : {}),
                 };
               }
               const files: Array<{ path: string; sha256?: string }> = [];
@@ -605,25 +506,17 @@ export function createKnowledgeService(
               }
               const hashes = await progress.lookupMany(files.map((file) => key(file.path)));
               const completed: string[] = [];
-              let nextAction: string | undefined;
               for (const [index, file] of files.entries()) {
                 const current = hashes[index]!;
                 if (!current.ok) {
                   throw current.error;
                 }
-                const value = current.value;
-                if (
-                  file.sha256 !== undefined &&
-                  (typeof value === "string" ? value : value?.completed) === file.sha256
-                ) {
+                if (file.sha256 !== undefined && current.value === file.sha256) {
                   completed.push(file.path);
-                } else if (value && typeof value !== "string") {
-                  nextAction ??= diaryRetryNotice(value.pending);
                 }
               }
               return {
                 ...(workspaceCursor ? { nextCursor: workspaceCursor } : {}),
-                ...(nextAction && { nextAction }),
                 files,
                 completed,
               };
@@ -631,23 +524,16 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             result,
-            finishing && result.completed.some((path) => path === finishing.file.path)
-              ? finishing.file
-              : undefined,
+            input.operation === "complete" ? input.file : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
-            input.operation === "record_observation" && !checkpointHash && !result.nextAction
-              ? input
-              : undefined,
           );
           if (typeof nextAction === "string") {
-            return {
-              ...result,
-              nextAction: result.nextAction ?? nextAction,
-            };
+            return { ...result, nextAction };
           }
         }
         return result;

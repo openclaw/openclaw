@@ -12,7 +12,7 @@ import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
-import type { DiaryPosition } from "./diary-passage.js";
+import type { DiaryBatch } from "./diary-passage.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { referenceIds } from "./merge.js";
 import {
@@ -37,7 +37,7 @@ import {
   type RememberOutput,
 } from "./remember-contract.js";
 import {
-  planDiaryObservation,
+  planDiaryBatch,
   planRemember,
   claimPayload,
   legacyRememberRepeatKey,
@@ -280,7 +280,7 @@ export class StorageIngestion extends StorageLifecycle {
     access: VaultAccess,
     actor: string,
     publication?: BatchPublication,
-    remember?: { plan: PlannedItem[]; excerpt?: { path: string; text: string } },
+    remember?: { plan: PlannedItem[]; excerpts?: Record<string, string> },
   ): Promise<{ receipt: Receipt; preparedRecordId?: string }> {
     if (!Check(BatchInput, input)) {
       throw new Error(`Invalid batch input: ${batchInputErrors(input).slice(0, 5).join("; ")}`);
@@ -397,7 +397,7 @@ export class StorageIngestion extends StorageLifecycle {
       }
       return { id: keys.get(item.key)!, key: item.key, input: write, kind: item.kind };
     });
-    const prepared = await this.prepareGroup(drafts, access, actor, remember?.excerpt);
+    const prepared = await this.prepareGroup(drafts, access, actor, remember?.excerpts);
     const records = [prepared.record, ...(prepared.additional ?? []).map((part) => part.after)];
     if (
       input.source &&
@@ -427,7 +427,7 @@ export class StorageIngestion extends StorageLifecycle {
     drafts: { id: string; key: string; input: WriteInput; kind: WriteKind }[],
     access: VaultAccess,
     actor: string,
-    excerpt?: { path: string; text: string },
+    excerpts?: Record<string, string>,
   ): Promise<Prepared> {
     return this.real.run(access, async (vault) => {
       const snapshot = new PublicationFiles(this.config.root).snapshot(scopeKey(access.scope));
@@ -459,9 +459,7 @@ export class StorageIngestion extends StorageLifecycle {
         Object.assign(artifacts, part.artifacts);
         Object.assign(requiredDescriptors, part.requiredDescriptors);
       }
-      if (excerpt) {
-        artifacts[excerpt.path] = excerpt.text;
-      }
+      Object.assign(artifacts, excerpts);
       const records = parts.map((part) => part.record);
       if (new Set(records.map((record) => record.path)).size !== records.length) {
         throw new Error("Batch record path collision.");
@@ -499,8 +497,7 @@ export class StorageIngestion extends StorageLifecycle {
       };
     });
   }
-  private resumeDiaryPublication(access: VaultAccess, sourcePath: string) {
-    const prefix = `memory-import:${digest(canonical([this.config.vaultId, access.agentId, sourcePath]))}:`;
+  private resumeAcceptedPublication(access: VaultAccess) {
     const pending = this.store.withDatabase((db) =>
       executeSqliteQueryTakeFirstSync(
         db,
@@ -508,16 +505,14 @@ export class StorageIngestion extends StorageLifecycle {
           .selectFrom("mutations")
           .select("request")
           .where("scope", "=", scopeKey(access.scope))
-          .where("state", "!=", "published")
-          .where("intent", "like", `${prefix}%`),
+          .where("state", "!=", "published"),
       ),
     );
     if (pending && this.resume(access, pending.request).state !== "published") {
       throw new Error(
-        `Knowledge could not finish this source's accepted write. Check request ${pending.request}.`,
+        `Knowledge could not finish the accepted write. Check request ${pending.request}.`,
       );
     }
-    return prefix;
   }
   /**
    * Save 1–20 conversation-derived claims in one call. Named subjects resolve
@@ -529,15 +524,12 @@ export class StorageIngestion extends StorageLifecycle {
     value: RememberInput,
     access: VaultAccess,
     actor: string,
-    {
-      legacyFlushRequestId,
-      diaryEntry,
-    }: { legacyFlushRequestId?: string; diaryEntry?: DiaryPosition } = {},
+    { legacyFlushRequestId, diary }: { legacyFlushRequestId?: string; diary?: DiaryBatch } = {},
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, value) ||
       !value.requestId ||
-      (diaryEntry && value.items.length !== 1) ||
+      (diary && value.items.length !== diary.observations.length) ||
       Buffer.byteLength(value.excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
       !value.attribution.trim() ||
       value.items.some((i) => !i.text.trim())
@@ -546,7 +538,7 @@ export class StorageIngestion extends StorageLifecycle {
         "Invalid remember input: requestId, attribution, an excerpt of at most 16 KiB and 1–20 nonempty items are required.",
       );
     }
-    const input = diaryEntry
+    const input = diary
       ? { ...value, attribution: diaryAttribution(value.attribution, access.agentId) }
       : value;
     access.assertCurrent();
@@ -561,8 +553,14 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = value.requestId;
     const scope = scopeKey(access.scope);
-    const importPrefix = diaryEntry ? this.resumeDiaryPublication(access, value.attribution) : "";
-    const intent = importPrefix + digest(canonical({ operation: "remember", input }));
+    if (diary) this.resumeAcceptedPublication(access);
+    const intent = digest(
+      canonical({
+        operation: "remember",
+        input,
+        ...(diary && { observations: diary.observations }),
+      }),
+    );
     const prior = this.store.withDatabase(
       (db) =>
         this.row(db, scope, requestId) ??
@@ -618,8 +616,8 @@ export class StorageIngestion extends StorageLifecycle {
           return rememberOutput(
             publication.rememberPlan ?? [],
             restored,
-            !diaryEntry && "duplicateOnly" in publication,
-            Boolean(diaryEntry),
+            !diary && "duplicateOnly" in publication,
+            Boolean(diary),
           );
         }
         // An older month- or year-only receipt did not certify which passage matched.
@@ -640,7 +638,7 @@ export class StorageIngestion extends StorageLifecycle {
       const data = await vault.scan();
       const decisions = this.store.withDatabase((db) => {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
-        if (!diaryEntry) {
+        if (!diary) {
           return planRemember(data, eligible(data, withdrawn, false), input, withdrawn);
         }
         const createdHere = (id: string) =>
@@ -654,19 +652,14 @@ export class StorageIngestion extends StorageLifecycle {
               .where("revision", "=", 1)
               .limit(1),
           )?.agent_id === access.agentId;
-        return [
-          planDiaryObservation(
-            data,
-            withdrawn,
-            {
-              item: input.items[0]!,
-              source: diaryEntry,
-              attribution: input.attribution,
-            },
-            path.join(this.config.root, scope),
-            createdHere,
-          ),
-        ];
+        return planDiaryBatch(
+          data,
+          withdrawn,
+          input,
+          diary,
+          path.join(this.config.root, scope),
+          createdHere,
+        );
       });
       return { plan: decisions, fingerprint: data.ontology?.fingerprint };
     });
@@ -717,32 +710,37 @@ export class StorageIngestion extends StorageLifecycle {
       if (!fingerprint) {
         throw new Error("The ontology is unavailable; nothing was remembered.");
       }
-      const bytes = Buffer.from(input.excerpt);
-      const excerpt = bytes.toString("utf8");
-      const evidence = {
-        ...(recovered?.evidence ?? {
-          path: `artifacts/${requestId}/${filename}`,
-          sha256: digest(excerpt),
-          filename,
-          mediaType,
-          attribution: input.attribution,
-          size: bytes.length,
-        }),
-        ...(diaryEntry && {
-          attribution: diaryEntry.heading,
-          quote: input.items[0]!.text.trim().replaceAll("\r\n", "\n").replaceAll("\r\n", "\n"),
-        }),
-        start_line: 1,
-        end_line: excerpt.split(/\r?\n/).length,
-      };
+      const excerpts: Record<string, string> = {};
       const { receipt, preparedRecordId } = await this.publishBatch(
         {
           requestId,
           expectedVaultId: this.config.vaultId,
           expectedOntologyFingerprint: fingerprint,
           items: inserts.map((n) => {
+            const occurrence = diary?.observations[n];
+            const excerpt = occurrence?.excerpt ?? input.excerpt;
+            const evidence = {
+              ...(recovered?.evidence ?? {
+                path: occurrence
+                  ? `artifacts/${requestId}/${n}/${filename}`
+                  : `artifacts/${requestId}/${filename}`,
+                sha256: digest(excerpt),
+                filename,
+                mediaType,
+                attribution: input.attribution,
+                size: Buffer.byteLength(excerpt),
+              }),
+              ...(diary &&
+                occurrence && {
+                  attribution: diary.entries[occurrence.entry - 1]!.heading || "DREAMS.md",
+                  quote: occurrence.quote,
+                }),
+              start_line: 1,
+              end_line: excerpt.split(/\r?\n/).length,
+            };
+            if (!recovered) excerpts[evidence.path] = excerpt;
             const claim = claimPayload(input.items[n]!, plan[n]!, evidence, input.attribution);
-            if (diaryEntry) {
+            if (diary) {
               claim.assertion_origin = "agent_inference";
             }
             return { key: `i${n}`, kind: "claim" as const, input: claim };
@@ -751,7 +749,7 @@ export class StorageIngestion extends StorageLifecycle {
         access,
         actor,
         { intent },
-        { plan, excerpt: recovered ? undefined : { path: evidence.path, text: excerpt } },
+        { plan, excerpts },
       );
       // Remember creates claims. Only this preparation can have allocated the
       // first claim ID in the accepted receipt.
@@ -796,7 +794,7 @@ export class StorageIngestion extends StorageLifecycle {
           ).numAffectedRows === 1n,
       );
       if (inserted) {
-        return rememberOutput(plan, noChange, !diaryEntry);
+        return rememberOutput(plan, noChange, !diary);
       }
     }
     // A racing publisher can win the request ID. Return its accepted decisions.
@@ -806,8 +804,8 @@ export class StorageIngestion extends StorageLifecycle {
     return rememberOutput(
       accepted.rememberPlan ?? plan,
       row.state === "accepted" ? this.resume(access, requestId) : JSON.parse(row.receipt),
-      !diaryEntry && "duplicateOnly" in accepted,
-      Boolean(diaryEntry),
+      !diary && "duplicateOnly" in accepted,
+      Boolean(diary),
     );
   }
   /** Partitions present in this store: private and each conversation directory. */

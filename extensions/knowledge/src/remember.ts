@@ -6,7 +6,7 @@ import {
   readClaimOccurrence,
   recordOccurrence,
 } from "./claim-occurrence.js";
-import { DiaryLines, diaryHeading, type DiaryPosition } from "./diary-passage.js";
+import { diaryEntries, diaryHeading, type DiaryBatch, type DiaryEntry } from "./diary-passage.js";
 import { EvidenceInspector, inspectEvidence } from "./evidence-files.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
@@ -18,6 +18,7 @@ import {
 } from "./occurrence-evidence.js";
 import {
   REMEMBER_EXCERPT_MAX_BYTES,
+  type RememberInput,
   type RememberItem,
   type RememberOutput,
   type RememberResult,
@@ -56,230 +57,145 @@ function matchesClaim(
   );
 }
 
-type DiaryPassage = { assertion: string; support: string; heading?: string };
-
-function matchDiaryPassage(
-  source: DiaryPosition,
-  current: string,
-  saved: DiaryPassage,
-  subject?: string,
-) {
-  const { assertion, heading } = saved;
-  if (
-    (heading && heading !== source.heading) ||
-    (!assertion.includes(current) && !current.includes(assertion))
-  ) {
-    return false;
-  }
-  let support = saved.support.trim();
-  let within = support.indexOf(assertion);
-  if (!support || within < 0 || support.includes(assertion, within + 1)) {
-    return undefined;
-  }
-  if (heading && !source.context.includes(support) && subject && assertion.includes(subject)) {
-    support = assertion;
-    within = 0;
-  }
-  const at = source.context.indexOf(support);
-  if (
-    !(heading ? source.coversHeading : source.coversDiary) ||
-    at < 0 ||
-    source.context.includes(support, at + 1)
-  ) {
-    return undefined;
-  }
-  const begin = at + within,
-    end = begin + assertion.length,
-    finish = source.offset + current.length;
-  if (finish <= begin || end <= source.offset) {
-    return false;
-  }
-  return begin <= source.offset && finish <= end ? true : undefined;
-}
-
-function matchLegacyDiaryPassage(
-  inspector: EvidenceInspector,
-  citation: Evidence,
-  body: string,
-  current: string,
-  source: DiaryPosition,
-  subject?: string,
-) {
-  const fullFile = citation.sha256 === source.sha256;
-  if (
-    fullFile &&
-    ((citation.start_line && source.startLine < citation.start_line) ||
-      (citation.end_line && source.endLine > citation.end_line))
-  ) {
-    return false;
-  }
-  const explicit = citation.quote?.trim().replaceAll("\r\n", "\n");
-  const literal = Boolean(body) && (body.includes(current) || current.includes(body));
-  const assertion =
-    explicit && (explicit === current || body.includes(explicit))
-      ? explicit
-      : literal
-        ? body
-        : current;
-  const locator = explicit || assertion;
-  if (!locator.includes(assertion)) {
-    return locator.includes(current) || current.includes(locator) ? undefined : false;
-  }
-  const overlap =
-    Math.max(locator.length, literal ? 0 : Math.min(body.length, REMEMBER_EXCERPT_MAX_BYTES)) - 1;
-  const lines = new DiaryLines();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let tail = "",
-    cr = "",
-    entry = -1,
-    matches = 0,
-    applicable = false,
-    possibleEntry = false,
-    bodySeen = false;
-  let passage: DiaryPassage | undefined;
-  const scan = (chunk?: Uint8Array) => {
-    for (const line of lines.read(chunk)) {
-      let text = cr + decoder.decode(line.bytes, { stream: true });
-      cr = text.endsWith("\r") ? "\r" : "";
-      if (cr) {
-        text = text.slice(0, -1);
-      }
-      if (entry !== line.entry) {
-        tail = "";
-      }
-      entry = line.entry;
+function passageHits(entries: DiaryEntry[], text: string, heading?: string, citation?: Evidence) {
+  const hits: { entry: number; offset: number; support: string }[] = [];
+  for (const [index, entry] of entries.entries()) {
+    if (heading && entry.heading !== heading) continue;
+    for (let at = entry.text.indexOf(text); at >= 0; at = entry.text.indexOf(text, at + 1)) {
+      const line = entry.firstLine + entry.text.slice(0, at).split("\n").length - 1;
       if (
-        (citation.start_line && line.number < citation.start_line) ||
-        (citation.end_line && line.number > citation.end_line)
-      ) {
-        tail = "";
+        citation?.start_line &&
+        (line < citation.start_line || line + text.split("\n").length - 1 > citation.end_line!)
+      )
         continue;
-      }
-      const heading = line.anchor ? diaryHeading(line.anchor) : undefined;
-      const sameEntry = !heading || heading === source.heading;
-      possibleEntry ||= line.prose && sameEntry;
-      const window = tail + text.replaceAll("\r\n", "\n");
-      if (!literal && body) {
-        bodySeen ||= window.includes(body);
-      }
-      const at = window.indexOf(locator, Math.max(0, tail.length - locator.length + 1));
-      if (at >= 0) {
-        matches += window.includes(locator, at + 1) ? 2 : 1;
-        if (sameEntry) {
-          applicable = true;
-          const next = window.indexOf("\n", at + locator.length);
-          const support = window
-            .slice(window.lastIndexOf("\n", Math.max(0, at - 1)) + 1, next < 0 ? undefined : next)
-            .trim();
-          passage = {
-            heading,
-            assertion,
-            support:
-              support.includes(locator) && Buffer.byteLength(support) <= REMEMBER_EXCERPT_MAX_BYTES
-                ? support
-                : locator,
-          };
-        }
-      }
-      tail = window.slice(Math.max(0, window.length - overlap));
+      const end = entry.text.indexOf("\n", at + text.length);
+      hits.push({
+        entry: index + 1,
+        offset: at,
+        support: entry.text
+          .slice(entry.text.lastIndexOf("\n", Math.max(0, at - 1)) + 1, end < 0 ? undefined : end)
+          .trim(),
+      });
+      if (hits.length === 2) return hits;
     }
-  };
-  const range = inspector.inspect(citation, literal ? 0 : REMEMBER_EXCERPT_MAX_BYTES, {
-    start() {},
-    write: scan,
-  });
-  scan();
-  if ((!matches && !possibleEntry) || (matches && !applicable)) {
-    return false;
   }
-  const exactCitation =
-    explicit === current || (!range.excerptTruncated && range.excerpt.trim() === current);
-  if (!literal && !exactCitation) {
-    return bodySeen || !matches ? false : undefined;
-  }
-  if (matches !== 1 || !passage) {
-    return undefined;
-  }
-  if (fullFile && locator === current && assertion === current) {
-    return true;
-  }
-  return matchDiaryPassage(source, current, passage, subject);
+  return hits;
 }
 
-export function planDiaryObservation(
+export function planDiaryBatch(
   data: Snapshot,
   withdrawn: Set<string>,
-  input: { item: RememberItem; source: DiaryPosition; attribution: string },
+  input: RememberInput,
+  diary: DiaryBatch,
   root: string,
   createdHere: (id: string) => boolean,
-): PlannedItem {
-  const { item, source } = input;
-  const current = item.text.trim().replaceAll("\r\n", "\n");
+): PlannedItem[] {
   const inspector = new EvidenceInspector(root);
-  const subject = resolveRememberSubject(data, item, withdrawn);
-  let withdrawnMatch: string | undefined;
-  let ambiguous = false;
-  for (const record of data.records) {
-    if (record.kind !== "claim" || !record.valid || record.metadata.record_class === "fixture") {
-      continue;
-    }
-    const citation = occurrenceEvidence(
-      record.metadata,
-      readClaimOccurrence(record.metadata)?.citation,
-    );
-    if (!citation) {
-      continue;
-    }
-    const own =
-      citation.filename === "excerpt.txt" && record.metadata.attribution === input.attribution;
-    const legacy = citation.filename === "DREAMS.md" || citation.attribution === "DREAMS.md";
-    if ((!own && !legacy) || !createdHere(record.id)) {
-      continue;
-    }
-    let match: boolean | undefined;
-    if (own) {
-      const heading = citation.attribution === input.attribution ? undefined : citation.attribution;
-      const assertion = (citation.quote ?? record.body).trim().replaceAll("\r\n", "\n");
-      if (
-        (heading && heading !== source.heading) ||
-        (!assertion.includes(current) && !current.includes(assertion))
-      ) {
-        continue;
-      }
-      const original = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES);
-      match = original.excerptTruncated
-        ? undefined
-        : matchDiaryPassage(
-            source,
-            current,
-            { heading, assertion, support: original.excerpt },
-            record.metadata.subject_hint,
-          );
-    } else {
-      match = matchLegacyDiaryPassage(
-        inspector,
-        citation,
-        record.body.trim().replaceAll("\r\n", "\n"),
-        current,
-        source,
-        record.metadata.subject_hint,
+  const archives = new Map<string, DiaryEntry[]>();
+  const candidates = data.records.filter(
+    (record) =>
+      record.kind === "claim" &&
+      record.valid &&
+      record.metadata.record_class !== "fixture" &&
+      record.metadata.evidence?.some(
+        (e) =>
+          e.filename === "DREAMS.md" ||
+          e.attribution === "DREAMS.md" ||
+          (e.filename === "excerpt.txt" && record.metadata.attribution === input.attribution),
+      ) &&
+      createdHere(record.id),
+  );
+  return diary.observations.map((observation, index) => {
+    const subject = resolveRememberSubject(data, input.items[index]!, withdrawn);
+    const { entry, quote, offset } = observation;
+    const sameAs = diary.observations
+      .slice(0, index)
+      .findIndex(
+        (earlier) =>
+          earlier.entry === entry &&
+          earlier.offset <= offset &&
+          earlier.offset + earlier.quote.length >= offset + quote.length,
       );
+    if (sameAs >= 0) return { ...subject, sameAs };
+    let withdrawnId: string | undefined,
+      ambiguous = false;
+    const heading = diary.entries[entry - 1]!.heading;
+    for (const record of candidates) {
+      for (const citation of record.metadata.evidence ?? []) {
+        const own =
+          citation.filename === "excerpt.txt" && record.metadata.attribution === input.attribution;
+        if (!own && citation.filename !== "DREAMS.md" && citation.attribution !== "DREAMS.md")
+          continue;
+        let assertion = (citation.quote || record.body).trim().replaceAll("\r\n", "\n");
+        let savedHeading = "",
+          support: string;
+        if (own) {
+          savedHeading =
+            citation.attribution && citation.attribution !== input.attribution
+              ? diaryHeading(citation.attribution)
+              : "";
+          if (savedHeading === "DREAMS.md") savedHeading = "";
+          if (savedHeading && savedHeading !== heading) continue;
+          if (!assertion.includes(quote) && !quote.includes(assertion)) continue;
+          support = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES).excerpt.trim();
+        } else {
+          const checked = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES);
+          let original = archives.get(citation.sha256);
+          if (!original) {
+            original = diaryEntries(
+              new TextDecoder("utf-8", { fatal: true }).decode(
+                inspector.originalBytes(citation, checked.size),
+              ),
+            );
+            archives.set(citation.sha256, original);
+          }
+          let hits = assertion ? passageHits(original, assertion, undefined, citation) : [];
+          if (!hits.length && !citation.quote) {
+            assertion = quote;
+            hits = passageHits(original, assertion, undefined, citation);
+            if (hits.length && (checked.excerptTruncated || checked.excerpt.trim() !== quote)) {
+              if (passageHits(original, quote, heading, citation).length) ambiguous = true;
+              continue;
+            }
+          }
+          if (!hits.length || (!assertion.includes(quote) && !quote.includes(assertion))) continue;
+          if (hits.length > 1) {
+            if (passageHits(original, assertion, heading, citation).length) ambiguous = true;
+            continue;
+          }
+          const hit = hits[0]!;
+          savedHeading = original[hit.entry - 1]!.heading;
+          if (savedHeading && savedHeading !== heading) continue;
+          support = hit.support;
+        }
+        let hits = passageHits(diary.entries, support || assertion, savedHeading);
+        let within = support.indexOf(assertion);
+        if (!hits.length || within < 0) {
+          hits = passageHits(diary.entries, assertion, savedHeading);
+          within = 0;
+        }
+        if (hits.length !== 1 || (within > -1 && support.indexOf(assertion, within + 1) >= 0)) {
+          ambiguous = true;
+          continue;
+        }
+        const hit = hits[0]!,
+          start = hit.offset + within,
+          end = start + assertion.length;
+        if (hit.entry !== entry || end <= offset || offset + quote.length <= start) continue;
+        if (start > offset || end < offset + quote.length) {
+          ambiguous = true;
+          continue;
+        }
+        if (!withdrawn.has(record.id)) return { ...subject, duplicateOf: record.id };
+        withdrawnId = record.id;
+      }
     }
-    if (match !== true) {
-      ambiguous ||= match === undefined;
-      continue;
-    }
-    if (!withdrawn.has(record.id)) {
-      return { ...subject, duplicateOf: record.id };
-    }
-    withdrawnMatch ??= record.id;
-  }
-  if (!withdrawnMatch && ambiguous) {
-    throw new Error(
-      "The retained diary passage does not identify one exact observation. Review its citation before completing DREAMS.md.",
-    );
-  }
-  return { ...subject, duplicateOf: withdrawnMatch };
+    if (!withdrawnId && ambiguous)
+      throw new Error(
+        "The retained diary citation does not identify one observation. Review the passage before completing the diary.",
+      );
+    return { ...subject, duplicateOf: withdrawnId };
+  });
 }
 
 /** Preserve source precision and assertion scope instead of treating equal words as equal facts. */

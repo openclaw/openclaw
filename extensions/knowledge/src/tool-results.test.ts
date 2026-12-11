@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
@@ -27,19 +27,14 @@ it("exposes Scribe tools directly without changing ordinary tool placement", asy
   const fileOnly = t.registeredTools().map((tool) => tool.name);
   for (const [scribe, checkpoint] of [
     ["memory", "knowledge_memory_import_progress"],
-    [{ kind: "memory", sources: ["daily-notes"] }, "knowledge_memory_import_progress"],
+    [{ kind: "memory", sources: ["dreams"] }, "knowledge_memory_import_progress"],
     ["conversations", "knowledge_finish_conversation"],
   ] as const) {
     t.context.toolBindings = { knowledge_scribe: scribe };
     expect(mode("knowledge_status")).toBe("direct-only");
     expect(mode(checkpoint)).toBe("direct-only");
     if (typeof scribe === "object") {
-      const writers = [
-        "knowledge_remember",
-        "knowledge_create_claim",
-        "knowledge_publish_batch",
-        "knowledge_scribe_checkpoint",
-      ];
+      const writers = ["knowledge_remember", "knowledge_create_claim", "knowledge_publish_batch"];
       expect(fileOnly).toEqual(expect.arrayContaining(writers));
       expect(t.registeredTools().map((tool) => tool.name)).toEqual(
         fileOnly.filter((name) => !writers.includes(name)),
@@ -70,290 +65,190 @@ function selectDiary(fixture: Awaited<ReturnType<typeof registered>>) {
   return { ...fixture, progress, diaryPath: path.join(f.stateRoot, "DREAMS.md") };
 }
 
-it("keeps existing completions and verifies hashless diary saves", async () => {
-  const { f, context, progress, diaryPath, tool } = selectDiary(await registered());
-  const observation = "Copper labels seemed clearer.";
-  const diary = {
-    path: "DREAMS.md",
-    sha256: createHash("sha256").update(observation).digest("hex"),
+function diaryReview(
+  sha256: string | undefined,
+  ...entries: { entry: number; observations: { quote: string; excerpt?: string }[] }[]
+) {
+  return {
+    operation: sha256 ? "complete" : "save",
+    file: { path: "DREAMS.md", sha256 },
+    result: { entries },
   };
-  const note = { path: "MEMORY.md", sha256: createHash("sha256").update("Note.").digest("hex") };
-  writeFileSync(diaryPath, observation);
-  writeFileSync(path.join(f.stateRoot, note.path), "Note.");
-  const selected = context.toolBindings;
+}
+const review = (entry: number, ...quotes: string[]) => ({
+  entry,
+  observations: quotes.map((quote) => ({ quote })),
+});
+const sha = (raw: string) => createHash("sha256").update(raw).digest("hex");
+
+it("skips released file hashes and verifies changed or hashless selected diaries", async () => {
+  const { f, context, progress, diaryPath } = selectDiary(await registered());
+  const raw = "No entries.",
+    file = { path: "DREAMS.md", sha256: sha(raw) };
+  writeFileSync(diaryPath, raw);
+  const bindings = context.toolBindings;
   context.toolBindings = { knowledge_scribe: "memory" };
-  for (const file of [diary, note]) {
-    await progress({ operation: "complete", file });
-  }
-  context.toolBindings = selected;
-  const check = () => progress({ operation: "check", files: [diary, note] });
-  expect((await check()).completed).toEqual([diary.path, note.path]);
-  writeFileSync(diaryPath, observation + "\n");
-  diary.sha256 = createHash("sha256")
-    .update(observation + "\n")
-    .digest("hex");
-  expect((await check()).completed).toEqual([note.path]);
-  const save = { operation: "record_observation", about: "Copper labels", observation };
+  await progress({ operation: "complete", file });
+  context.toolBindings = bindings;
+  expect((await progress({ operation: "check" })).completed).toContain(file.path);
+  const changed = "The gate stuck.";
+  writeFileSync(diaryPath, changed);
+  expect((await progress({ operation: "check" })).completed).toEqual([]);
   context.sandboxed = true;
-  await expect(progress(save)).rejects.toThrow(/cannot be verified/);
+  await expect(progress(diaryReview(undefined, review(1, changed)))).rejects.toThrow(
+    /cannot be verified/,
+  );
+  writeFileSync(path.join(f.stateRoot, "MEMORY.md"), "A note.");
   expect(
     await progress({
       operation: "save",
-      file: { path: note.path },
-      result: { excerpt: "Note.", items: [{ kind: "fact", text: "Note." }] },
+      file: { path: "MEMORY.md" },
+      result: { excerpt: "A note.", items: [{ kind: "fact", text: "A note." }] },
     }),
   ).toMatchObject({ saved: 1, completed: [] });
-  expect(
-    (await tool("knowledge_grep", { query: "Copper labels", kind: "claim" })).hits,
-  ).toHaveLength(0);
   context.sandboxed = false;
-  expect((await check()).completed).toEqual([note.path]);
-  expect((await progress(save)).saved).toBe(1);
-  const empty = await progress({
-    operation: "no_grounded_observations",
-    sha256: diary.sha256,
-    reason: "No further items.",
-  });
-  expect(empty).toMatchObject({
+  expect(await progress(diaryReview(undefined, review(1, changed)))).toMatchObject({
+    saved: 1,
     completed: [],
-    nextAction: expect.stringContaining("already has a saved observation"),
   });
-  expect((await check()).completed).toEqual([note.path]);
-  expect((await progress({ ...save, sha256: diary.sha256 })).alreadyKnown).toBe(1);
-  expect((await check()).completed).toEqual([diary.path, note.path]);
+  expect(await progress(diaryReview(sha(changed), review(1, changed)))).toMatchObject({
+    alreadyKnown: 1,
+    completed: [file.path],
+  });
+  writeFileSync(diaryPath, raw);
+  expect(
+    await progress({
+      operation: "complete",
+      file,
+      result: { noGroundedObservations: "No entries." },
+    }),
+  ).toMatchObject({ completed: [file.path], noGroundedObservations: "No entries." });
 });
 
-it.each([
-  ["absent", /does not occur/],
-  ["repeated", /more than once/],
-  ["wrong subject", /subject phrase/],
-] as const)("keeps the diary pending after a rejected quotation (%s)", async (caseName, reason) => {
-  const { diaryPath, progress } = selectDiary(await registered());
-  const observation = "Yesterday’s logs said the west sensor seemed less responsive.";
-  const entry = `*December 2, 2026*\n${observation}`;
-  const other = "Amber labels were readable.";
-  writeFileSync(diaryPath, `*December 1, 2026*\n${observation}\n---\n${entry}\n${other}`);
-  let { sha256 } = (await progress({ operation: "check" })).files[0];
-  const save = { operation: "record_observation", about: "west sensor", observation };
-  const submitted = caseName === "absent" ? observation.replace("’", "'") : observation;
-  const attempt =
-    caseName === "wrong subject"
-      ? { ...save, about: "east sensor", excerpt: entry }
-      : { ...save, observation: submitted };
-  const failure = await progress(attempt).then(
-    () => "",
-    (error: unknown) => (error instanceof Error ? error.message : String(error)),
-  );
-  expect(failure).toMatch(reason);
-  const retryOf = /retryOf "([^"]+)"/.exec(failure)?.[1];
-  if (caseName === "repeated") {
-    appendFileSync(diaryPath, "\n---\n*December 3, 2026*\nThe loading bay was clear.");
-    ({ sha256 } = (await progress({ operation: "check" })).files[0]);
-  }
+it("rejects a whole group before publishing and accepts the corrected quote", async () => {
+  const { diaryPath, progress, tool } = selectDiary(await registered());
+  const a = "The pump held.",
+    b = "The west gate jammed.",
+    source = a + "\n" + b;
+  writeFileSync(diaryPath, source);
   await expect(
-    progress({
-      operation: "no_grounded_observations",
-      sha256,
-      reason: "Could not verify the quote.",
-    }),
-  ).rejects.toThrow(reason);
-  if (caseName === "repeated") {
-    await expect(
-      progress({
-        operation: "record_observation",
-        about: "Amber labels",
-        observation: other,
-        sha256,
-        retryOf,
-      }),
-    ).rejects.toThrow(/different observation/);
-    expect(
-      await progress({
-        operation: "record_observation",
-        about: "Amber labels",
-        observation: other,
-        sha256,
-      }),
-    ).toMatchObject({ saved: 1, completed: [] });
-  }
+    progress(diaryReview(sha(source), review(1, a, "The west gate jamemd."))),
+  ).rejects.toThrow(/exact quote/);
   expect((await progress({ operation: "check" })).completed).toEqual([]);
-  expect(await progress({ ...save, excerpt: entry, sha256, retryOf })).toMatchObject({
-    saved: 1,
+  expect((await tool("knowledge_grep", { query: a, kind: "claim" })).hits).toHaveLength(0);
+  expect(await progress(diaryReview(sha(source), review(1, a, b)))).toMatchObject({
+    saved: 2,
     completed: ["DREAMS.md"],
   });
 });
 
-it("finishes from one sandbox snapshot when the source path disappears after opening", async () => {
-  const { context, progress } = selectDiary(await registered());
-  const observation = "The west gate stuck.";
-  const source = observation.padEnd(256 * 1024);
-  const opened = { code: 0, stdout: Buffer.from(source).toString("base64"), stderr: "" };
-  const replies = [opened];
+it("requires the missing dated entry even when a later entry repeats the words", async () => {
+  const { diaryPath, progress } = selectDiary(await registered());
+  const quote = "The gate rattled.",
+    source = `*December 1, 2026*\n${quote}\n---\n*December 2, 2026*\n${quote}`;
+  writeFileSync(diaryPath, source);
+  await expect(
+    progress(diaryReview(sha(source), review(1, quote + " Extra words."), review(2, quote))),
+  ).rejects.toThrow(/Entry 1/);
+  await expect(progress(diaryReview(sha(source), review(2, quote)))).rejects.toThrow(
+    /Entry 1 is missing/,
+  );
+  expect((await progress({ operation: "check" })).completed).toEqual([]);
+  expect(
+    await progress(diaryReview(sha(source), review(1, quote), review(2, quote))),
+  ).toMatchObject({ saved: 2, completed: ["DREAMS.md"] });
+});
+
+it("uses all retained legacy citations and preserves withdrawals and distinct dated occurrences", async () => {
+  const fixture = await registered();
+  const { write, attach, ui, tool } = fixture;
+  const quote = "The gate stuck.",
+    original = "*December 1, 2026*\n" + quote;
+  const evidence = [
+    { ...(await attach(original, "Dream diary", "DREAMS.md")), start_line: 2, end_line: 2 },
+    await attach("Drill minutes.", "Minutes"),
+  ];
+  const common = {
+    title: quote,
+    body: quote,
+    assertion_origin: "user_belief",
+    attribution: "Dream diary",
+    evidence,
+    expectedOntologyFingerprint: (await ui("ontology", {})).fingerprint,
+  };
+  const fact = await write("knowledge_create_claim", { ...common, claim_kind: "fact" });
+  const pref = await write("knowledge_create_claim", { ...common, claim_kind: "preference" });
+  await write("knowledge_withdraw", { ...fence(pref), reason: "Withdraw the preference." });
+  const { diaryPath, progress } = selectDiary(fixture);
+  const later = original + "\n---\n*December 2, 2026*\n" + quote;
+  writeFileSync(diaryPath, later);
+  expect(await progress(diaryReview(undefined, review(1, quote)))).toMatchObject({
+    alreadyKnown: 1,
+  });
+  await write("knowledge_withdraw", { ...fence(fact), reason: "Withdraw the fact." });
+  expect(await progress(diaryReview(sha(later), review(1, quote), review(2, quote)))).toMatchObject(
+    { saved: 1, alreadyKnown: 1, completed: ["DREAMS.md"] },
+  );
+  const ids = (await tool("knowledge_grep", { query: quote, kind: "claim" })).hits.map(
+    (hit: { id: string }) => hit.id,
+  );
+  expect(ids).toHaveLength(1);
+  expect(ids).not.toContain(fact.id);
+  expect(ids).not.toContain(pref.id);
+});
+
+it("retains shorter re-quotes across an append, date reformat and withdrawal", async () => {
+  const { diaryPath, progress, tool, write } = selectDiary(await registered());
+  const quote = "The west gate stuck during rehearsal.",
+    initial = "*December 1, 2026*\n" + quote;
+  writeFileSync(diaryPath, initial);
+  expect(await progress(diaryReview(undefined, review(1, quote)))).toMatchObject({ saved: 1 });
+  const hits = async () =>
+    (await tool("knowledge_grep", { query: "west gate", kind: "claim" })).hits;
+  const [claim] = await hits();
+  expect(await progress(diaryReview(undefined, review(1, "gate stuck")))).toMatchObject({
+    alreadyKnown: 1,
+  });
+  await write("knowledge_withdraw", { ...fence(claim), reason: "Retire this observation." });
+  const changed =
+    "*2026-12-01*\nAn early drill.\n" + quote + "\n---\n*December 2, 2026*\nNothing new.";
+  writeFileSync(diaryPath, changed);
+  expect(
+    await progress(diaryReview(sha(changed), review(1, "gate stuck"), review(2))),
+  ).toMatchObject({ alreadyKnown: 1, completed: ["DREAMS.md"] });
+  expect(await hits()).toHaveLength(0);
+  const ambiguous = changed + "\n---\n*December 1, 2026*\n" + quote;
+  writeFileSync(diaryPath, ambiguous);
+  await expect(progress(diaryReview(undefined, review(3, quote)))).rejects.toThrow(
+    /retained diary citation/,
+  );
+});
+
+it("reads one sandbox snapshot for two separately cited identical quotes", async () => {
+  const { context, progress, tool } = selectDiary(await registered());
+  const quote = "It seemed delayed.",
+    passages = ["Birch: " + quote, "Cedar: " + quote],
+    source = passages.join("\n");
+  let reads = 0;
   context.sandboxed = true;
   context.sandbox = {
     workspaceDir: "/workspace",
     installedSkillRoots: {},
-    run: async () => replies.shift() ?? { code: 3, stdout: "", stderr: "" },
+    run: async () =>
+      ++reads === 1
+        ? { code: 0, stdout: Buffer.from(source).toString("base64"), stderr: "" }
+        : { code: 3, stdout: "", stderr: "" },
   };
   expect(
-    await progress({
-      operation: "record_observation",
-      about: "west gate",
-      observation,
-      sha256: createHash("sha256").update(source).digest("hex"),
-    }),
-  ).toMatchObject({ saved: 1, completed: ["DREAMS.md"] });
-});
-
-it("completes a legacy fact and preference citation after the preference was withdrawn", async () => {
-  const fixture = await registered();
-  const { write, attach, tool, ui } = fixture;
-  const observation = "The gate stuck during rehearsal.";
-  const first = `*December 1, 2026*\n${observation}`;
-  const second = `*December 2, 2026*\n${observation}`;
-  const diary = first + "\n---\n" + second;
-  const evidence = await attach(diary, "Dream diary", "DREAMS.md");
-  const common = {
-    expectedOntologyFingerprint: (await ui("ontology", {})).fingerprint,
-    title: observation,
-    body: observation,
-    assertion_origin: "user_belief",
-    attribution: "Dream diary",
-    evidence: [{ ...evidence, start_line: 2, end_line: 2 }],
-  };
-  const fact = await write("knowledge_create_claim", { ...common, claim_kind: "fact" });
-  const preference = await write("knowledge_create_claim", { ...common, claim_kind: "preference" });
-  await write("knowledge_withdraw", {
-    ...fence(preference),
-    reason: "Retire the duplicate preference.",
-  });
-  const { diaryPath, progress } = selectDiary(fixture);
-  writeFileSync(diaryPath, diary);
-  const { sha256 } = (await progress({ operation: "check" })).files[0];
-  const save = { operation: "record_observation", about: "gate", observation };
-  expect(await progress({ ...save, excerpt: first })).toMatchObject({ saved: 0, alreadyKnown: 1 });
-  expect((await progress({ ...save, excerpt: second })).saved).toBe(1);
-  expect(await progress({ ...save, excerpt: first, sha256 })).toMatchObject({
-    completed: ["DREAMS.md"],
-    alreadyKnown: 1,
-  });
-  const hits = (await tool("knowledge_grep", { query: observation, kind: "claim" })).hits;
-  const ids = hits.map((hit: { id: string }) => hit.id);
-  expect(ids).toHaveLength(2);
-  expect(ids).toContain(fact.id);
-  expect(ids).not.toContain(preference.id);
-});
-
-it("preserves a withdrawn whole-diary citation after an append and keeps a later dated finding separate", async () => {
-  const fixture = await registered();
-  const { attach, write, ui } = fixture;
-  const observation = "The west gate stuck during rehearsal.";
-  const original = `*December 1, 2026*\n${observation}`;
-  const claim = await write("knowledge_create_claim", {
-    expectedOntologyFingerprint: (await ui("ontology", {})).fingerprint,
-    title: observation,
-    body: observation,
-    claim_kind: "fact",
-    assertion_origin: "user_belief",
-    attribution: "Dream diary",
-    evidence: [await attach(original, "Dream diary", "DREAMS.md")],
-  });
-  await write("knowledge_withdraw", { ...fence(claim), reason: "Retire the observation." });
-  const { progress, diaryPath, tool } = selectDiary(fixture);
-  const later = "The loading bay was clear.";
-  writeFileSync(diaryPath, `${original}\n---\n*December 2, 2026*\n${later}`);
-  const save = { operation: "record_observation", about: "west gate", observation };
-  expect(await progress(save)).toMatchObject({ saved: 0, alreadyKnown: 1 });
-  expect(
-    (await tool("knowledge_grep", { query: observation, mode: "phrase", kind: "claim" })).hits,
-  ).toHaveLength(0);
-  const extended = observation + " This time the backup opened.";
-  appendFileSync(diaryPath, `\n---\n*December 3, 2026*\n${extended}`);
-  const { sha256 } = (await progress({ operation: "check" })).files[0];
-  expect(await progress({ ...save, observation: extended, sha256 })).toMatchObject({
-    saved: 1,
-    completed: ["DREAMS.md"],
-  });
-});
-
-it("lists a selected diary while an unrelated note publication awaits recovery", async () => {
-  const { f, progress, diaryPath } = selectDiary(await registered());
-  writeFileSync(diaryPath, "No entries.");
-  writeFileSync(path.join(f.stateRoot, "MEMORY.md"), "A note.");
-  const access = accessFor(toolContext(f.api), true);
-  const writer = new KnowledgeStorage(f.config, undefined, (stage) => {
-    if (stage === "after-accept") {
-      throw new Error("Interrupted ordinary note");
-    }
-  });
-  const note = {
-    requestId: randomUUID(),
-    attribution: "MEMORY.md",
-    excerpt: "A note.",
-    items: [{ kind: "fact" as const, text: "A note." }],
-  };
-  await expect(writer.remember(note, access, "agent")).rejects.toThrow("Interrupted ordinary note");
-  const inventory = await progress({ operation: "check" });
-  expect(inventory.files.map((file: { path: string }) => file.path)).toEqual([
-    "DREAMS.md",
-    "MEMORY.md",
-  ]);
-  expect(writer.mutation(access, note.requestId).receipt?.state).toBe("accepted");
-  expect((await writer.remember(note, access, "agent")).receipt?.state).toBe("published");
-});
-
-it("retains the same observation across shorter quotes, a Dreaming append and withdrawal", async () => {
-  const { diaryPath, progress, tool, write } = selectDiary(await registered());
-  const observation = "The west gate stuck during rehearsal.";
-  const entry = `*December 1, 2026*\n${observation}`;
-  writeFileSync(diaryPath, entry);
-  const save = { operation: "record_observation", about: "west gate", observation };
-  const rejected = await progress({ ...save, excerpt: entry, about: "December 1, 2026" }).then(
-    () => "",
-    (error: unknown) => (error instanceof Error ? error.message : String(error)),
-  );
-  expect(rejected).toMatch(/date heading/);
-  const retryOf = /retryOf "([^"]+)"/.exec(rejected)?.[1];
-  expect((await progress({ ...save, retryOf, excerpt: entry })).saved).toBe(1);
-  const claims = async () =>
-    (await tool("knowledge_grep", { query: observation, kind: "claim" })).hits;
-  const [claim] = await claims();
-  const shorter = { ...save, about: "The west gate", observation: "gate stuck" };
-  expect((await progress(shorter)).alreadyKnown).toBe(1);
-  await write("knowledge_withdraw", { ...fence(claim), reason: "Retire the observation." });
-  const amended = entry.replace(observation, "The rehearsal started late.\n" + observation);
-  writeFileSync(diaryPath, `${amended}\n---\n*December 2, 2026*\nThe loading bay was clear.`);
-  const { sha256 } = (await progress({ operation: "check" })).files[0];
-  expect(await progress({ ...shorter, sha256 })).toMatchObject({
-    alreadyKnown: 1,
-    completed: ["DREAMS.md"],
-  });
-  expect(await claims()).toHaveLength(0);
-  const duplicateHeading = `*December 1, 2026*\nSecond rehearsal: ${observation}`;
-  writeFileSync(diaryPath, `${amended}\n---\n${duplicateHeading}`);
-  await expect(progress({ ...save, excerpt: duplicateHeading })).rejects.toThrow(
-    /passage.*exact observation/,
-  );
-  expect((await progress({ operation: "check" })).completed).toEqual([]);
-});
-
-it("keeps identical diary observations at different byte spans", async () => {
-  const { diaryPath, progress, tool } = selectDiary(await registered());
-  const observation = "It seemed delayed.";
-  const passages = ["Birch", "Cedar"].map((name) => `${name}: ${observation}`);
-  writeFileSync(diaryPath, passages.join("\n"));
-  const { sha256 } = (await progress({ operation: "check" })).files[0];
-  for (const [index, excerpt] of passages.entries()) {
-    const result = await progress({
-      operation: "record_observation",
-      observation,
-      excerpt,
-      about: excerpt.split(":")[0],
-      ...(index === 1 && { sha256 }),
-    });
-    expect(result.saved).toBe(1);
-  }
-  const { hits } = await tool("knowledge_grep", { query: observation, kind: "claim" });
+    await progress(
+      diaryReview(sha(source), {
+        entry: 1,
+        observations: passages.map((excerpt) => ({ quote, excerpt })),
+      }),
+    ),
+  ).toMatchObject({ saved: 2, completed: ["DREAMS.md"] });
+  expect(reads).toBe(1);
+  const hits = (await tool("knowledge_grep", { kind: "claim", query: quote })).hits;
   const retained = await Promise.all(
     hits.map(
       async (hit: { id: string }) =>
@@ -361,6 +256,36 @@ it("keeps identical diary observations at different byte spans", async () => {
     ),
   );
   expect(new Set(retained)).toEqual(new Set(passages));
+});
+
+it("recovers an accepted note only when a selected diary writes", async () => {
+  const { f, progress, diaryPath } = selectDiary(await registered());
+  const quote = "The west gate jammed.";
+  writeFileSync(diaryPath, quote);
+  const access = accessFor(toolContext(f.api), true);
+  const interrupted = new KnowledgeStorage(f.config, undefined, (stage) => {
+    if (stage === "after-accept") throw new Error("Interrupted note");
+  });
+  const requestId = randomUUID();
+  await expect(
+    interrupted.remember(
+      {
+        requestId,
+        attribution: "MEMORY.md",
+        excerpt: "A note.",
+        items: [{ kind: "fact", text: "A note." }],
+      },
+      access,
+      "agent",
+    ),
+  ).rejects.toThrow("Interrupted note");
+  expect((await progress({ operation: "check" })).completed).toEqual([]);
+  expect(interrupted.mutation(access, requestId).receipt?.state).toBe("accepted");
+  expect(await progress(diaryReview(sha(quote), review(1, quote)))).toMatchObject({
+    saved: 1,
+    completed: ["DREAMS.md"],
+  });
+  expect(interrupted.mutation(access, requestId).receipt?.state).toBe("published");
 });
 
 it("reports the resolved scope before a store is provisioned", async () => {

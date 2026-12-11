@@ -245,10 +245,10 @@ export class EvidenceInspector {
       return file.bytes;
     });
   }
-  inspect(e: Evidence, previewChars = 0, sink?: OriginalSink): ReturnType<typeof inspectEvidence> {
+  inspect(e: Evidence, previewChars = 0): ReturnType<typeof inspectEvidence> {
     // Previews need file text, so only plain verification reuses outcomes.
-    if (sink || previewChars || !this.verified) {
-      return this.check(e, previewChars, sink);
+    if (previewChars || !this.verified) {
+      return this.check(e, previewChars);
     }
     const { key, stamp, settled, known } = this.verification(e);
     if (known) {
@@ -318,11 +318,7 @@ export class EvidenceInspector {
     const entry = this.verified?.get(key);
     return { key, stamp, settled, known: settled && entry?.stamp === stamp ? entry : undefined };
   }
-  private check(
-    e: Evidence,
-    previewChars: number,
-    sink?: OriginalSink,
-  ): ReturnType<typeof inspectEvidence> {
+  private check(e: Evidence, previewChars: number): ReturnType<typeof inspectEvidence> {
     const ranged = e.start_line !== undefined || e.end_line !== undefined;
     if (
       ranged &&
@@ -332,14 +328,10 @@ export class EvidenceInspector {
     }
     const file = this.load(e.path);
     if (file === "stream") {
-      return inspectEvidence(this.root, e, previewChars, sink);
+      return inspectEvidence(this.root, e, previewChars);
     }
     if (file.sha256 !== e.sha256 || (e.size !== undefined && e.size !== file.size)) {
       throw new Error("Evidence hash or size does not match");
-    }
-    if (sink) {
-      sink.start(file.size);
-      sink.write(file.bytes);
     }
     if (!isTextual(e)) {
       if (e.quote) {

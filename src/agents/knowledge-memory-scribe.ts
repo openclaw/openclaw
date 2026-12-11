@@ -4,7 +4,6 @@ type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
   files?: readonly ImportFile[];
   completed: readonly string[];
-  nextAction?: string;
   noDurableFacts?: string;
   noGroundedObservations?: string;
   unchanged?: true;
@@ -21,7 +20,7 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed"; finish?: string }
+    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
   >();
   private workspaceChecked = false;
   private readonly missingWorkspace = new Set<string>();
@@ -45,7 +44,6 @@ export class MemoryScribeWork {
     completedFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
-    savedDiaryObservation?: Readonly<Record<string, unknown>>,
   ): Promise<string | undefined> => {
     if (completedFile) {
       const checked = this.files.get(completedFile.path);
@@ -86,28 +84,12 @@ export class MemoryScribeWork {
       for (const { path, sha256 } of progress.files) {
         const previous = this.files.get(path);
         if (
-          previous &&
-          previous.sha256 === sha256 &&
-          (previous.state === "processed" ||
-            previous.state === "reviewed" ||
-            (previous.finish && !completed.has(path)))
+          (previous?.state === "processed" || previous?.state === "reviewed") &&
+          previous.sha256 === sha256
         ) {
           continue;
         }
         this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
-      }
-    }
-    if (progress.nextAction) {
-      const diary = this.files.get("DREAMS.md");
-      if (diary) {
-        delete diary.finish;
-      }
-      return progress.nextAction;
-    }
-    if (savedDiaryObservation) {
-      const diary = this.files.get("DREAMS.md");
-      if (diary?.state === "unverified" && diary.sha256) {
-        diary.finish = JSON.stringify({ ...savedDiaryObservation, sha256: diary.sha256 });
       }
     }
     return this.nextAction();
@@ -117,31 +99,18 @@ export class MemoryScribeWork {
     if (!this.sources) {
       return undefined;
     }
-    const diary = this.files.get("DREAMS.md");
-    if (diary?.state === "unverified" && diary.finish) {
-      return `This observation is saved. Finish DREAMS.md before reading another file. If another grounded observation remains, record it. If this was the last one, complete the diary by calling knowledge_memory_import_progress with these arguments.\n${diary.finish}`;
-    }
     for (const [path, file] of this.files) {
       if (file.state !== "unverified") {
         continue;
       }
       if (!file.sha256) {
-        const next =
-          path === "DREAMS.md"
-            ? 'If the writer can read the source but no hash is available, use operation "record_observation" without a checkpoint. Report any source that could not be verified.'
-            : "If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.";
-        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. ${next}`;
+        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
-      const read = `Call read with ${JSON.stringify({ path })} and follow each continuation until the end of the file.`;
-      if (path === "DREAMS.md") {
-        const empty = JSON.stringify({
-          operation: "no_grounded_observations",
-          sha256: file.sha256,
-          reason: "<why no grounded observation was found>",
-        });
-        return `${read} Skip reflections, wishes, imagined possibilities and diary-status notes. Judge the passage by what it reports, including inside an entry labeled Reflection. Keep an observation about a specific subject based on a past event or recorded experience. A tentative comparison based on those observations qualifies as an agent inference. In a mixed entry, quote only that grounded detail. If none qualifies, finish with knowledge_memory_import_progress ${empty}, giving the reason. For each grounded observation call knowledge_memory_import_progress with {"operation":"record_observation","about":"<exact subject>","observation":"<exact observation>"}. Copy both from the entry text, preserving negation and uncertainty. Include a verbatim excerpt when needed to locate them. Add "sha256":"${file.sha256}" on the final observation. A single observation completes the file in one call with that hash. If a quote fails verification, retry a shorter exact clause that preserves its meaning. Leave unverified observations and ambiguous citations pending and report why.`;
-      }
+      const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
+      if (path === "DREAMS.md") {
+        return `${read} Review the diary entries in order. Call knowledge_memory_import_progress with operation "complete", file ${fileArg}, and result.entries. For each numbered entry, give observations as exact quotes, for example {"entry":1,"observations":[{"quote":"<observed passage>"}]}. Use an empty list for an entry with nothing further to save. If the entire diary has no grounded observations, use result.noGroundedObservations with a reason.`;
+      }
       return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
@@ -210,7 +179,7 @@ export class MemoryScribeWork {
     } else {
       counts = [
         processed ? `Processed ${files(processed)}.` : undefined,
-        reviewed ? `Reviewed ${files(reviewed)} with no items to import.` : undefined,
+        reviewed ? `Reviewed ${files(reviewed)} with no durable facts reported.` : undefined,
         skipped ? `Skipped ${files(skipped)} already imported.` : undefined,
         unverified ? `Could not confirm the import for ${files(unverified)}.` : undefined,
       ]

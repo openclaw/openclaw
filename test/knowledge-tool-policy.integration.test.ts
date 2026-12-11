@@ -22,7 +22,6 @@ import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-run
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
-import { MemoryScribeWork } from "../src/agents/knowledge-memory-scribe.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
@@ -48,7 +47,7 @@ const history = "knowledge_history";
 const revision = "knowledge_revision";
 const body = "Authored text in a retained snapshot.";
 
-it("advertises both diary write operations to llama.cpp", async () => {
+it("advertises both diary review outcomes to llama.cpp", async () => {
   const f = await register();
   f.context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["dreams"] } };
   const tool = expectDefined(
@@ -60,27 +59,11 @@ it("advertises both diary write operations to llama.cpp", async () => {
     modelCompat: { toolSchemaProfile: "llamacpp" },
   });
   const file = { path: "DREAMS.md", sha256: "a".repeat(64) };
-  const observation = {
-    about: "labels",
-    observation: "The labels were legible.",
-    excerpt: "The labels were legible.",
-  };
-  const work = new MemoryScribeWork(["memory-md", "dreams"]);
-  const inventory = { files: [{ path: "MEMORY.md", sha256: "b".repeat(64) }, file], completed: [] };
-  await work.observe(inventory);
-  const saved = {
-    operation: "record_observation",
-    retryOf: "4cf78e70-6f34-4363-88b6-68875b935346",
-    ...observation,
-  };
-  const next = await work.observe({ completed: [] }, undefined, undefined, undefined, saved);
-  expect(await work.observe(inventory)).toBe(next);
-  const finish = JSON.parse(expectDefined(next, "pending diary continuation").split("\n").at(-1)!);
-  expect(finish).toEqual({ ...saved, sha256: file.sha256 });
-  for (const args of [
-    finish,
-    { operation: "no_grounded_observations", sha256: file.sha256, reason: "No observations." },
+  for (const result of [
+    { entries: [{ entry: 1, observations: [{ quote: "The labels were legible." }] }] },
+    { noGroundedObservations: "No observations." },
   ]) {
+    const args = { operation: "complete", file, result };
     expect(
       validateToolArguments(
         { ...tool, parameters },
