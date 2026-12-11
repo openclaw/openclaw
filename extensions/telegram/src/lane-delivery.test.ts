@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { Api } from "grammy";
+import { assert, describe, expect, it, vi } from "vitest";
+import { asTelegramClientFetch } from "./client-fetch.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import { createTestDraftStream } from "./draft-stream.test-helpers.js";
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
@@ -11,6 +13,9 @@ import {
   expectRecordedPreview,
   expectSentPayload,
 } from "./lane-delivery.test-support.js";
+import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
+import { createTelegramPreparedSender } from "./send-prepared.js";
+import { planTelegramTextDeliveryPages } from "./telegram-text-delivery.js";
 
 const HELLO_FINAL = "Hello final";
 const buttons = [[{ text: "OK", callback_data: "ok" }]];
@@ -128,6 +133,108 @@ describe("createLaneTextDeliverer", () => {
       error: expect.objectContaining({ message: "400: button rejected" }),
     });
     expect(harness.sendPayload).not.toHaveBeenCalled();
+  });
+
+  it("delivers the full final answer after Telegram rejects an oversized draft edit", async () => {
+    const visible = new Map<number, string>();
+    const rejections: string[] = [];
+    let nextMessageId = 17;
+    const reject = (reason: string) => {
+      rejections.push(reason);
+      return Response.json({ ok: false, error_code: 400, description: `Bad Request: ${reason}` });
+    };
+    const api = new Api("123:fixture", {
+      buildUrl: (root, _token, method) => `${root}/${method}`,
+      fetch: asTelegramClientFetch(async (input: unknown, init?: { body?: unknown }) => {
+        assert(typeof input === "string" && typeof init?.body === "string");
+        const method = input.slice(input.lastIndexOf("/") + 1);
+        const body: unknown = JSON.parse(init.body);
+        assert(body && typeof body === "object");
+        if (method === "sendRichMessage" || "rich_message" in body) {
+          return reject("RICH_MESSAGE_ENTITIES_INVALID");
+        }
+        if (method === "deleteMessage") {
+          assert("message_id" in body && typeof body.message_id === "number");
+          visible.delete(body.message_id);
+          return Response.json({ ok: true, result: true });
+        }
+        assert(method === "sendMessage" || method === "editMessageText");
+        assert("text" in body && typeof body.text === "string");
+        if (body.text.length > 4096) {
+          return reject("message is too long");
+        }
+        if (method === "editMessageText") {
+          assert("message_id" in body && typeof body.message_id === "number");
+          const previous = visible.get(body.message_id);
+          assert(previous !== undefined);
+          if (previous === body.text) {
+            return reject("message is not modified");
+          }
+          visible.set(body.message_id, body.text);
+          return Response.json({ ok: true, result: true });
+        }
+        const messageId = nextMessageId++;
+        visible.set(messageId, body.text);
+        return Response.json({
+          ok: true,
+          result: {
+            message_id: messageId,
+            date: 0,
+            chat: { id: 123, type: "private" },
+            text: body.text,
+          },
+        });
+      }),
+    });
+    const stream = createTelegramDraftStream({ api, chatId: "123", richMessages: true });
+    const draftText = "a".repeat(5000);
+    const fullAnswer = `${draftText}b`;
+    stream.update(draftText);
+    await stream.flush();
+    stream.update(fullAnswer);
+    await stream.flush();
+
+    expect([...visible.values()]).toEqual(["a".repeat(4000)]);
+    expect(stream.lastDeliveredText()).toHaveLength(4000);
+    expect(stream.isStopped()).toBe(false);
+    expect(rejections).toContain("message is not modified");
+
+    const harness = createHarness({ answerStream: stream });
+    const sender = createTelegramPreparedSender({
+      api,
+      chatId: "123",
+      request: async (send) => await send(),
+      warn: () => {},
+    });
+    const onRejected = vi.fn();
+    harness.sendPayload.mockImplementationOnce(async (payload, options) => {
+      const messageId = await sender.sendText({
+        pages: planTelegramTextDeliveryPages({
+          text: payload.text ?? "",
+          maxChars: TELEGRAM_RICH_TEXT_LIMIT,
+          richMessages: true,
+        }),
+        context: "sendRichMessage",
+        preparePage: () => ({ requestParams: () => ({}) }),
+        observe: async (part) => {
+          await options?.promptContextSequence?.accept({
+            messageId: part.messageId,
+            text: part.plainText,
+          });
+        },
+        tracking: { invalidate: () => options?.promptContextSequence?.invalidate(), onRejected },
+        drainFallback: true,
+      });
+      await options?.promptContextSequence?.finish();
+      return { visibleReplySent: messageId !== undefined };
+    });
+
+    expect((await deliverProjectedFinalAnswer(harness, fullAnswer)).kind).toBe("sent");
+    expect(harness.sendPayload).toHaveBeenCalledOnce();
+    expect(onRejected).not.toHaveBeenCalled();
+    expect(rejections).toContain("message is too long");
+    expect([...visible.values()]).toEqual(["a".repeat(4000), fullAnswer.slice(4000)]);
+    expect(sender.parts.map((part) => part.plainText).join("")).toBe(fullAnswer);
   });
 
   it("falls back with only the unsent suffix after retained pages are rate-limited", async () => {

@@ -988,12 +988,13 @@ describe("rich draft plain fallback limits", () => {
       api.raw.editMessageText.mockRejectedValue(new Error(RICH_REJECTION));
       const notModified = new Error("400: Bad Request: message is not modified");
       let plainEditCalls = 0;
-      api.editMessageText.mockImplementation(async () => {
+      api.editMessageText.mockImplementation(async (_chatId, _messageId, text: string) => {
         plainEditCalls += 1;
-        // The first plain edit is the unchanged bounded fallback; later ones are the
-        // final delivery and are accepted.
         if (plainEditCalls === 1) {
           throw notModified;
+        }
+        if (text.length > 4096) {
+          throw new Error("400: Bad Request: message is too long");
         }
         return true;
       });
@@ -1019,11 +1020,10 @@ describe("rich draft plain fallback limits", () => {
 
       await stream.stop();
 
-      // Final delivery still reaches for the whole answer rather than trusting the
-      // truncated preview: a later plain edit carries text beyond the preview.
-      const delivered = api.editMessageText.mock.calls.map((call) => String(call[2] ?? ""));
-      expect(delivered.some((text) => text.length > 4000)).toBe(true);
-      expect(delivered.join("")).toContain("b");
+      // A final that fits can finish in the draft. An oversized edit leaves the
+      // visible snapshot for the outer delivery fallback to recognize as incomplete.
+      expect(api.editMessageText.mock.calls.at(-1)?.[2]).toBe(answer);
+      expect(stream.lastDeliveredText()).toBe(size > 4096 ? preview.slice(0, 4000) : answer);
     },
   );
 });
