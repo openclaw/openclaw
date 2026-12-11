@@ -406,9 +406,13 @@ it("saves a second assertion from a broader legacy diary citation", async () => 
     alreadyKnown: 1,
     completed: ["DREAMS.md"],
   });
-  expect((await tool("knowledge_grep", { kind: "claim", query: gate })).hits).toContainEqual(
-    expect.objectContaining({ title: gate }),
+  const { hits } = await tool("knowledge_grep", { kind: "claim", query: gate });
+  const claims = await Promise.all(
+    hits.map(
+      async ({ id }: { id: string }) => (await tool("knowledge_record", { id })).record.text,
+    ),
   );
+  expect(claims).toContain(gate);
 });
 
 it.each([false, true])(
