@@ -468,15 +468,17 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(limits ? { limits } : {}),
         signal: abortSignal,
       });
-    let sessionManager = await open();
+    const full = await open();
     assertPreparationCurrent();
+    const pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
+    let sessionManager = full;
     const contextTokens = resolveContextTokensForModel({
       cfg: config,
       provider: params.model.provider,
       model: params.model.model,
       allowAsyncLoad: false,
     });
-    const history = sessionManager.buildSessionContext().messages;
+    const history = full.buildSessionContext().messages;
     if (
       !params.cachePrewarm &&
       !params.cachedReply &&
@@ -487,11 +489,22 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         maxBytes: contextTokens * CHARS_PER_TOKEN_ESTIMATE,
         maxEvents: FORK_TURN_SEARCH_LIMITS.maxEvents,
         toolResultOverflow: "omit",
+      }).catch((error: unknown) => {
+        if (error instanceof RangeError) {
+          return undefined;
+        }
+        throw error;
       });
       assertPreparationCurrent();
+      const view = bounded?.buildSessionContext().messages;
       const turns = (messages: typeof history) =>
         messages.filter((message) => message.role !== "toolResult").length;
-      if (turns(bounded.buildSessionContext().messages) === turns(history)) {
+      if (
+        bounded &&
+        view &&
+        turns(view) === turns(history) &&
+        JSON.stringify(view).length < JSON.stringify(history).length
+      ) {
         sessionManager = bounded;
       }
     }
@@ -531,9 +544,9 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     if (!sourceEntry) {
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
-    return { scoped, sourceEntry, sessionManager, assertPhysicalCurrent };
+    return { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent };
   };
-  const { scoped, sourceEntry, sessionManager, assertPhysicalCurrent } =
+  const { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent } =
     await withSessionTranscriptReadSource(
       source,
       ({ scope, expectedIdentity, assertCurrent }) => {
@@ -673,7 +686,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
   // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
   // request carry the session's system prompt and tool definitions too.
-  const pin = await readSessionForkPin(sessionManager, scoped, params.model, abortSignal);
   const cacheRead = params.cachePrewarm ?? params.cachedReply;
   if (cacheRead && (live || !pin || params.tools.length > 0)) {
     throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");

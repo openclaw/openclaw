@@ -267,8 +267,16 @@ describe("fork history bound", () => {
     userChars?: number;
   }) {
     let history: string[] = [];
+    let call: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     await withSessionState(`bounded-${params.resultChars}`, async ({ scope, state: fixture }) => {
       const manager = SessionManager.open(scope);
+      await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+        routeKey: JSON.stringify(["openai", "gpt-test"]),
+        historyId: null,
+        boundaryCount: 1,
+        prefix: "Pinned system prompt",
+        tools: [],
+      });
       await manager.appendMessageAsync({
         role: "user",
         content: `check the stock ${"y".repeat(params.userChars ?? 0)}`,
@@ -303,6 +311,7 @@ describe("fork history bound", () => {
         timestamp: 4,
       });
       const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (run) => {
+        call = run;
         history = (run.sessionManager?.buildSessionContext().messages ?? []).map((message) =>
           JSON.stringify(message),
         );
@@ -333,11 +342,12 @@ describe("fork history bound", () => {
       }
       expect(spy).toHaveBeenCalledOnce();
     });
-    return history;
+    return { history, pin: call?.sessionForkRequest?.pin };
   }
 
   it("omits tool-result bodies from a source history the fork model cannot fit", async () => {
-    const history = await forkHistory({ contextWindow: 20_000, resultChars: 1_500_000 });
+    const { history, pin } = await forkHistory({ contextWindow: 20_000, resultChars: 1_500_000 });
+    expect(pin?.prefix).toBe("Pinned system prompt");
     const bytes = history.reduce((total, message) => total + message.length, 0);
     expect(bytes).toBeLessThan(20_000 * 4);
     expect(history.join("\n")).toContain("Tool result body omitted from this bounded context");
@@ -347,13 +357,13 @@ describe("fork history bound", () => {
   });
 
   it("reads a history that fits unchanged", async () => {
-    const history = await forkHistory({ contextWindow: 20_000, resultChars: 10_000 });
+    const { history } = await forkHistory({ contextWindow: 20_000, resultChars: 10_000 });
     expect(history.join("\n")).toContain("x".repeat(10_000));
     expect(history.join("\n")).not.toContain("Tool result body omitted");
   });
 
   it("keeps every turn when omitting tool-result bodies alone cannot fit", async () => {
-    const history = await forkHistory({
+    const { history } = await forkHistory({
       contextWindow: 20_000,
       resultChars: 1_500_000,
       userChars: 200_000,
