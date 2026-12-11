@@ -1,0 +1,209 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
+
+// Real Git against a local bare remote; only the GitHub REST API is simulated.
+const github = vi.hoisted(() => ({
+  bare: "",
+  pulls: [] as Array<{ html_url: string; head: string; base: string }>,
+  posts: 0,
+  loseCreateResponse: false,
+}));
+
+vi.mock("../agents/github-host.js", async (original) => ({
+  ...(await original<typeof import("../agents/github-host.js")>()),
+  githubRepositoryUrl: () => `file://${github.bare}`,
+}));
+
+vi.mock("../process/exec.js", async (original) => {
+  const actual = await original<typeof import("../process/exec.js")>();
+  const reply = (value: unknown, code = 0) => ({
+    code,
+    signal: null,
+    killed: false,
+    termination: "exit" as const,
+    stdout: Buffer.from(code === 0 ? JSON.stringify(value) : ""),
+    stderr: Buffer.from(code === 0 ? "" : String(value)),
+  });
+  return {
+    ...actual,
+    runCommandBuffered: async (
+      argv: string[],
+      options: Parameters<typeof actual.runCommandBuffered>[1],
+    ) => {
+      if (argv[0] !== "gh") {
+        return await actual.runCommandBuffered(argv, options);
+      }
+      const endpoint = argv.find((arg) => arg.startsWith("repos/")) ?? "";
+      if (endpoint === "repos/openclaw/openclaw/git/ref/heads/main") {
+        const sha = (
+          await actual.runCommandBuffered(["git", "rev-parse", "refs/heads/main"], {
+            cwd: github.bare,
+            timeoutMs: 10_000,
+          })
+        ).stdout
+          .toString("utf8")
+          .trim();
+        return reply({ ref: "refs/heads/main", sha });
+      }
+      if (endpoint.startsWith("repos/openclaw/openclaw/pulls?head=")) {
+        const head = decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!);
+        return reply(github.pulls.filter((pull) => pull.head === head));
+      }
+      if (endpoint === "repos/openclaw/openclaw/pulls" && argv.includes("POST")) {
+        github.posts += 1;
+        const input = JSON.parse(String(options?.input)) as { head: string; base: string };
+        const pull = {
+          html_url: `https://github.com/openclaw/openclaw/pull/${github.pulls.length + 1}`,
+          head: input.head,
+          base: input.base,
+        };
+        github.pulls.push(pull);
+        if (github.loseCreateResponse) {
+          github.loseCreateResponse = false;
+          return reply("gh: Bad Gateway (HTTP 502)", 1);
+        }
+        return reply(pull);
+      }
+      return reply(`gh: Not Found (HTTP 404) ${endpoint}`, 1);
+    },
+  };
+});
+
+const { publishGitHubWorktree } = await import("./github-publication-publish.js");
+
+const BRANCH = "openclaw/linear-publication";
+const env = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_SYSTEM: os.devNull,
+  GIT_AUTHOR_NAME: "Fixture",
+  GIT_AUTHOR_EMAIL: "fixture@example.test",
+  GIT_COMMITTER_NAME: "Fixture",
+  GIT_COMMITTER_EMAIL: "fixture@example.test",
+};
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: "pipe" }).trim();
+
+async function withPublication(
+  run: (fixture: {
+    cwd: string;
+    publish: (lastPublishedHead?: string | null) => ReturnType<typeof publishGitHubWorktree>;
+    remoteHead: () => string;
+  }) => Promise<void>,
+) {
+  await withOpenClawTestState({ label: "linear-publication" }, async (state) => {
+    github.pulls = [];
+    github.posts = 0;
+    github.loseCreateResponse = false;
+    setRuntimeConfigSnapshot({ agents: { entries: { main: { workspace: state.workspaceDir } } } });
+    github.bare = state.path("origin.git");
+    const cwd = state.path("worktree");
+    git(state.root, "init", "-q", "--bare", "-b", "main", github.bare);
+    await fs.mkdir(cwd);
+    git(cwd, "init", "-q", "-b", "main");
+    await fs.writeFile(path.join(cwd, "file.txt"), "base\n");
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-qm", "base");
+    git(cwd, "push", "-q", github.bare, "main");
+    git(cwd, "switch", "-qc", "local-name-is-irrelevant");
+    await fs.writeFile(path.join(cwd, "file.txt"), "change\n");
+    const publish = (lastPublishedHead?: string | null) =>
+      publishGitHubWorktree({
+        row: {
+          request_id: "request-1",
+          agent_id: "main",
+          session_id: "session-1",
+          session_key: "agent:main:dashboard:linear",
+          branch: BRANCH,
+          title: "Linear publication",
+          body: "Publish the change.",
+          draft: 0,
+          created_at_ms: 1,
+        },
+        cwd,
+        storePath: state.path("sessions.sqlite"),
+        readCurrentEntry: () => undefined,
+        identity: {
+          source: "system-configured",
+          profileId: "ghp_11111111111111111111111111111111",
+          account: { accountId: 42, login: "publisher", avatarUrl: null },
+          env: { GH_TOKEN: "synthetic-publication-token" },
+        },
+        target: {
+          pushRepository: "openclaw/openclaw",
+          repository: "openclaw/openclaw",
+          branch: BRANCH,
+          baseBranch: "main",
+          pushOwner: "openclaw",
+          githubHost: "github.com",
+        },
+        lastPublishedHead,
+        assertWorkflowChangesAllowed: () => {},
+      });
+    const remoteHead = () => git(github.bare, "rev-parse", `refs/heads/${BRANCH}`);
+    await run({ cwd, publish, remoteHead });
+  });
+}
+
+it("commits the remaining change, pushes HEAD to the session branch and opens one PR", async () => {
+  await withPublication(async ({ cwd, publish, remoteHead }) => {
+    const published = await publish();
+
+    expect(published.url).toBe("https://github.com/openclaw/openclaw/pull/1");
+    expect(published.headCommit).toBe(git(cwd, "rev-parse", "HEAD"));
+    expect(remoteHead()).toBe(published.headCommit);
+    expect(git(cwd, "status", "--porcelain")).toBe("");
+    expect(github.pulls).toEqual([
+      { html_url: published.url, head: `openclaw:${BRANCH}`, base: "main" },
+    ]);
+    // Publishing again with nothing new is a no-op that returns the same PR.
+    expect(await publish(published.headCommit)).toEqual(published);
+    expect(github.posts).toBe(1);
+  });
+});
+
+it("retries after a crash between push and PR creation without a duplicate PR", async () => {
+  await withPublication(async ({ publish, remoteHead }) => {
+    github.loseCreateResponse = true;
+    await expect(publish()).rejects.toThrow("Bad Gateway");
+    const pushed = remoteHead();
+
+    const retried = await publish(pushed);
+
+    expect(retried).toEqual({
+      url: "https://github.com/openclaw/openclaw/pull/1",
+      headCommit: pushed,
+    });
+    expect(github.posts).toBe(1);
+    expect(github.pulls).toHaveLength(1);
+  });
+});
+
+it("refuses to overwrite a branch someone else pushed, with a one-line error", async () => {
+  await withPublication(async ({ cwd, publish, remoteHead }) => {
+    const first = await publish();
+    const foreign = path.join(path.dirname(cwd), "foreign");
+    git(path.dirname(cwd), "clone", "-q", "-b", BRANCH, github.bare, foreign);
+    await fs.writeFile(path.join(foreign, "file.txt"), "foreign\n");
+    git(foreign, "commit", "-qam", "foreign");
+    git(foreign, "push", "-q", "origin", BRANCH);
+    const foreignHead = remoteHead();
+    git(cwd, "commit", "-q", "--amend", "-m", "rewrite the published head");
+
+    const error = await publish(first.headCommit).catch((caught: unknown) => caught);
+
+    const failure = resolveGitHubPublicationFailure(error);
+    expect(failure.code).toBe("push_rejected");
+    expect(failure.nextAction).toMatch(/stale info.*Retry the publication\.$/u);
+    expect(failure.nextAction).not.toContain("\n");
+    expect(failure.nextAction).not.toContain(github.bare);
+    expect(remoteHead()).toBe(foreignHead);
+    expect(github.posts).toBe(1);
+  });
+});

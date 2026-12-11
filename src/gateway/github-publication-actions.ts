@@ -150,7 +150,7 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       ? undefined
       : ownPublicationAction
         ? await service.latestPublishedShared(session, readCurrent)
-        : await service.latestShared(session, undefined, undefined, readCurrent);
+        : await service.latestShared(session, undefined, readCurrent);
   // A failed later push leaves the published PR as it was; an in-flight one still refuses.
   if (receipt?.result.status === "failed") {
     receipt = await service.latestPublishedShared(session, readCurrent);

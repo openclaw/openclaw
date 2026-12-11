@@ -37,12 +37,12 @@ import {
 } from "../state/session-repository-workspaces.js";
 import { requestCurrentGitHubOAuthRefresh } from "./github-oauth-lifecycle.js";
 import {
-  GitHubPublicationWorkspaceChangedError,
-  GitHubPublicationSessionChangedError,
-  rejectGitHubPublicationSelection,
   type GitHubPublicationPreparation,
+  GitHubPublicationRecoveryPendingError,
+  GitHubPublicationSessionChangedError,
+  GitHubPublicationWorkspaceChangedError,
+  rejectGitHubPublicationSelection,
 } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
 import type {
   PublicationSessionIdentity,
   PublicationSessionRead,
