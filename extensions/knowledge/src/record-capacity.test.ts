@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFile, stat } from "node:fs/promises";
+import { writeFile, stat, truncate } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
 import { afterEach, expect, it, vi } from "vitest";
@@ -290,6 +290,19 @@ it("reserves unique originals before accepting a group and releases vault-wide c
     /split.*same request IDs/i,
   );
   expect(offline.mutation(access, first.requestId).receipt).toBeNull();
+  // This file is excluded from ordinary observation, but still exceeds bulk capacity.
+  const cutoff = "artifacts/observation-cutoff.bin";
+  const size = 100 * 1024 * 1024;
+  await writeFile(path.join(root, "private", cutoff), "");
+  await truncate(path.join(root, "private", cutoff), size);
+  const sparse = {
+    path: cutoff,
+    size,
+    sha256: "20492a4d0d84f8beb1767f6616229f85d44c2827b64bdbfb260ee12fa1109e0e",
+  };
+  await expect(
+    offline.createClaims([{ ...first, evidence: [sparse] }], access, "agent"),
+  ).rejects.toThrow(/split.*same request IDs/i);
   const accepted = await offline.createClaims([first, alias], access, "agent");
   expect(
     accepted.every(

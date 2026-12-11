@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EvidenceInspector, OriginalSink } from "./evidence-files.js";
 import {
-  checkpointOriginal,
+  isMediaOriginal,
   CLAIM_GROUP_ORIGINAL_BYTES,
   PENDING_ORIGINAL_CHUNKS,
 } from "./git-history.js";
@@ -19,7 +19,7 @@ export class GroupOriginals {
   private chunks = 0;
 
   collect(evidence: Evidence, size: number, inspector: EvidenceInspector) {
-    if (!checkpointOriginal(evidence, size)) {
+    if (isMediaOriginal(evidence)) {
       return;
     }
     this.paths[evidence.path] = evidence.sha256;

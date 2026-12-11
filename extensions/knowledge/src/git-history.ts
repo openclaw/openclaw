@@ -22,12 +22,16 @@ export const CLAIM_GROUP_ORIGINAL_BYTES = 16 * 1024 * 1024;
 export const PENDING_ORIGINAL_CHUNKS = 4096;
 type ReadOriginal = (hash: string, sink: OriginalSink) => boolean;
 
-/** Match the vault's automatic history policy for retained originals. */
-export function checkpointOriginal(file: Evidence, size: number): boolean {
-  const media =
+export function isMediaOriginal(file: Evidence): boolean {
+  return (
     /^(image|audio|video)\//.test(file.mediaType ?? "") ||
-    /\.(png|jpe?g|gif|webp|mp[34]|mov|wav|ogg|flac)$/i.test(file.filename ?? file.path);
-  return !media && size < ORIGINAL_MAX_BYTES;
+    /\.(png|jpe?g|gif|webp|mp[34]|mov|wav|ogg|flac)$/i.test(file.filename ?? file.path)
+  );
+}
+
+/** Automatic observation omits large files. Bulk publication rejects oversized groups. */
+export function checkpointOriginal(file: Evidence, size: number): boolean {
+  return size < ORIGINAL_MAX_BYTES && !isMediaOriginal(file);
 }
 export class GitUnavailable extends Error {}
 
