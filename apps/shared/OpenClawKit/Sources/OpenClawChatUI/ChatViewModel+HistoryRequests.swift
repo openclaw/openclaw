@@ -237,7 +237,6 @@ extension OpenClawChatViewModel {
     {
         var request = initial
         var firstPage = openingPage
-        // A changed cursor retries from the accepted tip. An invalid request exits the loop.
         while !Task.isCancelled, !self.isTransportDetached, self.canApplyHistory(request) {
             request.deltaCursor = self.historyDeltaCursor
             var payload: OpenClawChatHistoryPayload
