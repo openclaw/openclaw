@@ -1,11 +1,3 @@
-/**
- * Configured MCP for a cloud worker turn.
- *
- * The embedded runner and the CLI harness already turn `mcp.servers` into
- * tools. A worker turn runs its model in the sandbox, so the client has to
- * stay in this Gateway process: the worker receives tool definitions, and
- * the server credential never crosses into the sandbox.
- */
 import { TOOL_NAME_SEPARATOR } from "../../agents/agent-bundle-mcp-names.js";
 import { runWithSessionMcpRequestSignal } from "../../agents/agent-bundle-mcp-request-context.js";
 import { loadSessionMcpConfig } from "../../agents/agent-bundle-mcp-runtime-config.js";
@@ -33,7 +25,6 @@ const MISSING_GATEWAY_ACTIONS_PREFIX = "Gateway tool policy requires tools.gatew
 
 export type WorkerConfiguredMcpTools = {
   tools: AnyAgentTool[];
-  /** Model tools plus App-only tools, before this turn's execution filter. */
   appTools: AnyAgentTool[];
   restrictAppTools?: (allowedTools: readonly AnyAgentTool[]) => void;
   dispose: () => Promise<void>;
@@ -47,7 +38,6 @@ function omittedForMissingGatewayActions(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith(MISSING_GATEWAY_ACTIONS_PREFIX);
 }
 
-/** Names an App may call. A fixed listing keeps refused tools visible; this drops them. */
 export function selectWorkerMcpAppGrant(
   appTools: readonly AnyAgentTool[],
   toolsAllow: string[] | undefined,
@@ -57,11 +47,6 @@ export function selectWorkerMcpAppGrant(
   });
 }
 
-/**
- * Gateway policy still fails the turn when a core tool is allowed without an
- * actions entry. A configured MCP tool with the same gap is omitted so one
- * free-form `action` field cannot drop the rest of the server.
- */
 function admitWorkerMcpTools(tools: AnyAgentTool[], config: OpenClawConfig): AnyAgentTool[] {
   return tools.flatMap((tool) => {
     try {
@@ -78,12 +63,6 @@ function admitWorkerMcpTools(tools: AnyAgentTool[], config: OpenClawConfig): Any
   });
 }
 
-/**
- * Connects configured MCP servers for one worker turn and returns their tools.
- * Undefined when this turn has no servers to connect. The caller disposes the
- * runtime when the turn ends. Acquisition and materialization failures release
- * the runtime and reject.
- */
 export async function loadWorkerConfiguredMcpTools(params: {
   config: OpenClawConfig | undefined;
   agentId: string;
@@ -92,12 +71,9 @@ export async function loadWorkerConfiguredMcpTools(params: {
   workspaceDir: string;
   agentDir?: string;
   toolsAllow?: string[];
-  /** A fixed session lists MCP tools on every turn. The caller gates execution. */
   fixedListing?: boolean;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
-  /** Session denylist for a fixed listing, otherwise the turn's explicit denylist. */
   toolDenylist?: string[];
-  /** Turn denylist for the operator connect surface, including on a fixed listing. */
   explicitToolDenylist?: string[];
   requesterSenderId?: string | null;
   agentAccountId?: string | null;

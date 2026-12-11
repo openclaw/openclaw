@@ -12,11 +12,13 @@ import { z } from "zod";
 import type { McpCatalogTool } from "../agents/agent-bundle-mcp-catalog.types.js";
 import { peekSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager-api.js";
 import { completeDeferredSessionMcpRuntimeRetirement } from "../agents/agent-bundle-mcp-manager-cleanup.js";
+import { buildSafeToolName } from "../agents/agent-bundle-mcp-names.js";
 import {
   getSessionMcpRequestSignal,
   runWithSessionMcpRequestSignal,
 } from "../agents/agent-bundle-mcp-request-context.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
+import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import {
   createMcpClientElicitationHandler,
   runWithMcpElicitationHandler,
@@ -126,6 +128,36 @@ async function getRequestCatalog(runtime: SessionMcpRuntime) {
   signal?.throwIfAborted();
   // A caller can leave the wait, but the session still owns its shared refresh.
   return racePromiseWithAbortSignal(runtime.getCatalog(), signal);
+}
+
+async function assertMcpAppGatewayToolPolicy(params: {
+  runtime: SessionMcpRuntime;
+  serverName: string;
+  toolName: string;
+  input: unknown;
+  config: OpenClawConfig | undefined;
+}): Promise<void> {
+  if (!params.config?.tools?.gatewayPolicy) {
+    return;
+  }
+  const catalog = await getRequestCatalog(params.runtime);
+  const tool = catalog.tools.find(
+    (entry) => entry.serverName === params.serverName && entry.toolName === params.toolName,
+  );
+  if (!tool) {
+    throw new Error(`MCP tool "${params.toolName}" is not app-callable`);
+  }
+  createGatewayToolPolicyAssertion(
+    {
+      name: buildSafeToolName({
+        serverName: tool.safeServerName,
+        toolName: tool.toolName.trim(),
+        reservedNames: new Set(),
+      }),
+      parameters: tool.inputSchema,
+    },
+    params.config,
+  )(params.input);
 }
 
 async function requireCallableTool(
@@ -429,6 +461,15 @@ export async function executeMcpAppOperation(
       await requireCallableTool(runtime, view, operation.params.name);
       await requireMcpAppInteraction(view);
       const input = operation.params.arguments ?? {};
+      await assertMcpAppGatewayToolPolicy({
+        runtime,
+        serverName: view.serverName,
+        toolName: operation.params.name,
+        input,
+        config: request?.options
+          ? request.options.context.getRuntimeConfig()
+          : request?.context?.getRuntimeConfig(),
+      });
       const assertViewCurrent = () => {
         request?.assertCurrent?.();
         runtime.assertOwnerCurrent?.();
@@ -596,6 +637,13 @@ export async function callMcpAppToolWithElicitation(params: {
     params.origin.assertCurrent();
   };
   assertCurrent();
+  await assertMcpAppGatewayToolPolicy({
+    runtime: params.origin.runtime,
+    serverName: params.origin.serverName,
+    toolName: params.toolName,
+    input: params.input,
+    config: params.options.context.getRuntimeConfig(),
+  });
   const questions = new Map<string, import("./question-manager.js").QuestionObservation>();
   const retireQuestions = () => {
     const manager = params.options.context.questionManager;

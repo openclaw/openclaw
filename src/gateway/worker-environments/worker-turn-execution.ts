@@ -425,8 +425,6 @@ export async function executeWorkerTurn(
                 const listedCodingTools = fixedListing
                   ? gateEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow)
                   : applyEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow);
-                // The MCP client stays in this Gateway. The worker receives tool
-                // definitions only, so a server credential never enters the sandbox.
                 const configuredMcp = await loadWorkerConfiguredMcpTools({
                   config: turn.config,
                   agentId: placement.agentId,
@@ -469,8 +467,6 @@ export async function executeWorkerTurn(
                     warn: (message) => logWarn(message),
                     fixedListing,
                   });
-                  // App calls use the runtime, not the gated model executor, so the
-                  // grant is the tools this turn may execute, not the stable listing.
                   configuredMcp.restrictAppTools?.(
                     applyFinalEffectiveToolPolicy({
                       bundledTools: selectWorkerMcpAppGrant(
