@@ -34,6 +34,7 @@ import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
+import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-policy.js";
 import { createReadTool } from "../src/agents/sessions/tools/read.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
@@ -230,14 +231,20 @@ it.each([false, true])(
     await mkdir(path.join(guest, "memory"), { recursive: true });
     await writeFile(path.join(guest, note), source);
     const cfg: OpenClawConfig = {
-      agents: { defaults: { workspace, sandbox: { mode: "all" } } },
+      agents: {
+        defaults: { workspace, sandbox: { mode: "all" } },
+        entries: {
+          main: { tools: { sandbox: { tools: { allow: ["ls", "knowledge_status"] } } } },
+          importer: { tools: { sandbox: { tools: { allow: ["read", progress] } } } },
+        },
+      },
       plugins: {
         enabled: true,
         allow: ["knowledge"],
         slots: { memory: "knowledge" },
         entries: { knowledge: { enabled: true, config: { writesEnabled: true } } },
       },
-      tools: { allow: ["read", progress] },
+      tools: { allow: ["read", progress, "knowledge_status"] },
     };
     setRuntimeConfigSnapshot(cfg);
     onTestFinished(clearRuntimeConfigSnapshot);
@@ -290,6 +297,8 @@ it.each([false, true])(
       context: {
         sessionKey,
         runId,
+        runtimePolicySessionKey: "agent:importer:main",
+        runtimePolicyAgentId: "importer",
         senderIsOwner: true,
         workspaceDir: workspace,
         toolBindings: { knowledge_scribe: { kind: "memory", sources } },
@@ -298,6 +307,7 @@ it.each([false, true])(
       mediatedSandbox: bound
         ? createSandboxTestContext({
             overrides: {
+              tools: resolveSandboxToolPolicyForAgent(cfg, "main"),
               workspaceDir: guest,
               agentWorkspaceDir: workspace,
               fsBridge: createHostSandboxFsBridge(guest),
@@ -324,6 +334,10 @@ it.each([false, true])(
     activateMcpLoopbackClientGrantCapture({ ...grant, runtimeOwnerToken: runtime.ownerToken });
     const call = async (name: string, args: Record<string, unknown>) =>
       (await readMcpPayload(await mcp.request(runtime, mcp.toolCall(name, args), grant))).result;
+    const list = await readMcpPayload(
+      await mcp.request(runtime, { jsonrpc: "2.0", id: 1, method: "tools/list" }, grant),
+    );
+    expect(list.result?.tools?.map((tool) => tool.name)).not.toContain("knowledge_status");
     const page = await call("read", { path: "/workspace/" + note });
     if (!bound) {
       expect(page).toMatchObject({

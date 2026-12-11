@@ -69,6 +69,7 @@ import {
   isWorkspaceReadTool,
   wrapReadSourceCapture,
 } from "./knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
@@ -253,6 +254,7 @@ export function* assembleOpenClawCodingTools(
     yield { prepareBrowserLoopback: browserLoopback };
   }
   const observe = options?.toolBindings?.knowledge_memory_import_progress;
+  const scribe = options?.toolBindings?.knowledge_scribe;
   const coreTools =
     preparedTools === undefined && !skipOrdinaryToolConstruction
       ? yield {
@@ -449,7 +451,13 @@ export function* assembleOpenClawCodingTools(
                 tool,
                 codingRoot,
                 (readPage) => observe({ completed: [], readPage }),
-                sandboxFsBridge,
+                {
+                  bridge: sandboxFsBridge,
+                  workspaceDir: sandbox
+                    ? (sandbox.workspaceCwd ?? ".")
+                    : (fsPolicy.root ?? workspaceRoot),
+                  sources: isMemoryScribeSelection(scribe) ? scribe.sources : undefined,
+                },
               ),
             );
           }

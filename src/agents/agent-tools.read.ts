@@ -225,12 +225,6 @@ async function executeReadWithAdaptivePaging(params: {
   maxBytes: number;
   modelBudget?: ToolResultBudget;
 }): Promise<AgentToolResult<ReadToolDetails>> {
-  const receiptFooter = getMemoryReadFooterForBudget();
-  const modelBudget =
-    params.modelBudget ??
-    (receiptFooter
-      ? { maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS, maxContextChars: Infinity }
-      : undefined);
   const userLimit = params.args.limit;
   // Presence owns the slice: the native reader clamps non-positive limits to
   // one line, which must not become permission to follow additional pages.
@@ -260,6 +254,12 @@ async function executeReadWithAdaptivePaging(params: {
       delete pageArgs.cursor;
     }
     const pageResult = await params.base.execute(params.toolCallId, pageArgs, params.signal);
+    const receiptFooter = getMemoryReadFooterForBudget();
+    const modelBudget =
+      params.modelBudget ??
+      (receiptFooter
+        ? { maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS, maxContextChars: Infinity }
+        : undefined);
     firstResult ??= pageResult;
 
     const rawText = getToolResultText(pageResult);

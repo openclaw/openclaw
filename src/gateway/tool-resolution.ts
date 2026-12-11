@@ -15,6 +15,7 @@ import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { nodeExecSchema } from "../agents/bash-tools.schemas.js";
 import {
+  prepareConversationCapabilityProfile,
   resolveConversationQuestionInputMode,
   resolveManifestToolProfileNames,
 } from "../agents/conversation-capability-profile.js";
@@ -223,9 +224,8 @@ export async function resolveGatewayScopedTools(
   const memoryRead = params.memoryImportRead;
   const bound = memoryRead?.sandbox;
   const sandbox = typeof bound === "function" ? await bound(sandboxRuntime) : bound;
-  const sandboxed = sandboxRuntime.sandboxed || sandbox?.enabled === true;
-  const preparedSandboxPolicy =
-    sandbox?.tools ?? (sandboxRuntime.sandboxed ? sandboxRuntime.toolPolicy : undefined);
+  const sandboxed = sandboxRuntime.sandboxed;
+  const preparedSandboxPolicy = sandboxed ? sandboxRuntime.toolPolicy : undefined;
   const sessionControlAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext);
   const { policy: sandboxPolicy, renameOnly: sandboxSessionRenameOnly } =
     prepareSandboxSessionTools({
@@ -538,16 +538,52 @@ export async function resolveGatewayScopedTools(
   const execConfig = includeNodeExecTool
     ? resolveExecToolConfig({ cfg: params.cfg, agentId: policyAgentId })
     : undefined;
+  async function createMediatedTools(
+    options: NonNullable<Parameters<typeof createOpenClawCodingToolsInternalAsync>[0]>,
+  ): Promise<AnyAgentTool[]> {
+    if (!memoryRead || !mediatedToolNames.has("read") || (!sandboxed && !sandbox?.enabled)) {
+      return await createOpenClawCodingToolsInternalAsync(options);
+    }
+    const otherNames = [...mediatedToolNames].filter((name) => name !== "read");
+    const tools = otherNames.length
+      ? (
+          await createOpenClawCodingToolsInternalAsync({
+            ...options,
+            runtimeToolAllowlist: otherNames,
+          })
+        ).filter((tool) => otherNames.includes(tool.name))
+      : [];
+    if (sandbox?.fsBridge) {
+      const reader = {
+        ...options,
+        runtimeToolAllowlist: ["read"],
+        toolConstructionPlan: {
+          includeBaseCodingTools: true,
+          includeShellTools: false,
+          includeChannelTools: false,
+          includeOpenClawTools: false,
+          includePluginTools: false,
+        },
+      };
+      const readTools = await createOpenClawCodingToolsInternalAsync({
+        ...reader,
+        sandbox,
+        conversationCapabilityProfile: await prepareConversationCapabilityProfile({
+          ...reader,
+          sandboxToolPolicy: preparedSandboxPolicy,
+        }),
+      });
+      tools.push(...readTools.filter((tool) => tool.name === "read"));
+    }
+    return tools;
+  }
   const mediatedToolFamilies = new Set(Array.from(mediatedToolNames, resolveCoreToolFactoryFamily));
   const includeMediatedBaseCodingTools = mediatedToolFamilies.has("base-coding");
   const includeMediatedShellTools = mediatedToolFamilies.has("shell");
   const mediatedCodingTools =
-    surface === "loopback" &&
-    (!memoryRead || !sandboxed || sandbox?.fsBridge) &&
-    (includeMediatedBaseCodingTools || includeMediatedShellTools)
-      ? await createOpenClawCodingToolsInternalAsync({
+    surface === "loopback" && (includeMediatedBaseCodingTools || includeMediatedShellTools)
+      ? await createMediatedTools({
           ...commonToolOptions(),
-          sandbox,
           skillsSnapshot: sandboxed ? undefined : params.skillsSnapshot,
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
           agentId: policyAgentId,

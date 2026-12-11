@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { posix, resolve } from "node:path";
+import { posix, relative, resolve, sep } from "node:path";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { AsyncContext } from "../shared/async-context.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
@@ -334,9 +334,12 @@ export class MemoryScribeWork {
 
 type Source = Pick<SourceReadPage, "path" | "version" | "sha256">;
 
-export const memoryReadSourceCapture = new AsyncContext<
-  (readPath: string, version: string, sha256?: string) => void
->(Symbol.for("openclaw.readSourceCapture"));
+type CaptureSourceVersion = (version: string, sha256?: string) => void;
+
+export const memoryReadSourceCapture = new AsyncContext<{
+  forPath: (readPath: string) => CaptureSourceVersion | undefined;
+  readonly footer: string;
+}>(Symbol.for("openclaw.readSourceCapture"));
 
 function formatMemoryReadReceipt(receipt: string): string {
   return `\n\n[Copy "readReceipt":"${receipt}" into the Memory import complete call.]`;
@@ -347,19 +350,37 @@ const receiptFooterForBudget = formatMemoryReadReceipt(
 );
 
 export function getMemoryReadFooterForBudget(): string {
-  return memoryReadSourceCapture.getStore() ? receiptFooterForBudget : "";
+  return memoryReadSourceCapture.getStore()?.footer ?? "";
 }
 
 export function isWorkspaceReadTool(tool: AnyAgentTool): tool is AnyAgentTool<ReadToolDetails> {
   return tool.name === "read" && tool.outputSchema === readToolOutputSchema;
 }
 
+function isSelectedMemorySource(name: string, sources?: readonly MemoryScribeSource[]): boolean {
+  if (name === "MEMORY.md" || name === "DREAMS.md") {
+    return !sources || sources.includes(name === "MEMORY.md" ? "memory-md" : "dreams");
+  }
+  return (
+    (!sources || sources.includes("daily-notes")) &&
+    /^memory\/\d{4}-\d{2}-\d{2}(?:-[a-z0-9]+)*\.md$/u.test(name)
+  );
+}
+
 export function wrapReadSourceCapture(
   tool: AnyAgentTool<ReadToolDetails>,
   cwd: string,
   observe: (page: SourceReadPage) => Promise<unknown>,
-  bridge?: Pick<SandboxFsBridge, "resolvePath">,
+  options: {
+    bridge?: Pick<SandboxFsBridge, "resolvePath">;
+    workspaceDir?: string;
+    sources?: readonly MemoryScribeSource[];
+  } = {},
 ): AnyAgentTool<ReadToolDetails> {
+  const { bridge, sources } = options;
+  const sourcePath = (path: string) =>
+    bridge ? bridge.resolvePath({ filePath: path, cwd }).containerPath : resolve(cwd, path);
+  const root = sourcePath(options.workspaceDir ?? ".");
   return {
     ...tool,
     catalogMode: "direct-only",
@@ -367,12 +388,25 @@ export function wrapReadSourceCapture(
       let source: Source | undefined;
       let changed = false;
       const result = await memoryReadSourceCapture.run(
-        (readPath, version, sha256) => {
-          const file = bridge
-            ? bridge.resolvePath({ filePath: readPath, cwd }).containerPath
-            : resolve(cwd, readPath);
-          changed ||= source !== undefined && (source.path !== file || source.version !== version);
-          source = { path: file, version, sha256 };
+        {
+          forPath(readPath) {
+            const file = sourcePath(readPath);
+            const name = bridge
+              ? posix.relative(root, file)
+              : relative(root, file).split(sep).join("/");
+            if (!isSelectedMemorySource(name, sources)) {
+              changed = true;
+              return undefined;
+            }
+            return (version, sha256) => {
+              changed ||=
+                source !== undefined && (source.path !== file || source.version !== version);
+              source = { path: file, version, sha256 };
+            };
+          },
+          get footer() {
+            return source && !changed ? receiptFooterForBudget : "";
+          },
         },
         () => tool.execute(...args),
       );

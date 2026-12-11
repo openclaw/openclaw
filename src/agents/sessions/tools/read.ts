@@ -518,7 +518,8 @@ function createReadToolDefinitionInternal(
             let note: string | undefined;
             let buffer: Buffer;
             let capturedText: ReadTextCapture | undefined;
-            const capture = memoryReadSourceCapture.getStore();
+            const sourceCapture = memoryReadSourceCapture.getStore();
+            let capture: ((version: string, sha256?: string) => void) | undefined;
             let version: string | undefined;
             let sha256: string | undefined;
             try {
@@ -556,6 +557,7 @@ function createReadToolDefinitionInternal(
                     !skillRoot && ops === defaultReadOperations,
                   );
                   assertFileToolNotAborted(signal);
+                  capture = sourceCapture?.forPath(resolved.absolutePath);
                   return {
                     ...resolved,
                     ...(ops === defaultReadOperations
@@ -723,7 +725,7 @@ function createReadToolDefinitionInternal(
                   sha256 = createHash("sha256").update(buffer).digest("hex");
                   version = sha256;
                 }
-                capture(absolutePath, version, sha256);
+                capture(version, sha256);
               }
               if (textDetails) {
                 // A full-fit selection can still have a continuation and borrow the decoded file.

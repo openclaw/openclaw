@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createOpenClawReadTool, createSandboxedReadTool } from "./agent-tools.read.js";
@@ -74,6 +74,27 @@ it("keeps a selected file actionable when its workspace cannot supply a hash", a
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+it("returns receipts only for selected Memory sources in the import workspace", async () => {
+  const root = tempDirs.make("memory-sources-");
+  const work = new MemoryScribeWork(["daily-notes"]);
+  const read = wrapReadSourceCapture(
+    createReadTool(root),
+    root,
+    (readPage) => work.observe({ completed: [], readPage }),
+    { sources: work.sources },
+  );
+  const eligible = "memory/2026-12-11-reset-note.md";
+  for (const file of [eligible, "memory/notes.md", "MEMORY.md", "nested/" + eligible]) {
+    const path = join(root, file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "Workspace text.");
+    const page = await read.execute("read", { path });
+    const text = page.content.find((c) => c.type === "text")?.text;
+    expect(text).toContain("Workspace text.");
+    expect(text?.includes('"readReceipt":'), file).toBe(file === eligible);
+  }
+});
+
 it("delivers the complete source and its receipt across the model's result limit", async () => {
   const root = tempDirs.make("memory-read-");
   const source = "x".repeat(16_000);
@@ -125,7 +146,7 @@ it.each(["host", "sandbox"] as const)(
         : createOpenClawReadTool(createReadTool(cwd), { cwd }),
       bridge ? root : cwd,
       (readPage) => work.observe({ completed: [], readPage }),
-      bridge,
+      { bridge, workspaceDir: sourceRoot, sources: work.sources },
     );
     const canComplete = () => work.observe({ completed: [], requireRead: target });
     const page = (offset: number) => read.execute("read", { path: readPath, offset, limit: 1 });
