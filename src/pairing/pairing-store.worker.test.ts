@@ -67,48 +67,67 @@ function sql(query: string, ...values: SQLInputValue[]) {
   database.db.prepare(query).run(...values);
 }
 
-it("approves through the current plugin after a pre-write replacement refusal", async () => {
-  const channel = "pairing-replacement";
-  const f = fixture(channel, [request("alice")]);
-  const original = captureActivePluginRegistrySnapshot();
-  const previous = createOwnedTestInstance(channel);
-  const reached = createDeferredCore();
-  const retiredNormalize = previous.wrap((entry: string) => entry);
-  const registry = (normalizeAllowEntry: (entry: string) => string) =>
-    createTestRegistry([
-      {
-        pluginId: channel,
-        source: "test",
-        plugin: {
-          ...createChannelTestPluginBase({ id: channel }),
-          pairing: { idLabel: "peer", normalizeAllowEntry },
+it.each(["replaced", "restored", "removed", "no-pairing"] as const)(
+  "preserves pairing state after replacement is %s",
+  async (outcome) => {
+    const channel = "pairing-replacement";
+    const f = fixture(channel, [request("alice")]);
+    const original = captureActivePluginRegistrySnapshot();
+    const previous = createOwnedTestInstance(channel);
+    const reached = createDeferredCore();
+    const retiredNormalize = previous.wrap((entry: string) => entry);
+    const registry = (normalizeAllowEntry?: (entry: string) => string) =>
+      createTestRegistry([
+        {
+          pluginId: channel,
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: channel }),
+            ...(normalizeAllowEntry ? { pairing: { idLabel: "peer", normalizeAllowEntry } } : {}),
+          },
         },
-      },
-    ]);
-  const first = registry((entry) => {
-    reached.resolve();
-    return retiredNormalize(entry);
-  });
-  setActivePluginRegistry(first);
-  const release = previous.reserveReplacement();
-  previous.quiesce();
-  const pending = withPluginRuntimeRegistryScope(first, () =>
-    f.approve({ pairingAdapter: undefined }),
-  );
-  void pending.catch(() => {});
-  try {
-    await reached.promise;
-    expect(f.read()).toEqual(f.before);
-    setActivePluginRegistry(registry((entry) => `current-${entry}`));
-    release();
-    await expect(pending).resolves.toMatchObject({ id: "alice" });
-    expect(f.read()).toMatchObject({ requests: [], allowFrom: { alpha: ["current-alice"] } });
-  } finally {
-    release();
-    await pending.catch(() => {});
-    restoreActivePluginRegistrySnapshot(original);
-  }
-});
+      ]);
+    const first = registry((entry) => {
+      reached.resolve();
+      return retiredNormalize(entry);
+    });
+    setActivePluginRegistry(first);
+    const release = previous.reserveReplacement();
+    previous.quiesce();
+    const pending = withPluginRuntimeRegistryScope(first, () =>
+      f.approve({ pairingAdapter: undefined }),
+    );
+    void pending.catch(() => {});
+    try {
+      await reached.promise;
+      expect(f.read()).toEqual(f.before);
+      if (outcome === "restored") {
+        previous.resume();
+      } else {
+        setActivePluginRegistry(
+          outcome === "removed"
+            ? createTestRegistry()
+            : registry(outcome === "replaced" ? (entry) => `current-${entry}` : undefined),
+        );
+      }
+      release();
+      if (outcome === "replaced" || outcome === "restored") {
+        await expect(pending).resolves.toMatchObject({ id: "alice" });
+        expect(f.read()).toMatchObject({
+          requests: [],
+          allowFrom: { alpha: [outcome === "replaced" ? "current-alice" : "alice"] },
+        });
+      } else {
+        await expect(pending).rejects.toThrow(/pairing.*unavailable|does not support pairing/i);
+        expect(f.read()).toEqual(f.before);
+      }
+    } finally {
+      release();
+      await pending.catch(() => {});
+      restoreActivePluginRegistrySnapshot(original);
+    }
+  },
+);
 
 it("skips malformed persisted requests and ignores stale account metadata", async () => {
   const f = fixture("malformed");

@@ -9,6 +9,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { getPairingAdapter } from "../channels/plugins/pairing.js";
 import type { ChannelPairingAdapter } from "../channels/plugins/pairing.types.js";
+import { resolveChannelPluginRegistration } from "../channels/plugins/registry.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import { recordWorkerMessage } from "../infra/worker-message-metrics.js";
 import { isPluginReloadingError } from "../plugins/plugin-replacement-retry.js";
@@ -111,7 +112,16 @@ async function mutatePairing(params: PairingOptions, mutation: PairingMutation) 
                 }
                 const entry = { id: facts.entry.id, ...(facts.entry.meta ? { meta } : {}) };
                 const normalize = () => {
-                  const adapter = resolvePairingAdapter(params.channel, params.pairingAdapter);
+                  const adapter =
+                    attempt === 0
+                      ? resolvePairingAdapter(params.channel, params.pairingAdapter)
+                      : resolveChannelPluginRegistration(params.channel, { loadedOnly: true })
+                          ?.plugin.pairing;
+                  if (attempt !== 0 && !adapter) {
+                    throw new Error(
+                      `Channel ${params.channel} pairing is unavailable after plugin replacement; check the channel plugin and retry approval.`,
+                    );
+                  }
                   const approval = adapter?.resolveApprovalStoreEntry
                     ? adapter.resolveApprovalStoreEntry({
                         id: entry.id,
