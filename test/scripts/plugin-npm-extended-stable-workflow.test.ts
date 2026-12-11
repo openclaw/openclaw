@@ -711,9 +711,62 @@ it.each([
   ["candidate-owned transport", `refs/heads/release-ci/${"b".repeat(12)}-123`, false, true, "b"],
   ["mismatched transport", `refs/heads/release-ci/${"c".repeat(12)}-123`, true, false, "a"],
   ["untrusted tooling", `refs/heads/release-ci/${"b".repeat(12)}-123`, false, false, "a"],
+  [
+    "waiver ledger only",
+    `refs/heads/release-ci/${"b".repeat(12)}-123`,
+    false,
+    true,
+    "a",
+    true,
+    "M|scripts/lib/release-validation-waivers.json|",
+  ],
+  [
+    "waivers on unrelated history",
+    `refs/heads/release-ci/${"b".repeat(12)}-123`,
+    false,
+    false,
+    "a",
+    false,
+    "M|scripts/lib/release-validation-waivers.json|",
+  ],
+  [
+    "waivers plus executable changes",
+    `refs/heads/release-ci/${"b".repeat(12)}-123`,
+    false,
+    false,
+    "a",
+    true,
+    "M|scripts/lib/release-validation-waivers.json|M|scripts/plugin-npm-release-admission.py|",
+  ],
+  [
+    "deleted ledger",
+    `refs/heads/release-ci/${"b".repeat(12)}-123`,
+    false,
+    false,
+    "a",
+    true,
+    "D|scripts/lib/release-validation-waivers.json|",
+  ],
+  [
+    "renamed ledger",
+    `refs/heads/release-ci/${"b".repeat(12)}-123`,
+    false,
+    false,
+    "a",
+    true,
+    "D|scripts/lib/release-validation-waivers.json|A|scripts/lib/renamed.json|",
+  ],
 ])(
   "admits extended-stable FRV preflight through %s",
-  (_label, workflowRef, toolingReachable, admitted, sourcePrefix) => {
+  (
+    _label,
+    workflowRef,
+    toolingReachable,
+    admitted,
+    sourcePrefix,
+    toolingDescends = false,
+    diff = "",
+  ) => {
     const root = tempDirs.make("plugin-extended-stable-preflight-");
 
     writeFileSync(join(root, "package.json"), JSON.stringify({ version: "2026.8.33" }));
@@ -724,19 +777,29 @@ class GitFailure(Exception):
     def __init__(self, code=1):
         self.code = code
 target = os.environ["SOURCE_REF"]
+workflow_sha = os.environ["WORKFLOW_SHA"]
 def git_output(_workspace, *args):
     if args[0] == "rev-parse":
-        return args[1] if args[1] == os.environ["WORKFLOW_SHA"] else target
+        return args[1] if args[1] == workflow_sha else target
+    if args[0] == "diff":
+        assert args[1:] == ("--name-status", "--no-renames", "-z", "HEAD", workflow_sha, "--"), args
+        return os.environ["TOOLING_DIFF"].replace("|", chr(0))
     raise RuntimeError("unexpected git_output call")
-def run_git(_workspace, *args, **_kwargs):
+def run_git(_workspace, *args, **kwargs):
     if args[0] == "merge-base":
-        expected = ("merge-base", "--is-ancestor", os.environ["WORKFLOW_SHA"], "origin/main")
-        if args != expected:
+        if args == ("merge-base", "--is-ancestor", workflow_sha, "origin/main"):
+            reachability = "TOOLING_REACHABLE"
+        elif args == ("merge-base", "--is-ancestor", "HEAD", workflow_sha):
+            reachability = "TOOLING_DESCENDS"
+        else:
             raise RuntimeError(f"unexpected merge-base arguments: {args!r}")
-        if os.environ["TOOLING_REACHABLE"] != "true":
+        if os.environ[reachability] != "true":
             raise GitFailure(1)
         return None
     if args[0] == "fetch":
+        if args[-1] == workflow_sha:
+            assert args == ("fetch", "--no-tags", "--filter=blob:none", "origin", workflow_sha), args
+            assert kwargs == dict(timeout=120, reclaim_locks=True), kwargs
         return None
     raise RuntimeError("unexpected run_git call")
 sys.modules["ci_git_owner"] = types.SimpleNamespace(
@@ -750,6 +813,8 @@ sys.modules["ci_git_owner"] = types.SimpleNamespace(
         WORKFLOW_REF: workflowRef,
         SOURCE_REF: sourcePrefix.repeat(40),
         TOOLING_REACHABLE: String(toolingReachable),
+        TOOLING_DESCENDS: String(toolingDescends),
+        TOOLING_DIFF: diff,
         PREFLIGHT_ONLY: "true",
         NPM_DIST_TAG: "extended-stable",
         PUBLISH_SCOPE: "all-publishable",
