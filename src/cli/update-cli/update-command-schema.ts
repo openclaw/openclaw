@@ -10,6 +10,7 @@ import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/co
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
+import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
@@ -148,8 +149,8 @@ export async function previewUpdateCommand(params: {
       );
     } else if (target.updateInstallKind === "git") {
       actions.push(
-        target.releaseTag
-          ? `Prepare Git release ${target.releaseTag}`
+        preflight.releaseTag
+          ? `Prepare Git release ${preflight.releaseTag}`
           : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
       );
     } else if (currentRelease) {
@@ -183,7 +184,7 @@ export async function previewUpdateCommand(params: {
     );
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
-    if (opts.tag && target.updateInstallKind === "git" && !target.releaseTag) {
+    if (opts.tag && target.updateInstallKind === "git" && !preflight.releaseTag) {
       notes.push("Git updates use --tag only with an exact release version.");
     }
     if (target.fallbackToLatest) {
@@ -211,7 +212,9 @@ export async function previewUpdateCommand(params: {
 
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
-    const targetVersionReason = target.targetVersion
+    const currentVersion = run?.before?.version ?? target.currentVersion;
+    const targetVersion = preflight.releaseVersion ?? target.targetVersion;
+    const targetVersionReason = targetVersion
       ? undefined
       : target.updateInstallKind === "git"
         ? "Git dry-runs do not select a build-tested target version."
@@ -233,10 +236,13 @@ export async function previewUpdateCommand(params: {
       storedChannel: target.storedChannel,
       effectiveChannel: target.channel,
       tag: target.packageInstallSpec ?? target.tag,
-      currentVersion: run?.before?.version ?? target.currentVersion,
-      targetVersion: target.targetVersion,
+      currentVersion,
+      targetVersion,
       ...(targetVersionReason ? { targetVersionReason } : {}),
-      downgradeRisk: target.downgradeRisk,
+      downgradeRisk:
+        preflight.releaseVersion && currentVersion
+          ? (compareSemverStrings(currentVersion, preflight.releaseVersion) ?? 0) > 0
+          : target.downgradeRisk,
       actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
@@ -309,7 +315,6 @@ export async function preflightUpdateCommandSchemas(params: {
   channel: UpdateChannel;
   requestedChannel?: UpdateChannel | null;
   devTarget?: DevUpdateTarget;
-  releaseTag?: string;
   packageTargetSchemaVersions?: OpenClawSchemaVersions;
   packageTargetVersion?: string;
   packageInstallSpec?: string | null;
@@ -319,13 +324,18 @@ export async function preflightUpdateCommandSchemas(params: {
   expectedForeground?: true;
   candidateAdmissionChecks?: readonly string[];
   malformedConfig?: ConfigFileSnapshot;
-  opts: Pick<UpdateCommandOptions, "dryRun" | "json" | "run" | "runtimeRecoveryEnv">;
+  opts: Pick<
+    UpdateCommandOptions,
+    "dryRun" | "json" | "run" | "runtimeRecoveryEnv" | "tag" | "sha"
+  >;
   refuseUpdate: RefuseUpdate;
 }): Promise<
   | {
       packageSchemaPreflight: OpenClawDatabaseSchemaPreflight;
       preflightNotes: string[];
       preflightFailures: UpdateDryRunFailure[];
+      releaseTag?: string;
+      releaseVersion?: string;
       service?: PreManagedServiceStop;
     }
   | undefined
@@ -344,6 +354,11 @@ export async function preflightUpdateCommandSchemas(params: {
     opts,
     refuseUpdate,
   } = params;
+  const releaseTag =
+    opts.dryRun && updateInstallKind === "git" && !switchToGit
+      ? (await import("../../update/target.js")).resolveGitReleaseTag(opts)
+      : undefined;
+  let releaseVersion: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
     updateInstallKind === "package" && !opts.dryRun
@@ -407,7 +422,7 @@ export async function preflightUpdateCommandSchemas(params: {
               timeoutMs: updateStepTimeoutMs,
               channel,
               devTarget,
-              releaseTag: params.releaseTag,
+              releaseTag,
             })
           : {
               // A no-op keeps the installed runtime, even if registry metadata describes an older build.
@@ -415,6 +430,9 @@ export async function preflightUpdateCommandSchemas(params: {
                 ? undefined
                 : packageTargetSchemaVersions,
             };
+      if (releaseTag && "version" in target) {
+        releaseVersion = target.version;
+      }
       if ("metadataUnreadable" in target && target.metadataUnreadable) {
         preflightNotes.push(
           "Node compatibility was not checked because the Git target metadata is unavailable.",
@@ -546,7 +564,14 @@ export async function preflightUpdateCommandSchemas(params: {
     );
     return undefined;
   }
-  return { packageSchemaPreflight, preflightNotes, preflightFailures, service };
+  return {
+    packageSchemaPreflight,
+    preflightNotes,
+    preflightFailures,
+    service,
+    releaseTag,
+    releaseVersion,
+  };
 }
 
 export async function captureUpdateActivationSchemas(params: {

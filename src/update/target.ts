@@ -4,6 +4,7 @@ import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
+import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import {
@@ -42,6 +43,29 @@ export type UpdateTarget =
       schemaVersions?: OpenClawSchemaVersions;
       archivePath?: string;
     };
+
+export function resolveGitReleaseTag({
+  tag,
+  sha,
+}: {
+  tag?: string;
+  sha?: string;
+}): string | undefined {
+  const input = tag?.trim();
+  if (!input || !/^v?\d{4}\b/iu.test(input) || !canResolveRegistryVersionForPackageTarget(input)) {
+    return undefined;
+  }
+  const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));
+  if (!version) {
+    throw new Error(
+      `Invalid Git release tag ${JSON.stringify(input)}. Use an exact release version.`,
+    );
+  }
+  if (sha) {
+    throw new Error("Choose either --tag or --sha for a Git update.");
+  }
+  return `v${version.version}`;
+}
 
 /** Saved channels select a version; only an explicit request switches a Git install to npm. */
 export function resolveTargetKind(

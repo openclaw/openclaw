@@ -362,3 +362,32 @@ it("previews unreadable Git target metadata with its reason and next step", asyn
   expect(packageMetadata.fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
   expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
 });
+
+it("previews the pinned Git manifest's version and downgrade risk", async () => {
+  const git = (...args: string[]) =>
+    execFileSync("git", [
+      "-C",
+      fixture.root,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      ...args,
+    ]);
+  git("init", "--quiet", "--initial-branch=main");
+  git("add", "package.json");
+  git("commit", "--quiet", "-m", "release");
+  git("tag", "v2026.8.2");
+  git("remote", "add", "origin", fixture.root);
+  fs.writeFileSync(
+    path.join(fixture.root, "package.json"),
+    JSON.stringify({ name: "openclaw", version: "2026.10.1" }),
+  );
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  await updateCommand({ dryRun: true, json: true, tag: "v2026.8.2" });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    targetVersion: "2026.9.3",
+    downgradeRisk: true,
+  });
+});

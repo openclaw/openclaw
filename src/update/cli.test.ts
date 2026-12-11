@@ -79,11 +79,10 @@ vi.mock("../cli/update-cli/shared.js", async (importOriginal) => ({
 }));
 vi.mock("./target.js", async (importOriginal) => ({
   ...(await importOriginal<typeof TargetModule>()),
-  resolveTarget: async () => ({
-    kind: "package",
-    spec: `openclaw@${packageTarget.version}`,
-    version: packageTarget.version,
-  }),
+  resolveTarget: async ({ kind, checkout }: Parameters<typeof TargetModule.resolveTarget>[0]) =>
+    kind === "git"
+      ? { kind, checkout, sha: "a".repeat(40), version: packageTarget.version }
+      : { kind, spec: `openclaw@${packageTarget.version}`, version: packageTarget.version },
 }));
 vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-install-status.js")>()),
@@ -885,13 +884,15 @@ it("restarts the local Gateway after preparing an explicit package tag and follo
 });
 
 it.each([
-  { yes: false, decision: "confirmation-required", code: 1 },
-  { yes: false, decision: "cancelled", code: 0 },
-  { yes: true, decision: "confirmed", code: 0 },
+  { kind: "package", yes: false, decision: "confirmation-required", code: 1 },
+  { kind: "package", yes: false, decision: "cancelled", code: 0 },
+  { kind: "package", yes: true, decision: "confirmed", code: 0 },
+  { kind: "git", yes: false, decision: "confirmation-required", code: 1 },
+  { kind: "git", yes: false, decision: "confirmed", code: 0 },
 ] as const)(
-  "requires downgrade consent before admission (yes=$yes, decision=$decision)",
-  async ({ yes, decision, code }) => {
-    install.kind = "package";
+  "requires $kind downgrade consent before admission (yes=$yes, decision=$decision)",
+  async ({ kind, yes, decision, code }) => {
+    install.kind = kind;
     packageTarget.version = "2000.1.1";
     confirmDowngrade.mockResolvedValueOnce(decision);
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
@@ -899,13 +900,15 @@ it.each([
       json: true,
       restart: false,
       runningRoot: "/tmp/openclaw-package",
-      channel: "beta",
+      ...(kind === "git" ? { channel: "dev", tag: "v2099.1.1" } : { channel: "beta" }),
       yes,
     });
     expect(process.exitCode).toBe(code);
     if (yes) {
       expect(confirmDowngrade).not.toHaveBeenCalled();
       expect(prepared).toHaveLength(1);
+    } else if (decision === "confirmed") {
+      expect(prepared).toMatchObject([{ sha: "a".repeat(40) }]);
     } else {
       expect(createRun).not.toHaveBeenCalled();
       expect(mutateConfig).not.toHaveBeenCalled();

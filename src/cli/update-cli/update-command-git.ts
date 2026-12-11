@@ -203,6 +203,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   devTarget?: DevUpdateTarget;
   releaseTag?: string;
 }): Promise<{
+  version?: string;
   schemaVersions?: OpenClawSchemaVersions;
   nodeEngine?: string | null;
   metadataUnreadable?: string;
@@ -261,7 +262,11 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
     timeoutMs: params.timeoutMs,
   });
   return target.status === "ok"
-    ? { schemaVersions: target.schemaVersions, nodeEngine: target.nodeEngine }
+    ? {
+        version: target.version,
+        schemaVersions: target.schemaVersions,
+        nodeEngine: target.nodeEngine,
+      }
     : {
         metadataUnreadable: target.reason,
         ...(target.reason.startsWith("git show ")

@@ -1234,9 +1234,13 @@ completion profiles and caches are still repaired when needed; installing
 completion in a new shell profile remains an interactive choice.
 
 `openclaw update --tag v2026.12.7` on a Git checkout selects that exact release
-from its configured release remote. You can omit the leading `v`. If the remote
-has no matching tag, the update stops. Use either `--tag` or `--sha` to pin a
-Git update.
+from its configured release remote. You can omit the leading `v`. An invalid
+release version or a missing tag stops the update. Use either `--tag` or
+`--sha` to pin a Git update.
+
+For a pinned Git release, `--dry-run` reports the version from the tagged
+commit and whether it is a downgrade. Installing an older version requires
+confirmation or `--yes`.
 
 `--tag` applies to one update. The saved `update.channel` continues to govern
 later foreground and automatic updates. Use `--channel` to change that policy.

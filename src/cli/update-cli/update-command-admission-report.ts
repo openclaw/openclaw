@@ -30,7 +30,6 @@ import { prepareResult, printResult } from "./progress.js";
 import {
   assertGlobalUpdateOwner,
   assertMacosGitForUnownedCheckout,
-  resolveGitReleaseTag,
   parseUpdateTimeoutMs,
   normalizeTag,
   UpdatePreMutationError,
@@ -196,6 +195,7 @@ export async function tryRunReleaseUpdateCommand(
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
       tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
     } else if (!switching) {
+      const { resolveGitReleaseTag } = await import("../../update/target.js");
       tag = resolveGitReleaseTag(opts);
     }
     await runReleaseUpdateCli({

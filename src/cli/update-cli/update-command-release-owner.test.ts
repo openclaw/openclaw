@@ -269,10 +269,19 @@ it("does not redirect an implicit Git update because a package channel was saved
   expect(legacy).not.toHaveBeenCalled();
 });
 
-it("passes the requested release to the Git updater", async () => {
+it.each([
+  ["v2026.12.7", "v2026.12.7"],
+  ["latest", undefined],
+])("passes only exact release pins to the Git updater (%s)", async (tag, expected) => {
   facts.kind = "git";
-  await updateCommand({ ...options(), tag: "v2026.12.7" });
-  expect(release).toHaveBeenCalledWith(expect.objectContaining({ tag: "v2026.12.7" }));
+  await updateCommand({ ...options(), tag });
+  expect(release).toHaveBeenCalledWith(expect.objectContaining({ tag: expected }));
+});
+
+it("rejects a malformed Git release instead of updating the channel", async () => {
+  facts.kind = "git";
+  await expect(updateCommand({ ...options(), tag: "v2026.13.7" })).rejects.toThrow("v2026.13.7");
+  expect(release).not.toHaveBeenCalled();
 });
 
 it.each(["service", "foreground"])(

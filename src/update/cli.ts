@@ -352,19 +352,26 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     // A local update.run can identify its own argv; preparation rechecks under its lock.
   }
   const { channel } = opts;
+  let preparationSha = opts.sha;
   if (!opts.yes && !opts.firstDevSwitch) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
-    if (status.installKind === "package" || switchingToPackage) {
+    const kind = switchingToPackage ? "package" : status.installKind;
+    if (kind === "package" || (kind === "git" && opts.tag)) {
       const selected = await resolveTarget({
-        kind: "package",
+        kind,
+        checkout: opts.runningRoot,
         channel: resolveEffectiveUpdateChannel({
           configChannel: channel ?? opts.storedChannel,
           currentVersion: VERSION,
-          installKind: "package",
+          installKind: kind,
+          git: status.git,
         }).channel,
         tag: opts.tag,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       });
+      if (selected.kind === "git") {
+        preparationSha = selected.sha;
+      }
       if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
         const decision = await requestUpdateDowngradeConfirmation({
           json: opts.json,
@@ -423,7 +430,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     let restartConnection: RestartConnection | null | undefined;
     const result = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline, async () => {
+      : await updateWithoutGateway({ ...opts, sha: preparationSha }, deadline, async () => {
           if (opts.restart) {
             // Capture configuration and auth while the original schema is still readable.
             restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;

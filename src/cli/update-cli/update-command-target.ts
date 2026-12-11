@@ -47,7 +47,6 @@ import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import {
   DEFAULT_PACKAGE_NAME,
   assertGlobalUpdateOwner,
-  resolveGitReleaseTag,
   normalizeTag,
   readPackageName,
   readPackageVersion,
@@ -273,10 +272,6 @@ export async function resolveUpdateCommandTarget(
       const switchToPackage =
         requestedChannel !== null && requestedChannel !== "dev" && installKind === "git";
       updateInstallKind = switchToGit ? "git" : switchToPackage ? "package" : installKind;
-      const releaseTag =
-        opts.dryRun && installKind === "git" && !switchToPackage
-          ? resolveGitReleaseTag(opts)
-          : undefined;
       if (updateInstallKind !== "package") {
         root = discoveredRoot;
         managedServiceRoot = undefined;
@@ -698,7 +693,6 @@ export async function resolveUpdateCommandTarget(
         requestedChannel,
         channel,
         explicitTag,
-        releaseTag,
         switchToGit,
         switchToPackage,
         tag,
