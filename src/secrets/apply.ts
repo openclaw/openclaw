@@ -247,15 +247,19 @@ async function projectPlanState(params: {
   }
 
   const authStores = new Map<string, ProjectedAuthStore>();
-  const resolvedTargets = params.plan.targets.map((target) => ({
-    target,
-    resolved: resolveTarget(target),
-  }));
+  const resolvedTargets: Array<ResolvedPlanTargetEntry & { root: Record<string, unknown> }> =
+    params.plan.targets.map((target) => ({
+      target,
+      resolved: resolveTarget(target),
+      root: nextConfig,
+    }));
   const scrubbedValues = new Set<string>();
+  const retainedEnvKeys = new Set<string>();
   const providerTargets = new Set<string>();
   let configChanged = false;
 
-  for (const { target, resolved } of resolvedTargets) {
+  for (const entry of resolvedTargets) {
+    const { target, resolved } = entry;
     if (resolved.entry.configFile === "auth-profile-store") {
       const { path, store } = resolveAuthStoreForTarget({
         target,
@@ -265,6 +269,7 @@ async function projectPlanState(params: {
         authStores,
       });
       const containerChanged = ensureAuthProfileContainer({ target, resolved, store });
+      entry.root = store;
       const refChanged = applySecretRefTargetMutation(store, target, resolved, scrubbedValues);
       if (containerChanged || refChanged) {
         changedFiles.add(path);
@@ -311,7 +316,8 @@ async function projectPlanState(params: {
         }
         if (profile.kind === "api_key" || profile.kind === "token") {
           // Provider migration does not select a replacement for every agent/account.
-          if (coerceSecretRef(profile.refValue, nextConfig.secrets?.defaults) === null) {
+          const ref = coerceSecretRef(profile.refValue, nextConfig.secrets?.defaults);
+          if (ref === null) {
             if (isNonEmptyString(profile.value)) {
               warnings.push(
                 `Auth profile "${profile.profileId}" for provider "${provider}" in ${authStorePath} retains its plaintext credential because it has no valid ${profile.refField}. Add an explicit auth-profile target to migrate this account.`,
@@ -320,6 +326,9 @@ async function projectPlanState(params: {
             continue;
           }
           if (isNonEmptyString(profile.value)) {
+            if (ref.source === "env") {
+              retainedEnvKeys.add(ref.id);
+            }
             scrubbedValues.add(profile.value.trim());
           }
           if (profile.valueField in profile.profile) {
@@ -344,6 +353,18 @@ async function projectPlanState(params: {
   const envRawByPath = new Map<string, string>();
   if (options.scrubEnv && scrubbedValues.size > 0) {
     const knownSecretEnvVars = new Set(listKnownSecretEnvVarNames());
+    for (const { root, resolved } of resolvedTargets) {
+      const ref = coerceSecretRef(
+        getPath(root, resolved.refPathSegments ?? resolved.pathSegments),
+        nextConfig.secrets?.defaults,
+      );
+      if (ref?.source === "env") {
+        retainedEnvKeys.add(ref.id);
+      }
+    }
+    for (const key of retainedEnvKeys) {
+      knownSecretEnvVars.delete(key);
+    }
     for (const envPath of listSecretsDotEnvPaths({ configPath, stateDir })) {
       if (!fs.existsSync(envPath)) {
         continue;

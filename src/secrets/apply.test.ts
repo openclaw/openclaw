@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { parse as parseDotEnv } from "dotenv";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { registerResolvedAgentDir } from "../agents/agent-dir-registry.js";
@@ -50,6 +51,7 @@ import {
 } from "./apply.test-support.js";
 import { buildConfigureCandidatesForScope, buildSecretsConfigurePlan } from "./configure-plan.js";
 import type { SecretsApplyPlan } from "./plan.js";
+import { resolveSecretRefValue } from "./resolve.js";
 
 const { prepareSecretsRuntimeSnapshotMock } = vi.hoisted(() => ({
   prepareSecretsRuntimeSnapshotMock: vi.fn(
@@ -183,7 +185,14 @@ describe("secrets apply", () => {
   const project = (plan: SecretsApplyPlan) =>
     applyTesting.projectConfigForTest({ plan, env: fixture.env });
   const scrubPlan = () =>
-    createPlan({ targets: [createOpenAiProviderTarget()], options: SCRUB_OPTIONS });
+    createPlan({
+      targets: [
+        createOpenAiProviderTarget({
+          ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+        }),
+      ],
+      options: SCRUB_OPTIONS,
+    });
   const writeConfig = (config: unknown) => writeJsonFile(fixture.configPath, config);
   const writeStore = (store: unknown) => writeJsonFile(fixture.authStorePath, store);
   const writeProfiles = (profiles: Record<string, unknown>) =>
@@ -243,6 +252,7 @@ describe("secrets apply", () => {
   beforeEach(async () => {
     prepareSecretsRuntimeSnapshotMock.mockClear();
     fixture = await createApplyFixture(tempDirs.make("openclaw-secrets-apply-"));
+    fixture.env.OPENAI_KEY_NEXT = fixture.env.OPENAI_API_KEY;
     vi.stubEnv("OPENCLAW_STATE_DIR", fixture.stateDir);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", fixture.configPath);
     await seedDefaultApplyFixture(fixture);
@@ -317,10 +327,11 @@ describe("secrets apply", () => {
       fixture.envPath,
       "GH_TOKEN=sk-openai-plaintext\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n", // pragma: allowlist secret
     );
-    fixture.env.OPENAI_KEY_NEXT = fixture.env.OPENAI_API_KEY;
     const plan = createPlan({
       targets: [
-        createOpenAiProviderTarget(),
+        createOpenAiProviderTarget({
+          ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+        }),
         { ...createAuthTarget(), ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" } },
       ],
       options: SCRUB_OPTIONS,
@@ -355,7 +366,7 @@ describe("secrets apply", () => {
 
     expect(await readJsonFile(fixture.configPath)).toHaveProperty(
       "models.providers.openai.apiKey",
-      OPENAI_API_KEY_ENV_REF,
+      { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
     );
 
     const profile = (await readAuthStore(fixture)).profiles["openai:default"];
@@ -370,6 +381,71 @@ describe("secrets apply", () => {
     expect(await readText(fixture.envPath)).toBe(
       "UNRELATED=value\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n",
     );
+  });
+
+  it.each([undefined, { scrubEnv: false }])(
+    "preserves durable env refs through a fresh resolution (%j)",
+    async (options) => {
+      const credential = "fake-retained-credential";
+      const configDir = path.join(fixture.rootDir, "config");
+      const configPath = path.join(configDir, "openclaw.json");
+      const configEnvPath = path.join(configDir, ".env");
+      await fs.mkdir(configDir, { recursive: true });
+      await writeJsonFile(configPath, {
+        models: { providers: { openai: createOpenAiProviderConfig(credential) } },
+      });
+      fixture.env.OPENCLAW_CONFIG_PATH = configPath;
+      fixture.env.OPENAI_API_KEY = credential;
+      await writeProfiles({ "openai:default": apiKey(credential) });
+      const source = `OPENAI_API_KEY=old-value\nexport OPENAI_API_KEY="${credential}"\n`;
+      const residue = `GH_TOKEN=${credential}\n`;
+      const adjacent = `OPENAI_API_KEY=config-adjacent-value\n`;
+      await fs.writeFile(fixture.envPath, source + residue);
+      await fs.writeFile(configEnvPath, adjacent + residue);
+      const plan = createPlan({
+        targets: [createOpenAiProviderTarget(), createAuthTarget()],
+        options,
+      });
+      const before = await snapshot();
+      await expect(apply(plan, false)).resolves.toMatchObject({ mode: "dry-run" });
+      expect(await snapshot()).toEqual(before);
+      await expect(apply(plan)).resolves.toMatchObject({ mode: "write" });
+      const expectedResidue = options?.scrubEnv === false ? residue : "";
+      expect(await readText(fixture.envPath)).toBe(source + expectedResidue);
+      expect(await readText(configEnvPath)).toBe(adjacent + expectedResidue);
+      const { OPENAI_API_KEY: _exported, ...freshEnv } = fixture.env;
+      const config = await readJsonFile(configPath);
+      const profile = (await readAuthStore(fixture)).profiles["openai:default"];
+      expect(profile).toEqual({
+        type: "api_key",
+        provider: "openai",
+        keyRef: OPENAI_API_KEY_ENV_REF,
+      });
+      await expect(
+        resolveSecretRefValue(OPENAI_API_KEY_ENV_REF, {
+          config,
+          env: {
+            ...freshEnv,
+            ...parseDotEnv(await readText(configEnvPath)),
+            ...parseDotEnv(await readText(fixture.envPath)),
+          },
+        }),
+      ).resolves.toBe(credential);
+    },
+  );
+
+  it("scrubs an env ref overwritten at the same destination", async () => {
+    const replacement = { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" };
+    const plan = createPlan({
+      targets: [
+        createOpenAiProviderTarget(),
+        createAuthTarget(),
+        createOpenAiProviderTarget({ ref: replacement }),
+        { ...createAuthTarget(), ref: replacement },
+      ],
+    });
+    await apply(plan);
+    expect(await readText(fixture.envPath)).toBe("UNRELATED=value\n");
   });
 
   it.each([
@@ -779,6 +855,7 @@ describe("secrets apply", () => {
     const env = {
       HOME: homeDir,
       OPENAI_API_KEY: "sk-openai-plaintext", // pragma: allowlist secret
+      OPENAI_KEY_NEXT: "fake-next-key",
     };
 
     await writeJsonFile(canonical.configPath, {
