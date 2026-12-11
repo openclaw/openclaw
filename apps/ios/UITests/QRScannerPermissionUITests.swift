@@ -2,6 +2,35 @@ import XCTest
 
 @MainActor
 final class QRScannerPermissionUITests: XCTestCase {
+    func testSettingsPairingRequestsCameraOnlyWhenScanning() {
+        self.continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.resetAuthorizationStatus(for: .camera)
+        app.launchArguments = [
+            "--openclaw-initial-destination", "gateway",
+            "-gateway.onboardingComplete", "YES",
+            "-gateway.hasConnectedOnce", "YES",
+            "-onboarding.completed", "YES",
+            "-onboarding.quickSetupDismissed", "YES",
+            "-AppleLanguages", "(en)",
+            "-AppleLocale", "en_US",
+        ]
+        app.launch()
+        let pair = app.buttons["SettingsHub.PairGateway"]
+        XCTAssertTrue(pair.waitForExistence(timeout: 8))
+        pair.tap()
+        let field = app.secureTextFields["SettingsHub.SetupCode"]
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        field.tap()
+        field.typeText("abc")
+        XCTAssertEqual((field.value as? String)?.count, 3)
+        app.buttons["Scan QR"].tap()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let camera = springboard.alerts.containing(NSPredicate(format: "label CONTAINS[c] %@", "camera")).firstMatch
+        XCTAssertTrue(camera.waitForExistence(timeout: 5))
+    }
+
     func testFirstScanRequestsCameraAndDenialOffersSettings() throws {
         let app = try self.openScannerWithUndecidedCameraAccess()
         defer { app.terminate() }

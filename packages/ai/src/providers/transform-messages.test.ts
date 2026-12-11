@@ -143,6 +143,47 @@ it("preserves structured tool blocks while projecting only real images", () => {
 });
 
 it.each([
+  ["same model", model.id],
+  ["another model", "source-model"],
+])("replays assistant text without its trailing whitespace run from the %s", (_name, source) => {
+  const signedThinking = {
+    type: "thinking" as const,
+    thinking: "plan\n\n",
+    thinkingSignature: "signed-reasoning",
+  };
+  const signedText = { ...text("signed\n\n\n"), textSignature: "msg_1" };
+  const spacedCall = { ...call(), arguments: { code: "a\n\n\n  " } };
+  const assistant = makeAssistant(
+    [
+      ...(source === model.id ? [signedThinking, signedText] : []),
+      text("I'll check "),
+      text("\n"),
+      ...(source === model.id ? [] : [{ type: "thinking" as const, thinking: "", redacted: true }]),
+      text("keep  \n\n  inner\t \n "),
+      spacedCall,
+      text(`Checking.${"\n".repeat(12)}`),
+      text("\n\n\n"),
+    ],
+    "toolUse",
+    { model: source },
+  );
+  const original = structuredClone(assistant);
+
+  const [replayed] = transformMessages([assistant, toolResult([text("ok")])], model);
+
+  expect(replayed?.content).toEqual([
+    ...(source === model.id ? [signedThinking, signedText] : []),
+    text("I'll check "),
+    text("\n"),
+    text("keep  \n\n  inner"),
+    spacedCall,
+    text("Checking."),
+    text("\n\n\n"),
+  ]);
+  expect(assistant).toEqual(original);
+});
+
+it.each([
   ["synchronous call", false, " call_1 ", "call_1"],
   ["asynchronous call", true, " call_1 ", "call_1"],
   ["asynchronous result", true, "call_1", " call_1 "],

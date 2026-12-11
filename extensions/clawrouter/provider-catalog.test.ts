@@ -58,6 +58,7 @@ const CATALOG = {
       ["llm.responses", "llm.chat"],
       [["/v1/responses", "openai.responses"]],
       {
+        input: ["text", "image"],
         supportedReasoningEfforts: ["none", "low", "medium", "high", "xhigh", "max"],
         pricing: PRICING,
       },
@@ -168,22 +169,14 @@ describe("ClawRouter provider catalog", () => {
     });
   });
 
-  it("retains known native image inputs without granting unknown OpenAI models", async () => {
-    const upstreamIds = [
-      "gpt-6.2-sol",
-      "gpt-6.2-astra",
-      "gpt-6.1-sol",
-      "gpt-6-sol",
-      "gpt-6-astra",
-      "gpt-4.1",
-      "gpt-4.1-mini",
-      "gpt-4.1-nano",
-      "gpt-6-unknown",
-    ];
+  it("takes reasoning and image input from the bundled row for the same upstream model", async () => {
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async () => ({
       response: Response.json({
         providers: [
-          ...upstreamIds.map((id) => catalogProvider("openai", "OpenAI", id, ["llm.responses"])),
+          ...["gpt-6-luna", "gpt-6.2-astra", "gpt-4.1", "gpt-6-unknown"].map((id) =>
+            catalogProvider("openai", "OpenAI", id, ["llm.responses"]),
+          ),
+          { ...catalogProvider("xai", "xAI", "grok-4.7", ["llm.chat"]), openaiCompatible: true },
           catalogProvider("deepseek", "DeepSeek", "gpt-6.1-sol", ["llm.chat"]),
         ],
       }),
@@ -191,17 +184,17 @@ describe("ClawRouter provider catalog", () => {
       release: async () => undefined,
     }));
     const provider = await buildClawRouterProviderConfig({ apiKey: "fixture-key" });
-    expect(Object.fromEntries(provider.models.map((model) => [model.id, model.input]))).toEqual({
-      "openai/gpt-6.2-sol": ["text", "image"],
-      "openai/gpt-6.2-astra": ["text", "image"],
-      "openai/gpt-6.1-sol": ["text", "image"],
-      "openai/gpt-6-sol": ["text", "image"],
-      "openai/gpt-6-astra": ["text", "image"],
-      "openai/gpt-4.1": ["text", "image"],
-      "openai/gpt-4.1-mini": ["text", "image"],
-      "openai/gpt-4.1-nano": ["text", "image"],
-      "openai/gpt-6-unknown": ["text"],
-      "deepseek/gpt-6.1-sol": ["text"],
+    expect(
+      Object.fromEntries(
+        provider.models.map(({ id, reasoning, input }) => [id, { reasoning, input }]),
+      ),
+    ).toEqual({
+      "openai/gpt-6-luna": { reasoning: true, input: ["text", "image"] },
+      "openai/gpt-6.2-astra": { reasoning: true, input: ["text", "image"] },
+      "openai/gpt-4.1": { reasoning: false, input: ["text", "image"] },
+      "openai/gpt-6-unknown": { reasoning: false, input: ["text"] },
+      "xai/grok-4.7": { reasoning: false, input: ["text"] },
+      "deepseek/gpt-6.1-sol": { reasoning: false, input: ["text"] },
     });
   });
 

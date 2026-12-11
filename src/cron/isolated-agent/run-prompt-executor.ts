@@ -1,6 +1,5 @@
 /** Executes one isolated cron prompt with model fallback candidates. */
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
-import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -20,20 +19,15 @@ import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../../agents/media-generation-activity.js";
-import {
-  findModelInCatalog,
-  modelSupportsInput,
-  prepareModelRunCapabilities,
-} from "../../agents/model-catalog-lookup.js";
-import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
-import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -54,10 +48,6 @@ import {
   resolveCronSandboxPlacement,
   type CronSandboxPlacement,
 } from "./run-admission.js";
-import {
-  createCronCandidateExecutionResolver,
-  createCronRuntimeOverrideResolver,
-} from "./run-candidate-runtime.js";
 import { finalizeCronPromptForResolvedTools } from "./run-delivery-trace.js";
 import {
   getCliSessionBinding,
@@ -72,7 +62,7 @@ import {
   resolveCronFallbacksOverride,
 } from "./run-fallback-policy.js";
 import { setCronSessionAgentHarnessId, setCronSessionRuntimeModel } from "./run-session-state.js";
-import { resolveThinkingSelection } from "./run.runtime.js";
+import { resolveSessionRuntimeOverrideForProvider } from "./run.runtime.js";
 import type { CronCompletedPromptRun } from "./run.types.js";
 
 type CronEmbeddedRuntime = typeof import("./run-embedded.runtime.js");
@@ -145,17 +135,23 @@ export function createCronPromptExecutor(
       }
     | undefined;
   let attemptMediaTaskIds: ReadonlySet<string> = new Set();
-  let thinkingCatalog = params.thinkingCatalog;
-  let hydratedThinkingSelection: string | undefined;
   let preparedSessionAvailable = params.preRunSessionPersisted;
   const currentAttemptCommittedMedia = () =>
     hasNewGeneratedMediaTaskForSessionKey(params.runSessionKey, attemptMediaTaskIds);
 
-  const resolveCandidateExecution = createCronCandidateExecutionResolver(params);
   // Resolved once per isolated run from the prepared session entry; every
   // candidate (initial, fallback, override) reuses the same placement facts.
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
+  // The run's selected account belongs to its own provider; a candidate on another
+  // provider selects its account like an interactive fallback.
+  const resolveLiveAuth = (provider: string) =>
+    resolveProviderIdForAuth(provider, { config: params.cfgWithAgentDefaults }) ===
+    resolveProviderIdForAuth(params.liveSelection.provider, {
+      config: params.cfgWithAgentDefaults,
+    })
+      ? params.liveSelection
+      : undefined;
   return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     let canReusePreparedSession = preparedSessionAvailable;
@@ -244,6 +240,12 @@ export function createCronPromptExecutor(
       prompt: promptText,
       messageChannel,
     });
+    const speedModel =
+      resolveSessionSpeedModelRef(
+        params.cfgWithAgentDefaults,
+        params.cronSession.sessionEntry,
+        params.agentId,
+      ) ?? params.liveSelection;
     const fallbackResult = await runEmbeddedAgentEntry({
       preparedRunAdmission: cronAdmission.preparedRunAdmission,
       modelResolve,
@@ -253,6 +255,7 @@ export function createCronPromptExecutor(
         model: params.liveSelection.model,
         sessionEntry: params.cronSession.sessionEntry,
         requestedRouteResolution: "resolved",
+        pinnedHarnessId: resolveSessionPinnedHarnessId(params.cronSession.sessionEntry),
         cyberAccessProgram: params.job.cyberAccessProgram,
         agentDir: params.agentDir,
         userLockedAuthProfileId:
@@ -273,27 +276,15 @@ export function createCronPromptExecutor(
         workspaceDir: params.workspaceDir,
         sessionKey: params.runSessionKey,
         preparation: { kind: "direct" },
-        resolveRuntimeOverride: createCronRuntimeOverrideResolver(params),
-        resolveContextEngineHost: (provider, model, runtimeOverride) => {
-          const { executionProvider, cliExecution } = resolveCandidateExecution(
+        resolveRuntimeOverride: (provider) =>
+          resolveSessionRuntimeOverrideForProvider({
             provider,
-            model,
-            runtimeOverride,
-          );
-          if (!cliExecution) {
-            return undefined;
-          }
-          const backend = resolveCliBackendConfig(executionProvider, params.cfgWithAgentDefaults, {
-            agentId: params.agentId,
-          });
-          return buildGenericCliContextEngineHostSupport({
-            backendId: backend?.id ?? executionProvider,
-            ...(backend?.contextEngineHostCapabilities
-              ? { capabilities: backend.contextEngineHostCapabilities }
-              : {}),
-          });
-        },
+            entry: params.cronSession.sessionEntry,
+            cfg: params.cfgWithAgentDefaults,
+          }),
+        resolveAuthProfileId: (provider) => resolveLiveAuth(provider)?.authProfileId,
       },
+      thinking: params.thinking,
       behavior: { kind: "command-rpc", hasCommittedSideEffect: currentAttemptCommittedMedia },
       sessionOverride: { kind: "preserve" },
       abortSignal: params.abortSignal,
@@ -301,62 +292,18 @@ export function createCronPromptExecutor(
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
-        // The run's selected account belongs to its own provider; a candidate on another
-        // provider selects its account like an interactive fallback.
-        const liveAuth =
-          resolveProviderIdForAuth(providerOverride, { config: params.cfgWithAgentDefaults }) ===
-          resolveProviderIdForAuth(params.liveSelection.provider, {
-            config: params.cfgWithAgentDefaults,
-          })
-            ? params.liveSelection
-            : undefined;
+        const liveAuth = resolveLiveAuth(providerOverride);
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
         if (params.abortSignal?.aborted) {
           throw new Error(params.abortReason());
         }
-        const {
-          sessionRuntimeOverride,
-          executionProvider,
-          cliExecution,
-          runtime: candidateRuntime,
-        } = resolveCandidateExecution(
-          providerOverride,
-          modelOverride,
-          runOptions.agentHarnessRuntimeOverride,
-        );
-        const candidateConfiguredThinkLevel =
-          params.immutableThinkLevel ??
-          resolveConfiguredThinkingDefault({
-            cfg: params.cfgWithAgentDefaults,
-            agentId: params.agentId,
-            provider: providerOverride,
-            model: modelOverride,
-          });
-        // A fallback or runtime switch needs its own capability proof; retries reuse that selection.
-        const thinkingSelectionKey = `${providerOverride}/${modelOverride}\0${candidateRuntime}`;
-        if (
-          (candidateConfiguredThinkLevel !== "off" || candidateRuntime !== "openclaw") &&
-          hydratedThinkingSelection !== thinkingSelectionKey
-        ) {
-          hydratedThinkingSelection = thinkingSelectionKey;
-          const runtimeCatalog = await params.loadThinkingCatalog(
-            providerOverride,
-            modelOverride,
-            candidateRuntime,
-          );
-          thinkingCatalog = runtimeCatalog.length > 0 ? runtimeCatalog : thinkingCatalog;
-        }
-        // Revalidate the candidate without rewriting the durable thinking preference.
-        const { level: candidateThinkLevel } = resolveThinkingSelection({
-          cfg: params.cfgWithAgentDefaults,
-          agentId: params.agentId,
-          provider: providerOverride,
-          model: modelOverride,
-          level: candidateConfiguredThinkLevel,
-          catalog: thinkingCatalog,
-          agentRuntime: candidateRuntime,
-        });
+        const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
+        const cliExecution = runOptions.route.kind === "cli";
+        const executionProvider =
+          runOptions.route.kind === "cli" ? runOptions.route.backend : providerOverride;
+        const { plan } = runOptions;
+        const candidateRuntime = plan.runtime;
         assertCronRuntimeAuthorityCandidate({
           authority: params.job.runtimeAuthority,
           candidateRuntime,
@@ -412,6 +359,7 @@ export function createCronPromptExecutor(
           model: modelOverride,
           agentId: params.agentId,
           sessionEntry: params.cronSession.sessionEntry,
+          sessionModel: speedModel,
         });
         // Snapshot mutable session and transcript facts only when the runtime is invoked.
         const buildCommonRunParams = () =>
@@ -435,8 +383,8 @@ export function createCronPromptExecutor(
             inputProvenance: params.inputProvenance,
             finalizePromptForResolvedTools,
             model: modelOverride,
-            thinkLevel: candidateThinkLevel,
-            thinkingExplicit: candidateConfiguredThinkLevel !== undefined,
+            thinkLevel: plan.thinkLevel,
+            thinkingExplicit: plan.thinkingExplicit,
             reasoningLevel: params.agentPayload?.includeReasoning ? "on" : undefined,
             timeoutMs: params.timeoutMs,
             runId,
@@ -551,10 +499,7 @@ export function createCronPromptExecutor(
                   persistAssistantTranscript: true,
                   modelProvider: providerOverride,
                   requesterModel: { provider: providerOverride, model: modelOverride },
-                  modelHasVision: modelSupportsInput(
-                    findModelInCatalog(thinkingCatalog ?? [], providerOverride, modelOverride),
-                    "image",
-                  ),
+                  modelHasVision: plan.modelHasVision,
                   provider: executionProvider,
                   authProfileId,
                   cliSessionId: cliSessionBinding?.sessionId,
@@ -623,10 +568,7 @@ export function createCronPromptExecutor(
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           // Same capability the reply path and agent command prepare: harness-native effort lists
           // (Codex `max`) reach the runtime model only through it.
-          modelThinkingCapability: prepareModelRunCapabilities(
-            [thinkingCatalog, []],
-            [providerOverride, modelOverride, candidateRuntime],
-          ).modelThinkingCapability,
+          modelThinkingCapability: plan.modelThinkingCapability,
           requestedRouteResolution: "resolved",
           modelFallbacksOverride: runOptions.modelFallbacksOverride,
           resolvedModelSelection: runOptions.resolvedModelSelection,
