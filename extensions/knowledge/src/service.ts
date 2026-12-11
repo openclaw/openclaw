@@ -21,9 +21,10 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import { type DiaryPosition, memoryImportWrite } from "./memory-import-progress-contract.js";
+import { memoryImportWrite } from "./memory-import-progress-contract.js";
 import {
   DiaryQuoteMismatch,
+  type DiaryPosition,
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
@@ -400,6 +401,7 @@ export function createKnowledgeService(
           selection,
           finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
         );
+        let verifiedDiaryHash: string | undefined;
         const result = await withStore(
           context,
           learning ? "write" : "progress",
@@ -424,12 +426,8 @@ export function createKnowledgeService(
                 input.operation === "record_observation"
                   ? { text: input.observation, about: input.about }
                   : undefined,
-              ).catch((error: unknown) => {
-                if (scribeRun && error instanceof DiaryQuoteMismatch) {
-                  rejectedDiaryQuotes.set(scribeRun, error);
-                }
-                throw error;
-              });
+              );
+              verifiedDiaryHash = source.entry?.sha256;
               const excerpt = source.excerpt;
               entry = source.entry;
               if (learning && excerpt !== undefined && excerpt !== learning.excerpt) {
@@ -465,7 +463,11 @@ export function createKnowledgeService(
                 let counts;
                 if (verified) {
                   const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, entry ?? sha256, verified]),
+                    canonical(
+                      entry
+                        ? ["memory-import", sourceKey, entry.sha256, entry.start, entry.end]
+                        : ["memory-import", sourceKey, sha256, verified],
+                    ),
                   );
                   const saved = await runtime.client.call("remember", access, {
                     value: { ...verified, attribution: path, requestId },
@@ -473,7 +475,7 @@ export function createKnowledgeService(
                   });
                   if (
                     saved.items.length !== verified.items.length ||
-                    (saved.receipt && saved.receipt.state !== "published")
+                    ((entry || saved.receipt) && saved.receipt?.state !== "published")
                   ) {
                     throw new Error(
                       `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
@@ -540,7 +542,20 @@ export function createKnowledgeService(
             });
           },
           { requiredVisibility: "private" },
-        );
+        ).catch((error: unknown) => {
+          if (scribeRun && error instanceof DiaryQuoteMismatch) {
+            rejectedDiaryQuotes.set(scribeRun, error);
+          } else if (scribeRun && verifiedDiaryHash) {
+            rejectedDiaryQuotes.set(
+              scribeRun,
+              new DiaryQuoteMismatch(
+                verifiedDiaryHash,
+                "The diary has an unconfirmed observation. Retry it before completing the diary.",
+              ),
+            );
+          }
+          throw error;
+        });
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             result,

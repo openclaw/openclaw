@@ -13,7 +13,7 @@ import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
-import type { DiaryPosition } from "./memory-import-progress-contract.js";
+import type { DiaryPosition } from "./memory-import-sources.js";
 import { referenceIds } from "./merge.js";
 import {
   SavePage,
@@ -37,8 +37,7 @@ import {
   type RememberOutput,
 } from "./remember-contract.js";
 import {
-  planDiaryObservations,
-  type DiaryObservation,
+  planDiaryObservation,
   planRemember,
   claimPayload,
   legacyRememberRepeatKey,
@@ -521,55 +520,6 @@ export class StorageIngestion extends StorageLifecycle {
     return { prefix, resumed: Boolean(pending) };
   }
 
-  private planDiaryImport(
-    access: VaultAccess,
-    file: string,
-    prefix: string,
-    observation?: DiaryObservation,
-  ) {
-    const scope = scopeKey(access.scope);
-    return this.run(access, async (vault) => {
-      const data = await vault.scan();
-      const plan = this.store.withDatabase((db) =>
-        planDiaryObservations(
-          data,
-          withdrawnIds(db, this.retrievalBinding(access)),
-          {
-            root: path.join(this.config.root, scope),
-            file,
-            agentId: access.agentId,
-            attribution: diaryAttribution(file, access.agentId),
-            creation: (id) =>
-              executeSqliteQueryTakeFirstSync(
-                db,
-                getNodeSqliteKysely<StorageTables>(db)
-                  .selectFrom("history")
-                  .select(["agent_id", "raw"])
-                  .where("scope", "=", scope)
-                  .where("id", "=", id)
-                  .where("revision", "=", 1)
-                  .orderBy("sequence", "asc")
-                  .limit(1),
-              ),
-            journalEntry: (request, id) => {
-              const row = this.row(db, scope, request);
-              if (!row?.intent.startsWith(prefix)) {
-                return undefined;
-              }
-              const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
-              if (!("record" in accepted) || accepted.record.id !== id) {
-                return undefined;
-              }
-              return accepted.rememberPlan?.[0]?.diaryOccurrence;
-            },
-          },
-          observation,
-        ),
-      );
-      return { plan, fingerprint: data.ontology?.fingerprint };
-    });
-  }
-
   async reviewEmptyDiary(access: VaultAccess, file: { path: string; sha256: string }) {
     await this.initialize(access);
     const { prefix, resumed } = this.resumeDiaryPublication(access, file.path);
@@ -581,22 +531,10 @@ export class StorageIngestion extends StorageLifecycle {
           .select("request")
           .where("scope", "=", scopeKey(access.scope))
           .where("state", "=", "published")
-          .where("intent", "like", `${prefix}%`)
-          .where(
-            (eb) =>
-              eb.fn<string | null>("json_extract", [
-                eb.ref("plan"),
-                eb.val("$.rememberPlan[0].diaryOccurrence.sha256"),
-              ]),
-            "=",
-            file.sha256,
-          )
+          .where("intent", "like", `${prefix}${file.sha256}:%`)
           .limit(1),
       ),
     );
-    if (!recorded) {
-      await this.planDiaryImport(access, file.path, prefix);
-    }
     return { resumed, recorded: Boolean(recorded) };
   }
   /**
@@ -644,7 +582,9 @@ export class StorageIngestion extends StorageLifecycle {
     const importPrefix = diaryEntry
       ? this.resumeDiaryPublication(access, value.attribution).prefix
       : "";
-    const intent = importPrefix + digest(canonical({ operation: "remember", input }));
+    const intent = diaryEntry
+      ? `${importPrefix}${diaryEntry.sha256}:${diaryEntry.start}:${diaryEntry.end}`
+      : digest(canonical({ operation: "remember", input }));
     const prior = this.store.withDatabase(
       (db) =>
         this.row(db, scope, requestId) ??
@@ -700,7 +640,7 @@ export class StorageIngestion extends StorageLifecycle {
           return rememberOutput(
             publication.rememberPlan ?? [],
             restored,
-            "duplicateOnly" in publication,
+            !diaryEntry && "duplicateOnly" in publication,
             Boolean(diaryEntry),
           );
         }
@@ -718,21 +658,36 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    const { plan, fingerprint } = diaryEntry
-      ? await this.planDiaryImport(access, value.attribution, importPrefix, {
-          item: input.items[0]!,
-          entry: diaryEntry,
-        })
-      : await this.run(access, async (vault) => {
-          const data = await vault.scan();
-          const withdrawn = this.store.withDatabase((db) =>
-            withdrawnIds(db, this.retrievalBinding(access)),
-          );
-          return {
-            plan: planRemember(data, eligible(data, withdrawn, false), input, withdrawn),
-            fingerprint: data.ontology?.fingerprint,
-          };
-        });
+    const { plan, fingerprint } = await this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const decisions = this.store.withDatabase((db) => {
+        const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
+        if (!diaryEntry) {
+          return planRemember(data, eligible(data, withdrawn, false), input, withdrawn);
+        }
+        const createdHere = (id: string) =>
+          executeSqliteQueryTakeFirstSync(
+            db,
+            getNodeSqliteKysely<StorageTables>(db)
+              .selectFrom("history")
+              .select("agent_id")
+              .where("scope", "=", scope)
+              .where("id", "=", id)
+              .where("revision", "=", 1)
+              .limit(1),
+          )?.agent_id === access.agentId;
+        return [
+          planDiaryObservation(
+            data,
+            withdrawn,
+            { item: input.items[0]!, excerpt: input.excerpt, source: diaryEntry },
+            path.join(this.config.root, scope),
+            createdHere,
+          ),
+        ];
+      });
+      return { plan: decisions, fingerprint: data.ontology?.fingerprint };
+    });
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
     const uploadId = this.store.withDatabase((db) => {
       const find = (id: string) =>
@@ -855,7 +810,7 @@ export class StorageIngestion extends StorageLifecycle {
           ).numAffectedRows === 1n,
       );
       if (inserted) {
-        return rememberOutput(plan, noChange, true);
+        return rememberOutput(plan, noChange, !diaryEntry);
       }
     }
     // A racing publisher can win the request ID. Return its accepted decisions.
@@ -865,7 +820,8 @@ export class StorageIngestion extends StorageLifecycle {
     return rememberOutput(
       accepted.rememberPlan ?? plan,
       row.state === "accepted" ? this.resume(access, requestId) : JSON.parse(row.receipt),
-      "duplicateOnly" in accepted,
+      !diaryEntry && "duplicateOnly" in accepted,
+      Boolean(diaryEntry),
     );
   }
   /** Partitions present in this store: private and each conversation directory. */

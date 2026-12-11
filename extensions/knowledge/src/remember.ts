@@ -7,8 +7,7 @@ import {
   recordOccurrence,
 } from "./claim-occurrence.js";
 import { EvidenceInspector, inspectEvidence } from "./evidence-files.js";
-import { parseYaml } from "./files.js";
-import { DiaryLines, diaryMarker, type DiaryPosition } from "./memory-import-progress-contract.js";
+import type { DiaryPosition } from "./memory-import-sources.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
 import {
@@ -24,7 +23,7 @@ import {
   type RememberResult,
 } from "./remember-contract.js";
 import { exactLookup } from "./retrieval.js";
-import { hydrateMetadata, readSourceDescriptor } from "./source-records.js";
+import { digest } from "./scan-primitives.js";
 import { historicalInferenceKey, inferSubject, resolveHint } from "./subject-infer.js";
 import type { SampleVault } from "./vault.js";
 
@@ -34,7 +33,6 @@ type Resolution = Pick<RememberResult, "subject" | "subjectId" | "candidates">;
 export type PlannedItem = Resolution & {
   duplicateOf?: string;
   sameAs?: number;
-  diaryOccurrence?: DiaryPosition;
 };
 export type ClaimPayload = Omit<
   ClaimInput,
@@ -59,274 +57,81 @@ function matchesClaim(
   );
 }
 
-export type DiaryObservation = { item: RememberItem; entry: DiaryPosition };
-
-const diarySentences = new Intl.Segmenter("und", { granularity: "sentence" });
-
-function matchesDiaryAssertion(
-  saved: DiaryPosition,
-  text: string,
-  { entry, item }: DiaryObservation,
-  sameSubject: () => boolean,
-  pending: () => never,
-  identified = true,
-) {
-  const pinned = saved.sha256 === entry.sha256;
-  if (!pinned && saved.anchor && saved.anchor !== entry.anchor) {
-    return false;
-  }
-  const quote = item.text.trim().replaceAll("\r\n", "\n");
-  const covered = pinned
-    ? saved.start <= entry.start && entry.end <= saved.end
-    : text.includes(quote);
-  const expanded = pinned
-    ? entry.start <= saved.start && saved.end <= entry.end
-    : quote.includes(text);
-  if (!covered && !expanded) {
-    return false;
-  }
-  if (
-    !identified ||
-    (!pinned &&
-      !(saved.unique && (saved.anchor ? entry.unique : entry.unique === "diary") && sameSubject()))
-  ) {
-    return pending();
-  }
-  if (!covered) {
-    throw new Error(
-      "The observation adds text beyond a retained assertion. Record the additional finding separately before completing DREAMS.md.",
-    );
-  }
-  return true;
-}
-
-function matchesLegacyDiaryCitation(
-  inspector: EvidenceInspector,
-  citation: Evidence,
-  assertion: string,
-  observation: DiaryObservation | undefined,
-  sameSubject: () => boolean,
-  pending: () => never,
-) {
-  const reader = new DiaryLines();
-  const lines: { start: number; normalizedStart: number; anchor: string; entry: number }[] = [];
-  let origin = 0,
-    end = 0;
-  let onlyAnchor: string | null | undefined;
-  let pastRange = false;
-  const locate = (chunk?: Uint8Array) => {
-    if (pastRange) {
-      return;
-    }
-    for (const line of reader.read(chunk)) {
-      if (line.number < (citation.start_line ?? 1)) {
-        continue;
-      }
-      if (citation.end_line && line.number > citation.end_line) {
-        pastRange = true;
-        return;
-      }
-      if (!lines.length) {
-        const bom =
-          line.start === 0 && line.bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
-        origin = line.normalizedStart + (bom ? 3 : 0);
-      }
-      if (line.normalizedStart - origin <= REMEMBER_EXCERPT_MAX_BYTES * 4) {
-        lines.push({
-          start: line.start,
-          normalizedStart: line.normalizedStart,
-          anchor: line.anchor,
-          entry: line.entry,
-        });
-      }
-      end = line.start + line.bytes.length;
-      if (line.prose) {
-        onlyAnchor = onlyAnchor === undefined || onlyAnchor === line.anchor ? line.anchor : null;
-      }
-    }
-  };
-  const range = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES, {
-    start() {},
-    write: locate,
-  });
-  locate();
-  const first = lines[0];
-  if (!first) {
-    return pending();
-  }
-  if (observation) {
-    const { entry } = observation;
-    if (
-      entry.sha256 === citation.sha256
-        ? entry.end <= first.start || end <= entry.start
-        : onlyAnchor && onlyAnchor !== entry.anchor
-    ) {
-      return false;
-    }
-  }
-  const positionAt = (index: number) => {
-    const normalized = origin + Buffer.byteLength(range.excerpt.slice(0, index));
-    const line = lines.findLast((part) => part.normalizedStart <= normalized)!;
-    return {
-      byte: line.start + normalized - line.normalizedStart,
-      anchor: line.anchor,
-      entry: line.entry,
-    };
-  };
-  const passage = citation.quote ?? range.excerpt;
-  const within = range.excerpt.indexOf(passage);
-  if (range.excerptTruncated || within < 0 || range.excerpt.includes(passage, within + 1)) {
-    return pending();
-  }
-  if (citation.quote && observation) {
-    const begin = positionAt(within),
-      finish = positionAt(within + passage.length);
-    const { entry } = observation;
-    if (
-      entry.sha256 === citation.sha256
-        ? entry.end <= begin.byte || finish.byte <= entry.start
-        : begin.entry === finish.entry && begin.anchor && begin.anchor !== entry.anchor
-    ) {
-      return false;
-    }
-  }
-  const paragraphs = passage
-    .split("\n")
-    .map((line) => (diaryMarker(line) === undefined ? line : ""))
-    .join("\n")
-    .trim()
-    .split(/\n[ \t]*\n+/);
-  const verbatim = Boolean(assertion && paragraphs.some((p) => p.includes(assertion)));
-  const words = verbatim ? assertion : paragraphs.length === 1 ? paragraphs[0] : undefined;
-  const at = words ? passage.indexOf(words) : -1;
-  if (!words || at < 0 || passage.includes(words, at + 1)) {
-    return pending();
-  }
-  const single = verbatim || diarySentences.segment(words).containing(0)?.segment.trim() === words;
-  if (!observation) {
-    return single ? false : pending();
-  }
-
-  const begin = positionAt(within + at);
-  return matchesDiaryAssertion(
-    {
-      start: begin.byte,
-      end: positionAt(within + at + words.length).byte,
-      anchor: begin.anchor,
-      sha256: citation.sha256,
-      unique: "entry",
-    },
-    words,
-    observation,
-    sameSubject,
-    pending,
-    verbatim || (single && words === observation.item.text.trim().replaceAll("\r\n", "\n")),
-  );
-}
-
-export function planDiaryObservations(
+export function planDiaryObservation(
   data: Snapshot,
   withdrawn: Set<string>,
-  source: {
-    attribution: string;
-    root: string;
-    file: string;
-    agentId: string;
-    creation: (id: string) => { agent_id: string | null; raw: string } | undefined;
-    journalEntry: (requestId: string, recordId: string) => DiaryPosition | undefined;
-  },
-  observation?: DiaryObservation,
-): PlannedItem[] {
-  const item = observation?.item;
-  const subject = item && resolveRememberSubject(data, item, withdrawn);
-  const inspector = new EvidenceInspector(source.root);
-  const fromDiary = (c: Evidence) =>
-    c.filename === source.file ||
-    c.attribution === source.file ||
-    c.attribution === source.attribution;
-  const matches = data.records.filter((record) => {
-    if (
-      record.kind !== "claim" ||
-      !record.valid ||
-      record.metadata.record_class === "fixture" ||
-      !record.metadata.evidence?.some(fromDiary)
-    ) {
-      return false;
+  input: { item: RememberItem; excerpt: string; source: DiaryPosition },
+  root: string,
+  createdHere: (id: string) => boolean,
+): PlannedItem {
+  const { item, excerpt, source } = input;
+  const quote = item.text.trim();
+  const excerptHash = digest(excerpt);
+  const inspector = new EvidenceInspector(root);
+  const subject = resolveRememberSubject(data, item, withdrawn);
+  let withdrawnMatch: string | undefined;
+  let ambiguous = false;
+  for (const record of data.records) {
+    if (record.kind !== "claim" || !record.valid || record.metadata.record_class === "fixture") {
+      continue;
     }
-    const pending = (): never => {
-      throw new Error(
-        `The retained diary citation for ${record.id} cannot identify one occurrence. Review that claim's citation and retry. DREAMS.md is still pending.`,
-      );
-    };
-    const original = source.creation(record.id);
-    if (!original?.agent_id) {
-      return pending();
-    }
-    if (original.agent_id !== source.agentId) {
-      return false;
-    }
-    const header =
-      record.revision > 1 && /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(original.raw);
-    if (record.revision > 1 && !header) {
-      return pending();
-    }
-    const metadata = header
-      ? hydrateMetadata(parseYaml(header[1]!), (path) => readSourceDescriptor(source.root, path))
-      : record.metadata;
-    const sameSubject = () => {
-      const entities = metadata.entities ?? [];
-      return subject?.subjectId && entities.length
-        ? sameSet(entities, [subject.subjectId])
-        : !metadata.subject_hint ||
-            !item?.about ||
-            normalize(metadata.subject_hint) === normalize(item.about);
-    };
-    const retained = occurrenceEvidence(metadata, readClaimOccurrence(metadata)?.citation);
-    if (!retained) {
-      return metadata.evidence?.some(fromDiary) ? pending() : false;
-    }
-    if (!fromDiary(retained)) {
-      return false;
-    }
-    const request =
-      retained.attribution === source.attribution &&
-      /^artifacts\/([a-f0-9-]{36})\/excerpt\.txt$/.exec(retained.path)?.[1];
-    const saved = request && source.journalEntry(request, record.id);
-    const body = (header ? original.raw.slice(header[0].length) : record.body).trim();
-    if (saved) {
-      return Boolean(
-        observation &&
-        matchesDiaryAssertion(
-          saved,
-          body.replaceAll("\r\n", "\n"),
-          observation,
-          sameSubject,
-          pending,
-        ),
-      );
-    }
-    const narrowed = !retained.quote && !retained.start_line && occurrenceEvidence(record.metadata);
-    const citation =
-      narrowed && narrowed.path === retained.path && narrowed.sha256 === retained.sha256
-        ? narrowed
-        : retained;
-    return matchesLegacyDiaryCitation(
-      inspector,
-      citation,
-      body.replaceAll("\r\n", "\n"),
-      observation,
-      sameSubject,
-      pending,
+    const citation = occurrenceEvidence(
+      record.metadata,
+      readClaimOccurrence(record.metadata)?.citation,
     );
-  });
-  if (matches.length > 1) {
+    if (!citation || (citation.filename !== "DREAMS.md" && citation.attribution !== "DREAMS.md")) {
+      continue;
+    }
+    const fullFile = citation.sha256 === source.sha256;
+    const oldText = record.body.trim();
+    const literal = oldText === quote || citation.quote === quote;
+    if ((!fullFile && citation.sha256 !== excerptHash) || !createdHere(record.id)) {
+      continue;
+    }
+    const at = excerpt.indexOf(quote);
+    const exactPassage = at >= 0 && !excerpt.includes(quote, at + 1);
+    const startLine = fullFile ? source.startLine : excerpt.slice(0, at).split("\n").length;
+    const endLine = startLine + source.endLine - source.startLine;
+    if (
+      (citation.start_line && startLine < citation.start_line) ||
+      (citation.end_line && endLine > citation.end_line) ||
+      (citation.quote && citation.quote !== quote && citation.quote !== excerpt)
+    ) {
+      continue;
+    }
+    const inspectRange =
+      !source.uniqueQuote && !(exactPassage && (!fullFile || citation.quote === excerpt));
+    const range = inspector.inspect(
+      citation,
+      inspectRange || !literal ? REMEMBER_EXCERPT_MAX_BYTES : 0,
+    );
+    if (
+      !literal &&
+      (range.excerptTruncated || range.excerpt.trim() !== quote.replaceAll("\r\n", "\n"))
+    ) {
+      if (!oldText || !range.excerpt.includes(oldText.replaceAll("\r\n", "\n"))) {
+        ambiguous = true;
+      }
+      continue;
+    }
+    if (
+      inspectRange &&
+      (range.excerptTruncated || range.excerpt.split(quote.replaceAll("\r\n", "\n")).length !== 2)
+    ) {
+      ambiguous = true;
+      continue;
+    }
+    if (!withdrawn.has(record.id)) {
+      return { ...subject, duplicateOf: record.id };
+    }
+    withdrawnMatch ??= record.id;
+  }
+  if (!withdrawnMatch && ambiguous) {
     throw new Error(
-      "Multiple retained claims cite this diary occurrence. Review their citations before completing DREAMS.md.",
+      "The old diary citation does not identify one exact observation. Review its citation before completing DREAMS.md.",
     );
   }
-  return observation && subject
-    ? [{ ...subject, diaryOccurrence: observation.entry, duplicateOf: matches[0]?.id }]
-    : [];
+  return { ...subject, duplicateOf: withdrawnMatch };
 }
 
 /** Preserve source precision and assertion scope instead of treating equal words as equal facts. */
@@ -701,7 +506,7 @@ export function rememberOutput(
   const items = plan.map((p, n) => {
     const first = p.sameAs ?? n,
       saved = inserted.get(first);
-    const { duplicateOf, sameAs: _sameAs, diaryOccurrence: _entry, ...subject } = p;
+    const { duplicateOf, sameAs: _sameAs, ...subject } = p;
     return Object.assign(
       {
         status: saved && first === n && !replayed ? ("inserted" as const) : ("duplicate" as const),

@@ -5,12 +5,7 @@ import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Check } from "typebox/value";
-import {
-  DiaryLines,
-  type DiaryPosition,
-  MEMORY_IMPORT_CHECK_LIMIT,
-  MemoryImportPath,
-} from "./memory-import-progress-contract.js";
+import { MEMORY_IMPORT_CHECK_LIMIT, MemoryImportPath } from "./memory-import-progress-contract.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 
 export function hasMemorySourceSelection(
@@ -94,47 +89,115 @@ export async function selectedMemoryFilePage(
   return { paths: page, nextCursor: paths.length > page.length ? page.at(-1) : undefined };
 }
 
+export type DiaryPosition = {
+  sha256: string;
+  start: number;
+  end: number;
+  startLine: number;
+  endLine: number;
+  uniqueQuote: boolean;
+};
+
+function diaryMarker(line: string, anchor = ""): string | undefined {
+  const text = line.trimEnd();
+  if (text === "---" || /^<!-- openclaw:dreaming:diary:(?:start|end) -->$/.test(text)) {
+    return "";
+  }
+  if (
+    (!anchor.startsWith("*") && /^#{1,6}[ \t]+\S/.test(text)) ||
+    /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:,? [^*]+)?\*$/.test(text)
+  ) {
+    return text;
+  }
+  return undefined;
+}
+
 const ambiguousPassage =
   "This passage occurs more than once in the diary. Include surrounding text that identifies the entry.";
 
 export class DiaryQuoteMismatch extends Error {
-  constructor(readonly sha256: string) {
-    super(
-      "The excerpt does not occur in DREAMS.md within one entry. Read it again. Quote a shorter complete clause that preserves the subject, negation and uncertainty, or copy the punctuation exactly (JSON \\u2019 represents a curly apostrophe). If you cannot verify the observation, leave the diary pending.",
-    );
+  constructor(
+    readonly sha256: string,
+    message = "The excerpt does not occur in DREAMS.md within one entry. Read it again. Quote a shorter complete clause that preserves the subject, negation and uncertainty, or copy the punctuation exactly (JSON \\u2019 represents a curly apostrophe). If you cannot verify the observation, leave the diary pending.",
+  ) {
+    super(message);
   }
 }
 
 type DiaryChunks = AsyncIterable<Buffer> | readonly Buffer[];
 
-async function* diarySourceLines(chunks: DiaryChunks, hash: ReturnType<typeof createHash>) {
-  const reader = new DiaryLines();
+async function* diaryLineBytes(chunks: DiaryChunks, hash: ReturnType<typeof createHash>) {
+  let tail: Buffer = Buffer.alloc(0);
   for await (const chunk of chunks) {
     hash.update(chunk);
-    yield* reader.read(chunk);
+    const bytes = tail.length ? Buffer.concat([tail, chunk]) : chunk;
+    let from = 0;
+    while (from < bytes.length) {
+      const newline = bytes.indexOf(10, from);
+      if (newline < 0 && bytes.length - from <= REMEMBER_EXCERPT_MAX_BYTES) {
+        break;
+      }
+      const end = newline < 0 ? bytes.length : newline + 1;
+      yield bytes.subarray(from, end);
+      from = end;
+    }
+    tail = Buffer.from(bytes.subarray(from));
   }
-  yield* reader.read();
+  if (tail.length) {
+    yield tail;
+  }
 }
 
 async function* diarySections(chunks: DiaryChunks, hash: ReturnType<typeof createHash>) {
   let anchor = "",
     entry = 0,
-    size = 0;
+    size = 0,
+    number = 1,
+    firstLine = 1;
   let parts: Buffer[] = [];
-  for await (const line of diarySourceLines(chunks, hash)) {
-    if (size && (line.entry !== entry || size >= sourcePageBytes)) {
-      yield { anchor, entry, bytes: Buffer.concat(parts, size) };
+  let lineStart = true,
+    first = true,
+    afterDivider = false;
+  for await (const bytes of diaryLineBytes(chunks, hash)) {
+    const line =
+      lineStart && bytes.length <= REMEMBER_EXCERPT_MAX_BYTES ? bytes.toString("utf8") : undefined;
+    const marker =
+      line === undefined
+        ? undefined
+        : diaryMarker(first ? line.replace(/^\uFEFF/u, "") : line, anchor);
+    const newEntry = marker !== undefined && !(afterDivider && marker);
+    if (size && (newEntry || size >= sourcePageBytes)) {
+      yield { anchor, entry, firstLine, bytes: Buffer.concat(parts, size) };
       parts = [];
       size = 0;
     }
-    anchor = line.anchor;
-    entry = line.entry;
-    parts.push(line.bytes);
-    size += line.bytes.length;
+    if (!size) {
+      firstLine = number;
+    }
+    if (marker !== undefined) {
+      entry += Number(newEntry);
+      anchor = marker;
+      afterDivider = marker === "";
+    } else if (line === undefined || line.trim()) {
+      afterDivider = false;
+    }
+    parts.push(bytes);
+    size += bytes.length;
+    first = false;
+    lineStart = bytes.at(-1) === 10;
+    number += Number(lineStart);
   }
   if (size) {
-    yield { anchor, entry, bytes: Buffer.concat(parts, size) };
+    yield { anchor, entry, firstLine, bytes: Buffer.concat(parts, size) };
   }
+}
+
+function newlines(bytes: Buffer) {
+  let count = 0;
+  for (let at = bytes.indexOf(10); at >= 0; at = bytes.indexOf(10, at + 1)) {
+    count++;
+  }
+  return count;
 }
 
 async function inspectDiary(
@@ -143,20 +206,26 @@ async function inspectDiary(
   observation: string,
   about: string,
 ) {
+  const text = observation.trim();
   const needle = Buffer.from(locator),
-    quote = Buffer.from(observation);
+    quote = Buffer.from(text);
   const within = needle.indexOf(quote);
-  if (!observation.trim() || within < 0 || needle.includes(quote, within + 1)) {
-    throw new Error("Give a passage that contains the quoted observation exactly once.");
-  }
+  const validLocator =
+    text && locator.includes(observation) && within >= 0 && !needle.includes(quote, within + 1);
   const hash = createHash("sha256");
-  const counts = new Map<string, number>();
   let tail: Buffer = Buffer.alloc(0),
     previous = -1,
     position = 0,
     total = 0;
-  let selected: { anchor: string; start: number; excerpt: string } | undefined;
-  for await (const { anchor, entry, bytes } of diarySections(chunks, hash)) {
+  let selected: { start: number; startLine: number; excerpt: string } | undefined;
+  let problem = validLocator
+    ? undefined
+    : "Give a passage that contains the quoted observation exactly once.";
+  let subjectError: string | undefined;
+  for await (const { anchor, entry, firstLine, bytes } of diarySections(chunks, hash)) {
+    if (!validLocator) {
+      continue;
+    }
     if (entry !== previous) {
       tail = Buffer.alloc(0);
     }
@@ -164,13 +233,12 @@ async function inspectDiary(
     const hit = window.indexOf(quote, Math.max(0, tail.length - quote.length + 1));
     if (hit >= 0) {
       const count = window.includes(quote, hit + 1) ? 2 : 1;
-      counts.set(anchor, (counts.get(anchor) ?? 0) + count);
       total += count;
     }
     const at = window.indexOf(needle);
     if (at >= 0) {
       if (selected || window.includes(needle, at + 1)) {
-        throw new Error(ambiguousPassage);
+        problem = ambiguousPassage;
       }
       let excerpt = locator;
       if (!excerpt.includes(about) && window.length <= REMEMBER_EXCERPT_MAX_BYTES) {
@@ -182,32 +250,35 @@ async function inspectDiary(
         anchor.includes(about) &&
         !window.toString("utf8").replace(anchor, "").includes(about)
       ) {
-        throw new Error(
-          "The date heading alone cannot supply the subject. Quote a subject from the entry text. If the diary only describes itself, use no_grounded_observations with the checked hash and a reason.",
-        );
+        subjectError =
+          "The date heading alone cannot supply the subject. Quote a subject from the entry text. If the diary only describes itself, use no_grounded_observations with the checked hash and a reason.";
       }
       if (!about.trim() || !excerpt.includes(about) || !excerpt.includes(observation)) {
-        throw new Error(
-          "Copy one contiguous subject phrase exactly as it occurs in the entry. Retry the observation with that phrase in about and a verbatim excerpt containing both.",
-        );
+        subjectError ??=
+          "Copy one contiguous subject phrase exactly as it occurs in the entry. Retry the observation with that phrase in about and a verbatim excerpt containing both.";
       }
-      selected = { anchor, excerpt, start: position - tail.length + at + within };
+      const offset = at + within;
+      const startLine = firstLine - newlines(tail) + newlines(window.subarray(0, offset));
+      selected = { excerpt, start: position - tail.length + offset, startLine };
     }
     previous = entry;
     position += bytes.length;
     tail = window.subarray(Math.max(0, window.length - needle.length + 1));
   }
   const sha256 = hash.digest("hex");
-  if (!selected) {
-    throw new DiaryQuoteMismatch(sha256);
+  if (!selected || problem) {
+    throw new DiaryQuoteMismatch(sha256, problem);
   }
-  const start = selected.start + quote.length - Buffer.byteLength(observation.trimStart());
+  if (subjectError) {
+    throw new Error(subjectError);
+  }
   const entry: DiaryPosition = {
-    anchor: selected.anchor,
-    start,
-    end: start + Buffer.byteLength(observation.trim()),
     sha256,
-    unique: total === 1 ? "diary" : counts.get(selected.anchor) === 1 ? "entry" : false,
+    start: selected.start,
+    end: selected.start + quote.length,
+    startLine: selected.startLine,
+    endLine: selected.startLine + newlines(quote),
+    uniqueQuote: total === 1,
   };
   return { path: "DREAMS.md", sha256, excerpt: selected.excerpt, entry };
 }
