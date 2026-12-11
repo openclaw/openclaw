@@ -51,6 +51,7 @@ describe("i18n", () => {
     ["fa-IR", null, "fa", "rtl"],
     ["ZH-hAnT-CN", null, "zh-TW", "ltr"],
     ["ca-ES", null, "ca", "ltr"],
+    ["sl-SI", null, "sl", "ltr"],
   ])("loads startup locale for browser %s and saved %s", async (language, saved, locale, dir) => {
     const documentElement = stubDocumentLocaleMetadata();
     vi.stubGlobal("navigator", { language });
