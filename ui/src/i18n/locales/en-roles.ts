@@ -99,6 +99,7 @@ const enRoles = {
     toolsDefaultHint:
       "Every default participant tool, including defaults added by later OpenClaw versions.",
     toolsCustomHint: "Exactly the tools you tick. Later defaults won’t be added.",
+    toolAdded: "Added",
     toolsLockedHint:
       "Tools that act as the agent or owner, such as sending channel messages, changing Gateway settings or reaching other sessions, are never available to someone invited into a session.",
     execWarning:
@@ -179,7 +180,12 @@ const enRoles = {
     permanentNoRole: "{name} has no role to copy. Turn on roles or assign them one first.",
     permanentTools: "Tools added on their invited turns",
     permanentAssign: "Assign the new role",
-    permanentSubmit: "Create and assign",
+    permanentSubmit: "Create a role for {name}",
+    permanentAddSubmit: "Add to {name}’s role",
+    permanentDescriptionInPlace:
+      "Only {name} has {role}, so the tools they were allowed in a session are added to it. Every other setting stays the same.",
+    permanentGrantsHintInPlace:
+      "{name}’s session allowances stay until they’re revoked or the session resets. Once {role} includes these tools they’re redundant, and you can revoke them in Session details.",
     permanentGrantsHint:
       "{name}’s session allowances stay until they’re revoked or the session resets. Once {name} has the new role they’re redundant, and you can revoke them in Session details.",
     deleteTitle: "Delete {role}?",
