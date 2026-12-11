@@ -7,12 +7,14 @@ import {
   formatMcpCatalogMissMessage,
   isEmbeddedRunTerminalToolFailure,
 } from "../../agents/embedded-agent-runner/terminal-tool-failure.js";
+import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { shouldSuppressReasoningPayload } from "../../auto-reply/reply-payload.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions.js";
 import {
   resolveProjectedSessionContextTokens,
   resolveTrustedSessionContextTokens,
 } from "../../config/sessions/context-token-provenance.js";
+import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -179,6 +181,21 @@ export async function finalizeCronRun(params: {
         : "resolved";
 
   if (!params.isAborted()) {
+    const repair =
+      prepared.input.job.cyberAccessProgram === undefined
+        ? prepareSessionAccessProgramRepair({
+            config: prepared.cfgWithAgentDefaults,
+            agentId: prepared.agentId,
+            entry: prepared.cronSession.sessionEntry,
+            meta: finalRunResult.meta?.agentMeta,
+          })
+        : undefined;
+    if (repair) {
+      Object.assign(
+        prepared.cronSession.sessionEntry,
+        reduceSessionBookkeeping(prepared.cronSession.sessionEntry, repair),
+      );
+    }
     setCronSessionRuntimeModel({
       entry: prepared.cronSession.sessionEntry,
       provider: providerUsed,

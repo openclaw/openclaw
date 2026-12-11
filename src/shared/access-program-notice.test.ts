@@ -1,0 +1,11 @@
+import { expect, it } from "vitest";
+import { formatAccessProgramFallbackNotice } from "./access-program-notice.js";
+
+it.each([
+  ["daybreak_blue", "daybreak_red", "blue", "red"],
+  ["standard", "daybreak_red", "standard", "red"],
+] as const)("names the actual Access change from %s to %s", (previous, program, from, to) => {
+  expect(formatAccessProgramFallbackNotice({ previous, program })).toBe(
+    `Access level \`${from}\` not available on this model, falling back to \`${to}\`.`,
+  );
+});
