@@ -7,6 +7,8 @@ import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { getComposerTextarea, renderChatInto } from "./chat-view.test-helpers.ts";
 import {
+  getTranscriptState,
+  resetThreadPresentation,
   resetTranscriptSession,
   toggleTranscriptSearch,
 } from "./components/chat-thread-interactions.ts";
@@ -241,5 +243,18 @@ describe("per-pane chat presentation state", () => {
     renderPane(paneB, "pane-b");
     expect(paneA.querySelector(selector)).toBeNull();
     expect(paneB.querySelector(selector)).not.toBeNull();
+    const listeners = new Set<() => void>();
+    const state = getTranscriptState("pane-b").search;
+    state.setQuery({
+      query: "25 ms",
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    expect(listeners.size).toBe(1);
+    resetThreadPresentation("pane-b");
+    expect(listeners.size).toBe(0);
+    expect(state.snapshot.open).toBe(false);
   });
 });

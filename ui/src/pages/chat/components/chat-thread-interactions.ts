@@ -337,6 +337,7 @@ export function resetThreadPresentation(paneId?: string, owner?: ParentNode) {
       // captured writes may finish, but late send completions cannot invent new edits.
       state.asyncQuestionGeneration = (state.asyncQuestionGeneration ?? 0) + 1;
       state.asyncQuestionDrafts = new Map();
+      state.search.reset();
     }
   }
   if (paneId) {

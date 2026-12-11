@@ -76,20 +76,21 @@ export function compileTranscriptSearch(
     : normalizedQuery.replace(/\s+/gu, " ").length - 1;
   const visibleMatches = ({
     texts,
+    readMathTexts,
     readSessionProjections,
-  }: ReturnType<typeof markdownVisibleTexts>) => {
+  }: ReturnType<typeof markdownVisibleTexts>): boolean => {
     if (texts.some(phraseMatches)) {
       return true;
     }
-    if (!readSessionTitle || !readSessionProjections) {
-      return false;
-    }
-    for (const { text, start, end } of readSessionProjections(readSessionTitle)) {
-      if (phraseMatches(text.slice(Math.max(0, start - titleContext), end + titleContext))) {
-        return true;
+    if (readSessionTitle && readSessionProjections) {
+      for (const { text, start, end } of readSessionProjections(readSessionTitle)) {
+        if (phraseMatches(text.slice(Math.max(0, start - titleContext), end + titleContext))) {
+          return true;
+        }
       }
     }
-    return false;
+    const rendered = readMathTexts?.();
+    return rendered ? visibleMatches(rendered) : false;
   };
   const sourceMatches = (markdown: string | null) =>
     normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);

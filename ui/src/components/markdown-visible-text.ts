@@ -33,12 +33,12 @@ type SessionLinkReference = {
   href: string;
   start: number;
   end: number;
-  title?: string;
 };
-type SessionTextPart = string | { link: SessionLinkReference; text: string };
+type SessionTextPart = string | { index: number; text: string };
 type SessionTextProjection = { text: string; start: number; end: number };
 type VisibleTexts = {
   texts: readonly string[];
+  readMathTexts?: () => VisibleTexts | undefined;
   readSessionProjections?: (
     readTitle: (key: string, href: string) => string | undefined,
   ) => readonly SessionTextProjection[];
@@ -49,7 +49,6 @@ const visibleTexts = new WeakMap<
     markdown: string;
     document?: boolean;
     assistant?: boolean;
-    mathPending?: boolean;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
     visible: VisibleTexts;
   }
@@ -136,6 +135,74 @@ function collectVisibleText(
   return math;
 }
 
+function withSessionTitles(
+  texts: readonly string[],
+  projections: readonly string[][] | undefined,
+  sessionLinks: readonly SessionLinkReference[],
+): VisibleTexts {
+  const visible: VisibleTexts = { texts };
+  if (projections) {
+    const templates = projections.map((projection) => {
+      const segments: SessionTextPart[] = [];
+      let cursor = 0;
+      for (const [index, link] of sessionLinks.entries()) {
+        segments.push(projection.slice(cursor, link.start).join(""), {
+          index,
+          text: projection.slice(link.start, link.end).join(""),
+        });
+        cursor = link.end;
+      }
+      segments.push(projection.slice(cursor).join(""));
+      return segments;
+    });
+    const titles: (string | undefined)[] = [];
+    let resolved: readonly SessionTextProjection[] | undefined;
+    visible.readSessionProjections = (readTitle) => {
+      let changed = false;
+      let hasTitle = false;
+      for (const [index, link] of sessionLinks.entries()) {
+        const title = readTitle(link.key, link.href);
+        hasTitle ||= title !== undefined;
+        if (titles[index] !== title) {
+          titles[index] = title;
+          changed = true;
+        }
+      }
+      if (!resolved || changed) {
+        resolved = hasTitle
+          ? templates.map((parts, index) => {
+              const source = (texts[index] ?? texts[0]!).replace(/\s+/gu, " ");
+              const text = parts
+                .map((part) =>
+                  typeof part === "string" ? part : (titles[part.index] ?? part.text),
+                )
+                .join("")
+                .normalize("NFC")
+                .replace(/\s+/gu, " ");
+              let start = 0;
+              while (
+                start < source.length &&
+                start < text.length &&
+                source[start] === text[start]
+              ) {
+                start += 1;
+              }
+              let end = text.length;
+              let sourceEnd = source.length;
+              while (end > start && sourceEnd > start && text[end - 1] === source[sourceEnd - 1]) {
+                end -= 1;
+                sourceEnd -= 1;
+              }
+              return { text, start, end };
+            })
+          : [];
+      }
+      return resolved;
+    };
+  }
+  return visible;
+}
+
 /** Search the Raw and Tree presentations separately; a phrase cannot span two views. */
 export function markdownVisibleTexts(
   owner: unknown,
@@ -157,7 +224,6 @@ export function markdownVisibleTexts(
     (cached.document === undefined ||
       (cached.document === document &&
         cached.assistant === assistant &&
-        !(cached.mathPending && getLoadedMarkdownMath()) &&
         cached.userSkillCommands === options.userSkillCommands))
   ) {
     return cached.visible;
@@ -171,11 +237,10 @@ export function markdownVisibleTexts(
     return visible;
   }
   const sessionLinks: SessionLinkReference[] = [];
-  let sessionTexts: SessionTextPart[][] | undefined;
+  let projections: string[][] | undefined;
   let raw = markdown;
   let tree: string | undefined;
-  let rendered: string[] | undefined;
-  let mathPending = false;
+  let readMathTexts: VisibleTexts["readMathTexts"];
   const json = formatted ? parseMarkdownJson(markdown) : null;
   if (json?.root && assistant) {
     tree = renderMarkdownJsonTree(json, "text");
@@ -202,49 +267,55 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      const math = collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks);
+      const math = collectVisibleText(
+        parser.parse(source, environment),
+        parts,
+        trees,
+        sessionLinks,
+      );
       raw = parts.join("");
-      const mathRuntime = math && getLoadedMarkdownMath();
-      const mathParts = mathRuntime ? [...parts] : undefined;
-      if (math && mathParts && mathRuntime) {
-        for (const [index, token] of math) {
-          mathParts[index] =
-            mathRuntime.getMarkdownMathText(token.content, token.markup !== "\\)") +
-            (token.block ? "\n" : "");
-        }
-        rendered = [mathParts.join("")];
-      } else if (math && typeof window !== "undefined") {
-        mathPending = true;
-        void loadMarkdownMath();
+      if (math) {
+        const rawParts = trees?.length ? [...parts] : parts;
+        let rendered: VisibleTexts | undefined;
+        readMathTexts = () => {
+          if (rendered) {
+            return rendered;
+          }
+          const runtime = getLoadedMarkdownMath();
+          if (!runtime) {
+            if (typeof window !== "undefined") {
+              void loadMarkdownMath();
+            }
+            return undefined;
+          }
+          const projected = [...rawParts];
+          for (const [index, token] of math) {
+            projected[index] =
+              runtime.getMarkdownMathText(token.content, token.markup !== "\\)") +
+              (token.block ? "\n" : "");
+          }
+          const texts = [projected.join("").normalize("NFC")];
+          const mathProjections = sessionLinks.length
+            ? [trees?.length ? [...projected] : projected]
+            : undefined;
+          if (trees?.length) {
+            for (const [index, text] of trees) {
+              projected[index] = text;
+            }
+            texts.push(projected.join("").normalize("NFC"));
+            mathProjections?.push(projected);
+          }
+          rendered = withSessionTitles(texts, mathProjections, sessionLinks);
+          return rendered;
+        };
       }
-      const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
+      projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {
         for (const [index, text] of trees) {
           parts[index] = text;
-          if (mathParts) {
-            mathParts[index] = text;
-          }
         }
         tree = parts.join("");
-        if (mathParts) {
-          rendered?.push(mathParts.join(""));
-        }
         projections?.push(parts);
-      }
-      if (projections) {
-        sessionTexts = projections.map((projection) => {
-          const segments: SessionTextPart[] = [];
-          let cursor = 0;
-          for (const link of sessionLinks) {
-            segments.push(projection.slice(cursor, link.start).join(""), {
-              link,
-              text: projection.slice(link.start, link.end).join(""),
-            });
-            cursor = link.end;
-          }
-          segments.push(projection.slice(cursor).join(""));
-          return segments;
-        });
       }
     } catch {
       // As in the renderer, failed parses keep literal source. Cache that result too.
@@ -254,58 +325,9 @@ export function markdownVisibleTexts(
   if (tree !== undefined && tree !== raw) {
     texts.push(tree.normalize("NFC"));
   }
-  if (rendered) {
-    for (const text of rendered) {
-      const normalized = text.normalize("NFC");
-      if (!texts.includes(normalized)) {
-        texts.push(normalized);
-      }
-    }
-  }
-  const visible: VisibleTexts = { texts };
-  if (sessionTexts) {
-    const templates = sessionTexts;
-    let resolved: readonly SessionTextProjection[] | undefined;
-    visible.readSessionProjections = (readTitle) => {
-      let changed = false;
-      let hasTitle = false;
-      for (const link of sessionLinks) {
-        const title = readTitle(link.key, link.href);
-        hasTitle ||= title !== undefined;
-        if (link.title !== title) {
-          link.title = title;
-          changed = true;
-        }
-      }
-      if (!resolved || changed) {
-        resolved = hasTitle
-          ? templates.map((parts, index) => {
-              const source = (texts[index] ?? texts[0]!).replace(/\s+/gu, " ");
-              const text = parts
-                .map((part) => (typeof part === "string" ? part : (part.link.title ?? part.text)))
-                .join("")
-                .normalize("NFC")
-                .replace(/\s+/gu, " ");
-              let start = 0;
-              while (
-                start < source.length &&
-                start < text.length &&
-                source[start] === text[start]
-              ) {
-                start += 1;
-              }
-              let end = text.length;
-              let sourceEnd = source.length;
-              while (end > start && sourceEnd > start && text[end - 1] === source[sourceEnd - 1]) {
-                end -= 1;
-                sourceEnd -= 1;
-              }
-              return { text, start, end };
-            })
-          : [];
-      }
-      return resolved;
-    };
+  const visible = withSessionTitles(texts, projections, sessionLinks);
+  if (readMathTexts) {
+    visible.readMathTexts = readMathTexts;
   }
   if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
@@ -314,7 +336,6 @@ export function markdownVisibleTexts(
       assistant,
       userSkillCommands: options.userSkillCommands,
       visible,
-      mathPending,
     });
   }
   return visible;

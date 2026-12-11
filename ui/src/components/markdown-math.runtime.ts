@@ -147,7 +147,7 @@ export function renderMarkdownMath(source: string, displayMode: boolean): Docume
 export function getMarkdownMathText(
   source: string,
   displayMode: boolean,
-  fragment?: DocumentFragment,
+  fragment?: ParentNode,
 ): string {
   const key = `${Number(displayMode)}${source}`;
   const cached = mathTexts.get(key);
@@ -170,21 +170,28 @@ function readMarkdownMathText(mathml: Element | null | undefined) {
   if (mathml?.firstElementChild?.localName !== "math") {
     return undefined;
   }
-  const walker = document.createTreeWalker(mathml, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-  let text = "";
-  while (walker.nextNode()) {
-    const node = walker.currentNode;
+  const read = (node: Node): string => {
     if (node instanceof Text) {
-      text += node.data;
-    } else if (
-      node instanceof Element &&
-      node.localName === "mspace" &&
-      Number.parseFloat(node.getAttribute("width") ?? "") > 0
-    ) {
-      text += " ";
+      return node.data;
     }
-  }
-  return text;
+    if (!(node instanceof Element)) {
+      return "";
+    }
+    if (node.localName === "mspace") {
+      return Number.parseFloat(node.getAttribute("width") ?? "") > 0 ? " " : "";
+    }
+    const separator =
+      /^(?:mfrac|mroot|msub|msup|msubsup|munder|mover|munderover|mtable|mtr)$/u.test(node.localName)
+        ? " "
+        : "";
+    const text = Array.from(node.childNodes, read).join(separator);
+    return node.localName === "mo" &&
+      node.getAttribute("fence") !== "true" &&
+      !/^[\p{Ps}\p{Pe}|‖∣∥]+$/u.test(text)
+      ? ` ${text} `
+      : text;
+  };
+  return read(mathml);
 }
 
 export function typesetMarkdownMath(element: HTMLElement, literal: string, displayMode: boolean) {
@@ -221,7 +228,12 @@ export function typesetMarkdownMath(element: HTMLElement, literal: string, displ
   }
   // Only sanitized generated nodes enter the light DOM. Source remains readable
   // when rendering fails.
-  const text = getMarkdownMathText(source, displayMode, fragment);
   element.replaceChildren(fragment);
-  rememberRenderedMarkdownMathSource(element, { source, literal, text });
+  rememberRenderedMarkdownMathSource(element, {
+    source,
+    literal,
+    get text() {
+      return getMarkdownMathText(source, displayMode, element);
+    },
+  });
 }

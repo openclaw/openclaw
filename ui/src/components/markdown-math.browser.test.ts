@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import { compileTranscriptSearch } from "../pages/chat/chat-transcript-query.ts";
 import "../styles/chat/text.css";
+import { getLoadedMarkdownMath } from "./markdown-math-element.ts";
 import { markdownTableCopyText } from "./markdown-tables.ts";
 import { toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
@@ -42,6 +43,38 @@ afterEach(() => {
 });
 
 describe("Control UI lazy LaTeX rendering", () => {
+  it("loads equation search text only after source and visible prose miss", async () => {
+    const message = {
+      role: "assistant",
+      content: String.raw`The **latency** is \(25\text{ ms}\).`,
+    };
+    expect(compileTranscriptSearch("The latency is").matches!(message)).toBe(true);
+    expect(getLoadedMarkdownMath()).toBeUndefined();
+    const search = compileTranscriptSearch("25 ms");
+    const ready = Promise.withResolvers<void>();
+    const stop = search.subscribe!(ready.resolve);
+    expect(search.matches!(message)).toBe(false);
+    await ready.promise;
+    stop();
+    expect(search.matches!(message)).toBe(true);
+    const linked = {
+      role: "assistant",
+      content: String.raw`agent:main:design-notes took \(25\text{ ms}\).`,
+    };
+    let title = "Design notes";
+    const combined = compileTranscriptSearch("Design notes took 25 ms", () => title);
+    expect(combined.matches!(linked)).toBe(true);
+    title = "Updated notes";
+    expect(compileTranscriptSearch("Updated notes took", () => title).matches!(linked)).toBe(true);
+    expect(combined.matches!(linked)).toBe(false);
+    expect(
+      compileTranscriptSearch("12").matches!({
+        role: "assistant",
+        content: String.raw`\(\frac{1}{2}\)`,
+      }),
+    ).toBe(false);
+  });
+
   it("automatically typesets completed cached snapshots on every Markdown surface", async () => {
     const source = "Euler: \\(e^{i\\pi}+1=0\\)\n\n$$\n\\int_0^1 x^2 dx = \\frac{1}{3}\n$$";
     const cached = toSanitizedMarkdownHtml(source);
@@ -208,6 +241,7 @@ describe("Control UI lazy LaTeX rendering", () => {
     ["≠", String.raw`a \neq b`],
     ["≠", String.raw`a \ne b`],
     ["x ≤ y", String.raw`x \leq y`],
+    ["x ≤ y", String.raw`x\leq y`],
   ])("finds %s rendered by %s", async (symbol, equation) => {
     const markdown = `\\(${equation}\\)`;
     const host = mount(markdown);
