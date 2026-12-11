@@ -393,6 +393,30 @@ test("creates a two-word worktree name before an initial turn can generate its t
   }
 });
 
+test("a long session label names a short worktree branch", async () => {
+  const { storePath } = await workspaceFixture("openclaw-session-worktree-long-label-");
+  const context = { dedupe: new Map() };
+  let key: string | undefined;
+  try {
+    const created = await request<{ key: string }>(
+      "sessions.create",
+      {
+        agentId: "main",
+        worktree: true,
+        label: "Repair the Telegram final delivery custody lane for issue 182487",
+      },
+      { ...controlUiClient, context },
+    );
+    key = created.key;
+    await settleWorkspaceRuns(context, storePath, key);
+    expect((await managedWorktrees.findLiveByOwner("session", key))?.branch).toMatch(
+      /^openclaw\/repair-the-telegram-final-delivery-[0-9a-f]{6}$/,
+    );
+  } finally {
+    await cleanupWorktree(context, storePath, key);
+  }
+});
+
 test("sessions.create rejects another plugin's session before naming or worktree preparation", async () => {
   const { storePath } = await workspaceFixture("openclaw-session-protected-title-");
   const sessionKey = "agent:main:dashboard:protected-title";

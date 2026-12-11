@@ -244,7 +244,7 @@ const config = {
 };
 setRuntimeConfigSnapshot(config, config);
 const { resolveSandboxConfigForAgent } = await import("../../src/agents/sandbox/config.js");
-const { cloneLocalWorkspaceTemplate } =
+const { cloneLocalWorkspaceTemplate, prepareLocalWorkspaceTemplate } =
   await import("../../src/gateway/worker-environments/local-workspace-template.js");
 const { withWorktreePreparationTiming } =
   await import("../../src/agents/worktrees/preparation-timing.js");
@@ -309,20 +309,36 @@ async function clone(label: string, ref: string, verify = true) {
         };
       },
       () =>
-        withWorktreePreparationTiming("managed", () =>
-          cloneLocalWorkspaceTemplate({
+        withWorktreePreparationTiming("managed", async () => {
+          const inputs = {
             source: repo,
             repoRoot: repo,
             baseCommit,
-            destination,
-            branch: `openclaw/${label}`,
             temporaryRoot: path.join(output, "tmp"),
             templateRoot,
             env: process.env,
             sandbox,
             guard,
-          }),
-        ),
+          };
+          const target = { destination, branch: `openclaw/${label}`, guard };
+          if (values["baseline-dir"] && cloneLocalWorkspaceTemplate.length === 1) {
+            const cloned: unknown = await Reflect.apply(cloneLocalWorkspaceTemplate, undefined, [
+              { ...inputs, ...target },
+            ]);
+            return Boolean(cloned);
+          }
+          const selected = await prepareLocalWorkspaceTemplate({ ...inputs, buildCacheInputs: [] });
+          assert(selected, "Dependency template is required for the measurement");
+          let outcome: unknown;
+          try {
+            return await cloneLocalWorkspaceTemplate(selected, target);
+          } catch (error) {
+            outcome = error;
+            throw error;
+          } finally {
+            await selected.record.release(outcome);
+          }
+        }),
     ),
   );
   const elapsedMs = performance.now() - started;

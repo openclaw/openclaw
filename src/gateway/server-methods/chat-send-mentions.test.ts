@@ -861,7 +861,7 @@ describe("committed human mentions", () => {
         throw new Error("Expected queued input database");
       }
       const target = { ...fixture.scope, storePath: physical.path };
-      const captured = await captureSessionQueuedInputsForRestart(target);
+      const captured = await captureSessionQueuedInputsForRestart(target, [target]);
       expect(captured.queuedInputIds).toHaveLength(1);
       await persistRunningSessionsForRestart({ cfg: getRuntimeConfig() });
       expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual({

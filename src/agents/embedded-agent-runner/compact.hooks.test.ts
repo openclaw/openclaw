@@ -734,6 +734,31 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     toolOptions: () => mockCallArg(createOpenClawCodingToolsMock),
   });
 
+  it.each([true, false])(
+    "uses the resolved signed thinking retention policy for standalone compaction (%s)",
+    async (preserveSignedThinkingBeforeCompaction) => {
+      const buildRuntimePlan = expectDefined(
+        buildAgentRuntimePlanMock.getMockImplementation(),
+        "runtime plan fixture",
+      );
+      buildAgentRuntimePlanMock.mockImplementation((params) => {
+        const plan = buildRuntimePlan(params);
+        plan.transcript.resolvePolicy = () => ({
+          ...plan.transcript.policy,
+          preserveSignedThinkingBeforeCompaction,
+        });
+        return plan;
+      });
+
+      const result = await compactWorkspace();
+
+      expect(result.ok).toBe(true);
+      expect(mockCallArg(createAgentSessionMock)).toMatchObject({
+        preserveSignedThinkingBeforeCompaction,
+      });
+    },
+  );
+
   it("keeps refused compaction definitions without granting replay access", async () => {
     const source = createStubTool("exec");
     const refused = markAgentToolExecutionUnavailable(
@@ -2114,6 +2139,29 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     expect(result).toMatchObject(compacted);
     expect(contextEngineCompactMock).toHaveBeenCalledTimes(1);
   });
+  it("compacts natively when the owning engine can't run on the chat's harness", async () => {
+    resolveAgentHarnessPolicyMock.mockReturnValue({ runtime: "acp-antigravity" });
+    mockContextEngine(true, false, {
+      info: {
+        ownsCompaction: true,
+        hostRequirements: { "agent-run": { requiredCapabilities: ["compact"] } },
+      },
+    });
+    mockNativeCompactionSuccess();
+
+    const result = await compactQueued({
+      provider: "acp-antigravity",
+      model: "gemini-4-hydrogen",
+      agentHarnessId: "acp-antigravity",
+    });
+
+    expect(result).toMatchObject({ ok: true, compacted: true, compactionKind: "native-harness" });
+    expect(contextEngineCompactMock).not.toHaveBeenCalled();
+    expect(maybeCompactAgentHarnessSessionMock.mock.calls[0]?.[1]).not.toHaveProperty(
+      "nativeCompactionRequest",
+    );
+  });
+
   it("prepares native harness auth without a host profile", async () => {
     vi.stubEnv("CODEX_API_KEY", "");
     vi.stubEnv("OPENAI_API_KEY", "");

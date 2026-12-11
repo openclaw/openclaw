@@ -166,7 +166,7 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
             status: "error",
             error: err.message,
             nextAction:
-              "Do not retry update_goal. No active goal requires a status change — continue this turn and provide your response to the user.",
+              "Do not retry update_goal. Call get_goal if you need the current goal, then continue this turn and provide your response to the user.",
           });
         }
         throw err;

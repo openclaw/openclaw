@@ -92,7 +92,7 @@ The migration creates empty archive metadata tables and indexes. It does not sca
 
 ### Transcript metadata index (same-version additive index)
 
-Agent schema 47 adds a nonunique expression index,
+Agent schema 48 also adds a nonunique expression index,
 `idx_agent_transcript_events_session_metadata`, on
 `transcript_events(session_id, created_at, coalesce(event_utf8_bytes, octet_length(event_json)), seq)`.
 It lets transcript statistics and orphan-reclaim probes read metadata without
@@ -106,9 +106,9 @@ index repair. The index is listed in
 the pre-repair shape until that owner runs. Older same-version SQLite readers and
 writers accept the extra index, and SQLite maintains it transparently.
 
-PostgreSQL v47 keeps its exact sealed catalog: the generator records this as a
+PostgreSQL v48 keeps its exact sealed catalog: the generator records this as a
 same-version SQLite index and defers PostgreSQL adoption to the next natural agent
-migration. Historical SQLite catalogs below v47 remain byte-identical because the
+migration. Historical SQLite catalogs below v48 remain byte-identical because the
 canonical block is stripped before historical schemas are generated.
 
 ### Agent schema 46
