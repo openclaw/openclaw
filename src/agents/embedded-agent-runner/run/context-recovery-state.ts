@@ -1,12 +1,9 @@
-import type { AgentRunContext } from "../../../infra/agent-run-registry.types.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import type { EmbeddedAgentMeta } from "../types.js";
 import type { EmbeddedContextAccountingEvent } from "./internal-params.js";
 
-export function createEmbeddedRunContextRecoveryState(
-  continuation?: AgentRunContext["transcriptContinuation"],
-) {
-  let settledToolEffects: boolean | undefined = continuation ? true : undefined;
+export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?: boolean) {
+  let settledToolEffects = initialSettledToolEffects;
   const state = {
     autoCompactionCount: 0,
     // SAFETY: No budget exists until the active physical attempt supplies prepared foreground facts.
@@ -19,7 +16,6 @@ export function createEmbeddedRunContextRecoveryState(
     overflowRecoveryAttempted: false,
     /** One rejected-history compaction per run; a successful call does not re-arm it. */
     rejectedHistoryCompactionAttempted: false,
-    includeToolFailureInstruction: continuation?.includeToolFailureInstruction === true,
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
     observeToolSettlement(settled: boolean | undefined) {

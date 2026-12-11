@@ -299,7 +299,9 @@ export async function recoverEmbeddedRunAttempt(input: {
   }
   // A tool-free retry has no new settlement evidence. It neither erases a
   // proven batch nor makes an earlier unproven effect safe to hand off.
-  input.contextRecoveryState.includeToolFailureInstruction ||= Boolean(attempt.lastToolError);
+  if (attempt.lastToolError) {
+    sessionPromptState.activePrompt.includeToolFailureInstruction = true;
+  }
   const settledRunTools = input.contextRecoveryState.observeToolSettlement(
     currentAttemptReplaySafe && attempt.itemLifecycle.startedCount === 0
       ? undefined
@@ -502,7 +504,8 @@ export async function recoverEmbeddedRunAttempt(input: {
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
       unsettledTail: true,
-      includeToolFailureInstruction: input.contextRecoveryState.includeToolFailureInstruction,
+      includeToolFailureInstruction:
+        sessionPromptState.activePrompt.includeToolFailureInstruction === true,
     });
     await emitRetryStatus({
       attempt: 1,
@@ -591,7 +594,8 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
-      includeToolFailureInstruction: input.contextRecoveryState.includeToolFailureInstruction,
+      includeToolFailureInstruction:
+        sessionPromptState.activePrompt.includeToolFailureInstruction === true,
       // Native snapshots contain only this attempt; embedded retries reload their full transcript.
       // Accumulating embedded snapshots retains another history on every provider rejection.
       messages: runtime.pluginHarnessOwnsTransport ? attempt.messagesSnapshot : undefined,
@@ -702,7 +706,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     const continuation = {
       unsettledTail: !rejectedWithoutOutput,
-      ...(input.contextRecoveryState.includeToolFailureInstruction
+      ...(sessionPromptState.activePrompt.includeToolFailureInstruction
         ? { includeToolFailureInstruction: true }
         : {}),
     };

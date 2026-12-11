@@ -147,8 +147,17 @@ async function recordedState(overrides: Partial<UserTurnTranscriptRecorder> = {}
   );
 }
 
-function expectInternalPrompt(state: PromptState, override: string) {
-  expect(state.activePrompt).toEqual({ override, persisted: true, internal: true });
+function expectInternalPrompt(
+  state: PromptState,
+  override: string,
+  includeToolFailureInstruction?: true,
+) {
+  expect(state.activePrompt).toEqual({
+    override,
+    persisted: true,
+    internal: true,
+    ...(includeToolFailureInstruction ? { includeToolFailureInstruction } : {}),
+  });
   expect(state.suppressNextUserMessagePersistence).toBe(true);
 }
 
@@ -515,7 +524,9 @@ describe("embedded run session prompt state", () => {
 
     state.continueFromCurrentTranscript({ includeToolFailureInstruction: true });
 
-    expectInternalPrompt(state, CONTINUE_AFTER_TOOL_FAILURE_PROMPT);
+    await state.prepareCompactedTranscriptRetry(() => {});
+    state.continueFromCurrentTranscript();
+    expectInternalPrompt(state, CONTINUE_AFTER_TOOL_FAILURE_PROMPT, true);
   });
 
   it.each([
@@ -586,6 +597,9 @@ describe("embedded run session prompt state", () => {
                 persisted: true,
                 internal: false,
                 replayCurrentTranscript: replays,
+                ...(replays === "with_tool_failure_instruction"
+                  ? { includeToolFailureInstruction: true }
+                  : {}),
               }
             : { override: CONTINUE_FROM_TRANSCRIPT_PROMPT, persisted: true, internal: true },
         );

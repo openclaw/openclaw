@@ -155,7 +155,9 @@ export async function runPreparedEmbeddedLoop(
   const runRetryBudget = createRunRetryBudget(
     resolveMaxRunRetryIterations(profileCandidates.length),
   );
-  const contextRecoveryState = createEmbeddedRunContextRecoveryState(transcriptContinuation);
+  const contextRecoveryState = createEmbeddedRunContextRecoveryState(
+    transcriptContinuation ? true : undefined,
+  );
   let bootstrapPromptWarningSignaturesSeen =
     params.bootstrapPromptWarningSignaturesSeen ??
     (params.bootstrapPromptWarningSignature ? [params.bootstrapPromptWarningSignature] : []);
@@ -521,7 +523,8 @@ export async function runPreparedEmbeddedLoop(
                 sessionPromptState.activePrompt.persisted &&
                 params.modelRun !== true &&
                 params.promptMode !== "none",
-              includeToolFailureInstruction: Boolean(attempt.lastToolError),
+              includeToolFailureInstruction:
+                sessionPromptState.activePrompt.includeToolFailureInstruction,
             },
           );
           return providerReview.finish(supersededContinuation);
