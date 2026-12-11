@@ -42,6 +42,38 @@ function attachmentHost(overrides: NonNullable<Parameters<typeof makeChatHost>[0
 
 useChatSendBrowserFixture();
 
+it.each(["standard", "daybreak_blue"] as const)(
+  "never escalates %s to daybreak_red before sending on a Red-only model",
+  async (selected) => {
+    const row = {
+      ...sessionRow(),
+      sessionId: "access-no-escalate",
+      modelProvider: "openai",
+      model: "sample-cyber",
+      cyberAccessProgram: selected,
+    };
+    const host = makeChatHost({
+      chatMessage: "Do not escalate",
+      currentSessionId: row.sessionId,
+      sessionsResult: sessions(row),
+      chatModelCatalog: [
+        {
+          id: row.model,
+          provider: row.modelProvider,
+          name: "Sample cyber",
+          available: true,
+          availableAccessPrograms: { cyber: ["daybreak_red"] },
+          cyberAccessProgramDefault: "standard",
+        },
+      ],
+      requestHandlers: sendStarted,
+    });
+    await handleSendChat(host);
+    expect(requestCalls(host.request, "sessions.patch")).toHaveLength(0);
+    expect(findChatSendPayload(host)).toMatchObject({ message: "Do not escalate" });
+  },
+);
+
 it.each(["access", "recovery", "session"])("retains the composer behind %s", async (hold) => {
   const message = hold === "recovery" ? "" : "keep this draft";
   const earlierError = hold === "access" ? "Earlier request failed" : undefined;

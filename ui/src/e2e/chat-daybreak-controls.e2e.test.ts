@@ -35,7 +35,8 @@ suite.define(() => {
     { model: "sample-standard", selected: "standard", scenario: "hide" },
     { model: "sample-standard", selected: "daybreak_blue", scenario: "clear stale" },
     { model: "sample-unknown", selected: "daybreak_blue", scenario: "preserve unknown" },
-    { model: "gpt-6-cyber", selected: "daybreak_blue", scenario: "remap on send" },
+    { model: "gpt-6-cyber", selected: "daybreak_blue", scenario: "no escalation on send" },
+    { model: "gpt-6-cyber", selected: "standard", scenario: "no escalation on send" },
   ] satisfies { model: string; selected: CyberAccessProgram; scenario: string }[])(
     "Daybreak: $scenario",
     ({ model, selected, scenario }) =>
@@ -69,10 +70,12 @@ suite.define(() => {
               params: expect.objectContaining({
                 key,
                 model: "openai/gpt-6-cyber",
-                cyberAccessProgram: "daybreak_red",
               }),
             }),
           ]);
+          expect((await gateway.getRequests("sessions.patch"))[0]?.params).not.toHaveProperty(
+            "cyberAccessProgram",
+          );
           return;
         }
 
@@ -96,12 +99,12 @@ suite.define(() => {
           await page.locator(".chat-group.assistant", { hasText: text }).waitFor();
         };
 
-        if (scenario === "preserve unknown" || scenario === "remap on send") {
+        if (scenario === "preserve unknown" || scenario === "no escalation on send") {
           await menu.waitFor();
           const unknown = scenario === "preserve unknown";
           expect(await toggle.count()).toBe(unknown ? 0 : 1);
           await trigger.click();
-          await sendAndReceive(unknown ? "daybreak_blue" : "daybreak_red", !unknown);
+          await sendAndReceive(selected, false);
           return;
         }
 
@@ -119,10 +122,10 @@ suite.define(() => {
             expect(await toggle.isEnabled()).toBe(true);
             expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
             await trigger.click();
-            await sendAndReceive();
+            await sendAndReceive("standard");
             expect(
               (await gateway.getRequests("sessions.patch")).map(({ params }) => params),
-            ).toEqual([expect.objectContaining({ key, cyberAccessProgram: null })]);
+            ).toEqual([expect.objectContaining({ key, cyberAccessProgram: "standard" })]);
           }
           return;
         }
@@ -135,13 +138,13 @@ suite.define(() => {
           expect(patch.params).toMatchObject({
             key,
             model: "openai/sample-standard",
-            cyberAccessProgram: null,
+            cyberAccessProgram: "standard",
           });
           await trigger.click();
           await menu.waitFor();
           expect(await toggle.count()).toBe(0);
           await trigger.click();
-          await sendAndReceive();
+          await sendAndReceive("standard");
           return;
         }
 

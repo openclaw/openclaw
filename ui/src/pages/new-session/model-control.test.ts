@@ -917,7 +917,8 @@ const daybreakCyber: ModelCatalogEntry = {
 };
 
 it.each([
-  { programs: { cyber: ["standard"] }, expected: undefined },
+  { programs: { cyber: ["standard"] }, expected: "standard" },
+  { programs: { cyber: ["daybreak_red"] }, expected: "daybreak_blue" },
   { programs: undefined, expected: "daybreak_blue" },
 ] satisfies {
   programs: ModelCatalogEntry["availableAccessPrograms"];
@@ -940,7 +941,7 @@ it.each([
   expect(control.draftSelection("main")?.cyberAccessProgram).toBe(scenario.expected);
 });
 
-it("saves one model selection with mandatory Daybreak, then follows the new model back", async () => {
+it("does not select Red on model switch, then downgrades explicitly selected Red to Blue", async () => {
   const { context, control, changed } = setup([daybreakMainline, daybreakCyber]);
   const agent = { id: "main", model: { primary: "openai/" + daybreakMainline.id } };
   control.load(context, "main", true, { agent });
@@ -950,9 +951,11 @@ it("saves one model selection with mandatory Daybreak, then follows the new mode
   expect(changed).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       model: "openai/" + daybreakCyber.id,
-      cyberAccessProgram: "daybreak_red",
     }),
   );
+  expect(control.accessProgramForSubmission()).toBe("standard");
+  const props = control.renderProps({ context, agentId: "main", agent, sending: false });
+  props.onAccessProgramSelect?.("daybreak_red", props.sessionKey);
   expect(control.accessProgramForSubmission()).toBe("daybreak_red");
   control.selectModel("openai/" + daybreakMainline.id);
   expect(control.draftSelection("main")?.cyberAccessProgram).toBe("daybreak_blue");
@@ -973,10 +976,13 @@ it("keeps a configured Daybreak default on when switching to a Standard-default 
   expect(control.accessProgramForSubmission()).toBe("daybreak_blue");
 });
 
-it("carries a first-use mandatory Daybreak draft over as Blue", async () => {
+it("downgrades an explicitly selected Red draft to Blue", async () => {
   const { context, control } = setup([daybreakMainline, daybreakCyber]);
   const agent = { id: "main", model: { primary: "openai/" + daybreakCyber.id } };
-  control.load(context, "main", true, { agent });
+  control.load(context, "main", true, {
+    agent,
+    preference: { cyberAccessProgram: "daybreak_red" },
+  });
   await control.metadataRead;
   expect(control.accessProgramForSubmission()).toBe("daybreak_red");
   control.selectModel("openai/" + daybreakMainline.id);
@@ -989,7 +995,7 @@ it.each([
     model: { ...daybreakMainline, cyberAccessProgramDefault: "daybreak_blue" },
     expected: "daybreak_blue",
   },
-  { model: daybreakCyber, expected: "daybreak_red" },
+  { model: daybreakCyber, expected: "standard" },
 ] satisfies { model: ModelCatalogEntry; expected: string }[])(
   "commits the displayed first-use Access as $expected",
   async ({ model, expected }) => {

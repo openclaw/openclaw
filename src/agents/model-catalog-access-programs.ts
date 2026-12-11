@@ -108,9 +108,8 @@ export function consumesCyberAccessPrograms(params: {
 }
 
 /**
- * One default selection for catalog presentation and physical runtime requests. Configuration
- * wins; otherwise a model whose advertised programs exclude Standard (cyber models advertise
- * only Daybreak Red) uses its one program, and unknown or Standard-capable models use Standard.
+ * Configuration wins. Without it, catalog presentation and physical requests both use Standard.
+ * Advertised programs describe compatibility, not user consent to select stronger access.
  */
 export function resolveModelCyberAccessProgramDefault(params: {
   config?: OpenClawConfig;
@@ -122,7 +121,6 @@ export function resolveModelCyberAccessProgramDefault(params: {
   /** The selected account's programs for this model, route, and runtime; undefined when unknown. */
   advertised?: readonly CyberAccessProgram[];
 }): CyberAccessProgram | undefined {
-  const { advertised } = params;
   return consumesCyberAccessPrograms(params)
     ? resolveConfiguredCyberAccessProgram(
         {
@@ -131,7 +129,7 @@ export function resolveModelCyberAccessProgramDefault(params: {
           provider: params.provider,
           modelId: params.modelId,
         },
-        advertised?.length === 1 ? advertised[0] : "standard",
+        "standard",
       )
     : undefined;
 }

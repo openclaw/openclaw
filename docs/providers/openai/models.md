@@ -143,22 +143,21 @@ and [Codex runtime behavior](/plugins/codex-harness/runtime-behavior#automatic-d
 
 The chat and new-session model controls show a single **Daybreak** toggle when
 the selected model and runtime advertise **Daybreak Blue** or **Daybreak Red**
-for the account. Turning Daybreak off selects **Standard**. A model that requires Daybreak keeps the
-toggle on and disables it once its program is selected. If a saved selection
+for the account. Turning Daybreak off selects **Standard**. A model that requires
+Daybreak locks the toggle once its required program is selected. If a saved selection
 needs a different Daybreak program, turn on Daybreak to apply the model's program
-in the same chat. Switching models in the Control UI updates the saved choice
-to the destination's advertised Daybreak program or clears it if the destination
-advertises none. Before sending a turn, the Control UI also repairs a saved choice
-when the catalog confirms it no longer applies. When discovery data is missing
-and the model selection stays the same, the toggle is hidden and existing chat
-and draft choices are preserved. Saved preferences remain scoped to the
+in the same chat. When switching models or sending a turn, the Control UI can
+downgrade a saved choice to a supported lower program: Red to Blue or Standard,
+and Blue to Standard. It does not select a higher program. If no supported lower
+program is known, the choice is preserved and existing checks still apply.
+When discovery data is missing, the toggle is hidden and existing chat and draft
+choices are preserved. Saved preferences remain scoped to the
 authenticated user and agent.
 
 An unset session choice follows the configured model/agent Access default. Without
-a configured default, supported OpenAI routes use Standard, except that a model whose
-advertised programs exclude Standard uses its one Daybreak program: cyber models
-advertise only Daybreak Red, so they default to Red. An explicit session
-choice overrides the default. An explicit empty model setting
+a configured default, supported OpenAI routes use Standard. A model that only
+advertises Daybreak Red requires an explicit Red selection or configured default.
+An explicit session choice overrides the default. An explicit empty model setting
 `accessPrograms: {}` retains provider/native inheritance. A stale saved choice
 can fail before submission. Follow the error's guidance for the selected model.
 
@@ -225,9 +224,7 @@ the provider enforces entitlement on every actual request.
 For the OpenClaw runtime on an official OpenAI Platform or ChatGPT subscription
 Responses endpoint, set the selected
 model's `params.accessPrograms.cyber` to `standard`, `daybreak_blue`, or
-`daybreak_red`. Omitting the setting defaults supported routes to Standard, or to
-the model's one advertised Daybreak program when the account's metadata for that
-model excludes Standard; use
+`daybreak_red`. Omitting the setting defaults supported routes to Standard; use
 `accessPrograms: {}` to retain OpenAI's model/account/project defaults. Neither `accessPrograms` nor `cyber` accepts
 `null`. Native Codex also accepts this model setting on ChatGPT authentication,
 with the session override taking precedence. This setting never grants access.

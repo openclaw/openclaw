@@ -120,20 +120,28 @@ it.each<{
   current?: CyberAccessProgram;
   stored?: CyberAccessProgram;
   next?: readonly CyberAccessProgram[];
-  expected?: CyberAccessProgram | null;
+  expected?: CyberAccessProgram;
 }>([
   // Inherited from the previous model's configured default: store it so Daybreak stays on.
   { current: "daybreak_blue", next: mainline, expected: "daybreak_blue" },
   { current: "daybreak_blue", stored: "daybreak_blue", next: mainline },
-  { current: "daybreak_blue", stored: "daybreak_blue", next: cyber, expected: "daybreak_red" },
+  { current: "daybreak_blue", next: cyber },
+  { current: "daybreak_blue", stored: "daybreak_blue", next: cyber },
+  {
+    current: "daybreak_blue",
+    stored: "daybreak_blue",
+    next: ["standard", "daybreak_red"],
+    expected: "standard",
+  },
   { current: "daybreak_red", stored: "daybreak_red", next: mainline, expected: "daybreak_blue" },
-  { current: "standard", stored: "standard", next: cyber, expected: "daybreak_red" },
+  { current: "standard", stored: "standard", next: cyber },
+  { current: "daybreak_red", stored: "daybreak_red", next: ["standard"], expected: "standard" },
   { current: "standard", next: mainline },
-  { current: "daybreak_blue", stored: "daybreak_blue", next: ["standard"], expected: null },
-  { current: "daybreak_blue", stored: "daybreak_blue", expected: null },
-  { current: "daybreak_blue", stored: "daybreak_blue", next: [], expected: null },
-  { current: "daybreak_blue", next: ["standard"] },
-])("keeps Daybreak across a switch from $current ($stored) to $next", (switch_) => {
+  { current: "daybreak_blue", stored: "daybreak_blue", next: ["standard"], expected: "standard" },
+  { current: "daybreak_blue", stored: "daybreak_blue" },
+  { current: "daybreak_blue", stored: "daybreak_blue", next: [], expected: "standard" },
+  { current: "daybreak_blue", next: ["standard"], expected: "standard" },
+])("reconciles Access across a switch from $current ($stored) to $next", (switch_) => {
   expect(resolveDaybreakModelSwitch(switch_.next, switch_.current, switch_.stored)).toBe(
     switch_.expected,
   );
