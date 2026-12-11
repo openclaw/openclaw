@@ -14,6 +14,7 @@ import {
   createMockPluginRegistry,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "../runtime-api.js";
@@ -813,10 +814,9 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
   });
 });
 
-it("sends saved images to a fresh native session without replaying them on continuation", async () => {
+it("sends only the screenshots a native session has missed", async () => {
   const historical: AgentMessage = { role: "user", content: "Earlier screenshot", timestamp: 1 };
-  const savedImage = { type: "image" as const, mimeType: "image/png", data: "saved-image" };
-  const currentImage = { ...savedImage, data: "current-image" };
+  const currentImage = { type: "image" as const, mimeType: "image/png", data: "current-image" };
   const input = makeInput({
     images: [currentImage],
     model: { api: "acp", id: "test-model" },
@@ -824,9 +824,9 @@ it("sends saved images to a fresh native session without replaying them on conti
   input.hostCapabilities = {
     ...input.hostCapabilities,
     prepareBoundedSeed: async () => [historical],
-    prepareContextMedia: async ({ maxChars }) => {
+    prepareContextMedia: async ({ message, maxChars }) => {
       assert(Number.isFinite(maxChars) && maxChars > 0);
-      return { text: "Saved screenshot", images: [savedImage] };
+      return { images: [{ ...currentImage, data: `saved-image-${message.timestamp}` }] };
     },
   };
   streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
@@ -835,7 +835,7 @@ it("sends saved images to a fresh native session without replaying them on conti
   const first = streamMock.consume.mock.calls[0]?.[0];
   assert(first, "The first prompt must reach the ACP boundary");
   expect(first.turn.attachments).toEqual([
-    { data: "saved-image", mediaType: "image/png" },
+    { data: "saved-image-1", mediaType: "image/png" },
     { data: "current-image", mediaType: "image/png" },
   ]);
   expect(first.turn.text).toContain("Earlier screenshot");
@@ -844,9 +844,17 @@ it("sends saved images to a fresh native session without replaying them on conti
     models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
     lastRequestId: "previous-user:acp:completed",
   });
+  const missed: AgentMessage = {
+    role: "user",
+    content: "Screenshot for another model",
+    timestamp: 2,
+  };
   sessionMock.openModelContext.mockResolvedValue({
-    getBranch: () => [{ type: "message", id: "previous-user", message: historical }],
-    buildSessionContext: () => ({ messages: [historical] }),
+    getBranch: () => [
+      { type: "message", id: "previous-user", message: historical },
+      { type: "message", id: "missed", parentId: "previous-user", message: missed },
+    ],
+    buildSessionContext: () => ({ messages: [historical, missed] }),
   });
   await runAttempt(
     { ...input, images: undefined, userTurnTranscriptRecorder: makeRecorder() },
@@ -854,7 +862,9 @@ it("sends saved images to a fresh native session without replaying them on conti
   );
   const continuation = streamMock.consume.mock.calls[1]?.[0];
   assert(continuation, "The continuation must reach the ACP boundary");
-  expect(continuation.turn.attachments).toBeUndefined();
+  expect(continuation.turn.attachments).toEqual([
+    { data: "saved-image-2", mediaType: "image/png" },
+  ]);
 });
 
 it("bounds restored attachments together without a host-bounded seed", async () => {
@@ -1403,3 +1413,53 @@ it.each([
     expect([result.contextTokens, result.contextTokensSource]).toEqual([contextTokens, source]);
   },
 );
+
+describe("runAcpHarnessAttempt Antigravity account verification", () => {
+  it("fails the turn instead of replying with Google's verification notice", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => Promise<void>;
+        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+      }) => {
+        await params.onPromptStarted?.();
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "assistant",
+          text: "\n⚠ Verification Required\n",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onPartialReply = vi.fn();
+    const input = makeInput({ onPartialReply });
+
+    const result = await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+      runAcpHarnessAttempt({
+        input: prepared as AgentHarnessAttemptParamsV2,
+        runtime: makeRuntime(),
+        agent: "antigravity",
+        harnessId: "acp-antigravity",
+        label: "Antigravity",
+        command: ["agy", "acp"],
+        generationSignal: new AbortController().signal,
+      }),
+    );
+
+    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt" });
+    const error = (result.terminal as { error: Error }).error;
+    expect(error.message).toContain("HTTP 403");
+    expect(error.message).toContain("validation_url");
+    expect(error.cause).toBeInstanceOf(ProviderAuthFailure);
+    const signIn = error.cause as ProviderAuthFailure;
+    expect(signIn.recovery).toBe("wait");
+    expect(signIn.message).toContain(
+      "Antigravity needs its Google account verified before it can answer.",
+    );
+    expect(signIn.message).toContain("choose another model or add a fallback model");
+    expect(signIn.message).toContain("validation link from Antigravity's log");
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    expect(onPartialReply).not.toHaveBeenCalled();
+    expect(result.assistantTexts).toEqual([]);
+    expect(result.replayMetadata).toMatchObject({ replaySafe: true });
+  });
+});

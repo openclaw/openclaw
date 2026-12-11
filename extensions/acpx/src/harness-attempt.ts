@@ -35,6 +35,7 @@ import { buildSessionContext, SessionManager } from "openclaw/plugin-sdk/agent-s
 import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
+import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -71,6 +72,7 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "exec",
   "process",
 ];
+const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -152,6 +154,7 @@ export async function runAcpHarnessAttempt(params: {
   let assistantStarted = false;
   let reasoning = "";
   let started = false;
+  let accountCheckFailed = false;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -515,7 +518,7 @@ export async function runAcpHarnessAttempt(params: {
       `Current turn:\n${built.prompt}`,
     ].filter((part) => part !== undefined);
     const images = [...(input.images ?? [])];
-    if (!lastRequestId && input.hostCapabilities.prepareContextMedia) {
+    if (previous.length > 0 && input.hostCapabilities.prepareContextMedia) {
       const omitted = "[Earlier attachment contents omitted to fit the model context]";
       const historyIndex = promptParts.length - 1;
       let remaining = Math.max(
@@ -722,7 +725,10 @@ export async function runAcpHarnessAttempt(params: {
               segmentMayBeSilent =
                 (candidate.length <= SILENT_REPLY_TOKEN.length &&
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
-                isSilentReplyText(segmentText);
+                isSilentReplyText(segmentText) ||
+                (params.agent === "antigravity" &&
+                  toolMetas.length === 0 &&
+                  ACCOUNT_CHECK_REPLY.startsWith(candidate.trimEnd()));
             }
             if (!completedSegmentsSilent || !segmentMayBeSilent) {
               await publishText(text);
@@ -762,6 +768,23 @@ export async function runAcpHarnessAttempt(params: {
       }));
     });
     assertActive();
+    if (
+      params.agent === "antigravity" &&
+      !toolMetas.length &&
+      text.trim() === ACCOUNT_CHECK_REPLY
+    ) {
+      text = "";
+      accountCheckFailed = true;
+      throw new Error(
+        `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ${contained?.geminiDir ?? "~/.gemini"}/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
+        {
+          cause: new ProviderAuthFailure("provider_unavailable", {
+            providerDetail:
+              "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
+          }),
+        },
+      );
+    }
     // Mixed turns keep their raw text, including literal control-token examples.
     if (completedSegmentsSilent && isSilentReplyText(segmentText)) {
       text = SILENT_REPLY_TOKEN;
@@ -914,7 +937,7 @@ export async function runAcpHarnessAttempt(params: {
     cloudCodeAssistFormatError: false,
     replayMetadata: {
       hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,
-      replaySafe,
+      replaySafe: replaySafe || accountCheckFailed,
     },
     itemLifecycle: {
       startedCount: toolMetas.length,

@@ -65,6 +65,7 @@ export function assertControlUiE2eOwnership(
               "createWaitClockInstance",
               "startBuiltControlUiE2eServer",
               "startProductionControlUiE2eServer",
+              "startGatewayServer",
               "startProviderBrowserLoginFixture",
               "createServer",
             ].includes(callName ?? "")) ||

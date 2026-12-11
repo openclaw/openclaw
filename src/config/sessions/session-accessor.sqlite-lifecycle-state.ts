@@ -82,14 +82,14 @@ export function deleteMaterializedSessionStatePlans(
       continue;
     }
     const cold = readSessionColdTranscript(database.db, plan.sessionId);
-    const archiveCold = plan.snapshot.coldArchiveSha256 !== undefined;
-    if (cold && !archiveCold) {
+    const reclaimCold = plan.snapshot.coldArchiveSha256 !== undefined;
+    if (cold && !reclaimCold) {
       continue;
     }
     const currentSnapshot = readSessionStateDeleteSnapshot(
       database.db,
       plan.sessionId,
-      archiveCold ? (cold ?? null) : undefined,
+      reclaimCold ? (cold ?? null) : undefined,
     );
     if (!sqliteSessionStateDeleteSnapshotsEqual(currentSnapshot, plan.snapshot)) {
       throw new Error(`SQLite session state changed before deletion for ${plan.sessionId}`);
@@ -113,7 +113,7 @@ export function deleteMaterializedSessionStatePlans(
 export function planSessionStateAfterEntryRemoval(params: {
   archiveDirectory: string;
   archiveTranscript?: boolean;
-  archiveCold?: boolean;
+  reclaimCold?: boolean;
   database: OpenClawAgentDatabase;
   entry: SessionEntry;
   referencedSessionIds?: ReadonlySet<string>;
@@ -124,7 +124,7 @@ export function planSessionStateAfterEntryRemoval(params: {
   return candidates.flatMap((sessionId) => {
     const plan = planSessionStateDeleteIfUnreferenced({
       archiveTranscript: params.archiveTranscript,
-      archiveCold: params.archiveCold,
+      reclaimCold: params.reclaimCold,
       archiveDirectory: params.archiveDirectory,
       database: params.database,
       reason: "deleted",
