@@ -20,7 +20,10 @@ vi.mock("./directive-tags-batch.js", async (importOriginal) => {
 import { createLiveAssistantTextProjection } from "../gateway/live-chat-projector.js";
 import { createTextProjection } from "../shared/text/text-projection.js";
 import { stripInlineDirectiveTagsForDisplay } from "./directive-tags-batch.js";
-import { inlineDirectiveDisplayTextFilter } from "./directive-tags-stream.js";
+import {
+  createInlineDirectiveDisplayTextFilter,
+  inlineDirectiveDisplayTextFilter,
+} from "./directive-tags-stream.js";
 
 function streamChunks(chunks: readonly string[]) {
   const projection = createTextProjection([inlineDirectiveDisplayTextFilter]);
@@ -143,27 +146,38 @@ describe("inline directive display stream", () => {
   });
 
   test.each([
-    "[[reply_to_current]]",
-    "<openclaw_activity_recap>Verified. [[audio_as_voice]]</openclaw_activity_recap>",
-  ])("does not re-parse the whole reply after a settled directive: %s", (prefix) => {
-    const body = Array.from(
-      { length: 400 },
-      (_, index) =>
-        `Paragraph ${index + 1} keeps ordinary prose streaming with enough words to wrap the line.\n\n`,
-    ).join("");
-    const source = `${prefix}\n\n${body}`;
-    expect(source.length).toBeGreaterThan(30_000);
-    transformCalls.count = 0;
-    transformCalls.privateChars = 0;
-    const projection = createTextProjection([inlineDirectiveDisplayTextFilter]);
-    for (let offset = 0; offset < source.length; offset += 4) {
-      projection.append(source.slice(offset, offset + 4));
-    }
-    expect(projection.text).toBe(`\n\n${body}`);
-    // The fixed owner transforms the directive while its syntax is open, then extends.
-    expect(transformCalls.count).toBeLessThan(64);
-    expect(transformCalls.privateChars).toBeLessThan(source.length * 8);
-  });
+    { prefix: "[[reply_to_current]]", privateOnly: false, visiblePrefix: "" },
+    {
+      prefix: "<openclaw_activity_recap>Verified. [[audio_as_voice]]</openclaw_activity_recap>",
+      privateOnly: false,
+      visiblePrefix: "",
+    },
+    { prefix: "[[audio_as_voice]]", privateOnly: true, visiblePrefix: "[[audio_as_voice]]" },
+    { prefix: "unclosed [[", privateOnly: true, visiblePrefix: "unclosed [[" },
+  ])(
+    "does not re-parse settled prose ($prefix, private-only=$privateOnly)",
+    ({ prefix, privateOnly, visiblePrefix }) => {
+      const body = Array.from(
+        { length: 400 },
+        (_, index) =>
+          `Paragraph ${index + 1} keeps ordinary prose streaming with enough words to wrap the line.\n\n`,
+      ).join("");
+      const source = `${prefix}\n\n${body}`;
+      expect(source.length).toBeGreaterThan(30_000);
+      transformCalls.count = 0;
+      transformCalls.privateChars = 0;
+      const projection = createTextProjection([
+        createInlineDirectiveDisplayTextFilter(privateOnly),
+      ]);
+      for (let offset = 0; offset < source.length; offset += 4) {
+        projection.append(source.slice(offset, offset + 4));
+      }
+      expect(projection.text).toBe(`${visiblePrefix}\n\n${body}`);
+      // The fixed owner transforms the directive while its syntax is open, then extends.
+      expect(transformCalls.count).toBeLessThan(64);
+      expect(transformCalls.privateChars).toBeLessThan(source.length * 8);
+    },
+  );
 });
 
 test("bounds directive parsing through the real live-chat projection", () => {

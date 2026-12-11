@@ -127,33 +127,18 @@ it("preserves native recap code literals without caching them as metadata", () =
   expect(JSON.stringify(message)).toBe(original);
 });
 
-it("extracts a standalone native recap part without replacing the answer", () => {
-  const message = {
-    role: "assistant",
-    content: [
-      { type: "text", text: "Answer." },
-      {
-        type: "text",
-        text: "<openclaw_activity_recap>Verified the repair.</openclaw_activity_recap>",
-      },
-    ],
-  };
-  const original = JSON.stringify(message);
-  const result = prepareTerminalAssistantReply(message);
-  expect(result.terminalReply.activityRecap).toBe("Verified the repair.");
-  expect(result.text).toBe("Answer.");
-  expect(JSON.stringify(message)).toBe(original);
-});
-
 it("keeps exact JSON marker literals in the native final while extracting its recap", () => {
   const text = '{"example":"<openclaw_activity_recap>sample</openclaw_activity_recap>"}';
   const recap = "Explained the literal marker. No work remains.";
-  const prepared = prepareTerminalAssistantReply({
+  const message = {
     content: [
       { type: "text", text },
       { type: "text", text: `<openclaw_activity_recap>${recap}</openclaw_activity_recap>` },
     ],
-  });
+  };
+  const original = JSON.stringify(message);
+  const prepared = prepareTerminalAssistantReply(message);
+  expect(JSON.stringify(message)).toBe(original);
   expect(prepared).toEqual({
     text,
     terminalReply: {

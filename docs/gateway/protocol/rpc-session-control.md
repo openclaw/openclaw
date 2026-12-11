@@ -249,10 +249,13 @@ Pass `{ sessionKey, sessionId, runId, agentId? }`, using the pending input's
 submission `runId`. The method requires current session write access
 (`operator.write`, or `operator.sessions.write` for the caller's own session).
 It targets the exact run that accepted that input; a replaced session is rejected.
+This is the ordinary **Send now** intent. Omit `retryQueued` for this action.
 
-The result is `{ status, tools }`. `interrupted` means safe tool cancellation was
-requested; tool cleanup and the recorded interruption result still precede
-steering delivery. `idle` means no running tool needed cancellation. `blocked`
+Its result is `{ status, tools }` (`ChatSteerNowResultSchema`). `interrupted` means
+safe interruption was requested for the captured tool calls; their recorded
+interruption results still precede steering delivery. For `exec`, this ends the
+wait, not the command, which keeps running in the background. `idle` means no
+running tool needed interruption. `blocked`
 lists running tools that cannot safely be interrupted, and changes nothing.
 `unavailable` means the selected runtime cannot perform the action. `settled`
 means this input no longer has pending steering work. Repeated requests cannot
@@ -263,6 +266,23 @@ tools: string[] }` only while the captured runtime owns the steer. An empty
 blocked tool list indicates an unsupported runtime. Clients offer **Send now**
 only for `available`; blocked state should explain why the input must wait.
 `sessions.changed` with reason `agent.input.steering` refreshes this projection.
+
+For **Steer** on a queued followup, add `retryQueued: true` to the same request.
+The current reply, including a later turn, can accept the original submission
+with its attachments and its own question policy. This does not interrupt tools.
+
+The result (`ChatSteerResultSchema`) has no tools list:
+
+- `accepted` acknowledges admission. Confirm consumption through the input receipt.
+- `queued` includes a reason: `no_active_run`, `target_ended`, `delivery_unavailable`,
+  `unavailable`, `incompatible` (settings or policy mismatch), or `busy` (another
+  operation holds the input).
+- `settled` means the input is no longer available for retry.
+
+A refused or provably withdrawn input keeps its queue position. The
+`agent.input.steering` event refreshes its `chat.history` row, where `steerOutcome`
+holds the last refusal until retry or retirement. This live state does not survive
+a Gateway restart. An uncertain delivery must not be replayed.
 
 For a send that must reach a previously resolved physical session, pass its
 `sessionKey` and `expectedSessionId` to `chat.send`. The Gateway checks the ID

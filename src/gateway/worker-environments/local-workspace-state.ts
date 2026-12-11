@@ -448,11 +448,8 @@ export function projectionOperations(
     // Public operation callbacks retain their frozen-workspace contract.
     await quiescence?.pause();
   };
-  const prepare = async (
-    dependencies?: Parameters<typeof initializeLocalWorkspaceProjection>[0]["dependencies"],
-    operation: "prepare" | "reuse" = "prepare",
-  ) => {
-    const phase = `attempt.setup.sandbox.workspace_selection.${operation}.reconcile`;
+  const reserveInitialWorkspace = async () => {
+    const phase = "attempt.setup.sandbox.workspace_selection.prepare.reconcile";
     using phases = observeDiagnosticsTimelinePhases(`${phase}.head`);
     if (!row) {
       const baseCommit = await requireGit(
@@ -495,7 +492,25 @@ export function projectionOperations(
         owner.workerAuthority,
       );
     }
-    const selected = current();
+    return current();
+  };
+  const initialTemplateInputs = async () => {
+    const selected = await reserveInitialWorkspace();
+    if (selected.baseline_ref) {
+      return undefined;
+    }
+    return {
+      baseCommit: selected.base_commit,
+      buildCacheInputs: (await buildCacheInputs()).toSorted(),
+    };
+  };
+  const prepare = async (
+    dependencies?: Parameters<typeof initializeLocalWorkspaceProjection>[0]["dependencies"],
+    operation: "prepare" | "reuse" = "prepare",
+  ) => {
+    const phase = `attempt.setup.sandbox.workspace_selection.${operation}.reconcile`;
+    using phases = observeDiagnosticsTimelinePhases(`${phase}.state`);
+    const selected = row ? current() : await reserveInitialWorkspace();
     if (!selected.baseline_ref) {
       phases.mark(`${phase}.initialization`);
       const initial = await initializeLocalWorkspaceProjection({
@@ -536,6 +551,7 @@ export function projectionOperations(
     oversizedFileIsCanonical: (entryPath: string) => oversizedFiles?.get(entryPath),
     baselineDocument,
     probeUnchanged,
+    initialTemplateInputs,
     prepare,
     reuse: async () => (row?.baseline_ref ? await prepare(undefined, "reuse") : undefined),
     synchronize,

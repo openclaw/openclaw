@@ -34,6 +34,11 @@ test.each([
   [delivery, "[[reply_to:\n \n]]Visible", "Visible"],
   [display, "[[reply_to:[[audio_as_voice]]id]]Visible", "Visible"],
   [delivery, plain, plain],
+  [
+    delivery,
+    "Answer.\n<openclaw_activity_recap>Private recap.</openclaw_activity_recap>",
+    "Answer.\n",
+  ],
 ] as const)("strips only directives with %s: %s", (strip, input, text) => {
   expect(strip(input)).toEqual({ text, changed: input !== text });
 });

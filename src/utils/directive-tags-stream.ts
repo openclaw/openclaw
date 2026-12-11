@@ -100,8 +100,9 @@ export function createInlineDirectiveDisplayTextFilter(privateMetadataOnly = fal
       text: privateMetadataOnly
         ? recap.text
         : stripInlineDirectiveTagsForDisplay(recap.text, partial).text,
-      pending: Boolean(recap.pending) || hasUnsettledDirectiveMarker(recap.text),
-      audioDirective: AUDIO_DIRECTIVE.test(recap.text),
+      pending:
+        Boolean(recap.pending) || (!privateMetadataOnly && hasUnsettledDirectiveMarker(recap.text)),
+      audioDirective: !privateMetadataOnly && AUDIO_DIRECTIVE.test(recap.text),
     };
   };
   return {
@@ -130,7 +131,7 @@ export function createInlineDirectiveDisplayTextFilter(privateMetadataOnly = fal
               : undefined;
           hasMarker = source.includes("[[") || source.includes("<");
           settledMarker = !projected.pending;
-          visibleMarker = hasUnsettledDirectiveMarker(visible);
+          visibleMarker = !privateMetadataOnly && hasUnsettledDirectiveMarker(visible);
           audioDirective = projected.audioDirective;
           identity = visible === source;
           ownership = undefined;
@@ -184,7 +185,7 @@ export function createInlineDirectiveDisplayTextFilter(privateMetadataOnly = fal
           visible = source;
         }
         settledMarker = !pending;
-        visibleMarker = hasUnsettledDirectiveMarker(visible);
+        visibleMarker = !privateMetadataOnly && hasUnsettledDirectiveMarker(visible);
         identity = visible === source;
         ownership = undefined;
         if (identity) {

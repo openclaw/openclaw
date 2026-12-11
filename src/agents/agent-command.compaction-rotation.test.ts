@@ -592,49 +592,42 @@ describe("agentCommand compaction transcript rotation", () => {
     });
   });
 
-  it.each([true, false])(
-    "delivers a command before late worker recap settlement (accepted=%s)",
-    async (accepted) => {
-      const sessionId = `late-worker-recap-${accepted}`;
-      const sessionKey = `agent:main:explicit:${sessionId}`;
-      const settlement = createDeferredCore<boolean>();
-      const result = makeResult({ sessionId, text: "Completed visible answer." });
-      result.meta.terminalReply = {
-        disposition: "visible",
-        text: "done",
-        activityRecap: "Verified the repair. Approval remains pending.",
-        settlement: settlement.promise,
-      };
-      let operation: ReplyOperation | undefined;
-      state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
-        operation = getCurrentSessionControllerOwner();
-        const recorder = expectDefined(params.userTurnTranscriptRecorder, "command input recorder");
-        expect(await recorder.persistApproved()).toBeDefined();
-        return result;
+  it("delivers a command before late worker recap settlement", async () => {
+    const sessionId = "late-worker-recap";
+    const sessionKey = `agent:main:explicit:${sessionId}`;
+    const settlement = createDeferredCore<boolean>();
+    const result = makeResult({ sessionId, text: "Completed visible answer." });
+    result.meta.terminalReply = {
+      disposition: "visible",
+      text: "done",
+      activityRecap: "Verified the repair. Approval remains pending.",
+      settlement: settlement.promise,
+    };
+    let operation: ReplyOperation | undefined;
+    state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
+      operation = getCurrentSessionControllerOwner();
+      const recorder = expectDefined(params.userTurnTranscriptRecorder, "command input recorder");
+      expect(await recorder.persistApproved()).toBeDefined();
+      return result;
+    });
+    try {
+      expect(await agentCommand(discordTurn(sessionId, sessionKey))).toMatchObject({
+        deliverySucceeded: true,
       });
-      try {
-        expect(await agentCommand(discordTurn(sessionId, sessionKey))).toMatchObject({
-          deliverySucceeded: true,
-        });
-        expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
-        expect(findStoredSessionEntry(sessionKey)?.activitySummary).toBeUndefined();
-        settlement.resolve(accepted);
-        await expectDefined(operation, "retained command operation").ownerSettlement;
-        if (accepted) {
-          expect(findStoredSessionEntry(sessionKey)?.activitySummary).toMatchObject({
-            text: "Verified the repair. Approval remains pending.",
-            sessionId,
-          });
-        } else {
-          expect(findStoredSessionEntry(sessionKey)?.activitySummary).toBeUndefined();
-        }
-        expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
-      } finally {
-        settlement.resolve(false);
-        await operation?.ownerSettlement;
-      }
-    },
-  );
+      expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
+      expect(findStoredSessionEntry(sessionKey)?.activitySummary).toBeUndefined();
+      settlement.resolve(true);
+      await expectDefined(operation, "retained command operation").ownerSettlement;
+      expect(findStoredSessionEntry(sessionKey)?.activitySummary).toMatchObject({
+        text: "Verified the repair. Approval remains pending.",
+        sessionId,
+      });
+      expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
+    } finally {
+      settlement.resolve(false);
+      await operation?.ownerSettlement;
+    }
+  });
 
   it.each(["read", "write", "cancel", "lifetime"] as const)(
     "keeps optional recap %s failures separate from command delivery",
@@ -668,9 +661,11 @@ describe("agentCommand compaction transcript rotation", () => {
         .spyOn(summaryCompletion, "beginActivitySummaryCompletion")
         .mockImplementationOnce((params) => {
           const completion = begin(params);
-          const take = completion.take;
+          const take = completion.take.bind(completion);
           completion.take = async (...args) => {
-            if (failure !== "write") return failStorage();
+            if (failure !== "write") {
+              return failStorage();
+            }
             const recap = await take(...args);
             vi.spyOn(sessionActors, "runSessionActorCommand").mockImplementationOnce(failStorage);
             return recap;

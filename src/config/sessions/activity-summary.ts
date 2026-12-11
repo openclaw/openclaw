@@ -69,12 +69,6 @@ async function isSummaryPrefix(
   ) {
     return true;
   }
-  if (
-    snapshot.transcript.modelContext.kind === "resident" &&
-    snapshot.transcript.modelContext.entries.some((entry) => entry.eventId === source.leafEntryId)
-  ) {
-    return true;
-  }
   try {
     const { readSessionTranscriptAnchorsAsync } =
       await import("./session-transcript-anchor-read.js");

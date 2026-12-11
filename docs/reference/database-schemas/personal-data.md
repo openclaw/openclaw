@@ -66,19 +66,40 @@ IDs and imported content, never the text or Gateway ID. A nullable content hash
 records the older app's ID-only recent-message suppression policy; it is not
 proof of a matching body or successful execution.
 
-Old Watch UserDefaults are decoded and reconciled in one SQLite transaction
-whenever the phone prepares its journal. Imported rows and their hash receipts
-commit together before cleanup checks that both source blobs are unchanged.
-This also recovers messages written by an older app after downgrade. Unprovable
-queued text becomes **Needs review**, never an automatic send. Conflicting IDs
-or unseen messages associated with a previously forgotten Gateway preserve the
-source and surface a recovery error instead of discarding or retargeting text.
+The iPhone reconciles a snapshot of both Watch preference blobs in one SQLite
+transaction. Ordinary
+unsent text becomes a **Needs review** row. Disputed text and unseen text from a
+forgotten connection get separate local UUIDs. These rows have no command,
+Gateway ID, route generation or expiry. Their `legacyRecovery` kind carries the
+Gateway ID hash when known, so a pending Forget can finish without deleting them.
 
-Imported text remains until explicit discard or Gateway Forget. Its hash-only
-receipt has no timed expiry and survives both actions, so an identical old
-snapshot cannot resurrect deleted text. This storage grows per legacy ID and is
-removed only by a full onboarding reset, which clears the old UserDefaults
-before deleting client state. New commands and their reply replay instead have
+Each distinct recovered body has a `held:<ID hash>:<content hash>` receipt
+that survives Discard and Forget. At the first dispute, a saved legacy original
+moves to a local UUID. Its former ID holds a text-free tombstone with no expiry,
+linked to the original. Released readers keep that reservation past their
+48-hour duplicate window. Replaying a matching body and recent ID leaves the
+original intact. Discard or Forget removes the original and reservation together.
+If an older reader discards the original, the current journal clears its orphaned
+reservation on the next import.
+
+After committing the snapshot, the iPhone rechecks both preference blobs,
+clears the executable queue and old reply links, and retains the August reader’s
+recent IDs. v2026.12.7 clears both blobs on import, so a subsequent downgrade to
+v2026.8.2 loses those IDs.
+
+Forget imports the queue and stages removal before clearing Access. A failed
+Access cleanup cancels the stage. Bootstrap pairing keeps its preparation in
+memory. The Watch keeps new commands for retry during preparation. Previously
+admitted commands can still receive their saved receipts. If the app stops
+before commit, queued work and drafts survive even when the connection has
+yet to be registered. The commit records the removal,
+clears the old route, and preserves the disputed original and its reserved ID
+in one SQLite transaction. If an erasure encounters a late legacy queue, the
+iPhone requests import immediately and retries cleanup after import commits.
+This also runs on startup without a paired Watch or a Gateway connection.
+Full onboarding reset clears both preference keys and the client databases.
+
+New commands and their reply replay instead have
 an immutable 48-hour deadline. Dismiss hides a completed card without changing
 its receipt, acknowledgment state or deadline; active deliveries cannot be
 discarded or dismissed.

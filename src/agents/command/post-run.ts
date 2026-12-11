@@ -408,10 +408,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
           kind: "durable",
           count: compactionFact?.count ?? 0,
           hostCompactionCommitted: true,
-          admissionTransitions: [
-            ...(compactionFact?.admissionTransitions ?? []),
-            ...(accepted.admissionTransition ? [accepted.admissionTransition] : []),
-          ],
           target: {
             ...accepted.sessionTarget,
             sessionId: accepted.entry.sessionId,

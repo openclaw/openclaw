@@ -481,10 +481,11 @@ export function stripInlineDirectiveTagsForDelivery(
   text: string,
   options?: { preserveTrailingWhitespace?: boolean },
 ): StripInlineDirectiveTagsResult {
-  return expectDefined(
+  const result = expectDefined(
     stripInlineDirectivePartsForDelivery([stripAssistantActivityRecapText(text)], options)[0],
     "single delivery directive part",
   );
+  return { ...result, changed: result.text !== text };
 }
 
 export function parseInlineDirectives(
