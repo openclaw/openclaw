@@ -348,8 +348,10 @@ describe("prepareAcpxCodexAuthConfig", () => {
     const { generated, prepare, sourceConfig } = createWrapperFixture();
     await sourceConfig(
       [
+        "apps._default = { destructive_enabled = false, open_world_enabled = false }",
         "apps.notes.enabled = false",
-        'apps.calendar = { enabled = true, destructive_enabled = false, tools = { edit = { approval_mode = "prompt" } } }',
+        'apps.calendar = { enabled = true, destructive_enabled = true, open_world_enabled = true, tools = { edit = { approval_mode = "prompt" } } }',
+        "apps.search.default_tools_enabled = true",
         "plugins._default.enabled = false",
         'plugins."writer@local" = { enabled = false, auto_provision = true }',
         'plugins."reader@local".enabled = true',
@@ -361,12 +363,15 @@ describe("prepareAcpxCodexAuthConfig", () => {
 
     const { apps, plugins } = parse(await fs.readFile(generated.configPath, "utf8"));
     expect(apps).toEqual({
+      _default: { destructive_enabled: false, open_world_enabled: false },
       notes: { enabled: false },
       calendar: {
         enabled: true,
-        destructive_enabled: false,
+        destructive_enabled: true,
+        open_world_enabled: true,
         tools: { edit: { approval_mode: "prompt" } },
       },
+      search: { default_tools_enabled: true },
     });
     expect(plugins).toEqual({
       _default: { enabled: false },

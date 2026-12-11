@@ -26,8 +26,7 @@ type CapabilityFields = {
   readonly [field: string]: ((value: unknown) => boolean) | CapabilityFields;
 };
 
-const isActivation = (value: unknown) => typeof value === "boolean";
-const isDisabled = (value: unknown) => value === false;
+const isBoolean = (value: unknown) => typeof value === "boolean";
 const isNameList = (value: unknown) =>
   Array.isArray(value) && value.every((id) => typeof id === "string");
 const requiresConfirmation = (value: unknown) => value === "prompt" || value === "writes";
@@ -38,23 +37,23 @@ const appApprovalFields = {
 };
 const appFields = {
   ...appApprovalFields,
-  enabled: isActivation,
-  default_tools_enabled: isDisabled,
-  destructive_enabled: isDisabled,
-  open_world_enabled: isDisabled,
+  enabled: isBoolean,
+  default_tools_enabled: isBoolean,
+  destructive_enabled: isBoolean,
+  open_world_enabled: isBoolean,
   omit_tools_from: isNameList,
   links: appApprovalFields,
   tools: {
-    enabled: isActivation,
+    enabled: isBoolean,
     approval_mode: requiresConfirmation,
     approvals_reviewer: requiresHumanReviewer,
   },
 };
 const pluginFields = {
-  enabled: isActivation,
+  enabled: isBoolean,
   apps: appFields,
   mcp_servers: {
-    enabled: isActivation,
+    enabled: isBoolean,
     enabled_tools: isNameList,
     disabled_tools: isNameList,
     default_tools_approval_mode: requiresConfirmation,
