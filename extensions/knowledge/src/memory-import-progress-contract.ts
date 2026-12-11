@@ -192,7 +192,8 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
   const source = dateMentions(excerpt);
   const body = dateMentions(statement);
   const assertion = eventWords(statement, body);
-  const literalEvent = assertion && (" " + words(excerpt) + " ").includes(" " + assertion + " ");
+  const literalEvent =
+    assertion && (" " + words(clause ?? excerpt) + " ").includes(" " + assertion + " ");
   const spans: { start: number; end: number }[] = [];
   const sentences = sentenceBoundaries.segment(excerpt);
   if (clause) {
@@ -224,6 +225,21 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
         missingEvent = true;
         continue;
       }
+      if (clause && !literalEvent) {
+        if (
+          source.some(
+            (date) =>
+              date.field === field &&
+              date.start >= start &&
+              date.end <= end &&
+              !supportsValue(date.value, value),
+          )
+        ) {
+          return "need-clause";
+        }
+        matched = true;
+        continue;
+      }
       const bound =
         event === assertion ||
         local.some((date) => {
@@ -239,22 +255,8 @@ function workspaceDateEvidence(excerpt: string, statement: string, clause?: stri
         });
       if (bound) {
         matched = true;
-      } else if (literalEvent) {
-        if (clause) {
-          return false;
-        }
-      } else if (
-        !clause ||
-        source.some(
-          (d) =>
-            d.field === field && d.start >= start && d.end <= end && !supportsValue(d.value, value),
-        ) ||
-        /\S\s+(?:and|or|but|while|whereas)\s+\S/iu.test(event) ||
-        /[;\n]|[.!?]\s+\p{Lu}/u.test(excerpt.slice(start, end))
-      ) {
-        missingEvent = true;
-      } else {
-        matched = true;
+      } else if (clause) {
+        return false;
       }
     }
     if (matched && !(clause && missingEvent)) {

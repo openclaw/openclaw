@@ -665,7 +665,8 @@ it("saves paraphrases with their own verified date clauses and recovers an older
   const orchard = "The Orchard committee met on March 2, 2022.";
   const flight = "The Aster flight was canceled";
   const hotel = "the Bracken hotel closed on April 18, 2023.";
-  const excerpt = orchard + " " + flight + " and " + hotel;
+  const meeting = "Alice and Bob met on March 2, 2022.";
+  const excerpt = orchard + " " + flight + " and " + hotel + " " + meeting;
   const { f, run, check, hits, key, checkpoints } = await registerMemoryImport(() => ({
     entries: [],
   }));
@@ -707,6 +708,7 @@ it("saves paraphrases with their own verified date clauses and recovers an older
       excerpt,
       items: [
         { ...summary, date_clause: orchard },
+        event("Alice met with Bob.", "2022-03-02", meeting),
         event("The committee held its March 2022 session.", "2022-03-02", orchard),
         event(flight, "2023-04-18", compound),
         event("The Aster flight never departed.", "2023-04-18", flight),
@@ -716,11 +718,12 @@ it("saves paraphrases with their own verified date clauses and recovers an older
       ],
     },
   });
-  expect(saved.saved).toBe(7);
+  expect(saved.saved).toBe(8);
   await expect(run(saved.nextCall)).resolves.toMatchObject({ completed: [path] });
   for (const [term, date, citation] of [
     ["Orchard", "2022-03-02", orchard],
     ["session", "2022-03-02", orchard],
+    ["Alice", "2022-03-02", meeting],
     ["lodging", "2023-04-18", hotel],
     ["closed", "2023-04-18", compound],
     ["canceled", undefined, excerpt],
