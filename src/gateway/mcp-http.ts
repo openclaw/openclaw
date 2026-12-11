@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { resolveBundleMcpServerInstructions } from "../agents/agent-bundle-mcp-instructions.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
@@ -12,7 +13,6 @@ import {
   formatToolExecutionGatedMessage,
   isToolExecutionAllowed,
 } from "../agents/tool-policy-shared.js";
-import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -424,7 +424,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           const servedToolNames = new Set(
             scopedTools.tools
               .filter(isAgentToolExecutionAvailable)
-              .flatMap((tool) => toolPolicyNames(tool).map(normalizeToolPolicyName)),
+              .flatMap((tool) => toolPolicyNames(tool).map(normalizeConcreteToolName)),
           );
           const serverInstructions = resolveBundleMcpServerInstructions(
             boundClientGrant?.bundledTools,
@@ -524,7 +524,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
               if (callerIdentity) {
                 callerIdentity.assertToolAllowed = (toolName: string) => {
-                  if (!servedToolNames.has(normalizeToolPolicyName(toolName))) {
+                  if (!servedToolNames.has(normalizeConcreteToolName(toolName))) {
                     throw new Error(
                       `${toolName} is not allowed by this conversation's tool policy`,
                     );
