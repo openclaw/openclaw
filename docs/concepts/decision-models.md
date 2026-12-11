@@ -116,30 +116,36 @@ Configure the provider plugin before selecting its model:
   through `models.providers.typesafe`. Evaluations send user content to that
   endpoint; hosted calls incur TypeSafe's normal charges. Select `typesafe/kev-latest`
   for Kev; router-backed servers must use their own routing model ID.
+- [Vercel AI Gateway](/providers/vercel-ai-gateway#decision-models) serves hosted
+  Jev through the Gateway. Decision evaluation needs its own SecretRef at
+  `plugins.entries.vercel-ai-gateway.config.apiKey` on an enabled plugin entry;
+  the chat-model key from onboarding does not apply.
 
 The current plugins declare these model references:
 
-| Model reference                                      | Model                  | Preparation                                            |
-| ---------------------------------------------------- | ---------------------- | ------------------------------------------------------ |
-| `baseten/decision-models/baseten-elephant-9b-latest` | Elephant 9B            | Baseten credential                                     |
-| `baseten/decision-models/baseten-mammoth-27b-latest` | Mammoth 27B            | Baseten credential                                     |
-| `celeris/celeris-1.1-decision`                       | Celeris-1.1 Decision   | Celeris credential                                     |
-| `fastino/fastino/GLiDE`                              | GLiDE (hosted)         | Fastino credential; unversioned hosted selector        |
-| `google/gemini-decision-1`                           | Gemini Decision 1      | Gemini API key                                         |
-| `nace/drex-max-v1.1`                                 | Drex Max v1.1          | Nace credential and model access                       |
-| `onnx/deberta-v3-base-zeroshot-v2.0`                 | DeBERTa Zero-shot v2   | Download pinned ONNX artifacts                         |
-| `onnx/gliclass-base-v3.0`                            | GLiClass Base v3       | Download pinned ONNX artifacts                         |
-| `onnx/gliclass-edge-v3.0`                            | GLiClass Edge v3       | Download pinned ONNX artifacts                         |
-| `onnx/gliclass-instruct-base-v1.0`                   | GLiClass Instruct Base | Local export                                           |
-| `onnx/gliclass-instruct-edge-v1.0`                   | GLiClass Instruct Edge | Local export                                           |
-| `onnx/gliner2.5-base-v1`                             | GLiNER 2.5 Base        | Download pinned ONNX artifacts                         |
-| `onnx/gliner2.5-small-v1`                            | GLiNER 2.5 Small       | Download pinned ONNX artifacts                         |
-| `openai/gpt-6-luna`                                  | GPT-6 Luna             | OpenAI Platform API key and Decisions API access       |
-| `openrouter/typesafe/jev-1.14`                       | Jev 1.14               | OpenRouter credential                                  |
-| `perplexity-decisions/pplx-decider-v1.2`             | Decider v1.2           | Perplexity credential                                  |
-| `typesafe/jev-1.13.0`                                | Jev 1.13.0             | TypeSafe credential                                    |
-| `typesafe/jev-latest`                                | Jev                    | TypeSafe credential; follows the vendor's latest model |
-| `typesafe/kev-latest`                                | Kev (local server)     | Running System One server and explicit loopback URL    |
+| Model reference                                      | Model                          | Preparation                                            |
+| ---------------------------------------------------- | ------------------------------ | ------------------------------------------------------ |
+| `baseten/decision-models/baseten-elephant-9b-latest` | Elephant 9B                    | Baseten credential                                     |
+| `baseten/decision-models/baseten-mammoth-27b-latest` | Mammoth 27B                    | Baseten credential                                     |
+| `celeris/celeris-1.1-decision`                       | Celeris-1.1 Decision           | Celeris credential                                     |
+| `fastino/fastino/GLiDE`                              | GLiDE (hosted)                 | Fastino credential; unversioned hosted selector        |
+| `google/gemini-decision-1`                           | Gemini Decision 1              | Gemini API key                                         |
+| `nace/drex-max-v1.1`                                 | Drex Max v1.1                  | Nace credential and model access                       |
+| `onnx/deberta-v3-base-zeroshot-v2.0`                 | DeBERTa Zero-shot v2           | Download pinned ONNX artifacts                         |
+| `onnx/gliclass-base-v3.0`                            | GLiClass Base v3               | Download pinned ONNX artifacts                         |
+| `onnx/gliclass-edge-v3.0`                            | GLiClass Edge v3               | Download pinned ONNX artifacts                         |
+| `onnx/gliclass-instruct-base-v1.0`                   | GLiClass Instruct Base         | Local export                                           |
+| `onnx/gliclass-instruct-edge-v1.0`                   | GLiClass Instruct Edge         | Local export                                           |
+| `onnx/gliner2.5-base-v1`                             | GLiNER 2.5 Base                | Download pinned ONNX artifacts                         |
+| `onnx/gliner2.5-small-v1`                            | GLiNER 2.5 Small               | Download pinned ONNX artifacts                         |
+| `openai/gpt-6-luna`                                  | GPT-6 Luna                     | OpenAI Platform API key and Decisions API access       |
+| `openrouter/typesafe/jev-1.14`                       | Jev 1.14                       | OpenRouter credential                                  |
+| `perplexity-decisions/pplx-decider-v1.2`             | Decider v1.2                   | Perplexity credential                                  |
+| `typesafe/jev-1.13.0`                                | Jev 1.13.0                     | TypeSafe credential                                    |
+| `typesafe/jev-latest`                                | Jev                            | TypeSafe credential; follows the vendor's latest model |
+| `typesafe/kev-latest`                                | Kev (local server)             | Running System One server and explicit loopback URL    |
+| `vercel-ai-gateway/typesafe-ai/jev`                  | Jev (Vercel AI Gateway)        | Decision SecretRef on the plugin entry                 |
+| `vercel-ai-gateway/typesafe-ai/jev-1.13.0`           | Jev 1.13.0 (Vercel AI Gateway) | Decision SecretRef on the plugin entry                 |
 
 Benchmark inclusion is not evidence of chat, agent-tool, or native Decision API
 compatibility. In particular, Cloudflare's [Clef documentation](https://developers.cloudflare.com/workers-ai/models/clef/)
