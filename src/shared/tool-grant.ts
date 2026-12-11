@@ -24,3 +24,16 @@ export function toolGrantNames<Names extends readonly string[]>(
 export function exactToolGrant(names: string[]): ExactToolGrant {
   return { mode: "exact", allow: names };
 }
+
+export function toolGrantPolicy(grant?: ToolGrant) {
+  return grant === undefined ? undefined : isExactToolGrant(grant) ? grant : { allow: grant };
+}
+
+export type ToolGrantOptions = { toolsAllow?: string[]; exactToolGrant?: ExactToolGrant };
+
+export function readToolGrant(options?: {
+  toolsAllow?: ToolGrant;
+  exactToolGrant?: ExactToolGrant;
+}): ToolGrant | undefined {
+  return options?.exactToolGrant ?? options?.toolsAllow;
+}

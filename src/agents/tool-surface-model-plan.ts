@@ -1,4 +1,5 @@
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { isExactToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "./code-mode.js";
 import { toolSearchDefaultsSchema } from "./model-profile.js";
@@ -18,7 +19,7 @@ const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial();
 
 export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) {
   const restrictions = params.toolsAllow
-    ? (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow])
+    ? (readToolAllowlistIntersection(params.toolsAllow) ?? [toolGrantNames(params.toolsAllow)])
     : [];
   // Private completion replies have one message capability. Ordinary forced
   // delivery keeps message direct while other tools can still use discovery.
@@ -98,7 +99,8 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     params.disableTools !== true &&
     !params.isRawModelRun &&
     restrictions.every((allow) => allow.length > 0) &&
-    !completionPrivateMessageOnly;
+    !completionPrivateMessageOnly &&
+    !isExactToolGrant(params.toolsAllow);
   const codeModeControlsEnabled =
     toolsAvailable &&
     (!isMemoryFlushRun || params.memoryFlushDispatcher === "code-mode") &&

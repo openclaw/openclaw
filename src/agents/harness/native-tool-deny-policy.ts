@@ -9,7 +9,7 @@ import {
 
 // Which tool denies a native harness can enforce itself, so the policy need not restrict it.
 
-export type PluginHarnessToolPolicy = { allow?: string[]; deny?: string[] };
+export type PluginHarnessToolPolicy = { mode?: "exact"; allow?: string[]; deny?: string[] };
 
 /** Resolve audited identities once for restriction and native-enforcement projection. */
 export function resolveHarnessSafeDenies(
@@ -68,7 +68,12 @@ export function toolPolicyRestrictsHarnessNativeTools(
   policy: PluginHarnessToolPolicy | undefined,
   safeDenyToolNames: ReadonlySet<string> | undefined,
 ): boolean {
-  if (!safeDenyToolNames || !policy || toolPolicyRestrictsTools({ allow: policy.allow })) {
+  if (
+    !safeDenyToolNames ||
+    !policy ||
+    policy.mode === "exact" ||
+    toolPolicyRestrictsTools({ allow: policy.allow })
+  ) {
     return toolPolicyRestrictsTools(policy);
   }
   return expandToolGroups(policy.deny ?? []).some((deniedName) => {

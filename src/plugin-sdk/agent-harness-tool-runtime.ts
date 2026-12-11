@@ -3,6 +3,7 @@ import { prepareConversationCapabilityProfile } from "../agents/conversation-cap
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import { isLocalModelLeanEnabled } from "../agents/local-model-lean.js";
 import { withLegacySessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store-legacy.js";
+import { copyToolGrant } from "../agents/tool-policy-shared.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 
 export { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
@@ -66,9 +67,10 @@ type OpenClawCodingToolsOptions = NonNullable<
 >;
 
 type CoreCompactTools = ReturnType<typeof createAgentHarnessToolSurfaceRuntimeCore>["compactTools"];
-export type AgentHarnessToolSurfaceRuntime = ReturnType<
-  typeof createAgentHarnessToolSurfaceRuntime
->;
+type ToolSurfaceRuntime = ReturnType<typeof projectToolSurfaceRuntime>;
+export type AgentHarnessToolSurfaceRuntime = Omit<ToolSurfaceRuntime, "runtimeToolAllowlist"> & {
+  runtimeToolAllowlist: string[] | undefined;
+};
 
 export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   Parameters<typeof createAgentHarnessToolSurfaceRuntimeCore>[0],
@@ -77,8 +79,20 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   executeTool: NonNullable<OpenClawCodingToolsOptions["toolSearchCatalogExecutor"]>;
 };
 
+type ListToolSurfaceParams = AgentHarnessToolSurfaceRuntimeParams & {
+  runtimeToolAllowlist?: readonly string[];
+};
+
 /** @deprecated Await createAgentHarnessToolSurfaceRuntimeAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
-export function createAgentHarnessToolSurfaceRuntime(params: AgentHarnessToolSurfaceRuntimeParams) {
+export function createAgentHarnessToolSurfaceRuntime(
+  params: ListToolSurfaceParams,
+): AgentHarnessToolSurfaceRuntime;
+export function createAgentHarnessToolSurfaceRuntime(
+  params: AgentHarnessToolSurfaceRuntimeParams,
+): ToolSurfaceRuntime;
+export function createAgentHarnessToolSurfaceRuntime(
+  params: AgentHarnessToolSurfaceRuntimeParams,
+): ToolSurfaceRuntime {
   warnPluginSdkDeprecation({
     family: "agent-harness-tool-surface",
     method: "createAgentHarnessToolSurfaceRuntime",
@@ -90,9 +104,15 @@ export function createAgentHarnessToolSurfaceRuntime(params: AgentHarnessToolSur
   );
 }
 
+export function createAgentHarnessToolSurfaceRuntimeAsync(
+  params: ListToolSurfaceParams,
+): Promise<AgentHarnessToolSurfaceRuntime>;
+export function createAgentHarnessToolSurfaceRuntimeAsync(
+  params: AgentHarnessToolSurfaceRuntimeParams,
+): Promise<ToolSurfaceRuntime>;
 export async function createAgentHarnessToolSurfaceRuntimeAsync(
   params: AgentHarnessToolSurfaceRuntimeParams,
-): Promise<AgentHarnessToolSurfaceRuntime> {
+): Promise<ToolSurfaceRuntime> {
   const profile = isLocalModelLeanEnabled(params)
     ? await prepareConversationCapabilityProfile({
         config: params.config,
@@ -100,9 +120,7 @@ export async function createAgentHarnessToolSurfaceRuntimeAsync(
         sessionKey: params.sessionKey,
         modelProvider: params.modelProvider,
         modelId: params.modelId,
-        runtimeToolAllowlist: params.runtimeToolAllowlist
-          ? [...params.runtimeToolAllowlist]
-          : undefined,
+        runtimeToolAllowlist: copyToolGrant(params.runtimeToolAllowlist),
         scheduledToolPolicy: params.scheduledToolPolicy,
       })
     : undefined;
