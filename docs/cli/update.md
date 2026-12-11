@@ -1241,7 +1241,8 @@ to pin a Git update.
 
 For a pinned Git release, `--dry-run` compares the tagged commit's version with
 the release selected for the Gateway, even when you run the command from another
-worktree. Installing an older version requires confirmation or `--yes`. During
+worktree. If the tagged manifest is unavailable locally, JSON reports an unknown
+downgrade risk (`null`). Installing an older version requires confirmation or `--yes`. During
 preparation, the updater also checks that the commit supports release updates.
 
 `--tag` applies to one update. The saved `update.channel` continues to govern

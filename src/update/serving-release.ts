@@ -8,7 +8,7 @@ import {
   capturePackageReleaseSlot,
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
-import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
+import { readBuiltRuntimeCommit, readServingBuildVersion } from "../infra/update-git-runtime.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -48,6 +48,7 @@ async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undef
 export async function captureServingRelease(params: {
   runningRoot: string;
   runningVersion: string;
+  installation?: { root: string; version: string | null };
   prefix: string;
   trial: Trial | null;
   env: NodeJS.ProcessEnv;
@@ -79,11 +80,16 @@ export async function captureServingRelease(params: {
         "The release trial has no valid selected release. Repair its selection before updating.",
       );
     }
+    const invokingRoot = await fs.realpath(params.runningRoot);
+    const root = params.installation ? await fs.realpath(params.installation.root) : invokingRoot;
     return {
-      root: await fs.realpath(params.runningRoot),
-      version: params.runningVersion,
-      sha: resolveLoadedCommitHash(),
-      schemas: { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
+      root,
+      version: params.installation?.version ?? params.runningVersion,
+      sha: root === invokingRoot ? resolveLoadedCommitHash() : await readBuiltRuntimeCommit(root),
+      schemas:
+        root === invokingRoot
+          ? { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION }
+          : await readSchemas(root),
     };
   }
   const capture = await capturePackageReleaseSlot(slot);
@@ -112,7 +118,9 @@ export async function captureServingRelease(params: {
   }
   return {
     root: capture.release.path,
-    version: capture.release.version,
+    version:
+      (params.installation && (await readServingBuildVersion(capture.release.path))) ??
+      capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
     schemas: await readSchemas(capture.release.path),
     selection: { slot, capture },

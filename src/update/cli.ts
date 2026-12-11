@@ -339,9 +339,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
   const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch || switchingToPackage);
-  let servingVersion: string | undefined;
+  let serving: Awaited<ReturnType<typeof checkUpdateInstallationSlot>>;
   try {
-    servingVersion = await checkUpdateInstallationSlot(opts.runningRoot);
+    serving = await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
     if (
       !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
@@ -359,7 +359,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
     const kind = switchingToPackage ? "package" : status.installKind;
     if (kind === "package" || (kind === "git" && opts.tag)) {
-      const currentVersion = kind === "git" ? (servingVersion ?? VERSION) : VERSION;
+      const currentVersion = kind === "git" ? (serving?.version ?? VERSION) : VERSION;
       const selected = await resolveTarget({
         kind,
         checkout: opts.runningRoot,

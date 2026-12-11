@@ -395,4 +395,9 @@ it("previews the pinned Git manifest against the serving worktree", async () => 
     targetVersion: "2026.9.3",
     downgradeRisk: true,
   });
+  await updateCommand({ dryRun: true, json: true, tag: "v2026.8.3" });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    targetVersion: null,
+    downgradeRisk: null,
+  });
 });

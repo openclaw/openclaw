@@ -3,7 +3,7 @@ import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
-import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
+import { isExactRegistryVersion, parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
@@ -52,12 +52,21 @@ export function resolveGitReleaseTag({
   tag?: string;
   sha?: string;
 }): string | undefined {
-  const input = tag?.trim();
-  if (!input || !/^(?:v[v._\s-]*)?\d/iu.test(input)) {
+  if (tag === undefined) {
     return undefined;
   }
+  const input = tag.trim();
   const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));
   if (!version) {
+    const versionLike = /^(?:v[v._\s-]*)?\d/iu.test(input);
+    const namedAlias =
+      !versionLike && parseRegistryNpmSpec(`openclaw@${input}`)?.selectorKind === "tag";
+    const packageSpec =
+      !canResolveRegistryVersionForPackageTarget(input) &&
+      (!input.includes("#") || /^[^#]*[:/]/u.test(input));
+    if (!input.startsWith("refs/") && (namedAlias || packageSpec)) {
+      return undefined;
+    }
     throw new Error(
       `Invalid Git release tag ${JSON.stringify(input)}. Use an exact release version.`,
     );

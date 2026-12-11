@@ -273,20 +273,27 @@ it("does not redirect an implicit Git update because a package channel was saved
 it.each([
   ["v2026.12.7", "v2026.12.7"],
   ["latest", undefined],
+  ["2026.12.7.tgz", undefined],
 ])("passes only exact release pins to the Git updater (%s)", async (tag, expected) => {
   facts.kind = "git";
   await updateCommand({ ...options(), tag });
   expect(release).toHaveBeenCalledWith(expect.objectContaining({ tag: expected }));
 });
 
-it.each(["v2026.13.7", "v2026x12.7", "v2026.12.7#", "v206.12.7", "vv2026.12.7"])(
-  "rejects malformed Git release %s before updating the channel",
-  async (tag) => {
-    facts.kind = "git";
-    await expect(updateCommand({ ...options(), tag })).rejects.toThrow(tag);
-    expect(release).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  "v2026.13.7",
+  "v2026x12.7",
+  "v2026.12.7#",
+  "v206.12.7",
+  "vv2026.12.7",
+  "^2026.12.7",
+  "~2026.12.7",
+  "refs/tags/v2026.12.7",
+])("rejects malformed Git release %s before updating the channel", async (tag) => {
+  facts.kind = "git";
+  await expect(updateCommand({ ...options(), tag })).rejects.toThrow(tag);
+  expect(release).not.toHaveBeenCalled();
+});
 
 it.each(["service", "foreground"])(
   "refuses a second root before first conversion (%s)",
@@ -317,7 +324,14 @@ it("reads the live Git worktree's version before launcher conversion", async () 
     path.join(facts.liveRoot, "package.json"),
     JSON.stringify({ name: "openclaw", version: "2026.12.9" }),
   );
-  await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBe("2026.12.9");
+  await fs.mkdir(path.join(facts.liveRoot, "dist"), { recursive: true });
+  await fs.writeFile(
+    path.join(facts.liveRoot, "dist/build-info.json"),
+    JSON.stringify({ version: "2026.12.10" }),
+  );
+  await expect(checkUpdateInstallationSlot(facts.root)).resolves.toMatchObject({
+    version: "2026.12.10",
+  });
 });
 
 it.each(["missing", "existing"])(
@@ -333,7 +347,7 @@ it.each(["missing", "existing"])(
       await fs.mkdir(facts.serviceStateDir);
       await fs.mkdir(env.OPENCLAW_STATE_DIR);
     }
-    await expect(checkUpdateInstallationSlot(facts.root, env)).resolves.toBe("1.0.0");
+    await expect(checkUpdateInstallationSlot(facts.root, env)).resolves.toBeUndefined();
   },
 );
 
@@ -413,7 +427,7 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
   const argv = process.argv;
   process.argv = [process.execPath, path.join(facts.root, "dist/index.js"), "gateway"];
   try {
-    await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBe("1.0.0");
+    await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBeUndefined();
   } finally {
     process.argv = argv;
   }

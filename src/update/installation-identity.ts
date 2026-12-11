@@ -16,7 +16,7 @@ import { readPackageVersion } from "../infra/package-json.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { resolveUpdateSqlitePath } from "../infra/update-database-path.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
 import { detectGlobalInstallManagerForRoot } from "../infra/update-global.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import {
@@ -158,7 +158,7 @@ async function sameUpdateStateDirectory(left: string, right: string): Promise<bo
 export async function checkUpdateInstallationSlot(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
+) {
   const currentDatabasePath = resolveManagedUpdateLeaseDatabasePath();
   const key = resolveUpdateInstallRoot(root);
   for (const databasePath of [
@@ -194,13 +194,13 @@ export async function checkUpdateInstallationSlot(
       );
     }
   }
-  return await readServingInstallationVersion(root, env);
+  return await readServingInstallation(root, env);
 }
 
-export async function readServingInstallationVersion(
+export async function readServingInstallation(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
+): Promise<{ root: string; version: string | null } | undefined> {
   const target = await fs
     .realpath(servingGitReleaseSlot(resolvePrefix(env)))
     .catch((error: unknown) => {
@@ -257,7 +257,9 @@ export async function readServingInstallationVersion(
       throw new Error(mismatch);
     }
   }
-  return (await readPackageVersion(servingRoot)) ?? undefined;
+  return "gitCommonDir" in checkout
+    ? { root: servingRoot, version: await readServingBuildVersion(servingRoot) }
+    : undefined;
 }
 
 /** Explicit local package adoption is not installation identity and never admits an RPC caller. */

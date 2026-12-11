@@ -177,30 +177,30 @@ export async function prepareUpdate(params: {
       }
       // No Gateway has started a pending trial; publishing this update supersedes it and its run.
       const superseded = trial?.phase === "pending" ? trial.runId : undefined;
-      const installedVersion = await checkUpdateInstallationSlot(params.runningRoot, env);
+      const installation = await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       serving = await captureServingRelease({
         runningRoot: params.runningRoot,
         runningVersion: params.runningVersion,
+        installation,
         prefix,
         trial: superseded ? null : trial,
         env,
       });
       const runningRoot = serving.root;
-      if (serving.selection) {
+      if (installation || serving.selection) {
         await recordPhase("requested", {
           before: {
             version: serving.version,
             sha: serving.sha,
-            buildId: serving.selection.capture.release.build,
+            buildId:
+              serving.selection?.capture.release.build ??
+              (await readBuiltGatewayBuildId(serving.root)),
           },
         });
       }
       if (params.unconfirmedGitPin) {
-        const currentVersion = serving.selection
-          ? serving.version
-          : (installedVersion ?? serving.version);
-        if ((compareSemverStrings(currentVersion, params.unconfirmedGitPin.version) ?? 0) > 0) {
+        if ((compareSemverStrings(serving.version, params.unconfirmedGitPin.version) ?? 0) > 0) {
           return await fail(
             "downgrade-confirmation-required",
             "The serving release changed. Run the update again to confirm the downgrade.",

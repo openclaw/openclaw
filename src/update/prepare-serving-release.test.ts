@@ -26,6 +26,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import * as installationIdentity from "./installation-identity.js";
 import * as prepareGitModule from "./prepare-git.js";
 import { node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
@@ -587,10 +588,17 @@ describe("preparing the selected Git release", () => {
     expect(await readTrial()).toBeNull();
   });
 
-  it.each(["serving", "updater", "checkout"] as const)(
+  it.each(["serving", "updater", "checkout", "first conversion"] as const)(
     "preserves the dirty repository and running release when invoked by %s",
     async (invoker) => {
       const fixture = await selectedRelease();
+      if (invoker === "first conversion") {
+        await fs.unlink(path.join(fixture.prefix, "openclaw"));
+        vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockResolvedValue({
+          root: fixture.serving,
+          version: servingVersion,
+        });
+      }
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
       const entry = path.join(fixture.checkout, "dist", "entry.mjs");
       if (invoker === "checkout") {
@@ -618,7 +626,7 @@ describe("preparing the selected Git release", () => {
 
       const result = await prepareUpdate({
         runId: run.runId,
-        runningRoot: fixture[invoker],
+        runningRoot: invoker === "first conversion" ? fixture.updater : fixture[invoker],
         runningVersion: invoker === "serving" ? servingVersion : targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
