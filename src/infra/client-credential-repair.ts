@@ -29,6 +29,7 @@ import {
   isSqliteLockError,
   sqliteExtendedResultCode,
 } from "./sqlite-error-diagnostics.js";
+import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 import {
   assertSqliteIntegrity,
   isTerminalSqliteIntegrityError,
@@ -38,10 +39,6 @@ import { moveSqliteFilesAside, restoreSqliteFilesAside } from "./sqlite-recovery
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 
-/**
- * Credential stores are separate from shared state. A damaged one is never rebuilt while
- * this process holds only a read: repair needs the explicit Doctor owner below.
- */
 export type ClientCredentialStoreHealth =
   | { status: "missing"; path: string }
   | { status: "empty"; path: string }
@@ -201,10 +198,13 @@ export function inspectClientCredentialStoreHealth(
   }
 }
 
-/**
- * Preserve a damaged store beside itself, then bind a fresh local store to the existing
- * shared database. The damaged bytes are never deleted or edited.
- */
+function removeCreatedCredentialStore(pathname: string, assertCurrent: () => void): void {
+  for (const candidate of resolveSqliteDatabaseFilePaths(pathname)) {
+    assertCurrent();
+    fs.rmSync(candidate, { force: true });
+  }
+}
+
 export async function repairDamagedClientCredentialStore(options: {
   env: NodeJS.ProcessEnv;
   assertCurrent?: () => void;
@@ -339,10 +339,26 @@ export async function repairDamagedClientCredentialStore(options: {
     });
     return { status: "replaced", path: health.path, quarantinedFiles, diagnosticPath };
   } catch (error) {
+    let rollbackError: unknown;
+    if (replacement?.created) {
+      try {
+        replacement.close();
+        replacement = undefined;
+        removeCreatedCredentialStore(health.path, assertCurrent);
+        restoreSqliteFilesAside(health.path, quarantinedFiles, assertCurrent);
+      } catch (rollbackFailure) {
+        rollbackError = rollbackFailure;
+      }
+    }
+    const rollbackDetail = rollbackError
+      ? `; replacement rollback failed (${formatDamageReason(rollbackError)})`
+      : "; the damaged store was restored so the repair can be retried";
     return {
       status: "refused",
       path: health.path,
-      reason: `damaged store was preserved, but the replacement could not be created (${formatDamageReason(error)})`,
+      reason:
+        `damaged store was preserved, but the replacement could not be published (${formatDamageReason(error)})` +
+        rollbackDetail,
     };
   } finally {
     replacement?.close();

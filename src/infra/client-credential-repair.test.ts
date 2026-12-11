@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hashClientCredentialRows } from "./client-credential-migration-data.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
-import { writeClientCredentialReceipt } from "./client-credential-readiness.js";
+import * as clientCredentialReadiness from "./client-credential-readiness.js";
 import {
   CLIENT_CREDENTIAL_LEGACY_KEYS,
   type ClientCredentialReceipt,
@@ -92,7 +92,9 @@ function createCredentialStore(env: NodeJS.ProcessEnv, sharedPath: string): void
   if (!owner) {
     throw new Error("credential fixture did not create a store");
   }
-  owner.transaction(() => writeClientCredentialReceipt(owner.database, receipt, "complete"));
+  owner.transaction(() =>
+    clientCredentialReadiness.writeClientCredentialReceipt(owner.database, receipt, "complete"),
+  );
   owner.database.exec("CREATE TABLE repair_fixture (id INTEGER PRIMARY KEY, payload BLOB)");
   const insert = owner.database.prepare("INSERT INTO repair_fixture (payload) VALUES (?)");
   for (let index = 0; index < 200; index += 1) {
@@ -199,6 +201,39 @@ describe("client credential store repair", () => {
     const result = await repairDamagedClientCredentialStore({ env });
     expect(result).toMatchObject({ status: "not-needed" });
     expect(fs.existsSync(storePath)).toBe(true);
+  });
+
+  it("restores the damaged store when replacement receipt publication fails", async () => {
+    const { env, storePath } = fixture();
+    const damagedBytes = damageCredentialStore(storePath);
+    const publicationError = new Error("SQLITE_FULL: database or disk is full");
+    const writeSpy = vi
+      .spyOn(clientCredentialReadiness, "writeClientCredentialReceipt")
+      .mockImplementationOnce(() => {
+        throw publicationError;
+      });
+    try {
+      const result = await repairDamagedClientCredentialStore({ env });
+      expect(result).toMatchObject({ status: "refused", path: storePath });
+      if (result.status !== "refused") {
+        return;
+      }
+      expect(result.reason).toContain("could not be published");
+      expect(result.reason).toContain("repair can be retried");
+      expect(fs.readFileSync(storePath)).toEqual(damagedBytes);
+      expect(inspectClientCredentialStoreHealth(env)).toMatchObject({ status: "damaged" });
+      expect(fs.readdirSync(path.dirname(storePath))).toEqual(
+        expect.arrayContaining(["credentials.sqlite"]),
+      );
+      expect(fs.readdirSync(path.dirname(storePath))).not.toContain("credentials.sqlite-wal");
+      expect(fs.readdirSync(path.dirname(storePath))).not.toContain("credentials.sqlite-shm");
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    const retry = await repairDamagedClientCredentialStore({ env });
+    expect(retry.status).toBe("replaced");
+    expect(inspectClientCredentialStoreHealth(env)).toMatchObject({ status: "ready" });
   });
 
   it("restores the damaged store when the diagnostic cannot be written", async () => {
