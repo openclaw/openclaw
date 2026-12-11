@@ -426,6 +426,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         () =>
           prepareEmbeddedAttemptAgentSession({
             ...sessionPreparation,
+            preserveSignedThinkingBeforeCompaction:
+              transcriptPolicy.preserveSignedThinkingBeforeCompaction,
             ...(input.activeContextEngine
               ? { activeContextEngineInfo: input.activeContextEngine.info }
               : {}),
@@ -478,6 +480,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       sessionLock.withOwnedTranscriptWrite(() =>
         prepareEmbeddedAttemptSessionBoundary({
           supportsTurnInstructionReferences: transcriptPolicy.supportsTurnInstructionReferences,
+          preserveSignedThinkingBeforeCompaction:
+            transcriptPolicy.preserveSignedThinkingBeforeCompaction,
           abortSignal: runAbortSignal,
           activeSession,
           attempt,

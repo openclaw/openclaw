@@ -300,7 +300,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     ["filterControls", "assignTo"],
     ["snoozeWakes", "snoozed"],
     ["deleteAllArchived", "archiving"],
-    ["agent", "session"],
+    ["updated", "session"],
     ["statusLive", "status"],
     ["pinned", "archived"],
     ["sessionColor", "setIconColorMenu"],

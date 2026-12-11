@@ -496,8 +496,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       authConfig.assertInlineProviderApiKeyUsable({ store, provider });
     }
   };
-  // An incompatible env credential restarts profile-first selection; absence continues in place.
-  const resolveEnvAuth = async (): Promise<ResolvedProviderAuth | null | "incompatible"> => {
+  const resolveEnvAuth = async (): Promise<ResolvedProviderAuth | null> => {
     const resolved = authConfig.resolveConfigAwareEnvApiKey(
       cfg,
       provider,
@@ -516,7 +515,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       await assertInlineSourceUsable(resolved.source);
     }
     if (!modeAllowed(mode)) {
-      return "incompatible";
+      return null;
     }
     return {
       apiKey: authConfig.sentinelizeConfigSecretRefEnvApiKey({
@@ -532,9 +531,6 @@ async function resolveApiKeyForProviderCoreInner(input: {
   };
   if (params.credentialPrecedence === "env-first") {
     const auth = await resolveEnvAuth();
-    if (auth === "incompatible") {
-      return resolveApiKeyForProviderCore({ ...params, credentialPrecedence: "profile-first" });
-    }
     if (auth) {
       return auth;
     }
@@ -675,7 +671,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
   }
 
   const envAuth = await resolveEnvAuth();
-  if (envAuth && envAuth !== "incompatible") {
+  if (envAuth) {
     return envAuth;
   }
 
