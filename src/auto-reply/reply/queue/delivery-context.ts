@@ -11,7 +11,7 @@ import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingr
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
-import { replyCallbackCustody } from "../reply-callback-custody.js";
+import { notifySourceReplyYield, replyCallbackCustody } from "../reply-callback-custody.js";
 import {
   resolveReplyOperatorAuthorityKey,
   resolveReplyPersonalToolTargets,
@@ -369,16 +369,11 @@ function collectReplyDisposition(
       {
         ownsCompletion: deliver?.ownsCompletion,
         onYielded: deliver?.onYielded
-          ? async (runId: string) => {
-              const results = await Promise.allSettled(
-                [...terminalRecipients, deliver].map(async (recipient) =>
-                  recipient.onYielded?.(runId),
-                ),
-              );
-              const failure = results.find((result) => result.status === "rejected");
-              if (failure) {
-                throw failure.reason;
+          ? (runId: string) => {
+              for (const recipient of terminalRecipients) {
+                notifySourceReplyYield(recipient, runId);
               }
+              notifySourceReplyYield(deliver, runId);
             }
           : undefined,
         createSourceRetry: deliver?.createSourceRetry,

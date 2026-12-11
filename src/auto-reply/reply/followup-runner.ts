@@ -554,7 +554,11 @@ export function createFollowupRunner(
       if (disposition.kind === "consumed") {
         const origin = queued.originatingChannel;
         try {
-          if ((admittedTurn || withheld) && sourceDisposition?.kind === "deliver") {
+          if (
+            (admittedTurn || withheld) &&
+            sourceDisposition?.kind === "deliver" &&
+            !(admittedTurn && sourceDisposition.retainedRunId === admittedTurn.runId)
+          ) {
             await sourceDisposition.deliver({
               kind: "queued-followup",
               runId: admittedTurn?.runId ?? queued.sourceTurnId ?? queued.messageId ?? "",

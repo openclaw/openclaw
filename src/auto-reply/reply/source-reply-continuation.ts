@@ -5,20 +5,30 @@ import {
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import type { FollowupReply } from "../../agents/subagents/completion/session-followup-completion.types.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
+import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
+import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import type { ReplyPayload } from "../reply-payload.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
-import { replyCallbackCustody } from "./reply-callback-custody.js";
+import { notifySourceReplyYield, replyCallbackCustody } from "./reply-callback-custody.js";
 
 export function prepareSourceReplyContinuation(
-  params: Pick<AgentTurnParams, "followupRun" | "sessionKey" | "opts">,
+  params: Pick<
+    AgentTurnParams,
+    "followupRun" | "sessionKey" | "opts" | "storePath" | "getActiveSessionEntry"
+  >,
   runId: string,
 ) {
-  const source = params.followupRun.queuedFollowupReplyDisposition;
-  const channel = params.followupRun.originatingChannel;
-  const sessionKey = params.sessionKey ?? params.followupRun.run.sessionKey;
+  const { followupRun, getActiveSessionEntry, storePath } = params;
+  const { queuedFollowupReplyDisposition: source, originatingChannel: channel, run } = followupRun;
+  const sessionKey = params.sessionKey ?? run.sessionKey;
   if (
     source?.kind !== "deliver" ||
     !source.deliver.onYielded ||
@@ -28,13 +38,22 @@ export function prepareSourceReplyContinuation(
     return undefined;
   }
   let releaseCallbacks: (() => void) | undefined;
+  const sendPolicy = (cfg: OpenClawConfig, entry: SessionEntry | undefined) =>
+    resolveSendPolicy({
+      cfg,
+      entry,
+      sessionKey: run.runtimePolicySessionKey ?? sessionKey,
+      channel: channel ?? run.messageProvider,
+      chatType: normalizeChatType(
+        followupRun.originatingChatType ?? run.chatType ?? entry?.chatType,
+      ),
+    });
   const suppressReply =
-    params.followupRun.sourceReplySendPolicy === "deny" ||
-    (params.followupRun.currentInboundEventKind === "room_event" &&
-      !isInternalMessageChannel(channel));
+    sendPolicy(run.config, getActiveSessionEntry()) === "deny" ||
+    (followupRun.currentInboundEventKind === "room_event" && !isInternalMessageChannel(channel));
   const signal =
-    params.followupRun.turnAdoptionLifecycle?.abortSignal ??
-    params.followupRun.abortSignal ??
+    followupRun.turnAdoptionLifecycle?.abortSignal ??
+    followupRun.abortSignal ??
     params.opts?.abortSignal ??
     new AbortController().signal;
   const completion = SessionFollowupCompletion.bind({
@@ -46,13 +65,9 @@ export function prepareSourceReplyContinuation(
       release: () => undefined,
     },
     sourceReply: {
-      onYielded: async (id) => {
-        releaseCallbacks ??= params.followupRun[replyCallbackCustody]?.retain();
-        try {
-          await source.deliver.onYielded?.(id);
-        } catch (error) {
-          defaultRuntime.error?.(`source yield notification: ${formatErrorMessage(error)}`);
-        }
+      onYielded: (id) => {
+        releaseCallbacks ??= followupRun[replyCallbackCustody]?.retain();
+        notifySourceReplyYield(source.deliver, id);
       },
     },
   });
@@ -81,12 +96,36 @@ export function prepareSourceReplyContinuation(
         return;
       }
       transferred = true;
+      followupRun.queuedFollowupReplyDisposition = { ...source, retainedRunId: runId };
       void runOutsideAdmittedTurnScopes(async () => {
         try {
-          const reply = await completion.take().catch((error: unknown): FollowupReply => ({
-            status: "error",
-            error: formatErrorMessage(error),
-          }));
+          let reply: FollowupReply | undefined;
+          let payloads: ReplyPayload[] = [];
+          try {
+            reply = await completion.take();
+            if (
+              !signal.aborted &&
+              !suppressReply &&
+              reply?.status === "ok" &&
+              reply.payloads?.length
+            ) {
+              const entry = storePath
+                ? await readSessionEntryReadOnlyInWorker({
+                    storePath,
+                    sessionKey,
+                    agentId: run.agentId,
+                    projection: "list",
+                  })
+                : getActiveSessionEntry();
+              const cfg =
+                followupRun.readAdmissionConfig?.() ?? selectLiveRuntimeConfig(run.config);
+              if (sendPolicy(cfg, entry) === "allow") {
+                payloads = selectSourceDeliverablePayloads(reply.payloads, run);
+              }
+            }
+          } catch (error) {
+            reply = { status: "error", error: formatErrorMessage(error) };
+          }
           if (signal.aborted) {
             return;
           }
@@ -96,10 +135,7 @@ export function prepareSourceReplyContinuation(
             kind: "queued-followup",
             runId: completion.runId,
             originatingChannel: channel,
-            payloads:
-              classification === "success" && !suppressReply
-                ? selectSourceDeliverablePayloads(reply?.payloads ?? [], params.followupRun.run)
-                : [],
+            payloads: classification === "success" ? payloads : [],
             completion:
               classification === "success"
                 ? { kind: "completed" }

@@ -106,7 +106,8 @@ turn ends, with the replies the turn delivered after the message joined it, or
 When the agent yields to subagents, the original task stays working until the resumed
 turn finishes. Poll `GetTask` to receive its answer on the same task. Waiting
 acknowledgments do not complete the task, and no outbound peer URL is required.
-Resetting the requester ends its retained task as failed.
+If the session denies delivery when the answer is ready, the original task can complete
+without returning the answer text. Resetting the requester ends its retained task as failed.
 
 Older clients can use `message/send` as an alias for `SendMessage`.
 

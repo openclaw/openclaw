@@ -511,7 +511,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
         }
       }
-      turn.queued.sourceReplySendPolicy = turn.sendPolicy;
       // Only a returned turn transfers presentation cleanup to the runner.
       queuedFollowupAdmitted = false;
       releaseSourceAdmission = undefined;

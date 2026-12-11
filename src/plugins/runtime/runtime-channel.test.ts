@@ -22,7 +22,11 @@ import { replyCallbackCustody } from "../../auto-reply/reply/reply-callback-cust
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { prepareSourceReplyContinuation } from "../../auto-reply/reply/source-reply-continuation.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import {
+  createOpenClawTestState,
+  withOpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { LegacyPluginSdkResourceHost } from "../legacy-sdk-resource-host.js";
 import { PluginInstance } from "../plugin-instance.js";
 import { createEmptyPluginRegistry } from "../registry-empty.js";
@@ -147,6 +151,8 @@ describe("inbound dispatch", () => {
 
   it.each([
     "suppressed",
+    "policy-changed",
+    "yield-notify-pending",
     "room-event",
     "message-tool-only",
     "failed",
@@ -169,12 +175,29 @@ describe("inbound dispatch", () => {
       }),
     ];
     const service = new AbortController();
+    const pendingNotification = Promise.withResolvers<void>();
+    const entry: SessionEntry = {
+      sessionId: "source-session",
+      updatedAt: 1,
+      sendPolicy: outcome === "suppressed" ? "deny" : "allow",
+    };
+    const policyState =
+      outcome === "policy-changed"
+        ? await createOpenClawTestState({ scenario: "minimal", applyEnv: true })
+        : undefined;
+    const storePath = policyState?.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+    if (storePath) {
+      replaceSessionEntrySync({ storePath, sessionKey }, entry);
+    }
     let queueCase: ReturnType<typeof createQueueCase> | undefined;
     let completion: FollowupCompletionOwner | undefined;
     let continuation: ReturnType<typeof prepareSourceReplyContinuation>;
     Object.assign(delivered, {
       ownsCompletion: () => true,
       onYielded: () => {
+        if (outcome === "yield-notify-pending") {
+          return pendingNotification.promise;
+        }
         if (outcome === "yield-notify-failed") {
           throw new Error("Yield notification failed");
         }
@@ -192,7 +215,6 @@ describe("inbound dispatch", () => {
           currentInboundEventKind: outcome === "room-event" ? "room_event" : undefined,
           abortSignal: new AbortController().signal,
           turnAdoptionLifecycle: options.turnAdoptionLifecycle,
-          sourceReplySendPolicy: outcome === "suppressed" ? "deny" : "allow",
           [replyCallbackCustody]: options[replyCallbackCustody],
           queuedFollowupReplyDisposition: {
             kind: "deliver",
@@ -218,7 +240,8 @@ describe("inbound dispatch", () => {
             },
           };
         }
-        continuation = prepareSourceReplyContinuation({ followupRun }, runId);
+        const params = { followupRun, storePath, getActiveSessionEntry: () => entry };
+        continuation = prepareSourceReplyContinuation(params, runId);
         promoteFollowupYield({ requesterTurnRunId: runId, entries, rearmGeneration: 1 });
         completion = getFollowupForCohort(entries);
         const settlement = continuation?.settle({
@@ -234,6 +257,15 @@ describe("inbound dispatch", () => {
         });
         if (outcome === "retain-failed") {
           await expect(settlement).rejects.toThrow("Source callback custody closed");
+        } else if (outcome === "yield-notify-pending") {
+          const returned = vi.fn();
+          void settlement?.then(returned);
+          try {
+            await vi.waitFor(() => expect(returned).toHaveBeenCalledOnce());
+          } finally {
+            pendingNotification.resolve();
+            await settlement;
+          }
         } else {
           await settlement;
         }
@@ -284,6 +316,11 @@ describe("inbound dispatch", () => {
       if (outcome === "failed") {
         completion.close(new Error("Continuation failed before settlement"));
       } else {
+        if (storePath) {
+          replaceSessionEntrySync({ storePath, sessionKey }, { ...entry, sendPolicy: "deny" });
+        } else if (outcome === "suppressed") {
+          entry.sendPolicy = "allow";
+        }
         const successor = completion.successor(entries, resumedRunId, () => undefined);
         await completion.prepareSuccessor(successor);
         completion.adopt(successor);
@@ -305,7 +342,7 @@ describe("inbound dispatch", () => {
           payloads:
             outcome === "message-tool-only"
               ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
-              : outcome === "yield-notify-failed"
+              : outcome === "yield-notify-failed" || outcome === "yield-notify-pending"
                 ? [{ text: "Private answer" }]
                 : [],
           completion:
@@ -325,6 +362,7 @@ describe("inbound dispatch", () => {
       completion?.close();
       continuation?.close();
       await owner.dispose();
+      await policyState?.cleanup();
     }
   });
 

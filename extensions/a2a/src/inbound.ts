@@ -132,7 +132,7 @@ export async function dispatchA2aInbound(params: {
     await params.store.complete(params.taskId, text);
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
-  const yieldedRuns = new Set<string>();
+  let yielded = false;
   const finishRun = async (completion: RunCompletion) => {
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
@@ -145,9 +145,6 @@ export async function dispatchA2aInbound(params: {
   const deliverQueuedReply: NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]> = async (
     batch,
   ) => {
-    if (yieldedRuns.has(batch.runId) && batch.completion.kind === "completed") {
-      return;
-    }
     if (batch.completion.kind !== "progress") {
       run.finals.push(...batch.payloads);
       await settle(batch.payloads, batch.completion);
@@ -155,8 +152,8 @@ export async function dispatchA2aInbound(params: {
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
-  deliverQueuedReply.onYielded = (runId) => {
-    yieldedRuns.add(runId);
+  deliverQueuedReply.onYielded = () => {
+    yielded = true;
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
     }
@@ -180,7 +177,7 @@ export async function dispatchA2aInbound(params: {
       ctxPayload,
       delivery: {
         deliver: async (payload, info) => {
-          if (info.kind === "final" && yieldedRuns.size === 0) {
+          if (info.kind === "final" && !yielded) {
             run.finals.push(payload);
             await params.store.complete(params.taskId, payload.text);
           }
@@ -240,7 +237,7 @@ export async function dispatchA2aInbound(params: {
       if (!runStarted && activeRuns.get(route.sessionKey) === run) {
         activeRuns.delete(route.sessionKey);
       }
-    } else if (!dispatch.dispatchResult.deferredToActiveRun && yieldedRuns.size === 0) {
+    } else if (!dispatch.dispatchResult.deferredToActiveRun && !yielded) {
       await params.store.complete(params.taskId, undefined);
     }
   } catch (error) {
@@ -248,7 +245,7 @@ export async function dispatchA2aInbound(params: {
     throw error;
   } finally {
     // A queued followup finishes with its terminal batch instead.
-    if (!queuedAsFollowup && yieldedRuns.size === 0) {
+    if (!queuedAsFollowup && !yielded) {
       await finishRun(
         runFailed
           ? { kind: "failed", error: "Agent run failed" }
