@@ -4004,11 +4004,33 @@ macos_gateway_runtime_before_install() {
 }
 
 macos_gateway_runtime_from_status() {
-    "$1" -e '
-function runtime() {
-  const fs = require("node:fs");
-  const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
-  const [installRoot, method] = process.argv.slice(1);
+    macos_gateway_from_status "$1" status "${2:-}" "${3:-}"
+}
+
+macos_gateway_from_status() {
+    local node="$1"
+    shift
+    "$node" -e '
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
+const [action, checkout, method, prefix, checkedRuntime, entry, revision, previous] = process.argv.slice(1);
+async function readCommand(service, checkout) {
+  const root = [checkout, service.layout.packageRootReal].find(dir =>
+    fs.existsSync(path.join(dir, "src/cli/update-cli/update-command-service-env.ts")) && fs.existsSync(path.join(dir, "node_modules/tsx")));
+  if (!root) throw new Error("The installed updater cannot read the saved Gateway environment.");
+  require("node:module").createRequire(path.join(root, "package.json"))("tsx/esm/api").register({tsconfig: fs.realpathSync(path.join(root, "tsconfig.json"))});
+  const load = file => import(require("node:url").pathToFileURL(path.join(root, "src", file + ".ts")).href);
+  const launchd = await load("daemon/launchd");
+  let runtime;
+  const command = await launchd.readLaunchAgentProgramArguments(process.env, {requireEffective: true, allowMissingDefinition: true,
+    onEffectiveExecutable: value => { runtime = value; }});
+  if (!command || command.sourcePath !== service.command.sourcePath || !isDeepStrictEqual(command.programArguments, service.command.programArguments))
+    throw new Error("The saved Gateway command changed. Check openclaw gateway status --deep and retry.");
+  if (!path.isAbsolute(runtime ?? "")) throw new Error("Could not identify the saved Gateway runtime. Run openclaw gateway status --deep.");
+  const { resolveRuntimeScriptPosition } = await load("daemon/runtime-binary");
+  const args = [runtime, ...command.programArguments.slice(1)];
+  return { load, command, runtime, args, position: resolveRuntimeScriptPosition(args).position };
+}
+async function classify(service, installRoot, method) {
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
   if (method === "git" && typeof service?.loaded !== "boolean") return "inconclusive";
@@ -4023,24 +4045,49 @@ function runtime() {
     {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
   if (service.loaded) return root !== installRoot && release.test(root) && commonDir(root) === commonDir(installRoot)
     ? "stopped " + root : direct;
-  const path = require("node:path");
   const args = service.command?.programArguments;
   if (!Array.isArray(args) || !service.layout.entrypoint || release.test(installRoot)) return direct;
-  const parser = path.join(installRoot, "src", "daemon", "runtime-binary.ts");
-  const parse = fs.existsSync(parser) && require(parser).resolveRuntimeScriptPosition;
-  const position = typeof parse === "function" ? parse(args).position : args.indexOf("gateway") - 1;
-  const entry = typeof position === "number" ? args[position] : undefined;
-  if (!entry || !path.isAbsolute(entry) || !fs.existsSync(entry)) return direct;
-  const launcher = fs.realpathSync(entry), prefix = path.dirname(launcher);
-  if (path.basename(launcher) !== "openclaw-launcher.mjs" || path.basename(prefix) !== "git-install") return direct;
   const savedSlot = path.dirname(path.dirname(service.layout.entrypoint));
   const slot = path.join(fs.realpathSync(path.dirname(savedSlot)), path.basename(savedSlot));
-  if (!["openclaw", "lib/node_modules/openclaw"].includes(path.relative(prefix, slot)) || fs.realpathSync(slot) !== root ||
-      (root !== installRoot && commonDir(root) !== commonDir(installRoot))) return direct;
-  return "resident-unloaded " + slot;
+  const match = /^(.*\/git-install)\/(?:lib\/node_modules\/)?openclaw$/.exec(slot);
+  if (!match || fs.realpathSync(slot) !== root || (root !== installRoot && commonDir(root) !== commonDir(installRoot))) return direct;
+  const { args: savedArgs, position } = await readCommand(service, installRoot);
+  const entry = typeof position === "number" ? savedArgs[position] : undefined;
+  return entry && path.isAbsolute(entry) && fs.existsSync(entry) && fs.realpathSync(entry) === path.join(match[1], "openclaw-launcher.mjs")
+    ? "resident-unloaded " + slot : direct;
 }
-try { console.log(runtime()); } catch { console.log(process.argv[2] === "git" ? "inconclusive" : "unknown"); }
-' "${2:-}" "${3:-}"
+async function run() {
+  const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+  if (action === "status") { console.log(await classify(service, checkout, method)); return; }
+  const { load, command, runtime, args, position } = await readCommand(service, checkout);
+  if (action === "executable") { process.stdout.write(runtime); return; }
+  if (runtime !== checkedRuntime) throw new Error("The saved Gateway command changed. Check openclaw gateway status --deep and retry.");
+  const [profiles, scopes, paths, updateEnv] = await Promise.all(
+    ["cli/profile", "daemon/service-env-merge", "config/paths", "cli/update-cli/update-command-service-env"].map(load));
+  const profile = typeof position === "number" && profiles.parseCliProfileArgs([runtime, ...args.slice(position)]);
+  if (!profile || !profile.ok) throw new Error("Could not resolve the saved Gateway profile.");
+  const cwd = path.resolve("/", command.workingDirectory || ".");
+  const definitionEnv = updateEnv.resolveServiceRefreshEnv(command.environment || {}, cwd);
+  const serviceEnv = scopes.mergeGatewayServiceEnv(process.env, {...command, environment: definitionEnv});
+  if (profile.profile && serviceEnv.OPENCLAW_PROFILE !== profile.profile) profiles.applyCliProfileEnv({profile: profile.profile, env: serviceEnv});
+  const state = paths.resolveStateDir(serviceEnv);
+  if (fs.realpathSync(state) !== fs.realpathSync(path.dirname(prefix)))
+    throw new Error("Could not match the saved Gateway release to its state directory. Run openclaw gateway status --deep.");
+  if (previous === revision) return;
+  const env = updateEnv.stripGatewayServiceMarkerEnv(updateEnv.resolveOwnedManagedUpdateEnv({processEnv: process.env, serviceEnv,
+    serviceDefinitionEnv: definitionEnv, invocationCwd: process.cwd()}));
+  env.OPENCLAW_STATE_DIR = state;
+  if (serviceEnv.OPENCLAW_CONFIG_PATH) env.OPENCLAW_CONFIG_PATH = serviceEnv.OPENCLAW_CONFIG_PATH;
+  env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
+  const child = require("node:child_process").spawnSync(runtime, [entry, "update", "--sha", revision, "--no-restart", "--yes"], {cwd, env, stdio:"inherit"});
+  if (child.error) throw child.error;
+  process.exitCode = child.status ?? 1;
+}
+run().catch(error => {
+  if (action === "status") console.log(method === "git" ? "inconclusive" : "unknown");
+  else { console.error(error.message); process.exitCode = 1; }
+});
+' "$@"
 }
 
 git_gateway_next_commit() {
@@ -4109,7 +4156,7 @@ prepare_stopped_git_gateway() {
         ui_warn "The CLI was rebuilt with your local changes. Commit the changes and rerun the installer to prepare a Gateway release."
         return 0
     fi
-    runtime="$(run_saved_git_gateway_update "$checkout" "$current")" || return $?
+    runtime="$(macos_gateway_from_status "$node" executable "$checkout" git < "$current")" || return $?
     if [[ ! -x "$runtime" ]] || { [[ ! "$runtime" -ef "$node" && "${runtime##*/}" != bun ]] && ! node_binary_is_supported "$runtime"; }; then
         ui_error "The saved Gateway cannot run this checkout with $runtime. Update its runtime and rerun the installer."
         return 1
@@ -4124,51 +4171,6 @@ prepare_stopped_git_gateway() {
     ui_info "The Gateway will use the requested Git revision the next time it starts."
 }
 
-run_saved_git_gateway_update() {
-    node -e '
-      const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-      const [checkout, snapshot, prefix, checkedRuntime, entry, revision, previous] = process.argv.slice(1);
-      async function run() {
-        const { service } = JSON.parse(fs.readFileSync(snapshot, "utf8"));
-        const root = [checkout, service.layout.packageRootReal].find(dir =>
-          fs.existsSync(path.join(dir, "src/cli/update-cli/update-command-service-env.ts")) && fs.existsSync(path.join(dir, "node_modules/tsx")));
-        if (!root) throw new Error("The installed updater cannot read the saved Gateway environment.");
-        require("node:module").createRequire(path.join(root, "package.json"))("tsx/esm/api").register({tsconfig: fs.realpathSync(path.join(root, "tsconfig.json"))});
-        const load = file => import(require("node:url").pathToFileURL(path.join(root, "src", file + ".ts")).href);
-        const launchd = await load("daemon/launchd");
-        let runtime;
-        const command = await launchd.readLaunchAgentProgramArguments(process.env, {requireEffective: true, allowMissingDefinition: true,
-          onEffectiveExecutable: value => { runtime = value; }});
-        if (!command || command.sourcePath !== service.command.sourcePath || !isDeepStrictEqual(command.programArguments, service.command.programArguments) ||
-            (checkedRuntime !== undefined && runtime !== checkedRuntime))
-          throw new Error("The saved Gateway command changed. Check openclaw gateway status --deep and retry.");
-        if (!path.isAbsolute(runtime ?? "")) throw new Error("Could not identify the saved Gateway runtime. Run openclaw gateway status --deep.");
-        if (checkedRuntime === undefined) { process.stdout.write(runtime); return; }
-        const [argv, profiles, scopes, paths, updateEnv] = await Promise.all(
-          ["daemon/runtime-binary", "cli/profile", "daemon/service-env-merge", "config/paths", "cli/update-cli/update-command-service-env"].map(load));
-        const args = command.programArguments;
-        const { position } = argv.resolveRuntimeScriptPosition([runtime, ...args.slice(1)]);
-        const profile = typeof position === "number" && profiles.parseCliProfileArgs([runtime, ...args.slice(position)]);
-        if (!profile || !profile.ok) throw new Error("Could not resolve the saved Gateway profile.");
-        const cwd = path.resolve("/", command.workingDirectory || ".");
-        const definitionEnv = updateEnv.resolveServiceRefreshEnv(command.environment || {}, cwd);
-        const serviceEnv = scopes.mergeGatewayServiceEnv(process.env, {...command, environment: definitionEnv});
-        if (profile.profile && serviceEnv.OPENCLAW_PROFILE !== profile.profile) profiles.applyCliProfileEnv({profile: profile.profile, env: serviceEnv});
-        const state = paths.resolveStateDir(serviceEnv), config = paths.resolveConfigPath(serviceEnv, state);
-        if (fs.realpathSync(state) !== fs.realpathSync(path.dirname(prefix)))
-          throw new Error("Could not match the saved Gateway release to its state directory. Run openclaw gateway status --deep.");
-        if (previous === revision) return;
-        const env = updateEnv.stripGatewayServiceMarkerEnv(updateEnv.resolveOwnedManagedUpdateEnv({processEnv: process.env, serviceEnv,
-          serviceDefinitionEnv: definitionEnv, invocationCwd: process.cwd()}));
-        Object.assign(env, {OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: config, OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1"});
-        const child = require("node:child_process").spawnSync(runtime, [entry, "update", "--sha", revision, "--no-restart", "--yes"], {cwd, env, stdio:"inherit"});
-        if (child.error) throw child.error;
-        process.exitCode = child.status ?? 1;
-      }
-      run().catch(error => { console.error(error.message); process.exitCode = 1; });
-    ' "$@"
-}
-
 stage_git_gateway_commit() {
     local runtime="$1" prefix="$2" slot="$3" checkout="$4" revision="$5" current="$6" entry output before next rc
     before="$(git_gateway_next_commit "$prefix" "$slot")" || before=""
@@ -4176,7 +4178,7 @@ stage_git_gateway_commit() {
     local resident="$prefix/openclaw-launcher.mjs"
     for entry in "$resident" "$checkout/dist/entry.js"; do
         rc=0
-        run_saved_git_gateway_update "$checkout" "$current" "$prefix" "$runtime" "$entry" "$revision" "$before" >"$output" 2>&1 || rc=$?
+        macos_gateway_from_status node update "$checkout" git "$prefix" "$runtime" "$entry" "$revision" "$before" < "$current" >"$output" 2>&1 || rc=$?
         next="$(git_gateway_next_commit "$prefix" "$slot")" || next=""
         if (( rc == 0 )) && [[ "$next" == "$revision" ]]; then return 0; fi
         if [[ "$entry" == "$resident" ]]; then
