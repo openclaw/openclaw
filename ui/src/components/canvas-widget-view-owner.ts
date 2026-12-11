@@ -19,6 +19,11 @@ import { generateUUID } from "../lib/uuid.ts";
 import { WidgetSandboxHost, WIDGET_LOAD_NOTICE_MS } from "../lib/widget-sandbox-host.ts";
 import { registerWidgetThemeFrame, postWidgetTheme } from "../lib/widget-theme.ts";
 import { forwardChatWheelToTranscript } from "../pages/chat/chat-scroll-input.ts";
+import { createCanvasWidgetInput } from "./canvas-widget-input.ts";
+import {
+  createWidgetInspection,
+  type WidgetInspectionListener,
+} from "./canvas-widget-inspection.ts";
 import { isCanvasWidgetLoadRetryEvent } from "./canvas-widget-view-events.ts";
 import {
   forgetPendingCanvasView,
@@ -109,6 +114,7 @@ export function createCanvasWidget(
     sandboxGeneration: number;
     scriptFrameAdmitted: boolean;
     pending: boolean;
+    inputShell?: string;
   } = {
     error: "",
     accessDenied: false,
@@ -124,6 +130,7 @@ export function createCanvasWidget(
   let activeBinding: ViewBinding | undefined;
   let sandboxHost: WidgetSandboxHost | undefined;
   let promptPort: MessagePort | undefined;
+  const inspect = createWidgetInspection();
   let releasePromptPort: (() => void) | undefined;
   let frameElement: HTMLIFrameElement | undefined;
   let sandboxOrigin = "";
@@ -136,6 +143,17 @@ export function createCanvasWidget(
   let retryTimer: number | undefined;
   let slowTimer: number | undefined;
   let retryDelayMs = 1_000;
+  const input = createCanvasWidgetInput({
+    currentFrame: () => (props.inputPreview && isCurrent(activeBinding) ? frameElement : undefined),
+    activeHtml: () => (props.presentationActive ? props.inputPreview?.html : undefined),
+    onHeight(height) {
+      if (height > (state.contentHeight ?? 0)) {
+        state.contentHeight = height;
+        props.onHeightChange?.(height);
+        notify();
+      }
+    },
+  });
   let cancelFrameAdmission: (() => void) | undefined;
   Object.defineProperties(element, {
     documentHtml: {
@@ -145,6 +163,13 @@ export function createCanvasWidget(
     previewFrame: {
       configurable: true,
       get: () => (frameElement?.isConnected ? frameElement : undefined),
+    },
+    startInspection: {
+      configurable: true,
+      value: (receive: WidgetInspectionListener) =>
+        promptPort && props.presentationActive && props.allowScripts && isCurrent(validatedBinding)
+          ? inspect.start(promptPort, receive)
+          : undefined,
     },
   });
   function clearRetry(): void {
@@ -223,10 +248,12 @@ export function createCanvasWidget(
     state.resourceError = false;
     activeBinding = undefined;
     state.view = undefined;
+    state.inputShell = undefined;
     clearSandbox();
   }
 
   function clearSandbox(): void {
+    input.clear();
     cancelFrameAdmission?.();
     cancelFrameAdmission = undefined;
     state.scriptFrameAdmitted = false;
@@ -235,13 +262,18 @@ export function createCanvasWidget(
     sandboxHost = undefined;
     releaseMessages?.();
     releaseMessages = undefined;
+    clearPromptPort();
+    releaseTheme?.();
+    releaseTheme = undefined;
+    reportedHeight = state.contentHeight = undefined;
+  }
+
+  function clearPromptPort(): void {
+    inspect.reset();
     releasePromptPort?.();
     releasePromptPort = undefined;
     promptPort?.close();
     promptPort = undefined;
-    releaseTheme?.();
-    releaseTheme = undefined;
-    reportedHeight = state.contentHeight = undefined;
   }
 
   function sameOwner(binding: ViewBinding | undefined): binding is ViewBinding {
@@ -281,6 +313,9 @@ export function createCanvasWidget(
   function reconcile(): void {
     const gateway = context.gateway;
     const client = gateway?.snapshot.client;
+    if (state.inputShell && !props.inputPreview) {
+      clearView();
+    }
     if (
       (activeBinding && !sameOwner(activeBinding)) ||
       (ownerBinding && !sameOwner(ownerBinding))
@@ -300,6 +335,7 @@ export function createCanvasWidget(
       clearRetry();
       retryDelayMs = 1_000;
       validatedBinding = undefined;
+      inspect.stop();
       sandboxHost?.setActive(false);
       state.awaitingResult = false;
       state.pending = true;
@@ -344,6 +380,12 @@ export function createCanvasWidget(
       operatorRead: hasOperatorReadAccess(gateway.snapshot.hello?.auth ?? null),
     };
     activeBinding = binding;
+    if (props.inputPreview) {
+      ownerBinding = binding;
+      state.inputShell ??= input.createShell();
+      state.pending = false;
+      return;
+    }
     watchRetryEvents(binding);
     state.pending = Boolean(state.view) || state.awaitingResult;
     slowTimer = window.setTimeout(() => {
@@ -427,10 +469,15 @@ export function createCanvasWidget(
       .finally(notify);
   }
 
-  function syncSandbox(): void {
+  function syncSandbox(documentVisible = true): void {
+    if (props.inputPreview) {
+      input.sync(documentVisible);
+      return;
+    }
     const active = props.presentationActive && isCurrent(validatedBinding);
     sandboxHost?.setActive(active);
     if (!active) {
+      inspect.stop();
       cancelFrameAdmission?.();
       cancelFrameAdmission = undefined;
     }
@@ -448,33 +495,36 @@ export function createCanvasWidget(
     releaseTheme = registerWidgetThemeFrame(frame, sandboxOrigin);
     scrollNonce = generateUUID();
     releaseMessages = observeWindowMessage(window, frame, handleMessage);
+    const showPending = () => {
+      state.pending = true;
+      notify();
+    };
     sandboxHost = new WidgetSandboxHost({
+      fitToSlot: true,
       frame,
       sandboxOrigin,
       sandboxUrl: frame.src,
       sandboxShellHtml: view.sandboxShellHtml,
       documentKey: `${binding.docId}\0${binding.generation}`,
       loadDocument: async () => view.html,
+      onProxyReload: clearPromptPort,
       onLoaded: () => {
         state.pending = false;
         postHostState();
         notify();
       },
-      onRendered: postHostState,
+      onRendered: () => {
+        postHostState();
+        props.onPresentationReady?.();
+      },
       onError: (error) => {
         clearSandbox();
         state.error = formatUiError(error);
         props.onHeightChange?.(null, true);
         notify();
       },
-      onReadyTimeout: () => {
-        state.pending = true;
-        notify();
-      },
-      onPending: () => {
-        state.pending = true;
-        notify();
-      },
+      onReadyTimeout: showPending,
+      onPending: showPending,
     });
     sandboxHost.setActive(active);
   }
@@ -521,10 +571,6 @@ export function createCanvasWidget(
       cancelScheduled();
     };
     waitForQuiet();
-  }
-
-  function syncFrameError(): void {
-    sandboxHost?.handleFrameError();
   }
 
   function postHostState(): void {
@@ -653,22 +699,27 @@ export function createCanvasWidget(
       return;
     }
     // The isolated proxy forwards only the wrapper's first offer. Inline views
-    // adopt its prompt channel only; pinning never lends them dashboard grants.
+    // adopt its private inline channel only; pinning never lends them dashboard grants.
     promptPort = port;
     releasePromptPort = listen(port, "message", (message) => {
       if (
-        message instanceof MessageEvent &&
-        props.presentationActive &&
-        isCurrent(validatedBinding) &&
-        sandboxHost === host &&
-        promptPort === port &&
-        message.data?.type === "openclaw:widget-prompt"
+        !props.presentationActive ||
+        !props.allowScripts ||
+        !isCurrent(validatedBinding) ||
+        sandboxHost !== host ||
+        promptPort !== port
       ) {
+        return;
+      }
+      const payload = asOptionalRecord(message.data);
+      if (payload?.type === "openclaw:widget-prompt") {
         void dispatchWidgetPrompt(
           host.frame,
-          message.data.prompt,
+          payload.prompt,
           `${props.sessionKey}\0${props.docId}\0${validatedBinding!.generation}`,
         );
+      } else if (payload) {
+        inspect.receive(payload, host.frame);
       }
     });
     port.start();
@@ -681,7 +732,9 @@ export function createCanvasWidget(
     retireScriptPolicy,
     clearView,
     syncSandbox,
-    syncFrameError,
+    syncFrameError: () => sandboxHost?.handleFrameError(),
     setFrame: (frame: HTMLIFrameElement) => (frameElement = frame),
   };
 }
+
+export type CanvasWidgetViewState = ReturnType<typeof createCanvasWidget>["state"];

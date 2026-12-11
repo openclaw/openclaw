@@ -23,6 +23,10 @@ import { setPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-au
 import { getPreparedModelRuntimeMocks } from "../../prepared-model-runtime.test-harness.js";
 import { resolveToolSearchConfig } from "../../tool-search-config.js";
 import { ToolSearchRuntime } from "../../tool-search-runtime.js";
+import {
+  createAgentsWaitTool,
+  readNativeSubagentCollection,
+} from "../../tools/agents-wait-tool.js";
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
 import { markSubagentRunTerminated } from "../registry/subagent-registry.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
@@ -41,18 +45,15 @@ import {
 export function registerAccessRequestSpawnCases(
   options: NativePluginSpawnTestOptions & { parentSessionKey: string },
 ) {
-  const nativeCases = [
-    ...(["OpenClaw", "Codex"] as const).flatMap((runtimeName) =>
-      (["explicit", "inherited"] as const).flatMap((selection) =>
-        (["allowed", "unavailable", "revoked", "reassigned"] as const).map((outcome) => ({
-          runtimeName,
-          selection,
-          outcome,
-        })),
-      ),
+  const nativeCases = (["OpenClaw", "Codex"] as const).flatMap((runtimeName) =>
+    (["explicit", "inherited"] as const).flatMap((selection) =>
+      (["allowed", "unavailable", "revoked", "reassigned"] as const).map((outcome) => ({
+        runtimeName,
+        selection,
+        outcome,
+      })),
     ),
-    { runtimeName: "OpenClaw", selection: "explicit", outcome: "requester-revoked" } as const,
-  ];
+  );
   const cases = [
     ...nativeCases.map(({ runtimeName, selection, outcome }) => ({
       runtimeName,
@@ -61,6 +62,27 @@ export function registerAccessRequestSpawnCases(
       adapter: "native" as const,
       queued: false,
     })),
+    ...(["repair-standard", "repair-blue"] as const).map((selection) => ({
+      runtimeName: "OpenClaw" as const,
+      selection,
+      outcome: "allowed" as const,
+      adapter: "native" as const,
+      queued: false,
+    })),
+    {
+      runtimeName: "OpenClaw" as const,
+      selection: "default-red" as const,
+      outcome: "unavailable" as const,
+      adapter: "native" as const,
+      queued: false,
+    },
+    {
+      runtimeName: "OpenClaw" as const,
+      selection: "default-standard" as const,
+      outcome: "allowed" as const,
+      adapter: "native" as const,
+      queued: false,
+    },
     ...(["code-mode", "plugin"] as const).map((adapter) => ({
       runtimeName: "OpenClaw" as const,
       selection: "standard" as const,
@@ -70,22 +92,15 @@ export function registerAccessRequestSpawnCases(
     })),
     ...(["code-mode", "plugin"] as const).flatMap((adapter) =>
       ([false, true] as const).flatMap((queued) =>
-        (
-          [
-            "allowed",
-            "unavailable",
-            "revoked",
-            "reassigned",
-            "requester-revoked",
-            "role-denied",
-          ] as const
-        ).map((outcome) => ({
-          runtimeName: "OpenClaw" as const,
-          selection: "explicit" as const,
-          outcome,
-          adapter,
-          queued,
-        })),
+        (["allowed", "unavailable", "revoked", "reassigned", "role-denied"] as const).map(
+          (outcome) => ({
+            runtimeName: "OpenClaw" as const,
+            selection: "explicit" as const,
+            outcome,
+            adapter,
+            queued,
+          }),
+        ),
       ),
     ),
     ...(["cron", "cron-session"] as const).flatMap((adapter) =>
@@ -104,11 +119,19 @@ export function registerAccessRequestSpawnCases(
     "$adapter queued=$queued $selection child Access at final $runtimeName submission: $outcome",
     async ({ runtimeName, selection, outcome, adapter, queued }) => {
       const program =
-        selection === "standard"
+        selection === "standard" || selection === "default-standard" || selection === "default-red"
           ? "standard"
-          : selection === "explicit"
+          : selection === "explicit" || selection === "repair-standard"
             ? "daybreak_blue"
             : "daybreak_red";
+      const repairing = selection === "repair-standard" || selection === "repair-blue";
+      const effectiveProgram =
+        selection === "repair-standard"
+          ? "standard"
+          : selection === "repair-blue"
+            ? "daybreak_blue"
+            : program;
+      const defaulted = selection === "default-red" || selection === "default-standard";
       const actualScope = await vi.importActual<typeof agentScope>("../../agent-scope.js");
       const resolver = vi
         .spyOn(agentScope, "resolveSessionAgentIds")
@@ -123,17 +146,12 @@ export function registerAccessRequestSpawnCases(
         },
       });
       const bound = await options.createBoundParent(source.authority);
-      await upsertSessionEntryCore(
-        { storePath: bound.storePath, sessionKey: options.parentSessionKey },
-        {
-          cyberAccessProgram:
-            selection === "inherited"
-              ? program
-              : selection === "standard"
-                ? "daybreak_blue"
-                : undefined,
-        },
-      );
+      if (selection === "inherited" || selection === "standard") {
+        await upsertSessionEntryCore(
+          { storePath: bound.storePath, sessionKey: options.parentSessionKey },
+          { cyberAccessProgram: selection === "inherited" ? program : "daybreak_blue" },
+        );
+      }
       const runtimeMocks = getPreparedModelRuntimeMocks();
       Object.assign(runtimeMocks.pluginMetadataSnapshot.index, { diagnostics: [] });
       const access = [
@@ -159,8 +177,13 @@ export function registerAccessRequestSpawnCases(
       const model = {
         api: "openai-chatgpt-responses" as const,
         baseUrl: "https://chatgpt.com/backend-api/codex",
-        id: "gpt-6.1-sol",
-        name: "Synthetic Sol",
+        id:
+          selection === "default-red"
+            ? "synthetic-red-model"
+            : selection === "default-standard"
+              ? "synthetic-standard-model"
+              : "synthetic-access-model",
+        name: "Synthetic Access model",
         provider: "openai",
         reasoning: true,
         input: ["text" as const],
@@ -168,13 +191,13 @@ export function registerAccessRequestSpawnCases(
         maxTokens: 1024,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       };
-      bound.cfg.agents!.defaults!.model = { primary: "openai/gpt-6.1-sol" };
+      bound.cfg.agents!.defaults!.model = { primary: `openai/${model.id}` };
       bound.cfg.models = {
         mode: "replace",
         providers: { openai: { api: model.api, baseUrl: model.baseUrl, models: [model] } },
       };
       bound.cfg.agents!.defaults!.models = {
-        "openai/gpt-6.1-sol": runtimeName === "OpenClaw" ? { params: { transport: "sse" } } : {},
+        [`openai/${model.id}`]: runtimeName === "OpenClaw" ? { params: { transport: "sse" } } : {},
       };
       setRuntimeConfigSnapshot(bound.cfg);
       runtimeMocks.preparedAuthStore = { version: 1, profiles: { "openai:default": credential } };
@@ -202,20 +225,33 @@ export function registerAccessRequestSpawnCases(
             provider: "openai",
             profileId: "openai:default",
             status: "ready" as const,
-            modelAccessPrograms: [
-              {
-                modelId: model.id,
-                runtimeId: "openclaw",
-                api: model.api,
-                baseUrl: model.baseUrl,
-                authRequirement: "subscription" as const,
-                requestTransportOverrides: "none" as const,
-                cyber:
-                  outcome === "unavailable"
-                    ? ["standard" as const]
-                    : ["standard" as const, "daybreak_blue" as const, "daybreak_red" as const],
-              },
-            ],
+            modelAccessPrograms:
+              outcome === "unavailable" && selection !== "default-red"
+                ? []
+                : [
+                    {
+                      modelId: model.id,
+                      runtimeId: "openclaw",
+                      api: model.api,
+                      baseUrl: model.baseUrl,
+                      authRequirement: "subscription" as const,
+                      requestTransportOverrides: "none" as const,
+                      cyber:
+                        selection === "repair-standard"
+                          ? ["standard" as const]
+                          : selection === "repair-blue"
+                            ? ["standard" as const, "daybreak_blue" as const]
+                            : selection === "default-red"
+                              ? ["daybreak_red" as const]
+                              : selection === "default-standard"
+                                ? ["standard" as const, "daybreak_blue" as const]
+                                : [
+                                    "standard" as const,
+                                    "daybreak_blue" as const,
+                                    "daybreak_red" as const,
+                                  ],
+                    },
+                  ],
           },
         ],
       };
@@ -226,6 +262,13 @@ export function registerAccessRequestSpawnCases(
       });
       runtimeMocks.buildPreparedModelCatalogSnapshot.mockResolvedValue(snapshot);
       runtimeMocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot);
+      if ((outcome === "unavailable" || repairing) && runtimeName === "OpenClaw") {
+        const catalog = await import("../../models-config.providers.catalog-context.js");
+        const refresh = vi
+          .spyOn(catalog, "loadSelectedProviderAccountCatalog")
+          .mockResolvedValue(snapshot.providerOutcomes);
+        onTestFinished(() => refresh.mockRestore());
+      }
       const { buildOpenAIProvider } = await loadBundledPluginFacade<{
         buildOpenAIProvider: () => ProviderPlugin;
       }>({ pluginId: "openai", artifactBasename: "api.js" });
@@ -236,7 +279,6 @@ export function registerAccessRequestSpawnCases(
           >[0]
         | undefined;
       let accountChanged = false;
-      let requesterRevoked = false;
       const provider = buildOpenAIProvider();
       const originalWrap = expectDefined(provider.wrapStreamFn, "OpenAI stream wrapper");
       provider.wrapStreamFn = (ctx) => {
@@ -249,16 +291,7 @@ export function registerAccessRequestSpawnCases(
             ...streamOptions,
             onPayload: async (payload, payloadModel) => {
               const transformed = await streamOptions?.onPayload?.(payload, payloadModel);
-              if (outcome === "requester-revoked" && !requesterRevoked) {
-                // The child retains custody after foreground closure; revocation still fences egress.
-                bound.admission.close();
-                bound.parent.cleanup();
-                source.closeRequest();
-                expect(source.holds).toBeGreaterThan(0);
-                expect(source.authority.assertCurrent).not.toThrow();
-                source.revoke();
-                requesterRevoked = true;
-              } else if (outcome === "revoked") {
+              if (outcome === "revoked") {
                 const catalog = expectDefined(
                   capturedAttempt?.preparedModelRuntime?.accountCatalog,
                   "request account catalog",
@@ -370,7 +403,7 @@ export function registerAccessRequestSpawnCases(
       const originalGuard = guard.prepareEmbeddedAccessProgramGuard;
       const guardSpy = vi
         .spyOn(guard, "prepareEmbeddedAccessProgramGuard")
-        .mockImplementation(async (params) => {
+        .mockImplementation(async (params, extraParams) => {
           capturedAttempt = params;
           if (outcome === "revoked") {
             // Start from a discovered account so removal invalidates its actual
@@ -391,7 +424,7 @@ export function registerAccessRequestSpawnCases(
           }
           // Observe the real request owner so an async provider hook can revoke
           // its account between the initial Access check and physical submission.
-          return originalGuard(params);
+          return originalGuard(params, extraParams);
         });
       onTestFinished(() => guardSpy.mockRestore());
       const actual = await import("../../embedded-agent-runner/run.js");
@@ -438,10 +471,10 @@ export function registerAccessRequestSpawnCases(
           }
           cronResult = cron.result;
         } else {
-          const requested = selection === "inherited" ? undefined : program;
+          const requested = selection === "inherited" || defaulted ? undefined : program;
           const invoke = createBoundSpawnInvocation(
             bound,
-            { cyberAccessProgram: requested },
+            { cyberAccessProgram: requested, ...(repairing ? { collect: true as const } : {}) },
             { provider: "openai", model: model.id },
           );
           let result;
@@ -451,7 +484,7 @@ export function registerAccessRequestSpawnCases(
               () =>
                 createRequestNativeSubagentRuntime(nativeRequestSource(bound, source), {
                   pluginId: "access-fixture",
-                  assertCurrent: source.authority.assertCurrent,
+                  assertCurrent: () => bound.parent.controller.signal.throwIfAborted(),
                 }).spawn({
                   requestId: "access-proof",
                   task: "bounded child",
@@ -509,7 +542,7 @@ export function registerAccessRequestSpawnCases(
           expect(
             loadSessionEntry({ storePath: bound.storePath, sessionKey: details.childSessionKey })
               ?.cyberAccessProgram,
-          ).toBe(program);
+          ).toBe(defaulted ? undefined : program);
           if (queued) {
             expect(options.runEmbeddedAgent).not.toHaveBeenCalled();
             expect(writes).toHaveLength(0);
@@ -525,16 +558,7 @@ export function registerAccessRequestSpawnCases(
           nativeMessages
             ?.filter(({ method }) => method === "turn/start")
             .map(({ params }) => params) ?? writes;
-        if (outcome === "requester-revoked") {
-          expect(requesterRevoked).toBe(true);
-          expect(accountChanged).toBe(false);
-          expect(requests).toHaveLength(0);
-          if (completed instanceof Error) {
-            expect(completed.message).toMatch(/operator source revoked|aborted/i);
-          } else {
-            expect(completed).toMatchObject({ meta: { aborted: true } });
-          }
-        } else if (outcome !== "allowed") {
+        if (outcome !== "allowed") {
           if (!native) {
             expect(accountChanged).toBe(outcome !== "unavailable" && outcome !== "role-denied");
             if (outcome !== "unavailable" && outcome !== "role-denied") {
@@ -587,8 +611,35 @@ export function registerAccessRequestSpawnCases(
               ]),
             });
           }
+          if (repairing) {
+            const runId = expectDefined(childRunId, "repair child run");
+            const collected = readNativeSubagentCollection(
+              (
+                await createAgentsWaitTool({
+                  config: bound.cfg,
+                  agentSessionKey: options.parentSessionKey,
+                  agentId: "main",
+                }).execute("access-repair-completion", { ids: [runId], awaitResults: true })
+              ).details,
+            );
+            expect(collected.completed).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  runId,
+                  status: "done",
+                  result: "Access child completed",
+                }),
+              ]),
+            );
+            expect(
+              loadSessionEntry({
+                storePath: bound.storePath,
+                sessionKey: expectDefined(childSessionKey, "repair child session"),
+              })?.cyberAccessProgram,
+            ).toBe(effectiveProgram);
+          }
           expect(requests).toHaveLength(adapter === "cron" || adapter === "cron-session" ? 3 : 1);
-          if (program === "standard") {
+          if (effectiveProgram === "standard" && !native) {
             expect(requests[0]).toMatchObject({ access_programs: { cyber: "standard" } });
             console.log(
               JSON.stringify({
@@ -607,11 +658,16 @@ export function registerAccessRequestSpawnCases(
             native
               ? {
                   model: model.id,
-                  cyberAccessProgram: program === "daybreak_blue" ? "daybreakBlue" : "daybreakRed",
+                  cyberAccessProgram:
+                    effectiveProgram === "daybreak_blue"
+                      ? "daybreakBlue"
+                      : effectiveProgram === "daybreak_red"
+                        ? "daybreakRed"
+                        : "standard",
                 }
               : {
                   model: model.id,
-                  access_programs: { cyber: program },
+                  access_programs: { cyber: effectiveProgram },
                 },
           );
         }

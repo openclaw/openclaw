@@ -8,28 +8,35 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const repositorySeeds = useAutoCleanupTempDirTracker(afterAll);
 let seed: ReturnType<typeof buildFixture> | undefined;
 const script = join(process.cwd(), "scripts/release-backport-companions.mjs");
+const followUpDate = "2026-01-01T00:01:00Z";
 
-function git(root: string, args: string[]): string {
+function git(root: string, args: string[], committerDate = "2026-01-01T00:00:00Z"): string {
   return execFileSync("git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], {
     cwd: root,
     encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_DATE: committerDate, GIT_COMMITTER_DATE: committerDate },
   }).trim();
 }
 
-function commit(root: string, message: string, files: Record<string, string>): string {
+function commit(
+  root: string,
+  message: string,
+  files: Record<string, string>,
+  committerDate?: string,
+): string {
   for (const [path, value] of Object.entries(files)) {
     const target = join(root, path);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, value, "utf8");
   }
   git(root, ["add", "."]);
-  git(root, ["commit", "-qm", message]);
+  git(root, ["commit", "-qm", message], committerDate);
   return git(root, ["rev-parse", "HEAD"]);
 }
 
-function audit(root: string, bounds: Record<string, string> = {}, separator = false) {
+function audit(root: string, bounds: Record<string, string> = {}, ...flags: string[]) {
   const args = Object.entries(bounds).flatMap(([name, value]) => [`--${name}`, value]);
-  return spawnSync(process.execPath, [script, ...(separator ? ["--"] : []), ...args, "--json"], {
+  return spawnSync(process.execPath, [script, ...flags, ...args, "--json"], {
     cwd: root,
     encoding: "utf8",
   });
@@ -82,7 +89,7 @@ describe("release-backport-companions", () => {
         "scan-end": repo.prMentionFollowup,
         selected: repo.selected,
       },
-      true,
+      "--",
     );
     expect(result.status, result.stderr).toBe(0);
     const report = JSON.parse(result.stdout);
@@ -141,6 +148,43 @@ describe("release-backport-companions", () => {
         .toSorted()
         .map((sha) => expect.objectContaining({ sha })),
     });
+  });
+
+  it("reports SHA and PR references without enforcing legacy companion decisions", () => {
+    const repo = fixture();
+    const file = "scripts/prometheus-ipc-producer.mjs";
+    git(repo.root, ["switch", "-qc", "line", repo.baseline]);
+    git(repo.root, ["cherry-pick", "-x", repo.selected]);
+    git(repo.root, ["switch", "-q", "main"]);
+    const reference = commit(
+      repo.root,
+      `refactor: simplify output\n\nThis does not revert ${repo.selected}.`,
+      {
+        [file]: "refactored\n",
+      },
+      followUpDate,
+    );
+    const correction = commit(
+      repo.root,
+      "fix: reject broken output\n\nIntroduced by #101.",
+      { [file]: "corrected\n" },
+      followUpDate,
+    );
+    git(repo.root, ["switch", "-q", "line"]);
+    commit(
+      repo.root,
+      `audit\n\nBackport-companion: ${repo.selected} ${correction} missing old decision`,
+      {
+        [file]: "changed after review\n",
+      },
+    );
+    const result = audit(repo.root, { candidate: "line", "scan-end": "main" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).followUps).toEqual(
+      expect.arrayContaining(
+        [reference, correction].map((sha) => expect.objectContaining({ sha })),
+      ),
+    );
   });
 
   it("rejects a selected commit already included in the pinned baseline", () => {

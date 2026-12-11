@@ -68,12 +68,7 @@ export function createReplyTurnParticipants(
         if (closed) {
           throw new Error("This turn has ended; ask again in a new turn.");
         }
-        try {
-          if (retentionFailed) {
-            throw new Error("Participant authority could not be retained");
-          }
-          authority.assertCurrent();
-        } catch {
+        if (retentionFailed) {
           throw new Error(`${name}'s access changed; ask them again`);
         }
       },
@@ -161,6 +156,7 @@ type OperationToolAuthority = Pick<
   | "setAutomaticFallbackRoute"
   | "personalToolParticipants"
   | "requesterPrincipalKey"
+  | "questionAnswerPrincipalKey"
 > & {
   bindBackendFingerprint(fingerprint: string | undefined): void;
   bindAttemptSnapshot(snapshot: ReplyToolAuthoritySnapshot): Promise<() => void>;
@@ -201,7 +197,7 @@ export function createReplyOperationToolAuthority(lifecycle: {
         getAttachedBackend(operation) !== backend ||
         getAgentEventLifecycleGeneration() !== generation
       ) {
-        throw new Error("Reply operation authority is no longer active");
+        throw new Error("This agent run is no longer active. Start a new turn to retry.");
       }
     };
     assertCurrent();
@@ -308,6 +304,9 @@ export function createReplyOperationToolAuthority(lifecycle: {
   const result: OperationToolAuthority = {
     get requesterPrincipalKey() {
       return snapshot?.requesterPrincipalKey;
+    },
+    get questionAnswerPrincipalKey() {
+      return snapshot?.questionAnswerPrincipalKey;
     },
     get personalToolParticipants() {
       return participants;
@@ -437,7 +436,7 @@ export function createReplyOperationToolAuthority(lifecycle: {
         selected.fingerprint(preparedRoute));
       assertCurrent();
       if (snapshot !== selected || route !== previousRoute) {
-        throw new Error("Reply operation tool authority changed during preparation");
+        throw new Error("The reply route changed during preparation. Start a new turn to retry.");
       }
       route = preparedRoute;
       fingerprint = prepared;
@@ -460,7 +459,7 @@ export function createReplyOperationToolAuthority(lifecycle: {
           route !== selectedRoute ||
           fingerprint !== expected
         ) {
-          throw new Error("question creator reply authority is no longer active");
+          throw new Error("The question's reply target changed. Start a new turn to retry.");
         }
       };
       assertCurrent();

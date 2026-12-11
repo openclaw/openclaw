@@ -12,8 +12,9 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import { registerCapabilityCli } from "../capability-cli.js";
 
-it("creates qualified ClawRouter embeddings through the registered CLI without a chat catalog row", async () => {
+it("uses the agent's configured and explicitly requested ClawRouter embeddings without chat catalog rows", async () => {
   const embeddingModel = "openai/text-embedding-3-large";
+  const configuredModel = "openai/text-embedding-3-small";
   const inputs = ["hello", "world"];
   const data = [
     { index: 1, embedding: [0, 1, 0] },
@@ -57,11 +58,12 @@ it("creates qualified ClawRouter embeddings through the registered CLI without a
             models: [],
           },
           {
-            agents: { entries: { main: {} } },
-            plugins: { enabled: false },
-            memory: {
-              search: { provider: "clawrouter", model: embeddingModel, fallback: "none" },
+            agents: {
+              entries: {
+                main: { memory: { search: { provider: "clawrouter", model: configuredModel } } },
+              },
             },
+            plugins: { enabled: false },
           },
         ),
       );
@@ -71,19 +73,22 @@ it("creates qualified ClawRouter embeddings through the registered CLI without a
       vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
         throw new Error(`exit ${code}`);
       });
-      const run = async (model: string) => {
+      const run = async (model?: string) => {
         const argv = "infer embedding create --agent main --json".split(" ");
-        argv.push("--model", `clawrouter/${model}`, ...inputs.flatMap((text) => ["--text", text]));
+        if (model) {
+          argv.push("--model", `clawrouter/${model}`);
+        }
+        argv.push(...inputs.flatMap((text) => ["--text", text]));
         const program = new Command();
         await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
         await program.parseAsync(argv, { from: "user" });
       };
-      await run(embeddingModel);
+      await run();
       expect(output).toHaveBeenLastCalledWith(
         expect.objectContaining({
           ok: true,
           provider: "openai-compatible",
-          model: embeddingModel,
+          model: configuredModel,
           outputs: [
             { text: "hello", embedding: [1, 0, 0], dimensions: 3 },
             { text: "world", embedding: [0, 1, 0], dimensions: 3 },
@@ -100,7 +105,7 @@ it("creates qualified ClawRouter embeddings through the registered CLI without a
       await run(embeddingModel);
       expect(output).toHaveBeenCalledTimes(2);
       expect(requests).toEqual(
-        [embeddingModel, ...failures.map(([model]) => model), embeddingModel].map((model) => ({
+        [configuredModel, ...failures.map(([model]) => model), embeddingModel].map((model) => ({
           url: "/v1/embeddings",
           authorization: "Bearer synthetic-router-key",
           body: { model, input: inputs },

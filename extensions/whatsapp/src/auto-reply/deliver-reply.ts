@@ -7,6 +7,7 @@ import {
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import {
   buildOutboundMediaLoadOptions,
+  resolveFfmpegBin,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
 import type { ChunkMode, ReplyPayload } from "openclaw/plugin-sdk/reply-chunking";
@@ -15,6 +16,10 @@ import {
   resolveTextChunksWithFallback,
   sendMediaWithLeadingCaption,
 } from "openclaw/plugin-sdk/reply-payload";
+import {
+  hasExplicitReplyTarget,
+  isSingleUseReplyToMode,
+} from "openclaw/plugin-sdk/reply-reference";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import {
   listWhatsAppSendResultMessageIds,
@@ -51,6 +56,7 @@ export function createWhatsAppReplyTransportContext(msg: AdmittedWebInboundMessa
   const admission = msg.admission;
   return {
     accountId: admission.accountId,
+    replyToMode: admission.account.replyToMode,
     conversationId: admission.conversation.id,
     conversationKind: admission.conversation.kind,
     chatJid: msg.platform.chatJid,
@@ -205,8 +211,10 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
   );
   const mediaList = normalizedReply.mediaUrls ?? [];
 
+  const quoteFirstOnly =
+    isSingleUseReplyToMode(transport.replyToMode ?? "off") && !hasExplicitReplyTarget(replyResult);
   const getQuote = () => {
-    if (!replyResult.replyToId) {
+    if (!replyResult.replyToId || (quoteFirstOnly && sendResults.length > 0)) {
       return undefined;
     }
     // Use replyToId (not msg.event.id) so batched payloads quote the correct
@@ -242,14 +250,13 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
     }
   };
 
-  const sendText = async (chunk: string, quote = getQuote) => {
-    rememberSendResult(await send(() => transport.reply(chunk, quote()), "text"));
+  const sendText = async (chunk: string) => {
+    rememberSendResult(await send(() => transport.reply(chunk, getQuote()), "text"));
   };
 
   if (mediaList.length === 0 && textChunks.length) {
     for (const chunk of textChunks) {
-      const quote = getQuote();
-      await sendText(chunk, () => quote);
+      await sendText(chunk);
     }
     const delivery = finishDelivery();
     const logPayload = {
@@ -273,20 +280,22 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
   const remainingText = [...textChunks];
 
   const leadingCaption = remainingText.shift() || "";
+  // Failure logs name the step, never the raw error, which can carry the media source.
+  let mediaStep: "loading" | "preparing" | "uploading" = "loading";
   await sendMediaWithLeadingCaption({
     mediaUrls: mediaList,
     caption: leadingCaption,
     send: async ({ mediaUrl, caption }) => {
-      const media = await prepareWhatsAppOutboundMedia(
-        // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
-        await loadWebMedia(mediaUrl, {
-          maxBytes: maxMediaBytes,
-          localRoots: params.mediaLocalRoots,
-          ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: params.mediaAccess }).ssrfPolicy,
-        }),
-        mediaUrl,
-      );
-      const quote = getQuote();
+      mediaStep = "loading";
+      // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
+      const loaded = await loadWebMedia(mediaUrl, {
+        maxBytes: maxMediaBytes,
+        localRoots: params.mediaLocalRoots,
+        ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: params.mediaAccess }).ssrfPolicy,
+      });
+      mediaStep = "preparing";
+      const media = await prepareWhatsAppOutboundMedia(loaded, mediaUrl);
+      mediaStep = "uploading";
       const mediaContent =
         media.kind === "image"
           ? { image: media.buffer, caption }
@@ -297,14 +306,14 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
               : { document: media.buffer, fileName: media.fileName, caption };
       rememberSendResult(
         await send(
-          () => transport.sendMedia({ ...mediaContent, mimetype: media.mimetype }, quote),
+          () => transport.sendMedia({ ...mediaContent, mimetype: media.mimetype }, getQuote()),
           "media",
           mediaUrl,
         ),
         mediaUrl,
       );
       if (media.kind === "audio" && caption) {
-        await sendText(caption, () => quote);
+        await sendText(caption);
       }
       replyLogger.info(
         {
@@ -325,8 +334,12 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
         // Earlier accepted uploads do not make a genuinely rejected trailing upload successful.
         throw preserveAcceptedDeliveryError(error);
       }
-      whatsappOutboundLog.error(`Failed sending web media to ${conversationId}`);
-      replyLogger.warn({ to: conversationId }, "failed to send web media reply");
+      // Preparing converts audio to a voice note; a missing ffmpeg is the common cause.
+      const ffmpegHint = mediaStep === "preparing" ? missingFfmpegHint() : undefined;
+      whatsappOutboundLog.error(
+        `Failed sending web media to ${conversationId} while ${mediaStep}${ffmpegHint ? `: ${ffmpegHint}` : ""}`,
+      );
+      replyLogger.warn({ to: conversationId, step: mediaStep }, "failed to send web media reply");
       // A failed trailing attachment needs its own warning after earlier accepted media.
       const fallbackText = isFirst
         ? [caption ?? "", "⚠️ Media failed."].filter(Boolean).join("\n")
@@ -344,4 +357,13 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
     await sendText(chunk);
   }
   return finishDelivery();
+}
+
+function missingFfmpegHint(): string | undefined {
+  try {
+    resolveFfmpegBin();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }

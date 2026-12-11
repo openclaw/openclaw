@@ -30,7 +30,12 @@ function createTarget(
   { cdpUrl }: { cdpUrl: string },
   options: Partial<Parameters<typeof createTargetViaCdp>[0]> = {},
 ) {
-  return createTargetViaCdp({ cdpUrl, url: "https://example.com", ...options });
+  return createTargetViaCdp({
+    cdpUrl,
+    url: "https://example.com",
+    cdpPolicy: options.ssrfPolicy ?? {},
+    ...options,
+  });
 }
 
 beforeEach(() => {
@@ -208,7 +213,7 @@ it.each([
 ])("blocks disallowed navigation to $url before connecting", async ({ url, ssrfPolicy, error }) => {
   const fetch = vi.spyOn(globalThis, "fetch");
   await expect(
-    createTargetViaCdp({ cdpUrl: "http://127.0.0.1:9222", url, ssrfPolicy }),
+    createTargetViaCdp({ cdpUrl: "http://127.0.0.1:9222", url, cdpPolicy: {}, ssrfPolicy }),
   ).rejects.toBeInstanceOf(error);
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -281,6 +286,7 @@ it("reads the browser frame URL with its fragment", async () => {
     waitForCdpCommittedNavigationUrl({
       wsUrl: browser.wsUrl,
       configuredCdpUrl: browser.cdpUrl,
+      cdpPolicy: { allowPrivateNetwork: true },
       requestedUrl: "https://example.com/start",
     }),
   ).resolves.toBe("https://example.com/final#section");
@@ -308,7 +314,12 @@ it.each(["closed", "declined", "missing", "cancelled"] as const)(
       },
       { advertisedUrl: "ws://localhost/devtools/browser/SIDECAR" },
     );
-    const params = { profileName: "remote", cdpUrl: browser.cdpUrl, nativeTargetId: "OWNED" };
+    const params = {
+      profileName: "remote",
+      cdpUrl: browser.cdpUrl,
+      nativeTargetId: "OWNED",
+      ssrfPolicy: { allowPrivateNetwork: true },
+    };
     const ownership = await resolveCdpTabOwnership(params);
     if (ownership.status !== "durable") {
       throw new Error("expected durable ownership");
@@ -344,6 +355,7 @@ it("does not inspect or close targets after browser ownership changes", async ()
       profileName: "remote",
       cdpUrl: browser.cdpUrl,
       nativeTargetId: "REUSED",
+      ssrfPolicy: { allowPrivateNetwork: true },
       expectedProfileFingerprint: "sha256:old-profile",
       expectedBrowserInstanceFingerprint: "sha256:old-browser",
     }),

@@ -50,6 +50,38 @@ function progress(step: { id: string; message?: string; externalUrl?: string }):
   };
 }
 
+it.each(["mcp.authLogin", "models.authLogin"] as const)(
+  "offers recovery available to the caller when %s does not confirm the start",
+  async (method) => {
+    vi.useFakeTimers();
+    const client = new GatewayBrowserClient({ url: "ws://gateway.example.test" });
+    const response = createDeferred<WizardNextResult>();
+    vi.spyOn(client, "request").mockImplementation(async () => await response.promise);
+    const view = loginFixture(client);
+    try {
+      const start =
+        method === "mcp.authLogin"
+          ? view.controller.runner.startMcpLogin("synthetic")
+          : view.controller.runner.start("provider", method);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await start;
+      flush();
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        "OpenClaw couldn’t confirm within 30 seconds whether setup started. Close this dialog and check the connection’s status before starting over.",
+      );
+      expectDefined(
+        view.container.querySelector<HTMLButtonElement>('button[aria-label="Close"]'),
+        "Close control",
+      ).click();
+      flush();
+      expect(view.container.querySelector("openclaw-modal-dialog")).toBeNull();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("retains the draft and controls through a failed cancellation and a held retry", async () => {
   const firstCancellation = createDeferred<{ status: "running" }>();
   const secondCancellation = createDeferred<{ status: "running" }>();
@@ -79,6 +111,7 @@ it("retains the draft and controls through a failed cancellation and a held retr
   try {
     await controller.runner.start("provider", "models.authLogin");
     flush();
+    await waitForFast(() => expect(container.querySelector("input")).not.toBeNull());
     const input = expectDefined(container.querySelector("input"), "credential input");
     input.value = "retained draft";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -157,7 +190,7 @@ it("retires an active sign-in when its owner is removed without publishing durin
     clickButton("Sign in");
     const signal = await nextRequested.promise;
     flush();
-    expect(container.textContent).toContain("Waiting for credentials");
+    await waitForFast(() => expect(container.textContent).toContain("Waiting for credentials"));
     expect(() => view.unmount()).not.toThrow();
     expect(signal.aborted).toBe(true);
     await cancelled.promise;

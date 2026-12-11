@@ -101,6 +101,7 @@ export type ChatHistoryPageParams = {
   encodeResponse?: boolean;
   deflateResponse?: boolean;
   includePluginSteering?: boolean;
+  includeCommentaryLineRanges?: boolean;
   compactionMetrics?: LegacyCompactionMetrics;
   entry: InternalSessionEntry | undefined;
   provider: string | undefined;
@@ -282,7 +283,7 @@ export type SessionHistoryWorkerRequest =
     }
   | {
       kind: "transcript-binding";
-      params: { target: SessionTranscriptReadScope };
+      params: { target: SessionTranscriptReadScope; ancestorOfSessionId?: string };
     }
   | { kind: "rpc"; params: ChatHistoryPageParams & { sessionId: string; storePath: string } }
   | { kind: "rpc-message"; params: ChatHistoryMessageParams & { storePath: string } }

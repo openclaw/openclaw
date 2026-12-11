@@ -200,7 +200,7 @@ export async function resolveMSTeamsSendContext(params: {
   // Safety check: when the caller targeted a specific user (DM), verify the
   // resolved conversation is actually a personal DM.  Without this guard a
   // stale or mismatched conversation store could route a private DM reply
-  // into a shared channel or group chat -- see #54520.
+  // into a shared channel or group chat.
   if (recipient.type === "user") {
     const resolvedType = normalizeLowercaseStringOrEmpty(
       safeRef.conversation?.conversationType ?? "",

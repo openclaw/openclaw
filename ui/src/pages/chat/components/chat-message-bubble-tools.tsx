@@ -6,7 +6,7 @@ import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
-import { resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import { isRoutineWidgetReceipt, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
@@ -34,7 +34,6 @@ const ToolMessageSummary = lazy(() => import("./chat-tool-card-row.solid.tsx"), 
 
 type ToolMessageProps = ContentProps & {
   renderContents: () => JSX.Element;
-  hideSummary?: boolean;
 };
 
 export function InlineToolCards(props: {
@@ -169,52 +168,56 @@ function ToolMessageFallback(props: ToolMessageProps) {
   return (
     <div
       ref={(element) => (host = element)}
+      style={{
+        display:
+          props.state().singleToolCard && isRoutineWidgetReceipt(props.state().singleToolCard!)
+            ? "none"
+            : undefined,
+      }}
       class={[
         "chat-tool-msg-collapse chat-tool-msg-collapse--manual",
         { "is-open": props.state().toolMessageExpanded },
       ]}
     >
-      <Show when={!props.hideSummary}>
-        <ChatImportBoundary
-          identity={[props.options.sessionKey, props.messageKey]}
-          connected={() => Boolean(host?.isConnected)}
-          fallback={() => (
-            <button
-              class="chat-inline-disclosure chat-tool-msg-summary"
-              type="button"
-              disabled
-              aria-busy="true"
-            >
-              <span class="chat-tool-msg-summary__icon">
-                <Show when={identity()} fallback={<Icon name="zap" />}>
-                  {(display) => (
-                    <ChatToolIcon
-                      name={display().icon}
-                      tool={{
-                        toolName: display().name,
-                        pluginToolIcons: props.options.pluginToolIcons,
-                      }}
-                      style={{ display: "contents" }}
-                    />
-                  )}
-                </Show>
+      <ChatImportBoundary
+        identity={[props.options.sessionKey, props.messageKey]}
+        connected={() => Boolean(host?.isConnected)}
+        fallback={() => (
+          <button
+            class="chat-inline-disclosure chat-tool-msg-summary"
+            type="button"
+            disabled
+            aria-busy="true"
+          >
+            <span class="chat-tool-msg-summary__icon">
+              <Show when={identity()} fallback={<Icon name="zap" />}>
+                {(display) => (
+                  <ChatToolIcon
+                    name={display().icon}
+                    tool={{
+                      toolName: display().name,
+                      pluginToolIcons: props.options.pluginToolIcons,
+                    }}
+                    style={{ display: "contents" }}
+                  />
+                )}
+              </Show>
+            </span>
+            <span class="chat-tool-disclosure__content">
+              <span class="chat-tool-msg-summary__label">
+                {identity() && !props.state().markdown && props.state().images.length === 0
+                  ? identity()!.label
+                  : t("chat.toolCards.toolOutput")}
               </span>
-              <span class="chat-tool-disclosure__content">
-                <span class="chat-tool-msg-summary__label">
-                  {identity() && !props.state().markdown && props.state().images.length === 0
-                    ? identity()!.label
-                    : t("chat.toolCards.toolOutput")}
-                </span>
-              </span>
-              <span class="chat-tool-row__chevron" aria-hidden="true">
-                <Icon name="chevronRight" />
-              </span>
-            </button>
-          )}
-        >
-          <ToolMessageSummary state={props.state()} options={props.options} />
-        </ChatImportBoundary>
-      </Show>
+            </span>
+            <span class="chat-tool-row__chevron" aria-hidden="true">
+              <Icon name="chevronRight" />
+            </span>
+          </button>
+        )}
+      >
+        <ToolMessageSummary state={props.state()} options={props.options} />
+      </ChatImportBoundary>
       <Show
         when={props.state().toolMessageExpanded}
         fallback={<OmittedMedia items={props.state().omittedMedia} />}

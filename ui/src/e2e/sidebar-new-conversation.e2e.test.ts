@@ -6,7 +6,7 @@ import { sidebarSession } from "./sidebar-contract.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Sidebar New session" });
 suite.define(() => {
-  it("keeps New session in the Sessions header, then opens the same agent from the mobile drawer", async () => {
+  it("keeps New session in the Sessions header and adds it above Home in the mobile rail", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 800 }, colorScheme: "dark" },
       async ({ page }) => {
@@ -30,14 +30,14 @@ suite.define(() => {
         const create = header.getByRole("link", { name: "New session", exact: true });
         await create.waitFor();
         expect(await sidebar.locator(".sidebar-rail .sidebar-new-session").count()).toBe(0);
-        // Filter & sort, New session, then Collapse sidebar.
-        const [filter, plus, collapse] = await Promise.all([
+        // Filter & sort, Collapse sidebar, then New session.
+        const [filter, collapse, plus] = await Promise.all([
           header.locator(".sidebar-session-sort").boundingBox(),
-          create.boundingBox(),
           header.getByRole("button", { name: "Collapse sidebar", exact: true }).boundingBox(),
+          create.boundingBox(),
         ]);
-        expect(plus!.x).toBeGreaterThan(filter!.x + filter!.width);
-        expect(plus!.x + plus!.width).toBeLessThan(collapse!.x);
+        expect(collapse!.x).toBeGreaterThan(filter!.x + filter!.width);
+        expect(collapse!.x + collapse!.width).toBeLessThan(plus!.x);
         expect(await create.getAttribute("href")).toBe("/new?agent=main");
         await sidebar.locator('[data-navigation-view="online"]').click();
         await sidebar.locator(".sidebar-online").waitFor();
@@ -61,8 +61,29 @@ suite.define(() => {
           .toBeLessThanOrEqual(0);
         await navigationDrawerToggle(page).click();
         await page.locator(".shell--nav-drawer-open").waitFor();
-        await create.waitFor();
-        await create.focus();
+        const railCreate = nav
+          .locator(".sidebar-rail")
+          .getByRole("link", { name: "New session", exact: true });
+        await railCreate.waitFor();
+        expect(await create.isVisible()).toBe(true);
+        // Measure both controls in the same frame while the drawer slides in.
+        const alignment = await nav.evaluate((element) => {
+          const railPlus = element
+            .querySelector(".sidebar-rail .sidebar-new-session")!
+            .getBoundingClientRect();
+          const home = element.querySelector(".sidebar-footer-bar__home")!.getBoundingClientRect();
+          return {
+            plusX: railPlus.x,
+            homeX: home.x,
+            plusBottom: railPlus.bottom,
+            homeTop: home.top,
+          };
+        });
+        expect(alignment.plusX).toBe(alignment.homeX);
+        expect(alignment.plusBottom).toBeLessThanOrEqual(alignment.homeTop);
+        await nav.locator('[data-navigation-view="online"]').click();
+        await nav.locator(".sidebar-online").waitFor();
+        await railCreate.focus();
         await page.keyboard.press("Enter");
         await waitForControlUiRoute(page, { routeId: "new-session", search: "?agent=main" });
         await page.locator(".new-session-page__message").waitFor();

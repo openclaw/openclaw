@@ -1,5 +1,9 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { createPreparedModelCatalogProviderNormalizer } from "../../agents/model-catalog-provider-normalizer.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
 import {
   acquireAgentRunPreparedModelRuntime,
@@ -7,7 +11,7 @@ import {
   type PreparedModelRuntimeLease,
   type PreparedReplyDispatchRuntime,
 } from "../../agents/prepared-model-runtime.js";
-import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { registerPreparedModelRuntimePublicationListener } from "../../agents/prepared-model-runtime.publication-events.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import type { FollowupCompletionOwner } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type {
@@ -16,7 +20,11 @@ import type {
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
-import { claimAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
+import {
+  claimAgentRunContext,
+  clearAgentRunContext,
+  getAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import {
   isCronExecutionInputProvenance,
@@ -24,16 +32,21 @@ import {
 } from "../../sessions/input-provenance.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
+  getRpcSource,
   getRpcSourceIdentity,
   getRpcSourceForGateway,
+  hasRpcSource,
   hasRpcSourceForController,
   isRpcSourceRegistered,
   updateRpcSourceSessionId,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
+import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
+import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { assertParentSubagentResumeSuccessorCurrent } from "../session-subagent-resume.js";
 import { formatForLog } from "../ws-log.js";
 import { createAgentPreacceptRefusal } from "./agent-admission-refusal.js";
@@ -43,7 +56,6 @@ import {
   setGatewayDedupeEntries,
 } from "./agent-dedupe.js";
 import { canPrepareAgentSessionWorktree } from "./agent-handler-helpers.js";
-import { cleanupRejectedAgentRunAdmission } from "./agent-run-admission-cleanup.js";
 import { resolveAgentRunAdmissionModel } from "./agent-run-admission-model.js";
 import {
   createAgentRunAdmissionRevalidator,
@@ -60,6 +72,8 @@ import {
   consumeGatewaySubagentCompletionToolHandoff,
   prepareGatewaySubagentRun,
   resolveRegisteredSubagentTimeoutSeconds,
+  settleUnstartedGatewayFollowup,
+  settleUnstartedGatewayParentResume,
 } from "./agent-run-subagent.js";
 import {
   AgentRunUserTurnCleanupError,
@@ -73,6 +87,55 @@ import {
   captureAgentTurnRequesterAuthority,
   retainAgentTurnOperatorRun,
 } from "./agent-turn-source-admission.js";
+
+function waitForPendingAgentModel(
+  params: PrepareAgentRunDispatchParams,
+  model: { provider: string; model: string; harness: string },
+  signal: AbortSignal,
+) {
+  if (model.harness !== "openclaw" || params.request.thinking === "off") {
+    return undefined;
+  }
+  const owner = getPublishedPreparedModelCatalogOwnerSnapshot({
+    config: params.cfgForAgent ?? params.cfg,
+    agentId: params.activeSessionAgentId,
+  });
+  if (!owner || !(owner.readFullModelCatalog?.() ?? owner.modelCatalog).pendingProviders?.length) {
+    return undefined;
+  }
+  const provider = createPreparedModelCatalogProviderNormalizer(
+    owner.metadataSnapshot,
+    owner.config,
+  )(model.provider);
+  const pending = () => {
+    if (!owner.isCurrent()) {
+      return false;
+    }
+    const catalog = owner.readFullModelCatalog?.() ?? owner.modelCatalog;
+    if (!catalog.pendingProviders?.includes(provider)) {
+      return false;
+    }
+    const row =
+      findModelInCatalog(catalog.entries, provider, model.model) ??
+      findModelInCatalog(owner.modelCatalog.entries, provider, model.model);
+    return (
+      row?.reasoning === undefined ||
+      (row.nativeRuntime !== undefined && row.nativeRuntime !== "openclaw")
+    );
+  };
+  if (!pending()) {
+    return undefined;
+  }
+  const ready = createDeferredCore();
+  const unsubscribe = registerPreparedModelRuntimePublicationListener(() => {
+    if (!pending()) {
+      ready.resolve();
+    }
+  });
+  return createSessionModelCatalogWait([signal], "The message was not sent")
+    .run(() => ready.promise)
+    .finally(unsubscribe);
+}
 
 export async function prepareAgentRunDispatch(
   params: PrepareAgentRunDispatchParams,
@@ -103,7 +166,11 @@ export async function prepareAgentRunDispatch(
     return undefined;
   }
 
-  const { resolvedRuntime, ...modelSelection } = resolveAgentRunAdmissionModel(params);
+  const admission = await resolveAgentRunAdmissionModel(params);
+  if (!admission) {
+    return undefined;
+  }
+  const { resolvedRuntime, providerFacts, modelSelection } = admission;
   const { lifecycleStorePath } = modelSelection;
   let timeoutSeconds: number | undefined;
   let preparing = true;
@@ -133,12 +200,6 @@ export async function prepareAgentRunDispatch(
         cfg: params.cfgForAgent ?? params.cfg,
         overrideSeconds: timeoutSeconds,
       });
-      const providerFacts = {
-        providerId: resolvedRuntime.provider,
-        authProviderId: resolveProviderIdForAuth(resolvedRuntime.provider, {
-          config: params.cfgForAgent ?? params.cfg,
-        }),
-      };
       if (existing?.entry) {
         // Retain the exact preparing input; admission adds presentation facts only.
         updateRpcSourceSessionId(existing.entry, params.getAdmittedSessionId());
@@ -185,8 +246,8 @@ export async function prepareAgentRunDispatch(
         onQueueTimeout: (entry) =>
           void abortChatRunById(createChatAbortOps(params.context), {
             runId: params.runId,
-            sessionKey: getRpcSourceIdentity(entry).sessionKey,
             stopReason: "timeout",
+            diagnosticReason: "timeout",
             expectedEntry: entry,
           }),
       });
@@ -254,6 +315,20 @@ export async function prepareAgentRunDispatch(
       });
     }
     if (params.resolvedSessionKey) {
+      const delivery = readSessionSendDeliveryAdmission({
+        runId: params.runId,
+        sessionKey: params.resolvedSessionKey,
+        sessionId: params.getAdmittedSessionId(),
+        agentId: params.activeSessionAgentId,
+      })?.delivery;
+      if (
+        delivery &&
+        (delivery.source.sessionKey !== delivery.target.sessionKey ||
+          delivery.source.agentId !== delivery.target.agentId)
+      ) {
+        const { agentId, sessionKey } = delivery.source;
+        activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
+      }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
@@ -292,35 +367,72 @@ export async function prepareAgentRunDispatch(
     }
   };
   let followupCompletion: FollowupCompletionOwner | undefined;
-  let adoptedParentResume: SubagentRunRecord | undefined;
+  let unstartedParentResume: SubagentRunRecord | undefined;
   let rejectPluginSubagentAdmission: SubagentAdmissionRejection | undefined;
   const cleanupPreaccept = async (admissionReleased = false, failure?: string) => {
     const lease = preparedModelRuntimeLease;
     const completion = followupCompletion;
-    const adopted = adoptedParentResume;
+    const adopted = unstartedParentResume;
     preparedModelRuntimeLease = undefined;
     followupCompletion = undefined;
-    adoptedParentResume = undefined;
+    unstartedParentResume = undefined;
     const rejectPluginSubagent = rejectPluginSubagentAdmission;
     rejectPluginSubagentAdmission = undefined;
     try {
       await rejectPluginSubagent?.(failure ?? "Plugin subagent admission ended before acceptance.");
     } finally {
-      await cleanupRejectedAgentRunAdmission({
-        runId: params.runId,
-        context: params.context,
-        incognito: params.sessionEntry?.incognito,
-        activeRunAbort,
-        activeGatewayWorkAdmission,
-        admittedRunIdentity,
-        admittedRunContext,
-        releaseCallerAuthority,
-        lease,
-        completion,
-        adopted,
-        admissionReleased,
-        failure,
-      });
+      try {
+        if (adopted) {
+          await settleUnstartedGatewayParentResume(adopted, failure);
+        }
+        if (completion) {
+          await settleUnstartedGatewayFollowup({
+            completion,
+            runId: params.runId,
+            admittedRunEntry: activeRunAbort.entry,
+            admittedRunIdentity,
+            context: params.context,
+            isIncognito: params.sessionEntry?.incognito,
+            outcome: buildAgentRunTerminalOutcome({
+              status: activeRunAbort.controller.signal.aborted ? "timeout" : "error",
+              stopReason: activeRunAbort.controller.signal.aborted
+                ? (activeRunAbort.entry?.adapter.abortStopReason ?? "rpc")
+                : undefined,
+              error: failure ?? "Follow-up admission ended before acceptance.",
+            }),
+          });
+        }
+      } finally {
+        try {
+          await lease?.[Symbol.asyncDispose]();
+        } finally {
+          try {
+            try {
+              releaseCallerAuthority?.();
+            } finally {
+              // A retired source may release its context, but a successor with the
+              // same protocol ID owns its own registration and must remain intact.
+              if (
+                admittedRunContext &&
+                admittedRunIdentity &&
+                getAgentRunContext(params.runId) === admittedRunContext &&
+                (!hasRpcSource(params.runId) ||
+                  getRpcSource(params.runId) === activeRunAbort.entry) &&
+                activeRunAbort.entry?.adapter.operationalRunInstance ===
+                  admittedRunIdentity.operationalRunInstance
+              ) {
+                clearAgentRunContext(params.runId, admittedRunIdentity.lifecycleGeneration);
+              }
+            }
+            activeRunAbort.cleanup();
+            if (!admissionReleased) {
+              activeGatewayWorkAdmission?.release();
+            }
+          } finally {
+            completion?.finishExecution(params.runId);
+          }
+        }
+      }
     }
   };
   const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept);
@@ -334,7 +446,17 @@ export async function prepareAgentRunDispatch(
   let replyDispatchRuntime: PreparedReplyDispatchRuntime;
   let preparedModelRuntime: PreparedAgentRunModelRuntime;
   try {
-    const publishedRuntime = await loadPublishedGatewayReplyDispatchRuntime({
+    const listing = waitForPendingAgentModel(
+      params,
+      resolvedRuntime,
+      activeRunAbort.controller.signal,
+    );
+    if (listing) {
+      await listing;
+    }
+    const loadReplyDispatchRuntime =
+      params.context.loadReplyDispatchRuntime ?? loadPublishedGatewayReplyDispatchRuntime;
+    const publishedRuntime = await loadReplyDispatchRuntime({
       agentId: params.activeSessionAgentId,
       abortSignal: activeRunAbort.controller.signal,
       onRuntimeLease: (lease) => {
@@ -415,7 +537,7 @@ export async function prepareAgentRunDispatch(
         rejectPluginSubagentAdmission = reject;
       },
       onParentResumeAdopted: (entry) => {
-        adoptedParentResume = entry;
+        unstartedParentResume = entry;
       },
       assertResumeAdmissionCurrent: () => {
         params.assertAdmissionCurrent?.();
@@ -437,20 +559,20 @@ export async function prepareAgentRunDispatch(
     subagentAdmission;
   rejectPreaccept.stage = "input-preparation";
   let assertInputAdmissionCurrent = params.assertAdmissionCurrent;
-  let resumedTaskAdopted = false;
+  let followupAdopted = false;
+  let parentResumeOwner: SubagentRunRecord | undefined;
   let userTurn: PreparedAgentRunUserTurn | undefined;
   const assertInputOwnerCurrent = (terminal = false) => {
     assertInputAdmissionCurrent?.();
     assertRequesterCurrent?.();
-    userTurn?.assertRequesterCurrent?.();
     followupCompletion?.assertCurrent();
-    if (!resumedTaskAdopted) {
+    if (!followupAdopted) {
       followupSuccessor?.assertCurrent();
     } else if (followupSuccessor && !followupSuccessor.owner.ownsExecution(params.runId)) {
       throw new Error("Follow-up input no longer owns its admitted execution.");
     }
-    if (parentResume && resumedTaskAdopted && !terminal) {
-      assertParentSubagentResumeSuccessorCurrent(parentResume, params.runId);
+    if (parentResume && parentResumeOwner && !terminal) {
+      assertParentSubagentResumeSuccessorCurrent(parentResume, params.runId, parentResumeOwner);
     }
     assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
     const capturedEntry = activeRunAbort.entry;
@@ -467,10 +589,49 @@ export async function prepareAgentRunDispatch(
       throw new Error("agent input admission no longer owns this run");
     }
   };
+  const operatorRun = {
+    ...params,
+    lifecycleStorePath,
+    assertInputCurrent: assertInputOwnerCurrent,
+    entry: activeRunAbort.entry,
+  };
+  try {
+    assertInputAdmissionCurrent?.();
+    const context = params.context.resolveGatewayContext?.();
+    // Only host System input may resolve a session owner; public provenance never grants it.
+    const systemTurn =
+      context &&
+      params.canUseInternalRuntimeHandoff &&
+      params.client?.internal?.syntheticClient === true &&
+      params.client.internal.operatorRoleActor?.kind === "system" &&
+      !params.client.internal.operatorRunAuthority &&
+      !params.client.authenticatedUserProfile &&
+      params.resolvedSessionKey &&
+      !isCronSessionKey(params.resolvedSessionKey) &&
+      params.inputProvenance?.kind === "internal_system" &&
+      !isCronExecutionInputProvenance(params.inputProvenance)
+        ? {
+            context,
+            agentId: params.activeSessionAgentId,
+            sessionKey: params.resolvedSessionKey,
+            sessionId: params.getAdmittedSessionId(),
+            storePath: lifecycleStorePath,
+            assertCurrent: () => {
+              assertInputOwnerCurrent();
+              activeRunAbort.controller.signal.throwIfAborted();
+            },
+          }
+        : undefined;
+    // Admit before input persistence yields: the recorded turn carries the grant's owner bit.
+    capturedOperator = await retainAgentTurnOperatorRun({ ...operatorRun, systemTurn });
+  } catch (error) {
+    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, error));
+  }
   try {
     assertInputAdmissionCurrent?.();
     userTurn = await prepareAgentRunUserTurn({
       ...params,
+      senderIsOwner: capturedOperator.authority?.grant.owner === true,
       assertCurrent: () => {
         assertInputOwnerCurrent();
         activeRunAbort.controller.signal.throwIfAborted();
@@ -483,7 +644,6 @@ export async function prepareAgentRunDispatch(
       freshChildStorePath: params.freshChild ? lifecycleStorePath : undefined,
       resolvedThreadId,
     });
-    userTurn.assertRequesterCurrent?.();
     if (userTurn.recorder) {
       // Accepted input owns these media references before it enters the transcript.
       // Later admission rejection must preserve the files retained by that custody.
@@ -533,64 +693,6 @@ export async function prepareAgentRunDispatch(
     return undefined;
   }
   try {
-    const context = params.context.resolveGatewayContext?.();
-    // Provenance is caller-supplied on public RPC. Only the host's system principal
-    // may resolve a session owner; explicitly requester-bound calls keep that requester.
-    const systemTurn =
-      context &&
-      params.canUseInternalRuntimeHandoff &&
-      params.client?.internal?.syntheticClient === true &&
-      params.client.internal.operatorRoleActor?.kind === "system" &&
-      !params.client.internal.operatorRunAuthority &&
-      !params.client.authenticatedUserProfile &&
-      params.resolvedSessionKey &&
-      !isCronSessionKey(params.resolvedSessionKey) &&
-      userTurn.inputProvenance?.kind === "internal_system" &&
-      !isCronExecutionInputProvenance(userTurn.inputProvenance)
-        ? {
-            context,
-            agentId: params.activeSessionAgentId,
-            sessionKey: params.resolvedSessionKey,
-            sessionId: params.getAdmittedSessionId(),
-            storePath: lifecycleStorePath,
-            assertCurrent: () => {
-              assertInputOwnerCurrent();
-              activeRunAbort.controller.signal.throwIfAborted();
-            },
-          }
-        : undefined;
-    // Accepted work retains this caller's continuation for the turn's whole lifetime.
-    capturedOperator = await retainAgentTurnOperatorRun({
-      ...params,
-      lifecycleStorePath,
-      assertInputCurrent: assertInputOwnerCurrent,
-      systemTurn,
-      entry: activeRunAbort.entry,
-      abortSession: params.resolvedSessionKey
-        ? {
-            cfg: params.cfg,
-            storePath: params.lifecycleStorePath,
-            entry: params.sessionEntry,
-            canonicalKey: params.resolvedSessionKey,
-            agentId: params.activeSessionAgentId,
-          }
-        : undefined,
-    });
-    const operatorAdmission = revalidateAdmission(userTurn);
-    if (operatorAdmission !== true) {
-      return await operatorAdmission;
-    }
-    assertInputOwnerCurrent();
-    capturedOperator.authority?.assertCurrent();
-  } catch (error) {
-    const failure = await releasePreparedAgentRunUserTurnAfterFailure(
-      userTurn,
-      error,
-      activeRunAbort.controller.signal,
-    );
-    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, failure));
-  }
-  try {
     if (subagentAdmission.registerPluginSubagent) {
       await subagentAdmission.registerPluginSubagent();
       const registrationAdmission = revalidateAdmission(userTurn);
@@ -598,7 +700,6 @@ export async function prepareAgentRunDispatch(
         return await registrationAdmission;
       }
       assertInputOwnerCurrent();
-      capturedOperator.authority?.assertCurrent();
     }
   } catch (error) {
     const failure = await releasePreparedAgentRunUserTurnAfterFailure(
@@ -621,19 +722,17 @@ export async function prepareAgentRunDispatch(
       if (followupSuccessor) {
         // Final admission transfers this exact cohort synchronously with acceptance.
         followupCompletion.adopt(followupSuccessor);
-        resumedTaskAdopted = true;
+        followupAdopted = true;
       }
     }
     if (adoptParentResume) {
       try {
         // All awaited preparation has succeeded. Transfer task ownership before
         // acceptance or dispatch; failed preparation must leave the paused owner intact.
-        await adoptParentResume();
-        resumedTaskAdopted = true;
+        parentResumeOwner = await adoptParentResume();
         assertInputOwnerCurrent();
         params.assertGatewayWorkAdmissionAllowed();
         activeRunAbort.controller.signal.throwIfAborted();
-        capturedOperator.authority?.assertCurrent();
       } catch (err) {
         const failure = await releasePreparedAgentRunUserTurnAfterFailure(
           userTurn,
@@ -648,14 +747,15 @@ export async function prepareAgentRunDispatch(
         ...params,
         sessionId: params.getAdmittedSessionId(),
         spawnedBy: params.sessionEntry?.spawnedBy,
-        isCurrent: params.hasCurrentClientAuthority,
         inputProvenance: userTurn.inputProvenance,
+        grant: capturedOperator.authority?.grant,
+        operatorAuthority: capturedOperator.authority,
       },
       activeRunAbort.controller.signal,
     );
     followupCompletion?.markAccepted(params.runId);
     params.markAgentRunAccepted(true);
-    adoptedParentResume = undefined;
+    unstartedParentResume = undefined;
     setGatewayDedupeEntries({
       dedupe: params.context.dedupe,
       keys: params.agentDedupeKeys,

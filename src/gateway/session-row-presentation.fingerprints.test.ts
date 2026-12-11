@@ -4,6 +4,7 @@ import {
   persistSessionTranscriptTurn,
   updateSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import { registerAgentRunContext, clearAgentRunContext } from "../infra/agent-run-registry.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -16,20 +17,24 @@ import type { GatewayClient } from "./server-methods/types.js";
 import { ConnectionSessionRows } from "./session-ancestor-references.js";
 import { withPreparedEventRow } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
-import {
-  createSessionRowDeltaDiffer,
-  prepareSessionRowDeltaFields,
-} from "./session-row-delta-fields.js";
+import * as deltaFields from "./session-row-delta-fields.js";
 import { createSessionRowEventPeer } from "./session-row-event.test-support.js";
 import { freezeSessionRow } from "./session-row-identity.js";
-import { prepareSessionRowPublication } from "./session-row-presentation.js";
+import {
+  prepareSessionRowPublication,
+  shareSidebarSessionRows,
+} from "./session-row-presentation.js";
 import {
   createTestProjection,
   seedRow,
 } from "./session-row-projection.read-fixture.test-support.js";
+import { prepareSessionRowPublicationView } from "./session-row-publication.js";
 import { rolePolicyConfig } from "./session-sharing.test-utils.js";
+import * as childDisplay from "./session-utils-display.js";
 import { replaceSessionRowFacts } from "./session-utils-row.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
+
+const { createSessionRowDeltaDiffer } = deltaFields;
 
 vi.mock("node:crypto", async (importOriginal) => {
   const crypto = await importOriginal<typeof import("node:crypto")>();
@@ -124,8 +129,9 @@ it("retains nested publication facts across real transcript writes without hidin
       setUserProfileRole(profile.id, role === "writer" ? "write" : "view");
       return profile;
     });
-    const clients = profiles.map(
-      (profile) => createSessionRowEventPeer(profile, profile.id, Date.now()).client,
+    const clients = [...profiles, profiles[0]!].map(
+      (profile, index) =>
+        createSessionRowEventPeer(profile, `fingerprints-${index}`, Date.now()).client,
     );
     for (const client of clients) {
       client.connect.caps = ["session-row-deltas"];
@@ -162,8 +168,9 @@ it("retains nested publication facts across real transcript writes without hidin
         ],
       });
     await append();
+    using deleted = vi.spyOn(Reflect, "deleteProperty");
     using projection = await createTestProjection({ cfg, modelCatalog: [] });
-    const read = async (unchanged = false) => {
+    const read = async (unchanged = false, missLastDelivery = false) => {
       await projection.ensureMaterialized();
       const publication = prepareSessionRowPublication(projection, Date.now());
       const projectRun = createVisibleActiveSessionRunProjector();
@@ -181,17 +188,28 @@ it("retains nested publication facts across real transcript writes without hidin
         },
       )!;
       using keys = vi.spyOn(Object, "keys");
-      const rows = clients.map((client) => {
+      using prepare = vi.spyOn(deltaFields, "prepareSessionRowDeltaFields");
+      const deliveries = clients.map((client, index) => {
         const delivery = deliver(client)!;
-        delivery.delivered?.(client);
+        if (!missLastDelivery || index !== clients.length - 1) {
+          delivery.delivered?.(client);
+        }
+        return delivery;
+      });
+      if (unchanged) {
+        const preparedRows = prepare.mock.calls.map(([row]) => row);
+        expect(preparedRows).not.toHaveLength(0);
+        expect(preparedRows).toHaveLength(new Set(preparedRows).size);
+      }
+      const rows = clients.map((client, index) => {
         const row = publication(client, projectRun).getPresentation().snapshot(query, {
           includeDerivedTitles: true,
           includeLastMessage: true,
         }).row!;
         return {
-          delivery,
+          delivery: deliveries[index]!,
           row,
-          fields: prepareSessionRowDeltaFields(row, common),
+          fields: deltaFields.prepareSessionRowDeltaFields(row, common),
         };
       });
       // Common nested facts are prepared once, never traversed again per audience.
@@ -201,8 +219,10 @@ it("retains nested publication facts across real transcript writes without hidin
       expect(rows.every(({ row }) => row.toolOverrides === common.toolOverrides)).toBe(true);
       return rows;
     };
-    // The first delivery owns the weak fingerprint sample throughout this reuse proof.
-    const initial = await read();
+    const initial = await read(false, true);
+    expect(
+      deleted.mock.calls.filter(([row]) => Reflect.get(row, "key") === query.key),
+    ).toHaveLength(0);
     let previous = initial;
     for (let update = 0; update < 3; update++) {
       await collectForRetentionCheck("session-row-fingerprint-sample", 1);
@@ -227,10 +247,28 @@ it("retains nested publication facts across real transcript writes without hidin
       previous = current;
     }
     expect(initial.map(({ delivery }) => delivery.payload)).toMatchObject(
-      [true, true, false].map((canEnsure) => ({
+      [true, true, false, true].map((canEnsure) => ({
         session: { full: { activitySummary: { canEnsure } } },
       })),
     );
+    const label = "A new label retained across later publications";
+    await updateSessionEntry(target, () => ({ label }), { skipMaintenance: true });
+    await read();
+    clock.mockReturnValue(Date.now() + 1);
+    await append();
+    vi.mocked(hash).mockClear();
+    previous = await read(true);
+    for (const { delivery } of previous) {
+      expect(delivery.payload).toEqual(
+        expect.objectContaining({
+          session: expect.objectContaining({
+            set: { updatedAt: Date.now(), snapshotAt: Date.now() },
+            remove: [],
+          }),
+        }),
+      );
+    }
+    expect(hash).not.toHaveBeenCalledWith("sha256", JSON.stringify(label), "buffer");
     const replacement = { mcpToolsDeny: { synthetic: ["replacement-tool"] } };
     await updateSessionEntry(target, () => ({ toolOverrides: replacement }), {
       skipMaintenance: true,
@@ -267,6 +305,23 @@ it("retains nested publication facts across real transcript writes without hidin
         JSON.stringify({ mcpToolsDeny }),
       );
     }
+    const retained = record.materialized;
+    expect(
+      replaceSessionRowFacts(retained, { toolOverrides: { mcpToolsDeny: { b: ["b"], a: ["a"] } } }),
+    ).toBe(retained);
+    const cleared = replaceSessionRowFacts(retained, {
+      toolOverrides: undefined,
+      lastAssistantMessage: undefined,
+    });
+    expect(Object.hasOwn(cleared.row, "toolOverrides")).toBe(false);
+    expect(Object.hasOwn(cleared.row, "lastAssistantMessage")).toBe(false);
+    expect(Object.isFrozen(cleared.row)).toBe(true);
+    expect(Object.keys(cleared.row)).toEqual(
+      Object.keys(retained.row).filter(
+        (field) => !["toolOverrides", "lastAssistantMessage"].includes(field),
+      ),
+    );
+    expect(retained.row.toolOverrides).toBeDefined();
   });
 });
 
@@ -290,3 +345,140 @@ it.each([
   expect(Object.isFrozen(after)).toBe(true);
   expect(Reflect.set(after, "length", 3)).toBe(false);
 });
+
+it("bounds retained sidebar rows across distinct authorized child views", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const cfg = rolePolicyConfig();
+    cfg.agents = { entries: { main: {} }, defaults: { utilityModel: "" } };
+    const now = Date.now();
+    const key = "agent:main:shared-parent";
+    const query = { key, agentId: "main" };
+    const options = { rowMode: "sidebar" } as const;
+    seedRow(key, { sessionId: key, updatedAt: now, visibility: "shared" });
+    const viewers = Array.from({ length: 68 }, (_, index) => {
+      const profile = ensureProfileForEmail(`viewer-${index}@presentation.test`);
+      const child = `agent:main:subagent:private-child-${index}`;
+      seedRow(child, {
+        sessionId: child,
+        updatedAt: now,
+        parentSessionKey: key,
+        spawnedBy: key,
+        visibility: "draft",
+        createdActor: { type: "human", source: "profile", id: profile.id },
+      });
+      return { client: createSessionRowEventPeer(profile, profile.id, now).client, child };
+    });
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    const publish = prepareSessionRowPublication(projection, now);
+    const read = ({ client, child }: (typeof viewers)[number]) => {
+      const row = publish(client).getPresentation().snapshot(query, options).row!;
+      expect(row.childSessions).toEqual([child]);
+      return row;
+    };
+    const first = read(viewers[0]!);
+    const sidebar = (row: GatewaySessionRow, ifRowsRevision?: string) => {
+      const presentation = publish(viewers[0]!.client).getPresentation();
+      const list = presentation.list([row], options);
+      return shareSidebarSessionRows(list.sessions, ifRowsRevision, list.rowHistory);
+    };
+    const revision = sidebar(first).rowsRevision;
+    const materialized = projection.describe(query)!.materialized;
+    const publication = prepareSessionRowPublicationView(projection)();
+    const retained = () => [...publication.rows.get(materialized)!.views.values()].flat();
+    expect(read(viewers[0]!)).toBe(first);
+    for (const viewer of viewers.slice(1)) {
+      read(viewer);
+    }
+    expect(retained()).toHaveLength(64);
+    expect(retained().some((view) => view.row === first)).toBe(false);
+
+    const revisited = read(viewers[0]!);
+    expect(revisited).not.toBe(first);
+    expect(revisited).toEqual(first);
+    expect(read(viewers[0]!)).toBe(revisited);
+    expect(retained()).toHaveLength(64);
+    const replacement = sidebar(revisited, revision);
+    expect(replacement.sessions).toHaveLength(1);
+    expect(replacement.rowsRevision).not.toBe(revision);
+    expect(sidebar(revisited, replacement.rowsRevision).rowsUnchanged).toBe(true);
+  });
+});
+
+it.each(["keyed", "alias"])(
+  "keeps unrelated child activity prepared across interleaved %s runs and audiences",
+  async (mode) => {
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(1_800_000_000_000);
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg = rolePolicyConfig();
+      cfg.agents = { entries: { main: {} }, defaults: { utilityModel: "" } };
+      const profiles = ["owner", "viewer"].map((name) =>
+        ensureProfileForEmail(`${name}@keyed-activity.test`),
+      );
+      const clients = profiles.map((profile) => {
+        const client = createSessionRowEventPeer(profile, profile.id, Date.now()).client;
+        prepareGatewayRecipientProfile(client);
+        return client;
+      });
+      const parents = [0, 1, 2].map((index) => `agent:main:parent-${index}`);
+      const children = parents.map((parent, index) => {
+        seedRow(parent, { sessionId: parent, updatedAt: Date.now(), visibility: "shared" });
+        return [0, 1].map((child) => {
+          const key = `agent:main:subagent:child-${index}-${child}`;
+          seedRow(key, {
+            sessionId: key,
+            updatedAt: Date.now(),
+            parentSessionKey: parent,
+            spawnedBy: parent,
+            visibility: child ? "draft" : "shared",
+            createdActor: { type: "human", source: "profile", id: profiles[0]!.id },
+          });
+          return key;
+        });
+      });
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      const read = (activeParent = -1) => {
+        const publication = prepareSessionRowPublication(projection, Date.now());
+        return clients.map((client, audience) =>
+          parents.map((key, index) => {
+            const row = publication(client)
+              .getPresentation()
+              .snapshot({ key, agentId: "main" }).row;
+            expect(row?.childSessions).toEqual(
+              audience === 0 ? children[index] : children[index]!.slice(0, 1),
+            );
+            expect(Boolean(row?.hasActiveSubagentRun)).toBe(index === activeParent);
+            return row;
+          }),
+        );
+      };
+      read();
+      using projected = vi.spyOn(childDisplay, "projectPreparedSessionChild");
+      try {
+        for (const index of [0, 1, 0, 2]) {
+          const key = children[index]![0]!;
+          registerAgentRunContext("interleaved-activity", {
+            sessionKey: mode === "keyed" ? key : "agent:main:run-alias:child",
+            sessionId: key,
+            agentId: "main",
+            projectSessionActive: true,
+          });
+          await projection.ensureMaterialized();
+          projected.mockClear();
+          read(index);
+          const keys = projected.mock.calls.map(([link]) => link.key);
+          // Moving a run can also invalidate its previous parent, but never an untouched sibling.
+          expect(keys.every((child) => child.endsWith("-0"))).toBe(true);
+          expect(keys.length).toBeLessThanOrEqual(2);
+          projected.mockClear();
+          read(index);
+          expect(projected).not.toHaveBeenCalled();
+        }
+      } finally {
+        clearAgentRunContext("interleaved-activity");
+      }
+      await projection.ensureMaterialized();
+      read();
+    });
+  },
+);

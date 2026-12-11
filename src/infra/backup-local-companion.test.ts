@@ -68,12 +68,14 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
       "logs_2.sqlite-shm",
       "logs_2.sqlite-journal",
     ];
-    const durable = [
-      "state_5.sqlite",
-      "auth.json",
-      "sessions/rollout.jsonl",
-      "logs_2.sqlite.backup",
-    ];
+    const durable = ["auth.json", "sessions/rollout.jsonl", "logs_2.sqlite.backup"];
+    const codexState = path.join(codexHome, "state_5.sqlite");
+    {
+      using database = new DatabaseSync(codexState);
+      database.exec(
+        "CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('durable Codex state')",
+      );
+    }
     for (const relative of [...diagnostics, ...durable]) {
       await fs.writeFile(path.join(codexHome, relative), `synthetic ${relative}`);
     }
@@ -176,6 +178,15 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
       ).rejects.toMatchObject({ code: "ENOENT" });
       expect(await fs.readFile(source, "utf8")).toBe(`synthetic ${relative}`);
     }
+    {
+      using database = new DatabaseSync(
+        path.join(target, buildBackupArchivePath(archiveRoot, codexState)),
+        { readOnly: true },
+      );
+      expect(database.prepare("SELECT value FROM retained").all()).toEqual([
+        { value: "durable Codex state" },
+      ]);
+    }
     for (const relative of durable) {
       expect(
         await fs.readFile(
@@ -195,7 +206,6 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
       file: result.archivePath,
       onentry: (entry) => {
         entries.push(entry.path);
-        entry.resume();
       },
     });
     expect(entries.some((entry) => entry.includes(".postgres/"))).toBe(false);
