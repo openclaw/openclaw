@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, merge } from "solid-js";
 import type {
   SessionsCatalogReadResult,
@@ -31,6 +32,7 @@ import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { rawMessageTimestamp } from "./chat-thread-items.ts";
 import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
 import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
@@ -268,6 +270,31 @@ export function createChatViewFrame(
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
+  let failureActionsRunId = props.runActive
+    ? undefined
+    : chatFailureRunId(props.runError, props.selectedSession);
+  if (failureActionsRunId) {
+    let failedAt = props.selectedSession?.endedAt;
+    let newerTranscriptInput = false;
+    for (let i = props.messages.length - 1; i >= 0; i--) {
+      const message = asNullableRecord(props.messages[i]);
+      if (asNullableRecord(message?.openclawRunError)?.runId === failureActionsRunId) {
+        failedAt = rawMessageTimestamp(message) ?? failedAt;
+        if (newerTranscriptInput) {
+          failureActionsRunId = undefined;
+        }
+        break;
+      }
+      newerTranscriptInput ||= message?.role === "user" && message.display !== false;
+    }
+    if (
+      failedAt !== undefined &&
+      (queue.some((item) => item.createdAt >= failedAt) ||
+        pendingInputs?.page.items.some((input) => input.acceptedAt >= failedAt))
+    ) {
+      failureActionsRunId = undefined;
+    }
+  }
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
     loading: props.loading && !placementStartup,
@@ -283,9 +310,7 @@ export function createChatViewFrame(
       return startupLabel();
     },
     retryAt: props.startupStatus?.phase === "retrying" ? props.startupStatus.retryAt : undefined,
-    failureActionsRunId: props.runActive
-      ? undefined
-      : chatFailureRunId(props.runError, props.selectedSession),
+    failureActionsRunId,
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
     onOpenImage: openImage,

@@ -96,7 +96,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     };
   });
   const feedback = () => {
-    const recovery = props.recovery;
+    const recovery = activeRecovery();
     const agentId = recovery?.currentAgentId ?? recovery?.fullMessageAgentId;
     return recovery?.sessionKey && agentId
       ? {
