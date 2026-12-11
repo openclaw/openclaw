@@ -192,6 +192,14 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   if (!root) {
     throw new Error("Could not locate the candidate Git installation.");
   }
+  if (
+    command &&
+    probeScheduledTaskUpdateAccess(taskName, undefined, {
+      requireCallerPrincipal: true,
+    }).status !== "allowed"
+  ) {
+    throw new Error("The saved Gateway task principal could not be verified.");
+  }
   const savedEnv = mergeGatewayServiceEnv(invokingEnv, command);
   const savedTask = normalizeOptionalString(
     resolveEnvironmentValue(command?.environment, "OPENCLAW_WINDOWS_TASK_NAME", "win32"),
@@ -265,12 +273,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       noOtherBindings()
     );
   }
-  if (
-    task.enabled ||
-    probeScheduledTaskUpdateAccess(taskName, undefined, {
-      requireCallerPrincipal: true,
-    }).status !== "allowed"
-  ) {
+  if (task.enabled) {
     return false;
   }
   const { programArguments, sourcePath } = command;
