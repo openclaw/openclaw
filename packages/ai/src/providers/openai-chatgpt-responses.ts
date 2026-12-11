@@ -1300,7 +1300,7 @@ function buildSSEHeaders(
   headers.set("content-type", "application/json");
 
   if (sessionId) {
-    headers.set("session_id", sessionId);
+    headers.set("session-id", sessionId);
     headers.set("x-client-request-id", sessionId);
   }
 

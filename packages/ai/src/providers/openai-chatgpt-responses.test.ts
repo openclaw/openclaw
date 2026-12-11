@@ -1032,4 +1032,26 @@ describe("ChatGPT Responses runtime transport ownership", () => {
       expect.objectContaining({ method: "POST" }),
     );
   });
+
+  it("sends hyphenated session-id header instead of underscored session_id on SSE requests", async () => {
+    let capturedHeaders: Headers | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        capturedHeaders = new Headers(init?.headers);
+        return completedSseResponse("resp_session_header");
+      }),
+    );
+
+    const result = await streamOpenAICodexResponses(model, context, {
+      apiKey: runtimeToken,
+      sessionId: "run-session-header",
+      transport: "sse",
+    }).result();
+
+    expect(result.stopReason).toBe("stop");
+    expect(capturedHeaders?.get("session-id")).toBe("run-session-header");
+    expect(capturedHeaders?.has("session_id")).toBe(false);
+    expect(capturedHeaders?.get("x-client-request-id")).toBe("run-session-header");
+  });
 });

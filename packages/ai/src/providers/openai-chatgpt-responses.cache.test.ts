@@ -193,9 +193,10 @@ describe("ChatGPT Responses cached transport", () => {
           authorization: `Bearer ${apiKey}`,
           "chatgpt-account-id": "acct-1",
           "openai-beta": "responses_websockets=2026-02-06",
-          session_id: sessionId,
+          "session-id": sessionId,
           "x-client-request-id": sessionId,
         });
+        expect(headers).not.toHaveProperty("session_id");
       }
     } finally {
       deferredOriginalClose?.();
@@ -460,7 +461,8 @@ describe("ChatGPT Responses cached transport", () => {
     const sseSessionIds: Array<string | string[] | undefined> = [];
     const server = createServer((request, response) => {
       request.on("end", () => {
-        sseSessionIds.push(request.headers.session_id);
+        sseSessionIds.push(request.headers["session-id"]);
+        expect(request.headers).not.toHaveProperty("session_id");
         response.writeHead(200, {
           connection: "close",
           "content-type": "text/event-stream",
@@ -470,7 +472,8 @@ describe("ChatGPT Responses cached transport", () => {
       request.resume();
     });
     server.on("upgrade", (request, socket) => {
-      websocketSessionIds.push(request.headers.session_id);
+      websocketSessionIds.push(request.headers["session-id"]);
+      expect(request.headers).not.toHaveProperty("session_id");
       socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     });
     server.listen(0, "127.0.0.1");
