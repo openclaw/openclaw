@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { mergeNativeCommandSpecs } from "../../auto-reply/commands-registry.js";
 import { createSkillCommandLoaders } from "../../auto-reply/reply/skill-command-loaders.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -128,6 +129,33 @@ describe("skill command discovery through workspace loading", () => {
         "code_review_3_2",
       ]);
     });
+  });
+
+  it("reserves a shared shortcut when separate workspace hosts return the same skill path", async () => {
+    const root = tempDirs.make("bound-skill-commands-");
+    const first = path.join(root, "first");
+    const second = path.join(root, "second");
+    const hostPath = path.join(root, "remote");
+    await putSkill(path.join(hostPath, "skills"), "review");
+    using bindings = new DisposableStack();
+    bindings.use(registerNodeSkillWorkspace(first, hostPath));
+    bindings.use(registerNodeSkillWorkspace(second, hostPath));
+    const cfg = configFor(
+      { first: { workspace: first }, second: { workspace: second } },
+      { allowBundled: [], load: { watch: false } },
+    );
+    const reserved = new Set<string>();
+    const shared = await prepareSkillCommandsForAgents({ cfg, collectReservedNames: reserved });
+    expect(shared.map((cmd) => cmd.name)).not.toContain("review");
+    const plugin = { name: "review", description: "Plugin command", acceptsArgs: false };
+    const other = { ...plugin, name: "other" };
+    expect(
+      mergeNativeCommandSpecs({
+        primary: [],
+        secondary: [plugin, other],
+        reservedSecondaryNames: reserved,
+      }),
+    ).toEqual([other]);
   });
 
   it("discovers remote skills while keeping live and retired native menus Gateway-only", async () => {

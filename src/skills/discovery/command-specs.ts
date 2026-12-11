@@ -259,7 +259,7 @@ function assembleWorkspaceSkillCommandSpecs(
     };
     const fileHost = resolveSkillFileHost(entry.skill);
     if (fileHost) {
-      recordSkillCommandFileHost(spec, fileHost);
+      recordSkillCommandFileHost(spec, fileHost, workspaceDir);
     }
     specs.push(spec);
   }

@@ -505,6 +505,7 @@ User-invocable skills are exposed as slash commands:
 - Names are sanitized to `a-z0-9_` (max 32 chars). Collisions within an agent’s menu get numeric suffixes.
 - A shared menu omits a shortcut if it selects different skill files on different agents,
   or if agents use different shortcuts for the same file. Each agent’s own menu keeps its shortcuts.
+  When Slack or Discord registers skill shortcuts, plugins cannot take an omitted shortcut.
 
 <AccordionGroup>
   <Accordion title="Skill command dispatch">

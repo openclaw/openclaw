@@ -159,12 +159,20 @@ export async function prepareBundledSkillCommandForWorkspace(
   );
 }
 
-function mergeSkillCommandCatalogs(workspaces: SkillCommandSpec[][]): SkillCommandSpec[] {
+function mergeSkillCommandCatalogs(
+  workspaces: SkillCommandSpec[][],
+  collectReservedNames?: Set<string>,
+): SkillCommandSpec[] {
   const skillName = (cmd: SkillCommandSpec) =>
     normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name;
-  const catalogs = workspaces.map((commands) =>
-    dedupeByKey(commands, (cmd) => cmd.sourceFilePath ?? skillName(cmd)),
-  );
+  const catalogs = workspaces.map((commands) => {
+    if (collectReservedNames) {
+      for (const cmd of commands) {
+        collectReservedNames.add(cmd.name);
+      }
+    }
+    return dedupeByKey(commands, (cmd) => cmd.sourceFilePath ?? skillName(cmd));
+  });
   const ambiguous = new Set<string>();
   if (catalogs.length > 1) {
     const targetByAlias = new Map<string, string>();
@@ -208,6 +216,7 @@ function mergeSkillCommandCatalogs(workspaces: SkillCommandSpec[][]): SkillComma
 type AgentSkillCommandParams = {
   cfg: OpenClawConfig;
   agentIds?: string[];
+  collectReservedNames?: Set<string>;
   sessionEntry?: WorkspaceSkillCommandParams["sessionEntry"];
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
@@ -298,7 +307,7 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
       }),
     );
   }
-  return mergeSkillCommandCatalogs(entries);
+  return mergeSkillCommandCatalogs(entries, params.collectReservedNames);
 }
 
 export async function prepareSkillCommandsForAgents(
@@ -327,5 +336,5 @@ export async function prepareSkillCommandsForAgents(
     params.signal?.throwIfAborted();
     entries.push(commands);
   }
-  return mergeSkillCommandCatalogs(entries);
+  return mergeSkillCommandCatalogs(entries, params.collectReservedNames);
 }
