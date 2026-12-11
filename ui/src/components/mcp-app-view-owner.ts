@@ -30,6 +30,7 @@ import {
   type McpAppContextEventDetail,
   MCP_APP_VIEW_EXPIRED_EVENT,
 } from "./mcp-app-security.ts";
+import { requestMcpAppDisplayMode } from "./mcp-app-sidebar.ts";
 import type {
   McpAppBinding,
   McpAppResources,
@@ -72,6 +73,8 @@ export function createMcpAppView(
     | undefined;
   let titleInput: string | undefined;
   let surfaceInput: McpAppViewProps["surface"] | undefined;
+  let presentedMode: McpAppViewProps["displayMode"] | undefined;
+  let appIdentity: McpAppViewPayload["appIdentity"];
 
   function inputChanged() {
     if (!started || disposed || inputFlushPending) {
@@ -244,6 +247,10 @@ export function createMcpAppView(
 
   function updatePresentation() {
     confirmation.update();
+    if (presentedMode !== host.displayMode) {
+      presentedMode = host.displayMode;
+      requestMcpAppDisplayMode(host, appIdentity);
+    }
     if (host.displayMode === "fullscreen") {
       promoteToPopoverTopLayer(host, () => [host]);
     } else {
@@ -325,6 +332,7 @@ export function createMcpAppView(
       return;
     }
     resources.disposed = true;
+    resources.iframe.style.visibility = "hidden";
     if (activeResources === resources) {
       activeResources = null;
     }
@@ -414,6 +422,7 @@ export function createMcpAppView(
     let resources: McpAppResources | null = null;
     try {
       const payload = await requestOwner<McpAppViewPayload>(binding, "mcp.app.view", {}, signal);
+      appIdentity = payload.appIdentity;
       const mount = mountElement;
       signal.throwIfAborted();
       setInactive(payload.messageSupported === false ? "reconstructed" : null);
@@ -459,6 +468,8 @@ export function createMcpAppView(
           translate("mcpApp.errors.invalidSandboxUrl"),
         ),
         addCleanup,
+        () => void setup(currentBinding()),
+        payload.sandboxShellHtml,
       );
       signal.throwIfAborted();
       if (!iframe.contentWindow) {

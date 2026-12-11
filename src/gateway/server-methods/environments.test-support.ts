@@ -64,6 +64,7 @@ export function nodeCatalogState(): ReturnType<typeof collectNodeCatalogRuntimeS
     issuesByNodeId: new Map(),
     workerSlotsByNodeId: new Map(),
     workerBundleByNodeId: new Map(),
+    requesterProcessStopByNodeId: new Map(),
   };
 }
 
@@ -195,16 +196,21 @@ export const workerService = (overrides: Partial<TestWorkerService> = {}) => ({
     throw new Error("No attached portal fixture");
   }),
   list: vi.fn(() => []),
+  listForDisplay() {
+    return { environments: this.list(), unreadable: [] };
+  },
   readPreparedPoolSummary: vi.fn(() => ({ maxTotal: 4, reservedEnvironmentIds: [] })),
   readReadyWorkerTarget: vi.fn(() => 1),
   get: vi.fn(() => undefined),
   inventoryVersion: vi.fn(() => 0),
   readMachineShape: () => undefined,
+  readStartStatus: () => undefined,
   machineShapeVersion: () => 0,
   supportsExecutionMode: vi.fn(() => false),
   listMachineOptions: vi.fn(async () => undefined),
   listOperatingSystems: vi.fn(async () => undefined),
   create: vi.fn(async () => workerRecord()),
+  createWithRequest: vi.fn(async () => workerRecord()),
   prepare: vi.fn(async () => ({
     environmentId: "worker-1",
     preparationKey: "project-key",

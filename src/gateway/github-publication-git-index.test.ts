@@ -9,11 +9,13 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
 import {
   assertGitHubPublicationRefCasCompleted,
   recoverGitHubPublicationBranchAndIndex,
   updateGitHubPublicationBranchAndIndex,
 } from "./github-publication-git-index.js";
+import { assertGitHubPublicationIndexHasNoFilters } from "./github-publication-git-metadata.js";
 import {
   assertSafeGitPublicationWorkspace,
   captureGitHubPublicationWorkspaceSnapshot,
@@ -156,22 +158,25 @@ async function interruptAcceptedUpdate() {
 }
 
 describe("GitHub publication index update", () => {
-  it.each(["full", "shallow", "uncached", "unregistered"])(
+  it.each(["full", "shallow", "uncached", "unregistered", "contents", "trees"])(
     "reuses commits and isolates cached-base fetches (%s)",
     async (mode) => {
       const shallow = mode === "shallow";
+      const hydrateContents = mode === "contents" || mode === "trees";
       await f.git("config", "uploadpack.allowFilter", "true");
       const clone = await makeDirectory("partial");
       const url = pathToFileURL(f.cwd).href;
       await git(clone, [
         "clone",
-        ...(mode === "unregistered" ? [] : ["--filter=blob:none"]),
+        ...(mode === "unregistered"
+          ? []
+          : [`--filter=${mode === "trees" ? "tree:0" : "blob:none"}`]),
         "--no-checkout",
         ...(shallow ? ["--depth=1"] : []),
         url,
         ".",
       ]);
-      if (mode !== "unregistered") {
+      if (mode !== "unregistered" && !hydrateContents) {
         await git(clone, ["config", `remote.${url}.promisor`, "true"]);
       }
       if (mode !== "full") {
@@ -191,6 +196,8 @@ describe("GitHub publication index update", () => {
         GIT_AUTHOR_EMAIL: "publication@example.test",
         GIT_COMMITTER_NAME: "Publication Test",
         GIT_COMMITTER_EMAIL: "publication@example.test",
+        // Create a fixture-local commit without hydrating the treeless clone.
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(f.cwd, ".git/objects"),
       });
       await git(clone, ["update-ref", "refs/heads/unrelated-session", local]);
       const unrelatedPack = await git(
@@ -207,20 +214,27 @@ describe("GitHub publication index update", () => {
         if (argv.includes("fetch")) {
           fetches++;
         }
-        return await runPublicationCommand(
-          argv.map((arg) => arg.replace("https://github.com/example/project.git", url)),
-          {
+        const args = argv.map((arg) => arg.replace("https://github.com/example/project.git", url));
+        if (mode === "contents" && argv.includes("--stdin")) {
+          // A concurrent preparation has already completed this captured content batch.
+          const hydrated = await runPublicationCommand(args, {
             ...options,
-            env: {
-              ...options?.env,
-              GIT_ALLOW_PROTOCOL: allowFetch ? "file" : "",
-              GIT_TRACE_PACKET: packets,
-              GIT_TRACE_PACK_ACCESS: accesses,
-            },
+            env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" },
+          });
+          expect(hydrated.code).toBe(0);
+          await fs.writeFile(packets, "");
+        }
+        return await runPublicationCommand(args, {
+          ...options,
+          env: {
+            ...options?.env,
+            GIT_ALLOW_PROTOCOL: allowFetch ? "file" : "",
+            GIT_TRACE_PACKET: packets,
+            GIT_TRACE_PACK_ACCESS: accesses,
           },
-        );
+        });
       };
-      const prepare = (sha: string) =>
+      const prepare = (sha: string, contents = false) =>
         requireGitHubPublicationCommit(
           run,
           "example/project",
@@ -229,7 +243,7 @@ describe("GitHub publication index update", () => {
           workspace,
           process.env,
           "Publication commit unavailable",
-          { baseBranch: "main" },
+          { baseBranch: "main", contents },
         );
       const missing = await git(clone, ["rev-list", "--objects", "--missing=print", local]);
       if (mode !== "unregistered") {
@@ -239,12 +253,38 @@ describe("GitHub publication index update", () => {
       expect(fetches).toBe(0);
       expect(await git(clone, ["rev-list", "--objects", "--missing=print", local])).toBe(missing);
 
+      if (hydrateContents) {
+        await git(clone, ["config", "fetch.unpackLimit", "1"]);
+        const packDirectory = path.join(clone, ".git/objects/pack");
+        const previousPacks = new Set(await fs.readdir(packDirectory));
+        allowFetch = true;
+        await prepare(f.previousHead, true);
+        expect(await git(clone, ["show", `${f.previousHead}:artifact.txt`])).toBe("base");
+        const packs = (await fs.readdir(packDirectory)).filter(
+          (file) => file.endsWith(".pack") && !previousPacks.has(file),
+        );
+        expect(fetches).toBe(mode === "trees" ? 2 : 1);
+        if (mode === "contents") {
+          expect(await fs.readFile(packets, "utf8")).not.toMatch(/>\s+want [0-9a-f]{40}/u);
+        }
+        expect(packs).toHaveLength(fetches);
+        for (const pack of packs) {
+          await expect(
+            fs.access(path.join(packDirectory, pack.replace(/\.pack$/u, ".promisor"))),
+          ).resolves.toBeUndefined();
+        }
+        return;
+      }
+
       // The source already owns this unadvertised commit, but the clone does not.
       await f.git("update-ref", "refs/heads/publication", f.headCommit);
       await fs.writeFile(accesses, "");
       allowFetch = true;
       await prepare(f.headCommit);
       expect(fetches).toBe(1);
+      expect(await git(clone, ["rev-parse", `refs/openclaw/fetched/${f.headCommit}`])).toBe(
+        f.headCommit,
+      );
       const trace = await fs.readFile(packets, "utf8");
       expect(trace).toContain(`fetch> have ${f.previousHead}`);
       if (mode !== "uncached" && mode !== "unregistered") {
@@ -403,13 +443,49 @@ describe("GitHub publication index update", () => {
     await expect(fs.access(marker)).rejects.toThrow();
   });
 
-  it("rejects a filter from Git's default global attributes file", async () => {
+  it("rejects global attribute filters when system attributes are disabled", async () => {
+    vi.stubEnv("GIT_ATTR_NOSYSTEM", "1");
     const globalAttributes = path.join(testState.home, ".config", "git", "attributes");
     await fs.mkdir(path.dirname(globalAttributes), { recursive: true });
     await f.snapshot();
     await fs.writeFile(globalAttributes, "*.secret filter=redact\n");
 
     await rejects(f.snapshot(), "unsupported Git clean filter");
+  });
+
+  it("reports unsupported Git instead of a workspace change when Git lacks the attribute variables", async () => {
+    const runUnsupportedGitVar = async (
+      argv: string[],
+      options: { cwd: string; env?: NodeJS.ProcessEnv; maxOutputBytes?: number },
+    ) => {
+      if (
+        argv[0] === "git" &&
+        argv[1] === "var" &&
+        (argv[2] === "GIT_ATTR_GLOBAL" || argv[2] === "GIT_ATTR_SYSTEM")
+      ) {
+        return {
+          code: 129,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from("usage: git var (-l | <variable>)\n"),
+          termination: "exit" as const,
+          error: undefined,
+        };
+      }
+      return await runPublicationCommand(argv, options);
+    };
+    const error: unknown = await assertGitHubPublicationIndexHasNoFilters(
+      f.cwd,
+      path.join(f.cwd, ".git", "index"),
+      runUnsupportedGitVar,
+      64 * 1024,
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(resolveGitHubPublicationFailure(error)).toEqual({
+      code: "unavailable",
+      nextAction: expect.stringContaining("2.42"),
+    });
   });
 
   it("settles the accepted branch and index after publication authority ends", async () => {
@@ -663,10 +739,49 @@ it.each(["replace refs", "grafts"])("rejects Git replacement metadata from %s", 
   if (kind === "replace refs") {
     await f.git("update-ref", `refs/replace/${head}`, head);
   } else {
+    await fs.mkdir(f.file(".git/info"), { recursive: true });
     await f.write(".git/info/grafts", `${head}\n`);
   }
 
   await expect(assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand)).rejects.toThrow(
     "replacement metadata",
   );
+});
+
+it("names refused transport keys and publishes past local push settings", async () => {
+  const remote = await makeDirectory("remote");
+  const marker = path.join(await makeDirectory("signer"), "signed");
+  const signer = path.join(path.dirname(marker), "gpg");
+  await fs.writeFile(signer, `#!/bin/sh\nprintf signed > "${marker}"\nexit 1\n`, { mode: 0o755 });
+  await git(remote, ["init", "--bare"]);
+  await f.git("config", "--local", "http.proxy", "http://127.0.0.1:9");
+  const secretUrl = "https://example.test/subsection-marker/";
+  await f.git("config", "--local", `url.${secretUrl}.insteadOf`, "https://github.com/");
+  const refusal = await assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand).catch(
+    (error: unknown) => error,
+  );
+  expect(resolveGitHubPublicationFailure(refusal)).toEqual({
+    code: "workspace_changed",
+    nextAction:
+      "GitHub publication workspace has unsupported Git transport configuration: http.proxy, url.*.insteadof. Remove it from the session worktree, then retry.",
+  });
+  await f.git("config", "--local", "--unset", "http.proxy");
+  await f.git("config", "--local", "--unset", `url.${secretUrl}.insteadOf`);
+  for (const [key, value] of [
+    ["push.default", "simple"],
+    ["push.gpgSign", "true"],
+    ["gpg.program", signer],
+    ["push.pushOption", "probe"],
+    ["push.negotiate", "true"],
+  ] as const) {
+    await f.git("config", "--local", key, value);
+  }
+
+  await expect(
+    assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand),
+  ).resolves.toBeUndefined();
+  await f.run(githubPublicationPushArgs(remote, f.headCommit, "publication", ""));
+
+  expect(await git(remote, ["rev-parse", "refs/heads/publication"])).toBe(f.headCommit);
+  await expect(fs.access(marker)).rejects.toThrow();
 });

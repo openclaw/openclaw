@@ -3,8 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withEnv } from "../test-utils/env.js";
 import { findExtraGatewayServices } from "./inspect.js";
 import { readLaunchAgentProgramArgumentsFromFile } from "./launchd-plist.js";
+import { launchAgentNeedsReloadSync } from "./launchd-runtime.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -43,6 +45,68 @@ describe.skipIf(process.platform !== "darwin")("native LaunchAgent definitions",
       });
     },
   );
+
+  it("detects staged arguments only for the matching valid plist with native metadata", async () => {
+    const home = dirs.make("native-plist-restart-");
+    const label = "org.synthetic.gateway";
+    const directory = path.join(home, "Library", "LaunchAgents");
+    const plistPath = path.join(directory, `${label}.plist`);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(
+      plistPath,
+      `<plist><dict><key>Label</key><string>${label}</string>
+<key>ProgramArguments</key><array><string>/usr/bin/openclaw</string><string>--verbose</string></array>
+<key>Created</key><date>2026-09-17T00:00:00Z</date></dict></plist>`,
+    );
+    const printJob = (source: string) =>
+      fs.writeFile(
+        path.join(home, "launchctl"),
+        `#!/bin/sh
+/bin/cat <<'JOB'
+gui/${process.getuid?.()}/${label} = {
+\tpath = ${source}
+\tprogram = /usr/bin/openclaw
+\targuments = {
+\t\t/usr/bin/openclaw
+\t}
+}
+JOB
+`,
+        { mode: 0o700 },
+      );
+    const needsReload = () =>
+      withEnv({ PATH: home }, () =>
+        launchAgentNeedsReloadSync({ HOME: home, OPENCLAW_LAUNCHD_LABEL: label }),
+      );
+    await printJob(plistPath);
+    expect(needsReload()).toBe(true);
+    const alias = path.join(home, "agent-directory");
+    await fs.symlink(directory, alias);
+    await printJob(path.join(alias, `${label}.plist`));
+    expect(needsReload()).toBe(true);
+    await printJob(`/Library/LaunchAgents/${label}.plist`);
+    expect(needsReload()).toBe(false);
+    await printJob(plistPath);
+    execFileSync("/usr/bin/plutil", [
+      "-replace",
+      "Label",
+      "-string",
+      "org.synthetic.other",
+      "--",
+      plistPath,
+    ]);
+    expect(needsReload()).toBe(false);
+    execFileSync("/usr/bin/plutil", ["-replace", "Label", "-string", label, "--", plistPath]);
+    execFileSync("/usr/bin/plutil", [
+      "-insert",
+      "EnvironmentVariables",
+      "-xml",
+      "<dict><key>NOTE</key><data>YQ==</data></dict>",
+      "--",
+      plistPath,
+    ]);
+    expect(needsReload()).toBe(false);
+  });
 
   it.each(["data", "date"])("rejects %s values in command fields", async (scalar) => {
     const home = dirs.make("native-plist-invalid-");

@@ -1,4 +1,4 @@
-export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restoreGatewayService(reason, decision = params.recovery, childStatus, previousGeneration = false, updaterStopped = false) {
+export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restoreGatewayService(reason, decision = params.recovery, childStatus, previousGeneration = false, updaterStopped = false, beforeStart = () => {}, requireHealthRpc = false) {
   if (managedUpdateLease?.action.kind !== "update" || !ownsManagedUpdateLease()) return false;
   let expectedRevision;
   const record = (restored) => recordManagedUpdateOutcome(
@@ -52,6 +52,7 @@ export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restore
       !ownsRecovery()) {
       return refuse("recovery refused: parked systemd service identity changed or stop is incomplete");
     }
+    beforeStart();
     const started = childStatus
       ? await restart()
       : await runOwned("systemctl", ["--user", "start", recovery.unit]);
@@ -84,6 +85,7 @@ export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restore
       } else if (!isLaunchdNotLoaded(before)) {
         return refuse();
       }
+      beforeStart();
       if (childStatus) {
         const restarted = await restart();
         // The guarded CLI owns its restart deadline; identity inspection gets a fresh probe budget.
@@ -113,8 +115,10 @@ export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restore
             }
             if (kickstarted) break;
             kickstarted = true;
+            beforeStart();
             inspection = await run(["kickstart", target]);
           } else if (isLaunchdNotLoaded(inspection)) {
+            beforeStart();
             inspection = await run(["bootstrap", "gui/" + recovery.uid, recovery.plistPath]);
           } else break;
           if (inspection.code === 0) continue;
@@ -132,6 +136,7 @@ export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restore
       return refuse("recovery refused: " + (error instanceof Error ? error.message : String(error)));
     }
   } else if (recovery?.kind === "schtasks") {
+    beforeStart();
     restored = (updaterStopped ? await restart() : await runOwned("schtasks.exe", ["/Run", "/TN", recovery.taskName])).code === 0;
   }
   // Manager liveness survives a failed readiness probe, but version facts require
@@ -144,8 +149,13 @@ export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restore
     try {
       const { waitForGatewayUpdateRecovery } = await import(pathToFileURL(params.recoveryModulePath).href);
       if (!ownsRecovery()) throw new Error("managed update recovery ownership was lost");
-      const health = await waitForGatewayUpdateRecovery(expectedVersion, expectedBuildId, params.recoveryTimeoutMs);
+      const health = await waitForGatewayUpdateRecovery(expectedVersion, expectedBuildId, params.recoveryTimeoutMs, requireHealthRpc);
+      // Candidates predating the marker can still prove an authenticated health call:
+      // only the RPC hello supplies a boot ID, and any refusal after hello is reported.
+      const legacyAuthenticatedHealth = health.healthRpcVerified === undefined && Boolean(health.gatewayBootId) &&
+        !health.probeError && !health.authenticationError && !health.protocolMismatch && !health.operatorScopeWarning;
       restored = ownsRecovery() && health.healthy === true &&
+        (!requireHealthRpc || health.healthRpcVerified === true || legacyAuthenticatedHealth) &&
         health.runtime?.status === "running" && health.gatewayVersion === expectedVersion &&
         (!expectedBuildId || health.gatewayBuildId === expectedBuildId);
       if (restored && serviceStoppedAtMs !== undefined) serviceDowntimeMs = Math.max(0, Date.now() - serviceStoppedAtMs);
@@ -155,8 +165,8 @@ export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restore
         runningVersion: health.gatewayVersion ?? undefined,
         runningBuildId: health.gatewayBuildId ?? undefined,
         versionMatch: health.gatewayVersion === expectedVersion && (!expectedBuildId || health.gatewayBuildId === expectedBuildId),
-        settled: health.healthy === true,
-        channelsReady: health.healthy === true && !health.channelProbeErrors?.length,
+        settled: restored,
+        channelsReady: restored && !health.channelProbeErrors?.length,
         pluginErrors: health.activatedPluginErrors?.map((error) => JSON.stringify(error)) ?? [],
       });
     } catch (error) {

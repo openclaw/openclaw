@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { LINUX_CA_BUNDLE_PATHS } from "../bootstrap/node-startup-env.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { runExec } from "../process/exec.js";
@@ -248,6 +249,22 @@ export async function resolveNodeWorkerContainerEngine(
   );
 }
 
+// A comma separates `--mount` fields, so a whole `key=value` field holding one has to be quoted
+// the way that parser reads it, with interior quotes doubled. Engine arguments are spawned
+// without a shell, so nothing else adds this quoting. Only comma-bearing fields are quoted:
+// those paths already fail on every engine, so no launch that works today changes shape. A path
+// holding a quote but no comma still fails on Docker as it does today; quoting it would break
+// Podman, which accepts that path, so that conflict is not settled here.
+function mountField(key: string, value: string): string {
+  const field = `${key}=${value}`;
+  return value.includes(",") ? `"${field.replaceAll('"', '""')}"` : field;
+}
+
+function bindMount(source: string, target: string, options: { readOnly?: boolean } = {}): string {
+  const spec = `type=bind,${mountField("source", source)},${mountField("target", target)}`;
+  return options.readOnly ? `${spec},readonly` : spec;
+}
+
 /** Create a labeled, stopped container so its durable identity exists before worker admission. */
 export async function createNodeWorkerContainer(
   engine: NodeWorkerContainerEngine,
@@ -281,14 +298,14 @@ export async function createNodeWorkerContainer(
     "--label",
     `${LAUNCH_LABEL}=${encodeLaunchLabel(params.launchId)}`,
     "--mount",
-    `type=bind,source=${bundleDir},target=${bundleDir},readonly`,
+    bindMount(bundleDir, bundleDir, { readOnly: true }),
     "--mount",
-    `type=bind,source=${params.workspaceDir},target=${params.workspaceDir}`,
+    bindMount(params.workspaceDir, params.workspaceDir),
     "--workdir",
     params.workspaceDir,
   ];
   if (params.homeDir && params.homeDir !== params.workspaceDir) {
-    args.push("--mount", `type=bind,source=${params.homeDir},target=${params.homeDir}`);
+    args.push("--mount", bindMount(params.homeDir, params.homeDir));
   }
   if (engine.id === "docker" && process.getuid && process.getgid) {
     args.push("--user", `${process.getuid()}:${process.getgid()}`);
@@ -311,9 +328,20 @@ export async function createNodeWorkerContainer(
       !isPathInside(bundleDir, certificatePath) &&
       !isPathInside(params.workspaceDir, certificatePath)
     ) {
-      throw new Error(
-        "node worker container cannot access NODE_EXTRA_CA_CERTS outside its admitted bundle or session workspace; place the CA certificate in the session workspace",
-      );
+      // Older services persisted automatic system CA paths without provenance.
+      // Admit only the resolver's fixed system bundles, never arbitrary host paths.
+      if (
+        process.platform !== "linux" ||
+        !LINUX_CA_BUNDLE_PATHS.some(
+          (candidate) => candidate === containerEnv.NODE_EXTRA_CA_CERTS,
+        ) ||
+        !fs.statSync(certificatePath).isFile()
+      ) {
+        throw new Error(
+          "node worker container cannot access NODE_EXTRA_CA_CERTS outside its admitted bundle or session workspace; place the CA certificate in the session workspace",
+        );
+      }
+      args.push("--mount", bindMount(certificatePath, certificatePath, { readOnly: true }));
     }
     containerEnv.NODE_EXTRA_CA_CERTS = certificatePath;
   }

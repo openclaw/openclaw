@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { createReport, createSkill } from "../pages/skills/view.test-support.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { controlUiBundledSettingsStorageKey } from "../test-helpers/control-ui-e2e.ts";
 import {
@@ -14,6 +15,7 @@ import {
 import {
   SESSION_DRAG_MIME,
   captureSessionAccessibilityProof,
+  captureUiProof,
   chatSessionListResponse,
   controlUiSessionPath,
   createChatFlowE2eSuite,
@@ -45,6 +47,234 @@ async function readTopTranscriptAnchor(thread: import("playwright").Locator) {
 }
 
 suite.define(() => {
+  it("follows a profile link from a reply without restarting the dashboard", async () => {
+    const { page } = await newChatPage(suite, { viewport: { height: 820, width: 1280 } });
+    await installMockGateway(page, {
+      historyMessages: [
+        timedText(
+          "assistant",
+          "Open [GitHub accounts](/settings/profile#settings-profile-github-connections).",
+        ),
+      ],
+    });
+    await page.goto(`${suite.server.baseUrl}chat`);
+    const link = page.getByRole("link", { name: "GitHub accounts", exact: true });
+    await link.waitFor();
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    const chat = page.url();
+    await link.click();
+    await page.waitForURL(
+      (url) =>
+        url.pathname === "/settings/profile" && url.hash === "#settings-profile-github-connections",
+    );
+    await page.locator("openclaw-profile-page").waitFor();
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+    await page.goBack();
+    await link.waitFor();
+    expect(page.url()).toBe(chat);
+    await link.focus();
+    await page.keyboard.press("Enter");
+    await page.locator("openclaw-profile-page").waitFor();
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+    expect(await page.evaluate(() => document.activeElement?.closest(".chat-thread") == null)).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    "Design notes",
+    "Design notes [release]: cover selection and accessibility feedback for the final review",
+  ])("drops a sidebar session into the current message without opening it: %s", async (title) => {
+    const current = "agent:main:release-review";
+    const source = "agent:main:design-notes";
+    const { page, gateway } = await chatFixture(
+      suite,
+      {
+        sessionKey: current,
+        sessions: [
+          sessionRow(current, "Release review", 2),
+          sessionRow(source, title, 1, { displayName: title }),
+        ],
+        sessionTranscripts: {
+          [current]: { messages: [timedText("assistant", `For the release, see ${source}.`)] },
+          [source]: { messages: [timedText("assistant", "Use the amber cover.")] },
+        },
+      },
+      { viewport: { height: 820, width: 1280 } },
+    );
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, current));
+    const field = chatComposer(page);
+    const question = "Which cover did we choose?";
+    await field.fill(question);
+    const row = page.locator(`.sidebar-recent-session[data-session-key="${source}"]`);
+    await row.hover();
+    await page.mouse.down();
+    await field.hover();
+    await field.hover({ position: { x: 12, y: 10 } });
+    await page.getByText("Add to message", { exact: true }).waitFor();
+    await captureUiProof(suite, page, "session-reference", "hover.png");
+    await page.mouse.up();
+    const chip = page.locator(".chat-composer-editor .markdown-session-link--titled");
+    const label = chip.getByText(title, { exact: true });
+    await label.waitFor({ timeout: 6500 });
+    const sent = page
+      .locator(".chat-text a.markdown-session-link--titled")
+      .filter({ hasText: title })
+      .first();
+    await sent.waitFor();
+    const appearance = (node: Element) => {
+      const style = getComputedStyle(node);
+      return [
+        style.backgroundColor,
+        style.color,
+        style.fontWeight,
+        style.borderRadius,
+        getComputedStyle(node, "::before").maskImage,
+      ];
+    };
+    expect(await chip.evaluate(appearance)).toEqual(await sent.evaluate(appearance));
+    expect(await label.textContent()).toBe(title);
+    expect(await label.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(
+      title !== "Design notes",
+    );
+    expect(await label.evaluate((node) => getComputedStyle(node).textOverflow)).toBe("ellipsis");
+    // Move into empty transcript space and let the sidebar preview close before capturing the chips.
+    await page.mouse.move(1020, 490);
+    await page.locator(".session-hovercard:visible").first().waitFor({ state: "hidden" });
+    await captureUiProof(
+      suite,
+      page,
+      "session-reference",
+      title === "Design notes" ? "named.png" : "long.png",
+    );
+    expect(new URL(page.url()).pathname).toBe(controlUiSessionPath(current));
+    await expectCount(page.locator("openclaw-chat-pane:visible"), 1);
+    const editor = page.locator("[data-composer-editor]");
+    expect(await editor.textContent()).not.toContain(source);
+    const message = (await field.inputValue()).trim();
+    expect(message).toContain(question);
+    expect(message).toContain("/chat?session=" + source);
+    await editor.press("End");
+    await editor.press("Backspace"); // trailing space
+    await editor.press("Backspace"); // the entire session reference
+    expect((await field.inputValue()).trim()).toBe(question);
+    await editor.press("ControlOrMeta+z");
+    await label.waitFor();
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+      sessionKey: current,
+      message,
+    });
+  });
+
+  it("keeps the draft usable when the drag preview module fails", async () => {
+    const current = "agent:main:release-review";
+    const source = "agent:main:design-notes";
+    const { page, gateway } = await chatFixture(suite, {
+      sessionKey: current,
+      sessions: [sessionRow(current, "Release review", 2), sessionRow(source, "Design notes", 1)],
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, current));
+    const field = chatComposer(page);
+    await field.fill("Keep this draft.");
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const preview = "**/chat-drop-preview-*.js";
+    await page.route(preview, (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: 'throw new Error("preview unavailable")',
+      }),
+    );
+    const row = page.locator('.sidebar-recent-session[data-session-key="' + source + '"]');
+    await row.hover();
+    await page.mouse.down();
+    await Promise.all([
+      page.waitForResponse(preview, { timeout: 6500 }),
+      field.hover().then(() => field.hover({ position: { x: 12, y: 10 } })),
+    ]);
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => done()));
+        }),
+    );
+    await page.mouse.up();
+    await page
+      .locator(".chat-composer-editor .markdown-session-link--titled")
+      .waitFor({ timeout: 6500 });
+    expect(await field.inputValue()).toContain("Keep this draft. [Design notes]");
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    expect(errors).toEqual([]);
+  });
+
+  it("opens the conversation named by a released session link in a reply", async () => {
+    const origin = "agent:main:session-a";
+    const destination = "agent:main:session-b";
+    const { page } = await chatFixture(suite, {
+      sessionKey: origin,
+      sessions: [
+        sessionRow(origin, "Original conversation", 2),
+        sessionRow(destination, "Research", 1),
+      ],
+      sessionTranscripts: {
+        [origin]: {
+          messages: [
+            timedText(
+              "assistant",
+              `[Research conversation](/chat?session=${encodeURIComponent(destination)})`,
+            ),
+          ],
+        },
+        [destination]: { messages: [timedText("assistant", "Notes from research.")] },
+      },
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, origin));
+    await page.getByRole("link", { name: "Research conversation", exact: true }).click();
+    await page
+      .locator(".chat-pane-cache__pane--active .chat-thread")
+      .getByText("Notes from research.", { exact: true })
+      .waitFor({ timeout: 10_000 });
+    expect(new URL(page.url()).pathname).toBe(controlUiSessionPath(destination));
+  });
+
+  it("lets startup resolve an unqualified session link from a skill card", async () => {
+    const destination = "agent:main:workspace";
+    const content = "[Open conversation](/chat?session=workspace&view=compact#notes)";
+    const skill = createSkill({
+      skillCard: {
+        present: true,
+        path: "/tmp/repo-skill/skill-card.md",
+        sizeBytes: content.length,
+      },
+    });
+    const { page } = await chatFixture(suite, {
+      sessionKey: "agent:main:main",
+      sessions: [sessionRow(destination, "Workspace", 1)],
+      sessionTranscripts: {
+        [destination]: { messages: [timedText("assistant", "Workspace conversation.")] },
+      },
+      methodResponses: {
+        "skills.status": createReport([skill]),
+        "skills.skillCard": { skillKey: skill.skillKey, content },
+      },
+    });
+    await page.goto(`${suite.server.baseUrl}skills/installed/${skill.skillKey}`);
+    const link = page.getByRole("link", { name: "Open conversation", exact: true });
+    await link.waitFor();
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    await link.click();
+    await page.waitForURL((url) => url.pathname.startsWith("/chat"));
+    expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(documentStart);
+    await page.getByText("Workspace conversation.", { exact: true }).waitFor();
+    expect(new URL(page.url())).toMatchObject({
+      pathname: controlUiSessionPath(destination),
+      search: "?view=compact",
+      hash: "#notes",
+    });
+  });
+
   it("coalesces persisted same-session split panes during cold startup", async () => {
     const context = await suite.newBrowserContext({
       locale: "en-US",
@@ -149,7 +379,7 @@ suite.define(() => {
     });
     await waitForChatScrollIdle(page);
     const storedAnchor = await readTopTranscriptAnchor(thread);
-    expect(storedAnchor?.key).not.toBeNull();
+    expect(storedAnchor?.key).toBeTruthy();
 
     const sessionLink = (sessionKey: string) =>
       page.locator(
@@ -221,7 +451,16 @@ suite.define(() => {
       {
         subscriptionInitialHistory: false,
         historyMessages: [timedText("assistant", "Split toolbar proof.")],
-        methodResponses: { "sessions.list": chatSessionListResponse() },
+        sessions: [
+          sessionRow("agent:main:session-a", "Session A", 2, {
+            worktree: {
+              id: "split-header",
+              branch: "feature/header",
+              repoRoot: "/workspace/example",
+            },
+          }),
+          sessionRow("agent:main:session-b", "Session B", 1),
+        ],
         sessionKey: "agent:main:session-a",
       },
       { viewport: { height: 900, width: 1440 } },
@@ -531,12 +770,15 @@ suite.define(() => {
       await expectTextContains(popover, "~190k / 200k · ~95%");
     } else {
       await expect.poll(() => popover.isVisible()).toBe(true);
-      for (const text of ["46k / 200k · 23%", "757.3k", "42.3k", "Cost", "$0.023"]) {
+      for (const text of ["46k / 200k · 23%", "Cost", "$0.023"]) {
         await expectTextContains(popover, text);
       }
-      const costBreakdown = await popover
-        .locator(".context-usage__stats > div[title]")
-        .getAttribute("title");
+      // The run's token counts live in its row label tooltip; the cost cell explains its parts.
+      const run = popover.locator('[data-chat-usage-row="run"]');
+      expect(await run.locator('[role="rowheader"]').getAttribute("title")).toBe(
+        "In 757.3k · Out 42.3k",
+      );
+      const costBreakdown = await run.locator('[role="cell"][title]').getAttribute("title");
       for (const amount of ["$0.0035", "$0.018", "$0.0015", "$0.0005"]) {
         expect(costBreakdown).toContain(amount);
       }
@@ -626,8 +868,10 @@ suite.define(() => {
     ]);
     await page.addInitScript(
       ({ storageKey, entry }) => {
+        localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "created");
         const settings = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
         localStorage.setItem(storageKey, JSON.stringify({ ...settings, railShortcuts: [entry] }));
+        localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "created");
       },
       {
         storageKey: controlUiBundledSettingsStorageKey(suite.server.baseUrl),

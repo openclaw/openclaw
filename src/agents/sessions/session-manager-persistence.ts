@@ -25,6 +25,7 @@ import {
   withOwnedSessionTranscriptWriterFence,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { AgentMessage } from "../runtime/index.js";
@@ -150,7 +151,10 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           event: entry,
           ...(appendIntent ? { appendIntent } : {}),
           expectedMutationAt:
-            expectedMutationAt !== undefined ? expectedMutationAt : this.transcriptMutationAt,
+            expectedMutationAt !== undefined || appendIntent === "active-branch"
+              ? expectedMutationAt
+              : this.transcriptMutationAt,
+          expectedVersion: this.transcriptVersion,
           ...(initialWriter && !initialWriter.committedFence ? { initializeEntry: true } : {}),
         }),
       ).catch((error: unknown) => {
@@ -196,6 +200,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           cwd: message.cwd,
           validateTurn: message.validateTurn,
           idempotencyLookup: message.idempotencyLookup,
+          mentionInvitation: message.mentionInvitation,
         }
       : undefined;
     const projectAppend = (
@@ -262,10 +267,12 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       const append = (mutationAt: number | null | undefined) =>
         appendSessionManagerActor({
           actor,
+          toolUsageRecorder: writeAdmission.toolUsageRecorder,
           assertCurrent,
           beforeFreshMessageCommit,
           toolResult: entry.type === "message" && entry.message.role === "toolResult",
           message: entry.type === "message" ? entry.message : null,
+          preparedMessage: message?.prepared.persistedMessage,
           append: {
             kind: "metadata",
             ...(modelPromptProjection ? { modelPromptProjection } : {}),
@@ -605,6 +612,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
                 cwd: this.cwd,
                 validateTurn: false,
                 idempotencyLookup: options?.idempotencyLookup,
+                mentionInvitation: readUserTurnMentionInvitation(options?.beforeFreshMessageCommit),
               }
             : undefined;
         const committed = await this.persistWorkerRecord(

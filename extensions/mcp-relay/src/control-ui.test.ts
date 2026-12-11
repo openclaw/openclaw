@@ -4,6 +4,17 @@ import type * as UI from "openclaw/plugin-sdk/control-ui";
 import { expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./control-ui.js";
 
+vi.mock(import("./i18n/locales/translated.json"), async (importOriginal) => {
+  const catalog = await importOriginal();
+  return {
+    ...catalog,
+    default: {
+      ...catalog.default,
+      "es-x-fixture": { mcpRelay: { connectedApps: { title: "Apps conectadas" } } },
+    },
+  };
+});
+
 const caller = {
   principal: { kind: "person", profileId: "person-alex" },
   principalLabel: "Alex",
@@ -30,11 +41,13 @@ const click = (label: string) => button(label)!.click();
 
 function fixture(responses: unknown[], props: Record<string, string> = {}) {
   const subscribers = new Set<() => void>();
-  const request = vi.fn(async () => responses.shift());
+  const request = vi.fn(async (_method: string, _params?: Record<string, unknown>) =>
+    responses.shift(),
+  );
   const registerPage = vi.fn<(page: UI.ControlUiPage) => () => void>(() => () => {});
   const controller = new AbortController();
   const host = {
-    locale: "en-US",
+    locale: "en",
     signal: controller.signal,
     connection: { connected: true, canRead: true, canWrite: true, canAdmin: false },
     redact: (text: string) => text,
@@ -70,10 +83,24 @@ function fixture(responses: unknown[], props: Record<string, string> = {}) {
     request,
     connection: host.connection,
     dispose: () => view?.dispose?.(),
+    locale: (locale: string) => {
+      Object.assign(host, { locale });
+      subscribers.forEach((listener) => listener());
+    },
     publish: () => subscribers.forEach((listener) => listener()),
     navigate: (requestId: string) => view?.update?.({ ...context, props: { request: requestId } }),
   };
 }
+
+it("renders the host locale without reloading grants and keeps untranslated English copy", async () => {
+  const { locale, request } = fixture([ownedGrants]);
+  await shows("Personal app");
+  locale("es-x-fixture");
+  await vi.dynamicImportSettled();
+  await shows("Apps conectadas");
+  expect(button("Revoke")).toBeDefined();
+  expect(request).toHaveBeenCalledExactlyOnceWith("mcp-relay.grants", {});
+});
 
 it("retains focused grant controls on unrelated host updates and applies permission changes", async () => {
   const { connection, publish, request } = fixture([ownedGrants]);
@@ -95,16 +122,75 @@ it("retains focused grant controls on unrelated host updates and applies permiss
   connection.connected = true;
   connection.canRead = false;
   publish();
-  expect(body()).toContain("Read access is required to view connected apps.");
+  expect(body()).toContain("You need read access to view connected apps.");
 });
 
-it("pairs within the caller's ceiling without a browser-supplied principal", async () => {
-  const { request } = fixture([grants, pairing]);
+it.each([true, false])(
+  "matches empty-state guidance to pairing permission: %s",
+  async (canPair) => {
+    const { request } = fixture([{ ...grants, caller: { ...caller, canPair } }]);
+    await shows("No connected apps yet");
+    expect(Boolean(button("Pair with code"))).toBe(canPair);
+    expect(body()).toContain(
+      canPair
+        ? "Sign in with your Gateway from an app, or pair with a single-use code."
+        : "You don’t have access to connect apps. Ask your Gateway admin about access.",
+    );
+    expect(request).toHaveBeenCalledExactlyOnceWith("mcp-relay.grants", {});
+  },
+);
+
+it.each([true, false])("renders the approval hint for pairing eligibility: %s", async (canPair) => {
+  const consentCaller = {
+    ...caller,
+    ceiling: canPair ? caller.ceiling : ["operator.read"],
+    canPair,
+  };
+  const { request } = fixture(
+    [
+      { ...grants, caller: consentCaller },
+      { ...consent, clientName: "Personal app", caller: consentCaller },
+    ],
+    { request: "one" },
+  );
+  await shows("Connect Personal app?");
+
+  expect(button("Allow")?.disabled).toBe(!canPair);
+  const panel = document.querySelector(".mcp-connected-apps__consent")!;
+  const approvalHint = "You don’t have access to approve this connection request.";
+  expect(
+    panel.querySelector(".mcp-connected-apps__actions")?.nextElementSibling?.textContent ?? null,
+  ).toBe(canPair ? null : approvalHint);
+  expect(request.mock.calls).toEqual([
+    ["mcp-relay.grants", {}],
+    ["mcp-relay.authorize.describe", { requestId: "one" }],
+  ]);
+});
+
+it("keeps pairing actions together while respecting the caller's ceiling", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const { request } = fixture([grants, pending.promise, pairing]);
   await shows("Pair with code");
   click("Pair with code");
   expect(body()).not.toContain("Full role access");
+  const dialog = document.querySelector(".mcp-connected-apps__dialog")!;
+  const actions = () => dialog.querySelector("openclaw-modal-actions")!;
+  const labels = () => [...actions().querySelectorAll("button")].map((node) => node.textContent);
+  expect(actions()).not.toBeNull();
+  expect(labels()).toEqual(["Cancel", "Create pairing code"]);
+  expect(dialog.lastElementChild).toBe(actions());
+  click("Create pairing code");
+  expect(labels()).toEqual(["Cancel", "Creating code"]);
+  expect(dialog.querySelectorAll("button:enabled, input:enabled")).toHaveLength(0);
+  pending.reject(new Error("Pairing failed. Try again."));
+  await shows("Couldn’t get a pairing code. Select Create pairing code to try again.");
+  expect(dialog.querySelector('[role="alert"]')?.nextElementSibling).toBe(actions());
+  expect(dialog.lastElementChild).toBe(actions());
+  expect(labels()).toEqual(["Cancel", "Create pairing code"]);
   click("Create pairing code");
   await shows("PAIR-CODE");
+  expect(labels()).toEqual(["Done"]);
+  expect(dialog.lastElementChild).toBe(actions());
   expect(request).toHaveBeenLastCalledWith("mcp-relay.pair", {
     ceiling: ["operator.read", "operator.write"],
   });
@@ -147,12 +233,13 @@ it("retains rows while refreshing and renders the authoritative reply on settlem
   const row = document.querySelector(".mcp-connected-apps__grant");
   click("Refresh");
   expect(document.querySelector(".mcp-connected-apps__grant")).toBe(row);
-  expect(document.querySelector('[role="status"]')?.textContent).toBe("Loading connected apps…");
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("Loading connected apps");
   expect(document.querySelectorAll("button:enabled, input:enabled")).toHaveLength(0);
   click("Revoke");
   expect(request).toHaveBeenCalledTimes(2);
-  pending.reject(new Error("Try again"));
-  await shows("Try again");
+  pending.reject(new Error("socket closed"));
+  await shows("Couldn’t load connected apps. Select Refresh to update the list.");
+  expect(body()).not.toContain("socket closed");
   click("Refresh");
   expect(document.querySelector('[role="alert"]')).toBeNull();
   await shows("No connected apps yet");
@@ -174,13 +261,47 @@ it("escapes app labels and rejects foreign relay continuations", async () => {
   expect(document.querySelector("img")).toBeNull();
   expect(body()).toContain(clientName);
   expect(body()).toContain("app.test");
+  expect(body()).toContain(
+    "View sessions, read chat history, and send messages within your access.",
+  );
   click("Allow");
-  await shows("invalid return address");
+  await shows("OpenClaw accepted your choice but couldn’t return you to");
+  expect(body()).not.toContain("https://foreign.example");
   expect(request).toHaveBeenLastCalledWith("mcp-relay.authorize.approve", {
     requestId: "one",
     ceiling: ["operator.read", "operator.write"],
   });
 });
+
+it.each([
+  {
+    choice: "Allow",
+    method: "mcp-relay.authorize.approve",
+    params: { requestId: "one", ceiling: caller.ceiling },
+    copy: "OpenClaw couldn’t confirm that it approved Paper Notebook’s connection request.",
+  },
+  {
+    choice: "Deny",
+    method: "mcp-relay.authorize.deny",
+    params: { requestId: "one" },
+    copy: "OpenClaw couldn’t confirm that it denied Paper Notebook’s connection request.",
+  },
+])(
+  "names an unconfirmed $choice without claiming a decision",
+  async ({ choice, method, params, copy }) => {
+    const { request } = fixture([grants, { ...consent, clientName: "Paper Notebook" }], {
+      request: "one",
+    });
+    await shows("Connect Paper Notebook?");
+    request.mockRejectedValueOnce(new Error("Synthetic unconfirmed decision"));
+    click(choice);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(copy),
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith(method, params);
+  },
+);
 
 it("ignores stale consent responses after navigation", async () => {
   const previous = Promise.withResolvers<unknown>();
@@ -215,4 +336,89 @@ it("revokes another person's grant as admin and shows the authoritative result",
   expect(request).toHaveBeenCalledWith("mcp-relay.revoke", { grantId: "grant-other" });
   expect(document.querySelector(".mcp-connected-apps__grant")).toBeNull();
   expect(document.querySelector('[role="status"]')?.textContent).toContain("Team app revoked.");
+});
+
+it("rereads the list without repeating an unconfirmed revocation", async () => {
+  const { request } = fixture([ownedGrants, grants]);
+  await shows("Personal app");
+  request.mockRejectedValueOnce(new Error("Synthetic unconfirmed revocation"));
+  click("Revoke");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      "OpenClaw couldn’t confirm it removed this connection for Personal app. Select Refresh to check the list.",
+    ),
+  );
+  expect(button("Revoke")).toBeDefined();
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("");
+  click("Refresh");
+  await shows("No connected apps yet");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(request.mock.calls).toEqual([
+    ["mcp-relay.grants", {}],
+    ["mcp-relay.revoke", { grantId: grant.grantId }],
+    ["mcp-relay.grants", {}],
+  ]);
+});
+
+it("keeps keyboard retry on the exact rejected revoke without stealing focus", async () => {
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  const { request } = fixture([
+    { ...grants, grants: [grant, { ...grant, grantId: "grant-second" }] },
+    first.promise,
+    second.promise,
+  ]);
+  await shows("Personal app");
+  const revoke = () => document.querySelectorAll<HTMLButtonElement>("article button")[1]!;
+  revoke().focus();
+  revoke().click();
+  first.reject(new Error("Synthetic rejection"));
+  await shows("OpenClaw couldn’t confirm it removed this connection for Personal app.");
+  expect(document.activeElement).toBe(revoke());
+
+  revoke().click();
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  outside.focus();
+  second.reject(new Error("Synthetic rejection"));
+  await shows("OpenClaw couldn’t confirm it removed this connection for Personal app.");
+  expect(document.activeElement).toBe(outside);
+  expect(request.mock.calls.slice(1)).toEqual([
+    ["mcp-relay.revoke", { grantId: "grant-second" }],
+    ["mcp-relay.revoke", { grantId: "grant-second" }],
+  ]);
+});
+
+it("preserves a confirmed revocation when only the following refresh fails", async () => {
+  const pendingRefresh = Promise.withResolvers<unknown>();
+  const { request } = fixture([ownedGrants, { revoked: true }, pendingRefresh.promise, grants]);
+  await shows("Personal app");
+  click("Revoke");
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  pendingRefresh.reject(new Error("Relay connection details"));
+  await shows("Couldn’t load connected apps. Select Refresh to update the list.");
+  expect(document.querySelector('[role="status"]')?.textContent).toContain("Personal app revoked.");
+  expect(button("Revoke")).toBeUndefined();
+  expect(body()).not.toContain("Relay connection details");
+  click("Refresh");
+  await shows("No connected apps yet");
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    "mcp-relay.grants",
+    "mcp-relay.revoke",
+    "mcp-relay.grants",
+    "mcp-relay.grants",
+  ]);
+});
+
+it("asks for a new connection when the Gateway says the request is gone", async () => {
+  const response = Promise.withResolvers<unknown>();
+  const { request } = fixture([grants, response.promise], { request: "expired" });
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  response.reject(
+    Object.assign(new Error("Internal relay response"), { details: { code: "not_found" } }),
+  );
+  await shows("This connection request isn’t available. Start a new connection from the app.");
+  expect(body()).not.toContain("Internal relay response");
+  expect(button("Allow")).toBeUndefined();
 });

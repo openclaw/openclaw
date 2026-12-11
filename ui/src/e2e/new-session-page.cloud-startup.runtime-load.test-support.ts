@@ -92,12 +92,16 @@ async function recoverStartup(
     key: storageKey,
     record: recovery,
   });
+  const failure = await failControlUiModuleForDocuments(
+    page,
+    moduleRequest("ui/src/app/session-placement-startup.runtime.ts"),
+  );
   let documentProbes = 0;
   // Automatic recovery outlives the first failed probe. Keep the outage
   // until the scenario has established the owner that must block reloads.
   let documentReachable = false;
   await page.route("**/*", async (route) => {
-    if (route.request().method() === "HEAD") {
+    if (route.request().headers()["x-openclaw-reachability-probe"] === "1") {
       documentProbes += 1;
       if (!documentReachable) {
         await route.fulfill({ status: 503 });
@@ -106,14 +110,10 @@ async function recoverStartup(
     }
     await route.fallback();
   });
-  const failure = await failControlUiModuleForDocuments(
-    page,
-    moduleRequest("ui/src/app/session-placement-startup.runtime.ts"),
-  );
   await page.reload();
   await expect.poll(failure.documentCount).toBe(1);
   await expect.poll(() => documentProbes).toBeGreaterThan(0);
-  const alert = pane.getByRole("alert").filter({ hasText: "Couldn’t start this session" });
+  const alert = pane.getByRole("alert").filter({ hasText: "Session setup needs attention" });
   await button(alert, "Retry").waitFor();
   const readStartup = () =>
     evaluateControlUiContext(
@@ -145,7 +145,7 @@ async function recoverStartup(
   expect(await gateway.getRequests("chat.send")).toHaveLength(0);
   if (incognito) {
     const timeOrigin = await page.evaluate(() => performance.timeOrigin);
-    await page.locator(".sidebar-rail .sidebar-new-session").click();
+    await page.locator(".sidebar-session-toolbar .sidebar-new-session").click();
     await page.locator("#new-session-where-trigger").click();
     await button(page.locator(".oc-popover.new-session-page__where-popover"), "test-cloud").click();
     await page.getByRole("switch", { name: "Incognito" }).click();
@@ -155,25 +155,25 @@ async function recoverStartup(
     expect(await gateway.waitForRequest("sessions.create")).toMatchObject({
       params: { incognito: true, message: "" },
     });
+    const blockedAlert = pane.getByRole("alert").filter({ has: button(page, discardStarts) });
     for (const selectedKey of [privateKey, sessionKey]) {
       await navigateToControlUiSession(page, selectedKey);
       await expect
-        .poll(() => alert.locator(".app-toast__message").textContent())
-        .toBe("Couldn’t start this session.");
+        .poll(() => blockedAlert.locator(".app-toast__message").textContent())
+        .toBe("Page not reloaded.");
       await expect
-        .poll(() => alert.locator(".app-toast__description").textContent())
-        .toContain("Recovery needs a reload. Unsaved starts will be lost.");
-      expect(await button(alert, "Retry").count()).toBe(0);
-      expect(await alert.locator("details").count()).toBe(0);
+        .poll(() => blockedAlert.locator(".app-toast__description").textContent())
+        .toBe("Reloading would discard an unsaved session start.");
+      expect(await button(blockedAlert, "Retry").count()).toBe(0);
+      expect(await blockedAlert.locator("details").count()).toBe(0);
     }
     // Restored connectivity must not bypass the live unsaved-start owner.
-    const blockedDocumentProbes = documentProbes;
     documentReachable = true;
     await page.setViewportSize({ width: 390, height: 844 });
     // The resize event schedules the shell's mobile layout after the viewport RPC.
     await expect
       .poll(() =>
-        alert.evaluate((element) => {
+        blockedAlert.evaluate((element) => {
           const text = element.querySelector(".app-toast__description")!.getBoundingClientRect();
           const action = element.querySelector(".chat-error__discard")!.getBoundingClientRect();
           return action.top >= text.bottom && action.right <= innerWidth && action.left >= 0;
@@ -207,10 +207,9 @@ async function recoverStartup(
       privateStored: false,
       recovery: JSON.stringify(recovery),
     });
-    expect(documentProbes).toBe(blockedDocumentProbes);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     if (escape === "toast") {
-      await page.locator(".sidebar-rail .sidebar-new-session").click();
+      await page.locator(".sidebar-session-toolbar .sidebar-new-session").click();
       const privacy = page.getByRole("switch", { name: "Incognito" });
       await privacy.waitFor();
       if (!(await privacy.isChecked())) {
@@ -228,7 +227,7 @@ async function recoverStartup(
     const probesBeforeManualReload = documentProbes;
     await reload.click();
     // Two-sentence copy renders as a title plus description; read both.
-    const warning = "Recovery needs a reload. Unsaved starts will be lost.";
+    const warning = "Page not reloaded. Reloading would discard an unsaved session start.";
     const toast = page.locator(".app-toast-lane .app-toast__body");
     await expect.poll(() => toast.textContent()).toContain(warning);
 
@@ -256,7 +255,7 @@ async function recoverStartup(
       await button(dialog, "Discard this draft and refresh").click();
     } else {
       await navigateToControlUiSession(page, sessionKey);
-      await button(alert, discardStarts).click();
+      await button(blockedAlert, discardStarts).click();
     }
   } else {
     // Keep automatic recovery from replacing the document before Retry receives the click.

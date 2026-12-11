@@ -9,7 +9,8 @@ title: "Windows"
 
 The native **Windows Hub** is the recommended Windows desktop app. It includes
 setup, tray status, chat, Command Center diagnostics, and Windows node
-capabilities, with an app-owned WSL Gateway for local setup. The cross-platform
+capabilities. Its setup installs a local Gateway that runs natively on Windows
+when the PC supports it, or in an app-owned WSL distro otherwise. The cross-platform
 **Tauri desktop app** is the backup option, with local Gateways on Windows through
 bundled Bun or connections to remote Gateways. Terminal users can use the
 PowerShell installer or WSL2.
@@ -44,7 +45,7 @@ Check for Updates, and uninstall.
 ### What Windows Hub includes
 
 - System tray status and launch-at-login.
-- First-run setup for a local app-owned WSL Gateway.
+- First-run setup for a local native or app-owned WSL Gateway.
 - Connection settings for local, remote, and SSH-tunneled Gateways.
 - Native chat window plus access to the browser Control UI.
 - Command Center diagnostics for sessions, usage, channels, nodes, pairing,
@@ -57,12 +58,29 @@ Check for Updates, and uninstall.
 ### First launch
 
 On first launch, Windows Hub opens setup when there is no usable saved
-Gateway. The fastest path is **Set up locally**, which provisions an
-app-owned `OpenClawGateway` WSL distro, installs the Gateway inside it, and
-pairs the app. This does not export or mutate your existing Ubuntu distro.
+Gateway. Setup first checks whether this PC supports the native Gateway, then
+offers three choices:
 
-Choose **Advanced setup** or open the Connections tab when you already have a
-Gateway. You can connect to:
+| Choice                             | Choose it when                                                                                     | What setup does                                                                                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Install a local native gateway** | Setup marks it **Recommended**. It is enabled only when Windows reports native support.            | Installs the OpenClaw Gateway package from Microsoft Store with WinGet and runs it directly on Windows in an isolated session. No WSL or Linux distro. |
+| **Install a local Gateway (WSL)**  | Native is unavailable on this PC, or you want the most Linux-compatible runtime.                   | Provisions an app-owned `OpenClawGateway` WSL distro and installs the Gateway inside it. Your existing Ubuntu or other distros are not changed.        |
+| **Connect to an existing Gateway** | You already run a Gateway on this PC, in your own WSL distro, on another machine, or in the cloud. | Connects without installing a Gateway on this PC.                                                                                                      |
+
+Native is recommended when available because it needs no Linux distro or
+virtualization setup, Microsoft Store installs and updates the Gateway package,
+and the Gateway runs isolated from your Windows user account. Setup pairs the
+app with whichever Gateway you choose.
+
+Native support depends on a Windows capability, not only the Windows version.
+Windows Server is not supported. When native support is unavailable or cannot be
+verified, native stays disabled at the bottom of the list and WSL is marked
+**Recommended**. Setup shows guidance for the detected condition, including
+Windows Update when the required capability is unavailable. Native setup uses its
+own profile, so an existing WSL Gateway or default OpenClaw profile is not replaced.
+
+Choose **Remote, local MCP or set up later** below the choices, or open the
+Connections tab later, for other connection types. You can connect to:
 
 - a local Gateway on this PC
 - a WSL Gateway on this PC
@@ -235,6 +253,9 @@ interactive tasks for desktop access. If the account cannot be identified or
 task creation is denied, the desktop task or Startup-folder fallback requires
 interactive logon; it cannot provide unattended boot startup. Run installation
 from an elevated terminal as the intended service user to register boot tasks.
+When a non-elevated reinstall, update or `openclaw doctor --fix` cannot replace an
+existing task, the task is left unchanged, still starts the refreshed `gateway.cmd`,
+and the command names the settings it could not apply.
 `openclaw doctor --fix` migrates recognized older Gateway definitions from
 interactive logon to unattended startup, backing up the definition and launcher
 before repair. Custom definitions remain operator-owned.
@@ -263,6 +284,11 @@ before publishing and starting the replacement. This also applies when both
 installations use Node or only the service arguments change. Status verifies
 the running process against the registered command; an older process with the
 same task name and port does not prove the replacement is running.
+
+If Task Scheduler still denies registration, reinstalling a Startup-folder
+Gateway replaces its running process and keeps the login item. For example,
+after `openclaw gateway install --force --port 28790`, the Gateway uses the new
+port without waiting for the next login.
 
 Installation preserves the existing service lock and runtime-pin checks. A
 changed task or launcher blocks replacement. Ordinary installation failures use
@@ -338,7 +364,7 @@ produced no output.
 
 During previous-Gateway readiness verification, each Scheduled Task runtime check allows at most five seconds, or the shorter remaining budget. Other service inspections retain their caller's budget, including the longer allowance for verifying that a runtime rebuild is safe.
 
-During update preflight, Scheduled Task inspection uses the update's `--timeout` budget. A registration or runtime timeout retries the complete strict inspection once. If inspection remains unavailable, the update reports the enforced budget and check detail, preserves the recorded service definition, and skips automatic service restart. Inspect the service with `openclaw gateway status --deep`, then restart it manually after the update. Losing verified ownership after admission blocks the service mutation.
+During update preflight, Scheduled Task inspection uses the update's `--timeout` budget. A registration or runtime timeout retries the complete strict inspection once. If inspection remains unavailable, the update reports the enforced budget and check detail, preserves the recorded service definition, and skips automatic service restart. Inspect the service with `openclaw gateway status --deep`, then restart it manually after the update. Losing verified ownership after admission blocks the service mutation. When Doctor already holds offline maintenance for the same state, its own lock does not count as a running Gateway. An unverified process or another owner still prevents a stopped verdict.
 
 Gateway startup creates private SQLite staging directories through Windows APIs,
 without compiling C# or launching PowerShell for their permissions. The owner,
@@ -384,8 +410,9 @@ Gateway. Do not lower schema markers or run an older build against migrated data
 ## WSL2 Gateway
 
 WSL2 remains the most Linux-compatible Gateway runtime on Windows. Windows
-Hub can set up an app-owned WSL Gateway for you, or install manually inside
-your own distro.
+Hub can set up an app-owned WSL Gateway for you (see
+[First launch](#first-launch) for how it compares with the native Gateway), or
+install manually inside your own distro.
 
 Manual setup:
 
@@ -565,6 +592,11 @@ notepad "$env:LOCALAPPDATA\OpenClawTray\Logs\Setup\easy-setup-latest.txt"
 
 Common causes: disabled WSL, blocked virtualization, stale app-owned WSL
 state, or a network failure while installing the Gateway package.
+
+For native setup, common causes are a missing or blocked WinGet or Microsoft
+Store, or a Gateway that is slow to start the first time. The setup page offers
+**Collect Gateway diagnostics** for a redacted ZIP and **Open terminal** inside
+the isolated Gateway, then **Retry setup**.
 
 ### The app says pairing is required
 

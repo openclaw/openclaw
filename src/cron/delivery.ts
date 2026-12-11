@@ -11,7 +11,6 @@ import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-load
 import { normalizeAnyChannelId } from "../channels/registry-normalize.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
-import type { SessionDeliveryGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
@@ -19,6 +18,7 @@ import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
+import type { ChatRef } from "../sessions/chat-ref.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import {
   buildDirectCronDeliveryIdempotencyKey,
@@ -34,7 +34,7 @@ import {
   normalizeDirectCronDeliveryPayloads,
 } from "./isolated-agent/delivery-payload-normalization.js";
 import { createCronExecutionId } from "./run-id.js";
-import type { CronDeliveryTrace, CronJob } from "./types.js";
+import type { CronDeliveryTrace, CronJob, CronWebhookDeliveryOutcome } from "./types.js";
 export { resolveCronDeliveryPlan } from "./delivery-plan.js";
 
 type CronAnnounceTarget = {
@@ -63,16 +63,15 @@ export async function sendCronAnnouncePayloadStrict(params: {
   bestEffort?: boolean;
   tts?: { auto?: TtsAutoMode };
   inspectionUrl?: string;
-  sessionGeneration?: SessionDeliveryGeneration;
+  sessionGeneration?: ChatRef;
   transcriptRoute?: OutboundSessionRoute;
-  transcriptExpectedGeneration?: { sessionId: string; lifecycleRevision?: string };
   onTranscriptDiagnostic?: (message: string) => void;
   completion?: {
     job: CronJob;
     runStartedAt: number;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
   };
-  onDeliveryAttempt?: (reachedRecipient: boolean) => void;
+  onDeliveryState?: (status: CronWebhookDeliveryOutcome["status"]) => void;
   onDeliveryReceipt?: (receipt: NonNullable<CronDeliveryTrace["receipts"]>[number]) => void;
 }): Promise<CronAnnounceResult> {
   const delivery = params.target;
@@ -103,7 +102,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
     try {
       if (await isCompletedDirectCronDelivery(id, queueName)) {
         fence?.assertCurrent();
-        params.onDeliveryAttempt?.(true);
+        params.onDeliveryState?.("delivered");
         // Completed receipts retain no payload projection; never reconstruct one from new input.
         return { status: "sent", payloads: [] };
       }
@@ -140,12 +139,19 @@ export async function sendCronAnnouncePayloadStrict(params: {
   });
   const identity = resolveAgentOutboundIdentity(params.cfg, params.agentId);
   let recipientReached = false;
+  const reachRecipient = () => {
+    if (!recipientReached) {
+      recipientReached = true;
+      params.onDeliveryState?.("unknown");
+    }
+  };
   return await retryTransientDirectCronDelivery({
     jobId: params.jobId,
     signal: params.abortSignal,
     shouldRetryError: () => !recipientReached,
     run: async () => {
       const deliveredPayloads: ReplyPayload[] = [];
+      let completePayloads = 0;
       await fence?.beforeAttempt();
       params.abortSignal.throwIfAborted();
       fence?.assertCurrent();
@@ -159,7 +165,6 @@ export async function sendCronAnnouncePayloadStrict(params: {
           payloads,
           session,
           transcriptRoute: params.transcriptRoute,
-          transcriptExpectedGeneration: params.transcriptExpectedGeneration,
           onTranscriptDiagnostic: params.onTranscriptDiagnostic,
           // Completion rows name the run that produced them; alerts have no run result.
           ...(params.completion
@@ -185,6 +190,20 @@ export async function sendCronAnnouncePayloadStrict(params: {
           deps: createOutboundSendDeps(params.deps),
           signal: params.abortSignal,
           assertDirectAdapterHandoff: fence?.assertCurrent,
+          onPlatformSendDispatch: async () => {
+            if (!recipientReached) {
+              params.onDeliveryState?.("unknown");
+            }
+          },
+          onPayloadDeliveryOutcome: (outcome) => {
+            if (outcome.status !== "sent" || outcome.incompleteReason) {
+              return;
+            }
+            reachRecipient();
+            if (++completePayloads === payloads.length) {
+              params.onDeliveryState?.("delivered");
+            }
+          },
           onDeliveredPayload: ({ hookContent, ...payload }) =>
             deliveredPayloads.push({ ...payload, spokenText: hookContent }),
           onDeliveryResult: (deliveryResult) => {
@@ -202,10 +221,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
                 });
               }
             }
-            if (!recipientReached) {
-              recipientReached = true;
-              params.onDeliveryAttempt?.(true);
-            }
+            reachRecipient();
           },
         },
         undefined,
@@ -213,9 +229,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
         params.sessionGeneration,
         params.admittedReasoning,
       );
-      if (!recipientReached) {
-        recipientReached = durableMessageBatchMayHaveReachedRecipient(result);
-        params.onDeliveryAttempt?.(recipientReached);
+      if (durableMessageBatchMayHaveReachedRecipient(result)) {
+        reachRecipient();
+      } else if (!recipientReached) {
+        params.onDeliveryState?.("not-delivered");
       }
       if (
         result.status === "failed" &&
@@ -227,6 +244,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
         }))
       ) {
         fence?.assertCurrent();
+        params.onDeliveryState?.("delivered");
         return { status: "sent" as const, payloads: deliveredPayloads };
       }
       if (result.status === "failed" || result.status === "partial_failed") {

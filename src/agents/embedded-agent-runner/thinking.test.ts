@@ -1,7 +1,7 @@
 // Thinking sanitization tests cover reasoning-block retention, stripping, and
 // recovery behavior for provider transcripts and active assistant turns.
 import type { AgentMessage, StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
+import { createAssistantMessageEventStream, type AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -10,17 +10,17 @@ import {
 } from "../test-helpers/agent-message-fixtures.js";
 import { createQueuedAssistantStream } from "../test-helpers/assistant-event-stream.test-support.js";
 import { sparseAssistant } from "../test-helpers/sparse-transcript.test-support.js";
-import { stripStaleThinkingSignaturesForCompactionReplay } from "../thinking-signatures.js";
 import { collectStreamEvents as collect } from "./run/attempt-stream.test-helpers.js";
+import { dropStaleThinking } from "./thinking-replay.js";
 import {
   assessLastAssistantMessage,
   dropReasoningFromHistory,
   dropThinkingBlocks,
   stripInvalidThinkingSignatures,
+  stripThinkingBlocksFromMessage,
   wrapAnthropicStreamWithRecovery,
 } from "./thinking.js";
 
-type AssistantMessage = Extract<AgentMessage, { role: "assistant" }>;
 type ContentCase = [name: string, before: unknown[], after: unknown[]];
 const OMITTED_ASSISTANT_REASONING_TEXT = "[assistant reasoning omitted]";
 
@@ -191,7 +191,7 @@ describe("wrapAnthropicStreamWithRecovery", () => {
   const terminalThinkingSignatureError =
     "ValidationException: invalid signature on thinking block in message history";
   const genericizedProviderError =
-    "The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the Control UI.";
+    "The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the OpenClaw app.";
   const history = () => [assistant([thinking("secret", "sig")])];
   function message(value = "recovered", errorMessage?: string) {
     return makeAgentAssistantMessage({
@@ -454,7 +454,7 @@ function summary(timestamp: number | string = 2000) {
   return castAgentMessage({ role: "compactionSummary", summary: "s", tokensBefore: 0, timestamp });
 }
 
-describe("stripStaleThinkingSignaturesForCompactionReplay", () => {
+describe("dropStaleThinking", () => {
   it.each([
     ["without a summary", () => [user("hello"), assistant([thinking("think", "sig")], 1000)]],
     ["without an assistant timestamp", () => [summary(), assistant([thinking("think", "sig")])]],
@@ -462,32 +462,50 @@ describe("stripStaleThinkingSignaturesForCompactionReplay", () => {
       "at the summary timestamp",
       () => [summary(), assistant([thinking("exact", "exact_sig")], 2000)],
     ],
-  ] as const)("preserves signatures %s", (_name, makeMessages) => {
+  ] as const)("preserves thinking %s", (_name, makeMessages) => {
     const messages = makeMessages();
-    expect(stripStaleThinkingSignaturesForCompactionReplay(messages)).toBe(messages);
+    expect(dropStaleThinking(messages)).toBe(messages);
   });
-  it("strips stale signatures before the newest summary, retaining later signatures", () => {
-    const messages = [
-      summary(),
-      assistant(
-        [
-          thinking("old", "stale_sig"),
-          { type: "redacted_thinking", data: "opaque_sig" },
-          text("old answer"),
-        ],
-        1500,
-      ),
-      user("q"),
-      summary(1000),
-      assistant([thinking("new", "fresh_sig"), text("new answer")], 3000),
-    ];
-    const result = stripStaleThinkingSignaturesForCompactionReplay(messages);
-    expect(result).not.toBe(messages);
-    expectContent(result, 1, [thinking("old"), { type: "redacted_thinking" }, text("old answer")]);
-    expectContent(result, 4, [thinking("new", "fresh_sig"), text("new answer")]);
+  it.each<ContentCase>([
+    [
+      "mixed",
+      [thinking("old", "stale_sig"), { type: "redacted_thinking", data: "opaque" }, text("a")],
+      [text("a")],
+    ],
+    ["thinking-only", [thinking("old", "stale_sig")], omitted],
+    ["in-flight tool", [thinking("call the tool", "stale_sig"), toolCall], [toolCall]],
+  ])(
+    "drops a %s turn before the newest summary, keeping later thinking",
+    (_name, before, after) => {
+      const messages = [
+        summary(),
+        assistant(before, 1500),
+        user("q"),
+        summary(1000),
+        assistant([thinking("new", "fresh_sig"), text("new answer")], 3000),
+      ];
+      const result = dropStaleThinking(messages);
+      expectContent(result, 1, after);
+      expect(result[4]).toBe(messages[4]);
+    },
+  );
+  it("keeps narration in place without replaying stale or rejected signatures", () => {
+    const update = {
+      ...text("Progress"),
+      textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "signed" }),
+    };
+    const other = { ...text("Normal"), textSignature: "other-provider" };
+    const blocks = [thinking("private", "signature"), other, update, toolCall];
+    const messages = [summary(), assistant(blocks, 1500), assistant(blocks, 2500)];
+    const result = dropStaleThinking(messages);
+    expectContent(result, 1, [other, text("Progress"), toolCall]);
+    expect(result[2]).toBe(messages[2]);
+    expect(stripThinkingBlocksFromMessage(assistant([update]))).toHaveProperty("content", [
+      text("Progress"),
+    ]);
   });
   it("parses numeric-looking compaction strings as dates before numeric message timestamps", () => {
     const messages = [summary("2026"), assistant([thinking("old", "stale_sig")], 1_000_000)];
-    expectContent(stripStaleThinkingSignaturesForCompactionReplay(messages), 1, [thinking("old")]);
+    expectContent(dropStaleThinking(messages), 1, omitted);
   });
 });

@@ -48,6 +48,36 @@ describe("openai completions stream", () => {
     { name: "direct", createStream: streamOpenAICompletions },
     { name: "managed", createStream: createOpenAICompletionsTransportStreamFn() },
   ])("$name HTTP streams", ({ name, createStream }) => {
+    it.each([undefined, 20])(
+      "recovers usage from final llama.cpp timings (cache_n=%s)",
+      async (cache_n) => {
+        await withServer(
+          (_req, res) => {
+            startSse(res);
+            writeSse(res, makeCompletionsChunk({ content: "Hello" }));
+            writeSse(
+              res,
+              makeCompletionsChunk({}, "stop", {
+                timings: { prompt_n: 812, predicted_n: 57, cache_n },
+              }),
+            );
+            res.end("data: [DONE]\n\n");
+          },
+          async (baseUrl) => {
+            const stream = await createStream(localModel(baseUrl), replyContext(), {
+              apiKey: "test-key",
+            });
+            expect((await stream.result()).usage).toMatchObject({
+              input: 812,
+              output: 57,
+              cacheRead: cache_n ?? 0,
+              totalTokens: cache_n === undefined ? 869 : 889,
+              usageReport: { state: "available" },
+            });
+          },
+        );
+      },
+    );
     const usageCases = [
       ["top-level fallback", {}, 300, 0.001075, undefined],
       ["nested write zero", { cache_write_tokens: 0 }, 0, 0.001, undefined],
@@ -76,7 +106,10 @@ describe("openai completions stream", () => {
               ...(billedCost === undefined ? {} : { cost: billedCost }),
             };
             writeSse(res, makeCompletionsChunk({ role: "assistant", content: "Usage preserved." }));
-            writeSse(res, makeCompletionsChunk({}, "stop"));
+            writeSse(
+              res,
+              makeCompletionsChunk({}, "stop", { timings: { prompt_n: 1, predicted_n: 2 } }),
+            );
             writeSse(res, makeCompletionsChunk({}, null, { choices: [], usage }));
             res.end("data: [DONE]\n\n");
           },

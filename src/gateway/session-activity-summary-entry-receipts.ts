@@ -5,6 +5,7 @@ import {
   prepareSessionRowPublicationScope,
   sessionChangeAffectsStoredRow,
 } from "../sessions/session-row-facts.js";
+import { projectSessionUtilitySelection } from "./session-utility-route.js";
 
 type EntryState = {
   agentId: string;
@@ -14,7 +15,7 @@ type EntryState = {
 };
 
 /** Recap ownership retains eligibility and the saved recap, not unrelated session payloads. */
-export function projectActivitySummaryEntry(entry: SessionEntry) {
+export function projectActivitySummaryEntry(entry: SessionEntry, route = entry) {
   return {
     sessionId: entry.sessionId,
     updatedAt: entry.updatedAt,
@@ -27,6 +28,7 @@ export function projectActivitySummaryEntry(entry: SessionEntry) {
     category: entry.category,
     owner: entry.owner,
     createdActor: entry.createdActor,
+    ...projectSessionUtilitySelection(route),
   };
 }
 
@@ -56,6 +58,7 @@ export function subscribeActivitySummaryEntryReceipts<T extends EntryState>(
       if (receipt?.entry) {
         state.entry = projectActivitySummaryEntry(
           receipt.fullEntry ?? { ...state.entry, ...receipt.entry },
+          receipt.fullEntry ?? receipt.entry,
         );
       } else if (receipt || change.factsInvalidated) {
         drop(state);

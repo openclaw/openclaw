@@ -9,18 +9,14 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
-import {
-  onDiagnosticEvent,
-  resetDiagnosticEventsForTest,
-  setDiagnosticsEnabledForProcess,
-  type DiagnosticEventPayload,
-} from "../infra/diagnostic-events.js";
 import * as nodeRuntime from "../infra/node-runtime-executable.js";
+import * as systemBin from "../infra/resolve-system-bin.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 import * as execCgroup from "./linux-exec-cgroup.js";
-import { emitChildProcessSpawnSample, withChildProcessOperation } from "./spawn-diagnostics.js";
+import { withChildProcessOperation } from "./spawn-diagnostics.js";
+import { captureChildProcessSpawnDiagnostics } from "./spawn-diagnostics.test-support.js";
 import { createWindowsNpmShim } from "./supervisor/adapters/child.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -110,33 +106,17 @@ async function spawnFakePty(pid = 4321) {
 }
 
 describe("terminal PTY spawn diagnostics", () => {
-  let now = 0;
-  let events: DiagnosticEventPayload[];
-  let stop: () => void;
+  let diagnostics: ReturnType<typeof captureChildProcessSpawnDiagnostics>;
 
   beforeEach(() => {
     mocks.spawn.mockReset();
     mocks.spawnBunTerminalPty.mockReset();
     mocks.spawnNodeTerminalPty.mockReset();
-    now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    resetDiagnosticEventsForTest();
-    setDiagnosticsEnabledForProcess(false);
-    emitChildProcessSpawnSample();
-    setDiagnosticsEnabledForProcess(true);
-    events = [];
-    stop = onDiagnosticEvent((event) => {
-      if (event.type === "diagnostic.child_process.spawn") {
-        events.push(event);
-      }
-    });
+    diagnostics = captureChildProcessSpawnDiagnostics();
   });
 
   afterEach(() => {
-    stop();
-    setDiagnosticsEnabledForProcess(false);
-    emitChildProcessSpawnSample();
-    resetDiagnosticEventsForTest();
+    diagnostics.stop();
   });
 
   it.each([
@@ -157,6 +137,8 @@ describe("terminal PTY spawn diagnostics", () => {
       value: backend === "node-pty" ? undefined : "synthetic-bun",
     });
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    // Synthetic Linux backends must not discover executables on the actual host.
+    vi.spyOn(systemBin, "resolveSystemBin").mockReturnValue("/synthetic/prlimit");
     const isolation =
       backend === "cgroup-helper" ||
       backend === "gateway-cgroup" ||
@@ -164,7 +146,7 @@ describe("terminal PTY spawn diagnostics", () => {
     vi.spyOn(execCgroup, "getAgentExecCgroup").mockReturnValue(
       isolation ? "/synthetic/agent-exec" : undefined,
     );
-    vi.spyOn(nodeRuntime, "resolveNodeRuntimeExecutable").mockReturnValue(
+    vi.spyOn(nodeRuntime, "resolveNodeRuntimeExecutableAsync").mockResolvedValue(
       backend === "bun-native-no-node" ? undefined : "/synthetic/node",
     );
     const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
@@ -200,6 +182,24 @@ describe("terminal PTY spawn diagnostics", () => {
           rows: 24,
         }),
       );
+      if (backend === "node-pty") {
+        expect(mocks.spawn).toHaveBeenCalledWith(
+          "/synthetic/prlimit",
+          ["--core=0:0", "--", "/bin/bash", "-c", "synthetic"],
+          expect.any(Object),
+        );
+      } else if (backend === "bun-native" || backend === "bun-native-no-node") {
+        expect(mocks.spawnBunTerminalPty).toHaveBeenCalledWith(
+          expect.objectContaining({
+            file: "/synthetic/prlimit",
+            args: ["--core=0:0", "--", "/bin/bash", "-c", "synthetic"],
+          }),
+        );
+      } else if (backend === "gateway-cgroup") {
+        expect(mocks.spawnBunTerminalPty).toHaveBeenCalledWith(
+          expect.objectContaining({ file: "/bin/bash", args: ["-c", "synthetic"] }),
+        );
+      }
       if (backend === "bun-native-no-node") {
         expect(mocks.spawnBunTerminalPty).toHaveBeenCalledOnce();
         expect(mocks.spawnNodeTerminalPty).not.toHaveBeenCalled();
@@ -229,9 +229,8 @@ describe("terminal PTY spawn diagnostics", () => {
         Reflect.deleteProperty(process.versions, "bun");
       }
     }
-    now = 60_000;
-    emitChildProcessSpawnSample();
-    expect(events).toEqual([
+    diagnostics.sampleAt(60_000);
+    expect(diagnostics.events).toEqual([
       expect.objectContaining({ family: "bash", operation: "agent.exec", count: 1 }),
     ]);
   });
@@ -246,9 +245,8 @@ describe("terminal PTY spawn diagnostics", () => {
       const launch = await withChildProcessOperation("agent.exec", () =>
         prepareTerminalPty(params),
       );
-      now = 60_000;
-      emitChildProcessSpawnSample();
-      expect(events).toEqual([]);
+      diagnostics.sampleAt(60_000);
+      expect(diagnostics.events).toEqual([]);
       mocks.spawn.mockReturnValueOnce(fakePty());
       launch();
       mocks.spawn.mockImplementationOnce(() => {
@@ -262,9 +260,8 @@ describe("terminal PTY spawn diagnostics", () => {
           },
         }),
       ).rejects.toThrow("PTY launch denied");
-      now = 120_000;
-      emitChildProcessSpawnSample();
-      expect(events).toEqual([
+      diagnostics.sampleAt(120_000);
+      expect(diagnostics.events).toEqual([
         expect.objectContaining({ family: "bash", operation: "agent.exec", count: 1 }),
       ]);
     } finally {
@@ -295,9 +292,8 @@ describe("terminal PTY spawn diagnostics", () => {
       await withChildProcessOperation("agent.exec", () =>
         spawnTerminalPty({ file: "powershell.exe", args: [], cols: 80, rows: 24 }),
       );
-      now = 60_000;
-      emitChildProcessSpawnSample();
-      expect(events).toEqual([]);
+      diagnostics.sampleAt(60_000);
+      expect(diagnostics.events).toEqual([]);
       if (outcome !== "failed-exit") {
         pty.pid = 4321;
       }
@@ -306,9 +302,8 @@ describe("terminal PTY spawn diagnostics", () => {
       }
       onExit();
       onData("late synthetic output");
-      now = 120_000;
-      emitChildProcessSpawnSample();
-      expect(events).toEqual(
+      diagnostics.sampleAt(120_000);
+      expect(diagnostics.events).toEqual(
         outcome === "failed-exit"
           ? []
           : [expect.objectContaining({ family: "powershell", operation: "agent.exec", count: 1 })],

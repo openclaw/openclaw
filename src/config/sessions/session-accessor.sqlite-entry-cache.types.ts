@@ -39,6 +39,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     updatedAt: entry.updatedAt,
     createdAt: entry.createdAt,
     initializationPending: entry.initializationPending,
+    templateInitialization: entry.templateInitialization,
     providerReview: entry.providerReview,
     modelSelectionLocked: entry.modelSelectionLocked,
     pluginOwnerId: entry.pluginOwnerId,
@@ -51,6 +52,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     sandboxMode: entry.sandboxMode,
     execHost: entry.execHost,
     execCwd: entry.execCwd,
+    authProfileOverride: entry.authProfileOverride,
     providerOverride: entry.providerOverride,
     modelOverride: entry.modelOverride,
     modelOverrideSource: entry.modelOverrideSource,
@@ -61,9 +63,12 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     subagentControlScope: entry.subagentControlScope,
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
+    inheritedToolPolicySource: entry.inheritedToolPolicySource,
+    delegatedOperatorSource: entry.delegatedOperatorSource,
     inheritedToolAllow: entry.inheritedToolAllow,
     inheritedToolDeny: entry.inheritedToolDeny,
     archivedAt: entry.archivedAt,
+    snoozedUntil: entry.snoozedUntil,
     category: entry.category,
     sidebarRoot: entry.sidebarRoot,
     ...(entry.repositoryWorkspaceId === undefined
@@ -72,10 +77,11 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     visibility: entry.visibility,
     incognito: entry.incognito,
     createdActor: entry.createdActor,
-    owner: entry.owner ? { ...entry.owner, assignedBy: entry.owner.assignedBy } : undefined,
+    owner: entry.owner,
     sandbox: entry.sandbox,
     spawnedBy: entry.spawnedBy,
     spawnDepth: entry.spawnDepth,
+    createdIndependently: entry.createdIndependently,
     parentSessionKey: entry.parentSessionKey,
     sessionStartedAt: entry.sessionStartedAt,
     deviceFolder: entry.deviceFolder,
@@ -122,13 +128,21 @@ export function sessionSharingEntriesEqual(
   const { updatedAt: _previousUpdatedAt, ...before } = selectSessionSharingEntry(previous);
   const { updatedAt: _currentUpdatedAt, ...after } = selectSessionSharingEntry(current);
   if (scope === "session-access") {
-    // A person's access does not depend on which run currently owns transcript writes.
+    // First-turn initialization and transcript writer handoffs do not change session access.
     const {
       lifecycleRunId: _beforeRun,
       activeWriterRunId: _beforeWriter,
+      sessionStartedAt: _beforeStartedAt,
+      clientCapabilities: _beforeCapabilities,
       ...beforeAccess
     } = before;
-    const { lifecycleRunId: _afterRun, activeWriterRunId: _afterWriter, ...afterAccess } = after;
+    const {
+      lifecycleRunId: _afterRun,
+      activeWriterRunId: _afterWriter,
+      sessionStartedAt: _afterStartedAt,
+      clientCapabilities: _afterCapabilities,
+      ...afterAccess
+    } = after;
     return isDeepStrictEqual(beforeAccess, afterAccess);
   }
   return isDeepStrictEqual(before, after);

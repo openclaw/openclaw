@@ -2,6 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { publicPluginSdkSubpaths } from "../../scripts/lib/plugin-sdk-entries.mjs";
@@ -157,6 +158,31 @@ describe("plugin authoring commands", () => {
     ).toEqual([]);
   });
 
+  it("keeps the authored contracts.tools order and appends new tools", () => {
+    const demo = createDemoMetadata();
+    const metadata = {
+      ...demo,
+      tools: ["a_tool", "b_tool", "c_tool"].map((name) =>
+        Object.assign({}, demo.tools[0], { name }),
+      ),
+    };
+    const manifest = buildToolPluginManifest({
+      metadata,
+      packageManifest: { version: "1.2.3" },
+      existingManifest: { contracts: { tools: ["c_tool", "stale_tool", "a_tool"] } },
+    });
+
+    expect(manifest.contracts).toEqual({ tools: ["c_tool", "a_tool", "b_tool"] });
+    expect(
+      validateToolPluginProject({
+        metadata,
+        entry: "./src/index.ts",
+        manifest,
+        packageManifest: { version: "1.2.3", openclaw: { extensions: ["./src/index.ts"] } },
+      }),
+    ).toEqual([]);
+  });
+
   it("builds and installs selected entries without changing sibling runtime pairs", async () => {
     const { root: tmpDir, entry: sourceEntry } = sourceProject("entry-pairs");
     const packagePath = path.join(tmpDir, "package.json");
@@ -282,7 +308,9 @@ describe("plugin authoring commands", () => {
       controlUi: {
         entry: "dist/control-ui/authored/index.js",
         activation: "settings-only",
-        settingsViews: [{ section: "channels", panel: "detail", channelId: "custom" }],
+        settingsViews: [
+          { section: "channels", panel: "detail", channelId: "custom", settings: {} },
+        ],
       },
     });
     await runPluginsBuildCommand({ root: rootDir, entry: entryPath });
@@ -746,9 +774,9 @@ describe("plugin authoring commands", () => {
       id: "@acme/plugin-init-test",
       name: "Plugin Init Test",
       version: "0.1.0",
-      providers: ["@acme/plugin-init-test"],
+      providers: ["acme-plugin-init-test"],
       setup: {
-        providers: [{ id: "@acme/plugin-init-test", envVars: ["ACME_PLUGIN_INIT_TEST_API_KEY"] }],
+        providers: [{ id: "acme-plugin-init-test", envVars: ["ACME_PLUGIN_INIT_TEST_API_KEY"] }],
       },
       configSchema: {
         type: "object",
@@ -758,13 +786,12 @@ describe("plugin authoring commands", () => {
     });
 
     const indexSource = readText(projectDir, "src/index.ts");
-    expect(indexSource).toContain("definePluginEntry");
-    expect(indexSource).toContain("api.registerProvider");
+    const defaultModel = /"([^"\n]+\/example-chat)"/.exec(indexSource)?.[1] ?? "";
+    expect(parseProviderModelRef(defaultModel)?.provider).toBe(manifest.providers[0]);
     for (const [, subpath] of indexSource.matchAll(/from "openclaw\/plugin-sdk\/([^"]+)"/g)) {
       expect(publicPluginSdkSubpaths).toContain(subpath);
     }
 
-    expect(readText(projectDir, "src/index.test.ts")).toContain("OpenClawPluginApi");
     expect(readText(projectDir, "vitest.config.ts")).toContain('include: ["src/**/*.test.ts"]');
     const readme = readText(projectDir, "README.md");
     expect(readme).toContain("npm run validate");

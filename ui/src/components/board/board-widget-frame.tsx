@@ -8,10 +8,10 @@ import { BoardWidgetSandboxHost } from "../../lib/board/widget-sandbox-host.ts";
 import { remainingBoardWidgetTicketTtlMs } from "../../lib/board/widget-ticket-lifetime.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
-import { isLoopbackHostname } from "../../lib/gateway-locality.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { subscribeDocumentVisibility } from "../../lib/reactive/platform.ts";
 import { observeWindowMessage } from "../../lib/reactive/window-message.ts";
+import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { WidgetRenderTimeoutError } from "../../lib/widget-sandbox-host.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../../lib/widget-theme.ts";
@@ -20,6 +20,10 @@ import { McpAppConfirmation } from "../mcp-app-confirm-solid.tsx";
 import { createMcpAppConfirm } from "../mcp-app-confirm.ts";
 import { resolveGatewayHttpOrigin, resolveSandboxHostUrl } from "../sandbox-host.ts";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
+import {
+  derivedRemoteSandboxOrigin,
+  resolveBoardFrameFailureMessage,
+} from "./board-widget-error.tsx";
 import { BoardWidgetTicketRefresh, type FrameRefresh } from "./board-widget-ticket-refresh.ts";
 
 registerEnglishCatalog(registerBoardEnglish);
@@ -35,32 +39,6 @@ const MAX_FRAME_REFRESH_ATTEMPTS = 3;
 
 function documentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
-}
-
-// Without mcp.apps.sandboxOrigin the sandbox URL is the gateway origin with the
-// sandbox port substituted. On a non-loopback host that derived port often sits
-// behind a reverse proxy or tunnel that does not route it, and the browser
-// cannot distinguish that from a real authorization failure or an unreachable
-// sandbox — so terminal messages keep their fact but add the deployment hint
-// operators otherwise never find.
-function derivedRemoteSandboxOrigin(
-  widget: Pick<BoardWidget, "sandboxOrigin">,
-  resolvedSandboxOrigin: string,
-): boolean {
-  return (
-    !widget.sandboxOrigin &&
-    Boolean(resolvedSandboxOrigin) &&
-    !isLoopbackHostname(new URL(resolvedSandboxOrigin).hostname)
-  );
-}
-
-function resolveBoardFrameFailureMessage(
-  widget: Pick<BoardWidget, "sandboxOrigin">,
-  resolvedSandboxOrigin: string,
-): string {
-  return derivedRemoteSandboxOrigin(widget, resolvedSandboxOrigin)
-    ? t("board.widget.sandboxOriginRequired")
-    : t("board.widget.frameAuthorizationFailed");
 }
 
 export type BoardWidgetFrameOwner = ReturnType<typeof createBoardWidgetFrame>;
@@ -80,7 +58,7 @@ export function createBoardWidgetFrame(host: {
   let initialTheme = document.documentElement.dataset.themeMode === "light" ? "light" : "dark";
   let sandboxRequestUrl = "";
   let frameError = "";
-  let linkFailed = false;
+  let linkFailureToast: AbortController | undefined;
   let frameElement: HTMLIFrameElement | undefined;
   let releaseTheme: (() => void) | undefined;
   let waiting = false;
@@ -215,6 +193,7 @@ export function createBoardWidgetFrame(host: {
 
   function stopWork(): void {
     confirmation.cancel();
+    clearLinkFailureToast();
     stopVisibility?.();
     stopVisibility = undefined;
     ticketRefresh.reset();
@@ -230,9 +209,14 @@ export function createBoardWidgetFrame(host: {
     }
   }
 
+  function clearLinkFailureToast(): void {
+    linkFailureToast?.abort();
+    linkFailureToast = undefined;
+  }
+
   function resetFailures(notify = true): void {
     confirmation.cancel();
-    linkFailed = false;
+    clearLinkFailureToast();
     waiting = false;
     sandboxUnreachable = false;
     renderStalled = false;
@@ -330,10 +314,18 @@ export function createBoardWidgetFrame(host: {
           },
         }),
       onLinkResult: (ok) => {
-        if (linkFailed !== !ok) {
-          linkFailed = !ok;
-          changes.emit();
+        if (ok) {
+          clearLinkFailureToast();
+          return;
         }
+        const previous = linkFailureToast;
+        linkFailureToast = new AbortController();
+        showToast({
+          severity: "error",
+          message: t("board.widget.linkFailed"),
+          signal: linkFailureToast.signal,
+        });
+        previous?.abort();
       },
       onFrameUrl: (url) => {
         lastFrameUrl = url;
@@ -625,7 +617,6 @@ export function createBoardWidgetFrame(host: {
         sandboxUnreachable: sandboxUnreachable && derivedRemoteSandboxOrigin(value, sandboxOrigin),
         stalled: renderStalled,
         covered: host.loadingCovered?.(),
-        linkFailed,
       };
     },
     restoreFocus(event: Event) {
@@ -691,11 +682,6 @@ export function BoardWidgetFrame(props: {
     >
       <div class="board-widget__frame-pane">
         <McpAppConfirmation confirmation={props.state().confirmation} />
-        <Show when={view().linkFailed}>
-          <div class="board-widget__notice" role="status">
-            {t("board.widget.linkFailed")}
-          </div>
-        </Show>
         <Show when={!view().visible && !view().covered}>
           <Switch
             fallback={
