@@ -4,7 +4,6 @@ import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
 import { createGitHubPublicationWorkerScope } from "../state/github-publication-worker.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { createGitHubPublicationRecoveryBackoff } from "./github-publication-recovery.js";
 import {
   listRepositoryGitHubPublicationsAsync,
   listSharedGitHubPublicationsAsync,
@@ -12,6 +11,7 @@ import {
 } from "./github-publication-store-async.js";
 import { reportGitHubPublicationTranscript } from "./github-publication-transcript.js";
 import { createGitHubPublicationCoordinator } from "./github-publication.js";
+import { createGitHubRepositoryPublicationRecoveryBackoff } from "./github-repository-publication-recovery.js";
 import type {
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
@@ -27,10 +27,7 @@ export function createGitHubPublicationRuntime(params: {
 }) {
   const context = captureOpenClawStateWorkerContext();
   const scope = createGitHubPublicationWorkerScope(context);
-  const recovery = {
-    shared: createGitHubPublicationRecoveryBackoff(),
-    repository: createGitHubPublicationRecoveryBackoff(),
-  };
+  const recovery = { repository: createGitHubRepositoryPublicationRecoveryBackoff() };
   const pendingRequests = new Set<string>();
   let pendingKnown = false;
   let reconcileNeeded = true;
@@ -161,7 +158,6 @@ export function createGitHubPublicationRuntime(params: {
         return;
       }
       if (!reconcileNeeded && pendingRequests.size === 0) {
-        recovery.shared.clear();
         recovery.repository.clear();
         return;
       }
@@ -201,7 +197,6 @@ export function createGitHubPublicationRuntime(params: {
     ready,
     close: () => {
       stopFacts();
-      recovery.shared.clear();
       recovery.repository.clear();
       return scope.close();
     },
