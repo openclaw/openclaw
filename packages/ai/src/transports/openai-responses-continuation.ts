@@ -138,6 +138,14 @@ function toolCallOwnerByReplayShape(
   return ownerByReplayShape;
 }
 
+const hostedItems = new Set([
+  "web_search_call",
+  "reasoning_deadline",
+  "current_time_reminder",
+  "clock_call",
+  "clock_call_output",
+]);
+
 export function recordResponsesContinuationState(
   previous: ResponsesContinuationState | undefined,
   lastRequest: ResponsesContinuationRequest,
@@ -194,7 +202,7 @@ export function recordResponsesContinuationState(
     lastResponseId: response.id,
     // Hosted search runs on the server and has no transcript block, so replay never
     // sends it back. The server keeps it under previous_response_id.
-    lastResponseItems: response.output.filter((item) => item.type !== "web_search_call"),
+    lastResponseItems: response.output.filter((item) => !hostedItems.has(item.type)),
     pendingToolCalls,
   };
 }

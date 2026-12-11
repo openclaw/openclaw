@@ -128,40 +128,128 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
   let committedLabel: HTMLSpanElement | undefined;
   let valueLabel: HTMLSpanElement | undefined;
   let slider: HTMLDivElement | undefined;
+  let track: HTMLDivElement | undefined;
+  let fill: HTMLDivElement | undefined;
   let sweep: HTMLSpanElement | undefined;
   let glow: HTMLSpanElement | undefined;
+  let ring: HTMLSpanElement | undefined;
   let previewIndex: number | undefined;
   let dragging = false;
   let pointerCommitted = false;
   let valueAnimation: Animation | undefined;
   let sweepAnimation: Animation | undefined;
   let glowAnimation: Animation | undefined;
+  let ringAnimation: Animation | undefined;
+  let trackAnimation: Animation | undefined;
+  let fillAnimation: Animation | undefined;
   const reducedMotion = createMediaQuerySource("(prefers-reduced-motion: reduce)");
+  const cancelFeedback = () => {
+    for (const animation of [
+      sweepAnimation,
+      glowAnimation,
+      ringAnimation,
+      trackAnimation,
+      fillAnimation,
+    ]) {
+      animation?.cancel();
+    }
+    sweepAnimation = glowAnimation = ringAnimation = trackAnimation = fillAnimation = undefined;
+  };
   const cancelMotion = () => {
     valueAnimation?.cancel();
-    sweepAnimation?.cancel();
-    glowAnimation?.cancel();
-    valueAnimation = sweepAnimation = glowAnimation = undefined;
+    valueAnimation = undefined;
+    cancelFeedback();
   };
   onSettled(() => reducedMotion.subscribe((reduce) => reduce && cancelMotion()));
-  const fadeUltra = () => {
-    const fade = (element: HTMLElement | undefined, animation: Animation | undefined) => {
+  const fadeFeedback = () => {
+    const settle = (
+      element: HTMLElement | undefined,
+      animation: Animation | undefined,
+      rest: Keyframe,
+    ) => {
       if (!element || !animation || animation.playState === "finished") {
         return undefined;
       }
-      // Freeze the current light and halo before fading; cancelling first would snap to zero.
-      const { opacity, transform, boxShadow } = getComputedStyle(element);
+      const { opacity, transform, boxShadow, scale, filter } = getComputedStyle(element);
+      const current = { opacity, transform, boxShadow, scale, filter };
       animation.cancel();
-      return element.animate(
-        [
-          { opacity, transform, boxShadow },
-          { opacity: 0, transform, boxShadow },
-        ],
-        { duration: 120, easing: "ease-out" },
-      );
+      return element.animate([current, { ...current, ...rest }], {
+        duration: 120,
+        easing: "ease-out",
+      });
     };
-    sweepAnimation = fade(sweep, sweepAnimation);
-    glowAnimation = fade(glow, glowAnimation);
+    sweepAnimation = settle(sweep, sweepAnimation, { opacity: 0 });
+    glowAnimation = settle(glow, glowAnimation, { opacity: 0 });
+    ringAnimation = settle(ring, ringAnimation, { opacity: 0 });
+    trackAnimation = settle(track, trackAnimation, { scale: "1" });
+    fillAnimation = settle(fill, fillAnimation, { filter: "brightness(1)" });
+  };
+  const playUltra = () => {
+    sweepAnimation = sweep?.animate(
+      [
+        { transform: "translateX(-100%)", easing: "cubic-bezier(.3, 0, .6, .6)" },
+        { transform: "translateX(-50%)", offset: 0.16 },
+        { transform: "translateX(20%)", offset: 1 / 3 },
+        { transform: "translateX(70%)", offset: 7 / 15 },
+        { transform: "translateX(120%)", offset: 2 / 3 },
+        { transform: "translateX(200%)", offset: 13 / 15, easing: "ease-out" },
+        { transform: "translateX(210%)" },
+      ],
+      { duration: 750 },
+    );
+    const halo = (blur: number) => `0 0 ${blur}px var(--reasoning-glow-color)`;
+    glowAnimation = glow?.animate(
+      [
+        { boxShadow: halo(0), opacity: 0, easing: "ease-out" },
+        { boxShadow: halo(18), opacity: 1, offset: 0.3, easing: "ease-out" },
+        { boxShadow: halo(0), opacity: 0 },
+      ],
+      { duration: 900 },
+    );
+  };
+  const playPersistent = () => {
+    const impact = "cubic-bezier(.2, .9, .3, 1)";
+    trackAnimation = track?.animate(
+      [
+        { scale: "1", easing: "cubic-bezier(.3, 0, .2, 1)" },
+        { scale: "1 1.24", offset: 0.16, easing: impact },
+        { scale: "1" },
+      ],
+      { duration: 380 },
+    );
+    fillAnimation = fill?.animate(
+      [
+        { filter: "brightness(1)", easing: "ease-out" },
+        { filter: "brightness(1.25)", offset: 0.12, easing: impact },
+        { filter: "brightness(1)" },
+      ],
+      { duration: 520 },
+    );
+    ringAnimation = ring?.animate(
+      [
+        { scale: "0.8", opacity: 0, easing: "ease-out" },
+        { scale: "1", opacity: 1, offset: 0.08, easing: impact },
+        { scale: "2", opacity: 0 },
+      ],
+      { duration: 560 },
+    );
+    sweepAnimation = sweep?.animate(
+      [
+        { transform: "translateX(-100%)", easing: "cubic-bezier(.4, 0, .2, 1)" },
+        { transform: "translateX(210%)" },
+      ],
+      { duration: 420 },
+    );
+    const halo = (blur: number, spread: number) =>
+      `0 0 ${blur}px ${spread}px var(--reasoning-impact-color)`;
+    glowAnimation = glow?.animate(
+      [
+        { boxShadow: halo(0, 0), opacity: 0, easing: "ease-out" },
+        { boxShadow: halo(22, 2), opacity: 1, offset: 0.14, easing: impact },
+        { boxShadow: halo(0, 0), opacity: 0 },
+      ],
+      { duration: 820 },
+    );
   };
   const animateChange = (previous: number, next: number) => {
     if (reducedMotion.read()) {
@@ -171,11 +259,10 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     if (previous === next) {
       return;
     }
-    if (
-      view().sliderStops[previous]?.value === "ultra" &&
-      view().sliderStops[next]?.value !== "ultra"
-    ) {
-      fadeUltra();
+    const from = view().sliderStops[previous]?.value;
+    const to = view().sliderStops[next]?.value;
+    if (from === "ultra" || from === "persistent") {
+      fadeFeedback();
     }
     if (!dragging && valueLabel) {
       valueAnimation?.cancel();
@@ -187,33 +274,13 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
         { duration: 160, easing: "ease-out" },
       );
     }
-    if (
-      view().sliderStops[next]?.value === "ultra" &&
-      view().sliderStops[previous]?.value !== "ultra"
-    ) {
+    if (to === "ultra") {
       sweepAnimation?.cancel();
       glowAnimation?.cancel();
-      sweepAnimation = sweep?.animate(
-        [
-          { transform: "translateX(-100%)", easing: "cubic-bezier(.3, 0, .6, .6)" },
-          { transform: "translateX(-50%)", offset: 0.16 },
-          { transform: "translateX(20%)", offset: 1 / 3 },
-          { transform: "translateX(70%)", offset: 7 / 15 },
-          { transform: "translateX(120%)", offset: 2 / 3 },
-          { transform: "translateX(200%)", offset: 13 / 15, easing: "ease-out" },
-          { transform: "translateX(210%)" },
-        ],
-        { duration: 750 },
-      );
-      const halo = (blur: number) => `0 0 ${blur}px var(--reasoning-glow-color)`;
-      glowAnimation = glow?.animate(
-        [
-          { boxShadow: halo(0), opacity: 0, easing: "ease-out" },
-          { boxShadow: halo(18), opacity: 1, offset: 0.3, easing: "ease-out" },
-          { boxShadow: halo(0), opacity: 0 },
-        ],
-        { duration: 900 },
-      );
+      playUltra();
+    } else if (to === "persistent") {
+      cancelFeedback();
+      playPersistent();
     }
   };
   // Catalog and status refreshes must not overwrite an uncommitted native drag.
@@ -252,13 +319,13 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     }
   };
   const resetSliderPreview = (input: HTMLInputElement, restoreValue = false) => {
+    const preview = previewIndex === undefined ? undefined : view().sliderStops[previewIndex];
     if (
       restoreValue &&
-      previewIndex !== undefined &&
-      view().sliderStops[previewIndex]?.value === "ultra" &&
-      view().sliderStops[view().sliderIndex]?.value !== "ultra"
+      (preview?.value === "ultra" || preview?.value === "persistent") &&
+      preview.value !== view().sliderStops[view().sliderIndex]?.value
     ) {
-      fadeUltra();
+      fadeFeedback();
     }
     previewIndex = undefined;
     if (restoreValue) {
@@ -349,8 +416,12 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 class="chat-controls__reasoning-glow"
                 aria-hidden="true"
               />
-              <div class="chat-controls__reasoning-track" aria-hidden="true">
-                <div class="chat-controls__reasoning-fill">
+              <div
+                ref={(element) => (track = element)}
+                class="chat-controls__reasoning-track"
+                aria-hidden="true"
+              >
+                <div ref={(element) => (fill = element)} class="chat-controls__reasoning-fill">
                   <span
                     ref={(element) => (sweep = element)}
                     class="chat-controls__reasoning-sweep"
@@ -375,6 +446,11 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                   )}
                 </For>
               </div>
+              <span
+                ref={(element) => (ring = element)}
+                class="chat-controls__reasoning-ring"
+                aria-hidden="true"
+              />
               <input
                 class={[
                   "chat-controls__reasoning-range",

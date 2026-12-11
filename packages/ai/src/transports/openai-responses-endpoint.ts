@@ -24,3 +24,22 @@ export function supportsNativeOpenAIResponsesEndpoint(params: {
     isOfficialOpenAIResponsesBaseUrl(params.baseUrl)
   );
 }
+
+export function supportsPersistentReasoning(model: {
+  provider: string;
+  id: string;
+  api?: string;
+  baseUrl?: string;
+  reasoning?: boolean;
+}): boolean {
+  return (
+    model.id === "gpt-6.3-astra" &&
+    model.reasoning !== false &&
+    model.api === "openai-responses" &&
+    supportsNativeOpenAIResponsesEndpoint({
+      provider: model.provider,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    })
+  );
+}

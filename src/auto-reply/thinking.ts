@@ -1,3 +1,4 @@
+import { supportsPersistentReasoning } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { listMappedModelThinkingLevels } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -142,7 +143,7 @@ function normalizeThinkingProfile(
   const byId = new Map<ThinkLevel, RankedThinkingLevelOption>();
   for (const raw of profile.levels) {
     const id = normalizeThinkLevel(raw.id);
-    if (!id) {
+    if (!id || id === "persistent") {
       continue;
     }
     const level = {
@@ -304,7 +305,9 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
       modelProfileDefaultThinkingLevel === undefined
         ? undefined
         : normalizeThinkLevel(providerProfile?.requestedDefaultLevel);
-    return requestedDefaultLevel === undefined || requestedDefaultLevel === "ultra"
+    return requestedDefaultLevel === undefined ||
+      requestedDefaultLevel === "ultra" ||
+      requestedDefaultLevel === "persistent"
       ? normalized
       : { ...normalized, requestedDefaultLevel };
   }
@@ -344,7 +347,9 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
     rowOwned && hasProfileDefaultOrigin(compat)
       ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
       : undefined;
-  return requestedDefaultLevel === undefined || requestedDefaultLevel === "ultra"
+  return requestedDefaultLevel === undefined ||
+    requestedDefaultLevel === "ultra" ||
+    requestedDefaultLevel === "persistent"
     ? normalized
     : { ...normalized, requestedDefaultLevel };
 }
@@ -360,6 +365,12 @@ export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedT
   if (hostUltra || nativeUltra) {
     appendProfileLevel(profile, "ultra");
   }
+  if (runtime === "openclaw" && params.configuredReasoning !== false) {
+    const model = resolveThinkingCatalogEntry(params);
+    if (model && supportsPersistentReasoning(model)) {
+      appendProfileLevel(profile, "persistent");
+    }
+  }
   return profile;
 }
 
@@ -369,7 +380,10 @@ export function resolveProviderThinkingLevel(
     catalog?: (ThinkingCatalogEntry | Model)[];
     level?: ThinkLevel;
   },
-): Exclude<ThinkLevel, "ultra"> | undefined {
+): Exclude<ThinkLevel, "ultra" | "persistent"> | undefined {
+  if (params.level === "persistent") {
+    return undefined;
+  }
   if (params.level !== "ultra") {
     return params.level;
   }
@@ -391,8 +405,10 @@ export function resolveProviderThinkingLevel(
   const profile = resolveModelThinkingProfile({ ...params, catalog });
   return profile.levels
     .filter(
-      (entry): entry is RankedThinkingLevelOption & { id: Exclude<ThinkLevel, "ultra"> } =>
-        entry.id !== "ultra",
+      (
+        entry,
+      ): entry is RankedThinkingLevelOption & { id: Exclude<ThinkLevel, "ultra" | "persistent"> } =>
+        entry.id !== "ultra" && entry.id !== "persistent",
     )
     .toSorted((a, b) => b.rank - a.rank)[0]?.id;
 }
@@ -503,7 +519,7 @@ export function resolveSupportedThinkingLevelFromProfile(
   const requestedRank = THINKING_LEVEL_RANKS[level];
   // A fallback or default must never opt into proactive orchestration.
   const ranked = profile.levels
-    .filter((entry) => entry.id !== "ultra")
+    .filter((entry) => entry.id !== "ultra" && entry.id !== "persistent")
     .toSorted((a, b) => b.rank - a.rank);
   return (
     ranked.find((entry) => entry.id !== "off" && entry.rank <= requestedRank)?.id ??

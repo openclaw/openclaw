@@ -445,6 +445,17 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const auth = selectedAuth?.selectedAuthMode
     ? { mode: selectedAuth.selectedAuthMode, authFlow: selectedAuth.selectedAuthFlow }
     : undefined;
+  const persistentReasoning = attempt.thinkLevel === "persistent";
+  if (
+    persistentReasoning &&
+    (selectedCredential?.source === "harness" ||
+      selectedCredential?.requirement !== "api-key" ||
+      attempt.model.api !== "openai-responses")
+  ) {
+    throw new Error(
+      "Persistent requires an OpenAI Responses API key. Select another thinking level or account.",
+    );
+  }
   const extraParamsContext = {
     extraParamsOverride: streamExtraParamsOverride,
     thinkingLevel: input.providerThinkingLevel,
@@ -565,6 +576,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     const providerOptions = {
       ...options,
       openclawThinkingExplicit: attempt.thinkingExplicit,
+      ...(persistentReasoning ? { persistentReasoning: true, transport: "sse" as const } : {}),
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
       ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),

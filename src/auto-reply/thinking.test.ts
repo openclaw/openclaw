@@ -613,3 +613,41 @@ describe("Ultra provider boundary", () => {
     ]);
   });
 });
+
+it("offers Persistent after Ultra only on direct Astra without changing Ultra or defaults", () => {
+  const row = {
+    provider: "openai",
+    id: "gpt-6.3-astra",
+    api: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+    reasoning: true,
+    compat: {
+      defaultThinkingLevel: "high",
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    },
+  };
+  const route = { provider: row.provider, model: row.id, catalog: [row], agentRuntime: "openclaw" };
+  const profile = resolveThinkingProfile(route);
+  expect(profile.defaultLevel).toBe("high");
+  expect(resolveProviderThinkingLevel({ ...route, level: "ultra" })).toBe("max");
+  expect(profile.levels.slice(-4).map(({ id }) => id)).toEqual([
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+  ]);
+  expect(resolveProviderThinkingLevel({ ...route, level: "persistent" })).toBeUndefined();
+  for (const override of [
+    { api: "openai-chatgpt-responses" },
+    { baseUrl: "https://proxy.example/v1" },
+    { provider: "custom" },
+    { id: "gpt-6.2-astra" },
+    { reasoning: false },
+  ]) {
+    const model = { ...row, ...override };
+    expect(listThinkingLevels(model.provider, model.id, [model], "openclaw")).not.toContain(
+      "persistent",
+    );
+  }
+  expect(listThinkingLevels(row.provider, row.id, [row], "codex")).not.toContain("persistent");
+});

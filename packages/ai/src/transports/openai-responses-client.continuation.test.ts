@@ -161,6 +161,7 @@ async function run(
     signal?: AbortSignal;
     reasoningEffort?: "low" | "medium" | "high";
     transport?: "sse" | "websocket-cached";
+    persistentReasoning?: boolean;
     asyncToolExecution?: boolean;
     openclawCodeModeToolSurface?: boolean;
   },
@@ -173,6 +174,7 @@ async function run(
     cacheRetention: options.cacheRetention,
     transport: options.transport ?? "sse",
     reasoningEffort: options.reasoningEffort ?? "low",
+    persistentReasoning: options.persistentReasoning,
     asyncToolExecution: options.asyncToolExecution,
     openclawCodeModeToolSurface: options.openclawCodeModeToolSurface,
     onPayload: options.onPayload,
@@ -334,6 +336,93 @@ describe("native OpenAI Responses SSE continuation", () => {
       });
     },
   );
+
+  it("keeps the Persistent deadline through a tool without renewing it or leaking it into normal mode", async () => {
+    const persistentModel = { ...astra, id: "gpt-6.3-astra" };
+    const tool = { ...wireCall("lookup", "lookup"), status: "completed" };
+    const event = completedEvent("resp_tool", "");
+    const timing = [
+      {
+        type: "reasoning_deadline",
+        id: "rd_1",
+        reason: "activated",
+        deadline: "2026-12-08T14:00:00Z",
+      },
+      { type: "current_time_reminder", id: "ctr_1", current_time: "2026-12-07T14:00:00Z" },
+      { type: "clock_call", id: "cc_1", call_id: "call_clock" },
+      {
+        type: "clock_call_output",
+        id: "cco_1",
+        call_id: "call_clock",
+        output: "2026-12-07T14:00:00Z",
+      },
+    ];
+    sseState.outcomes.push(
+      sdkEvents(
+        ...timing.flatMap((item, index) => [
+          outputItem("added", item, index),
+          outputItem("done", item, index),
+        ]),
+        outputItem("added", { ...tool, arguments: "" }, timing.length),
+        outputItem("done", tool, timing.length),
+        {
+          ...event,
+          response: { ...event.response, output: [...timing, tool] },
+        },
+      ),
+      sdkCompletion("resp_done", "done"),
+      sdkCompletion("resp_normal", "normal"),
+    );
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: true });
+    const options = { persistentReasoning: true, onPayload };
+    const tools = [functionTool("lookup")];
+    const messages: Context["messages"] = [userMessage("lookup", 1)];
+    const first = await run({ messages, tools }, options, persistentModel);
+    expect(first.stopReason, first.errorMessage).toBe("toolUse");
+    const call = first.content.find((item) => item.type === "toolCall");
+    if (!call) {
+      throw new Error(first.errorMessage ?? "Missing lookup");
+    }
+    messages.push(first, {
+      role: "toolResult",
+      toolCallId: call.id,
+      toolName: call.name,
+      content: [{ type: "text", text: "ok" }],
+      isError: false,
+      timestamp: 2,
+    });
+    const answer = await run({ messages, tools }, options, persistentModel);
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    for (const request of sseState.requests) {
+      expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
+      expect(request.tools).toMatchObject([
+        { type: "function", name: "lookup" },
+        { type: "clock" },
+      ]);
+      expect(request).not.toHaveProperty("background");
+    }
+    expect(sseState.requests[1]).toMatchObject({
+      previous_response_id: "resp_tool",
+      input: [{ type: "function_call_output", call_id: "call_lookup", output: "ok" }],
+    });
+    await run(
+      { messages: [...messages, answer, userMessage("ordinary", 3)], tools },
+      { onPayload },
+      persistentModel,
+    );
+    expect(sseState.requests[2]).toMatchObject({
+      reasoning: { effort: "low" },
+      tools: [{ type: "function", name: "lookup" }],
+    });
+    expect(sseState.requests[2]).not.toHaveProperty("previous_response_id");
+    const orphan = await run(
+      { messages, tools },
+      { ...options, sessionId: "other" },
+      persistentModel,
+    );
+    expect(orphan.errorMessage).toContain("could not retain");
+    expect(sseState.requests).toHaveLength(3);
+  });
 
   it("continues after a hosted web search answer with sources through effort and tool turns", async () => {
     const search = completedEvent("resp_search", "searched answer");

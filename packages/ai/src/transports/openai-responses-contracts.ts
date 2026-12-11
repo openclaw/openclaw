@@ -165,6 +165,7 @@ export type ReplayableResponseReasoningItem = Omit<ResponseReasoningItem, "id"> 
 };
 
 export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
+  persistentReasoning?: boolean;
   reasoning?: OpenAIRequestReasoningEffort;
   reasoningEffort?: OpenAIReasoningEffort;
   reasoningSummary?: "auto" | "detailed" | "concise" | null;

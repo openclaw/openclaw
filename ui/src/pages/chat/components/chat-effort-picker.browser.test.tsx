@@ -436,6 +436,63 @@ it("plays Ultra feedback only when entering Ultra, including an uncommitted drag
   expect(host!.querySelector(".chat-controls__effort-value")!.getAnimations()).toHaveLength(0);
 });
 
+it("lands Persistent with its own impact, settles it on exit, and skips it under reduced motion", async () => {
+  await fixture(
+    ["low", "high", "ultra", "persistent"].map((id) => ({ id, label: id })),
+    "ultra",
+  );
+  expect(summary().textContent?.trim()).toBe("Ultra");
+  const animation = (selector: string) =>
+    host!.querySelector(`.chat-controls__reasoning-${selector}`)!.getAnimations()[0];
+  const preview = (value: string) => {
+    const input = host!.querySelector<HTMLInputElement>("input[type=range]")!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  preview("3");
+  expect(host!.querySelector(".chat-controls__effort-value")?.textContent).toContain("Persistent");
+  const ring = animation("ring");
+  const track = animation("track");
+  assert.isDefined(ring);
+  assert.isDefined(track);
+  expect(animation("glow")?.effect?.getTiming().duration).toBe(820);
+  ring.pause();
+  ring.currentTime = 60;
+  track.pause();
+  track.currentTime = 60;
+  preview("2");
+  expect([ring.playState, track.playState]).toEqual(["idle", "idle"]);
+  expect(animation("ring")?.effect?.getTiming().duration).toBe(120);
+  expect(animation("track")?.effect?.getTiming().duration).toBe(120);
+  expect(animation("glow")?.effect?.getTiming().duration).toBe(900);
+
+  await emulateOverlayMedia({ reducedMotion: "reduce" });
+  onTestFinished(() => emulateOverlayMedia({ reducedMotion: "no-preference" }));
+  await expect.poll(() => matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
+  await expect.poll(() => animation("glow")).toBeUndefined();
+  preview("3");
+  expect([animation("ring"), animation("track"), animation("glow")]).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
+});
+
+it("paints the trigger gauge with the peak gradient for Ultra and Persistent", async () => {
+  const stroke = () =>
+    host!.querySelector(".chat-controls__effort-gauge-progress")!.getAttribute("stroke");
+  const levels = ["high", "ultra", "persistent"];
+  for (const [level, gradient] of [
+    ["high", false],
+    ["ultra", true],
+    ["persistent", true],
+  ] as const) {
+    await fixture(levels, level, false, undefined, false);
+    expect(stroke()?.startsWith("url(#")).toBe(gradient);
+  }
+  expect(summary().textContent?.trim()).toBe("Persistent");
+});
+
 it.each(["ltr", "rtl"])("aligns effort fill and keyboard steps in %s", async (direction) => {
   const levels = ["low", "high", "ultra"];
   let committed = "high";

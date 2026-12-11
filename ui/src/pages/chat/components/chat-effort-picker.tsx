@@ -115,7 +115,9 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       sliderStops,
       showReasoning,
       effortIsOff,
-      effortIsUltra: selection.kind === "anchored" && selection.value === "ultra",
+      effortIsPeak:
+        selection.kind === "anchored" &&
+        (selection.value === "ultra" || selection.value === "persistent"),
       effortFraction,
       effortAngle: -120 + effortFraction * 240,
       hasThinkingOverride,
@@ -207,7 +209,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
                       class="chat-controls__effort-gauge-progress"
                       d={EFFORT_GAUGE_PATH}
                       pathLength="1"
-                      stroke={view().effortIsUltra ? `url(#${gradientId})` : "var(--muted)"}
+                      stroke={view().effortIsPeak ? `url(#${gradientId})` : "var(--muted)"}
                       stroke-dasharray={`${view().effortFraction} 1`}
                       stroke-opacity={view().effortFraction > 0 ? "1" : "0"}
                     />

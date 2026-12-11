@@ -2895,6 +2895,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   --reasoning-ramp-start: color-mix(in oklab, var(--accent) 72%, white);
   --reasoning-ramp-end: oklch(from var(--accent) calc(l * 0.88) calc(c * 1.2) h);
   --reasoning-glow-color: color-mix(in srgb, var(--reasoning-ramp-end) 28%, transparent);
+  --reasoning-impact-color: color-mix(in srgb, var(--reasoning-ramp-end) 42%, transparent);
   position: relative;
   display: flex;
   align-items: center;
@@ -2950,6 +2951,18 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__reasoning-glow {
   opacity: 0;
   box-shadow: 0 0 0 var(--reasoning-glow-color);
+}
+
+/* Follows the thumb so the Persistent impact lands under it, even mid-drag. */
+.chat-controls__reasoning-ring {
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-start: calc((100% - 24px) * var(--reasoning-fill, 0));
+  width: 24px;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-full);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .chat-controls__reasoning-dots {
@@ -3049,7 +3062,8 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 @media (prefers-reduced-motion: reduce) {
   .chat-controls__reasoning-sweep,
-  .chat-controls__reasoning-glow {
+  .chat-controls__reasoning-glow,
+  .chat-controls__reasoning-ring {
     display: none;
   }
 }

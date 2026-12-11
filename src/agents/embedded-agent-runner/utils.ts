@@ -6,7 +6,7 @@ import {
 import type { Model } from "../../llm/types.js";
 import type { ThinkingLevel } from "../runtime/index.js";
 
-export type ProviderThinkLevel = Exclude<ThinkLevel, "ultra">;
+export type ProviderThinkLevel = Exclude<ThinkLevel, "ultra" | "persistent">;
 
 /** Converts logical product modes into provider-facing effort values. */
 export function mapThinkingLevelForProvider(

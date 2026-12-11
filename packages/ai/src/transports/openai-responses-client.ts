@@ -33,7 +33,10 @@ import {
   safeDebugValue,
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
-import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
+import {
+  supportsNativeOpenAIResponsesEndpoint,
+  supportsPersistentReasoning,
+} from "./openai-responses-endpoint.js";
 import { recordResponsesInputReplay } from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
@@ -195,6 +198,7 @@ function createResponsesTransportExecutor(config: {
           nativeAstra &&
           options?.asyncToolExecution === true &&
           !responsesOptions?.openclawCodeModeToolSurface;
+        const persistent = responsesOptions?.persistentReasoning === true;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
           const nextParams = await awaitProviderLifecycleCallback(
@@ -245,6 +249,28 @@ function createResponsesTransportExecutor(config: {
                 ? { ...tool, async: true }
                 : tool,
             );
+          }
+          if (persistent) {
+            if (
+              !supportsPersistentReasoning(model) ||
+              websocketMode ||
+              params.model !== model.id ||
+              params.store !== true ||
+              params.multi_agent?.enabled ||
+              "truncation" in params ||
+              "conversation" in params ||
+              "background" in params ||
+              params.previous_response_id ||
+              responsesOptions?.openclawCodeModeToolSurface
+            ) {
+              throw new Error(
+                "Persistent requires direct GPT-6.3 Astra with stored foreground Responses. Select another thinking level.",
+              );
+            }
+            Object.assign(params, {
+              reasoning: { experimental: { persistent: { deadline: "24h" } } },
+              tools: [...(params.tools ?? []), { type: "clock" }],
+            });
           }
           return params;
         };
@@ -304,6 +330,16 @@ function createResponsesTransportExecutor(config: {
             params = (chained ?? params) as typeof params;
           }
         }
+        if (
+          persistent &&
+          (!continuationClaim ||
+            (context.messages.at(-1)?.role === "toolResult" &&
+              !continuationClaim.request.previous_response_id))
+        ) {
+          throw new Error(
+            "Persistent could not retain the response deadline. Start a new turn or select another thinking level.",
+          );
+        }
         const observePrompt = createResponsesPromptEgressObserver(responsesOptions, context);
         const requestStartedAt = Date.now();
         let started = false;
@@ -350,8 +386,13 @@ function createResponsesTransportExecutor(config: {
             encodeBody,
             observePrompt,
             initialAttemptKind,
-            buildFullHistoryRequest: () => buildRequest(),
-            buildItemConflictRequest,
+            buildFullHistoryRequest: () => {
+              if (persistent) {
+                throw new Error("Persistent response expired or unavailable. Start a new turn.");
+              }
+              return buildRequest();
+            },
+            buildItemConflictRequest: persistent ? undefined : buildItemConflictRequest,
             canRetryStream: () => output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
             async wrapStream({ stream: rawResponseStream, response, attempt }) {

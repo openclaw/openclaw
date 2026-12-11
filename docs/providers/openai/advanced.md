@@ -66,6 +66,24 @@ validation rejects it, and `openclaw doctor --fix` migrates its personality
 value into `plugins.entries.openai.config.personality` when that key is unset.
 </Note>
 
+## Persistent reasoning
+
+For a GPT-6.3 Astra session using the OpenClaw runtime and a direct OpenAI
+Platform API key, choose **Persistent** after **Ultra** in the effort picker.
+Choose another level to turn it off for subsequent turns. **Stop** interrupts
+the current turn without changing your selection. No default changes.
+
+[Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning)
+is a beta mode, not a higher reasoning effort. OpenAI gives the task a 24-hour
+deadline and a hosted clock. This is a ceiling, not a promise to run for a day.
+OpenClaw keeps its normal timeouts, output limits, tool permissions, and approvals.
+Longer turns can use more tokens and cost more.
+
+OpenClaw streams in the foreground over SSE. It does not start a background job
+or enable storage. This path requires stored Responses: after a local tool call,
+OpenClaw sends the result with the previous response ID to retain the deadline.
+If the chain is lost, start a new turn rather than silently restarting the clock.
+
 ## Advanced configuration
 
 The `transport` and `serviceTier` examples below are authored embedded-provider
