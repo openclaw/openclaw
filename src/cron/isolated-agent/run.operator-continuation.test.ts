@@ -966,12 +966,23 @@ it.each([
       expect(readsByAction.merge).toBe(0);
       expect(resultsByAction.has("merge")).toBe(false);
       // Inspect has its own read/session grant. It must not confer merge authority.
-      // Older policy can refuse it; current policy may return this one public PR.
-      expect(readsByAction.inspect).toBeLessThanOrEqual(1);
-      if (resultsByAction.has("inspect")) {
-        expect(resultsByAction.get("inspect")).toMatchObject({
-          details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
-        });
+      if (
+        scenario === "cron-scoped operator" ||
+        scenario === "legacy attribution" ||
+        scenario === "foreign target" ||
+        managerRename ||
+        captureRace
+      ) {
+        expect(readsByAction.inspect).toBe(1);
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+        ]);
+      } else {
+        expect(readsByAction.inspect).toBe(0);
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
       }
     }
     if (recurring) {
