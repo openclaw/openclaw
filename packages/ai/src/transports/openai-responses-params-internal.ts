@@ -1,6 +1,7 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
@@ -135,6 +136,13 @@ export function buildOpenAIResponsesParams(
     (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
   const conversion = {
     includeSystemPrompt: !payloadPolicy.usesInstructionsField,
+    replayPersistentTiming: Boolean(
+      options?.persistentReasoning &&
+      !options.persistentReasoning.started &&
+      options[PROVIDER_STATE_SCOPE] &&
+      context.messages.at(-1)?.role === "user" &&
+      context.messages.findLast((message) => message.role === "assistant")?.stopReason === "stop",
+    ),
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,
     mutableInput: hasMutableModelPayloadHook(options?.onPayload),

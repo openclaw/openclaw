@@ -24,7 +24,6 @@ import {
   canReferenceResponsesReasoningHistory,
   replayResponsesReasoningUpdates,
   type ResponsesConfigurationUpdate,
-  type ResponsesPersistentUpdate,
 } from "./openai-responses-reasoning-update.js";
 import { normalizeOpenAIResponsesToolArguments } from "./openai-responses-replay.js";
 import { retainedJsonBytes } from "./openai-responses-retained-bytes.js";
@@ -54,7 +53,7 @@ const RUN_HEADERS = new Set([
 
 export type ResponsesContinuationRequest = Record<string, unknown> &
   Pick<OpenAIResponsesRequestParams, "service_tier" | "max_output_tokens"> & {
-    input?: Array<ResponseInput[number] | ResponsesConfigurationUpdate | ResponsesPersistentUpdate>;
+    input?: Array<ResponseInput[number] | ResponsesConfigurationUpdate>;
     previous_response_id?: string;
   };
 export type ResponsesSteeringContinuationMode = "automatic" | "required-input";

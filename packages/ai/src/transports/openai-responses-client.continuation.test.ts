@@ -485,10 +485,16 @@ describe("native OpenAI Responses SSE continuation", () => {
     if (reopened) {
       const seed = completedEvent("resp_seed", "ready");
       sseState.outcomes.unshift(
-        sdkEvents(outputItem("added", reasoning), outputItem("done", reasoning), {
-          ...seed,
-          response: { ...seed.response, output: [reasoning, ...seed.response.output] },
-        }),
+        sdkEvents(
+          ...[...timing, reasoning].flatMap((item, index) => [
+            outputItem("added", item, index),
+            outputItem("done", item, index),
+          ]),
+          {
+            ...seed,
+            response: { ...seed.response, output: [...timing, reasoning, ...seed.response.output] },
+          },
+        ),
       );
       const prior = userMessage("first question", 0);
       const completed = await run(
@@ -496,7 +502,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         { onPayload, persistentReasoning: { started: false } },
         persistentModel,
       );
-      expect(completed.stopReason).toBe("stop");
+      expect(completed.stopReason, completed.errorMessage).toBe("stop");
       messages.unshift(prior, completed);
       cleanupSessionResources();
       sseState.requests.length = 0;
@@ -531,12 +537,9 @@ describe("native OpenAI Responses SSE continuation", () => {
       reopened
         ? [
             { role: "user", content: [{ type: "input_text", text: "first question" }] },
+            ...timing,
             { type: "reasoning", summary: [], encrypted_content: "opaque" },
             { role: "assistant", content: [{ text: "ready" }] },
-            {
-              type: "configuration_update",
-              reasoning: { experimental: { persistent: { deadline: "24h" } } },
-            },
             task,
           ]
         : [task],

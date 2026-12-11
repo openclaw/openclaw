@@ -37,7 +37,11 @@ import {
   supportsNativeOpenAIResponsesEndpoint,
   supportsPersistentReasoning,
 } from "./openai-responses-endpoint.js";
-import { recordResponsesInputReplay } from "./openai-responses-input-replay.js";
+import {
+  isResponsesTimingItem,
+  recordResponsesInputReplay,
+  recordResponsesTiming,
+} from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   buildOpenAIResponsesParams,
@@ -53,10 +57,7 @@ import {
   recordResponsesReasoningState,
   restoreResponsesReasoningState,
 } from "./openai-responses-reasoning-state.js";
-import {
-  preparePersistentTurn,
-  supportsResponsesReasoningUpdate,
-} from "./openai-responses-reasoning-update.js";
+import { supportsResponsesReasoningUpdate } from "./openai-responses-reasoning-update.js";
 import {
   createOpenAIResponsesAssistantOutput,
   createResponsesStreamWithRecovery,
@@ -277,6 +278,7 @@ function createResponsesTransportExecutor(config: {
               );
             }
             Object.assign(params, {
+              reasoning: { experimental: { persistent: { deadline: "24h" } } },
               tools: [...(params.tools ?? []), { type: "clock" }],
             });
           }
@@ -315,22 +317,11 @@ function createResponsesTransportExecutor(config: {
         ) {
           const identity = { apiKey, baseUrl: model.baseUrl, headers: httpHeaders };
           // SAFETY: Responses SDK parameters are a continuation request with SDK-typed input.
-          const request = persistent
-            ? preparePersistentTurn(
-                params,
-                Boolean(
-                  providerState &&
-                  !persistent.started &&
-                  context.messages.at(-1)?.role === "user" &&
-                  context.messages.findLast((message) => message.role === "assistant")
-                    ?.stopReason === "stop",
-                ),
-              )
-            : (params as ResponsesContinuationRequest);
+          const request = params as ResponsesContinuationRequest;
           const source = responsesOptions?.[PROVIDER_STATE_SOURCE];
           if (providerState) {
             const restoreRequest = () =>
-              restoreResponsesReasoningState(context, model, responsesOptions, request);
+              restoreResponsesReasoningState(context, model, responsesOptions, params);
             continuationClaim = claimOpenAIResponsesHttpContinuation({
               ...identity,
               scope: providerState,
@@ -596,6 +587,9 @@ function createResponsesTransportExecutor(config: {
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
           if (terminal && admitted && nativeEndpoint) {
+            if (persistent && continuationClaim) {
+              recordResponsesTiming(output, terminal.output);
+            }
             recordResponsesReasoningState(
               output,
               model,
@@ -605,6 +599,12 @@ function createResponsesTransportExecutor(config: {
             );
           }
           if (continuationClaim && continuationBaseline && terminal) {
+            if (persistent && continuationBaseline.input?.some(isResponsesTimingItem)) {
+              continuationBaseline = {
+                ...continuationBaseline,
+                input: continuationBaseline.input.filter((item) => !isResponsesTimingItem(item)),
+              };
+            }
             continuationClaim.commit(continuationBaseline, terminal, dispatchedPreviousResponseId);
           }
         } catch (error) {

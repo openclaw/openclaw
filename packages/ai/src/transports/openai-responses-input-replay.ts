@@ -36,6 +36,61 @@ function readResponsesInputReplay(
   return undefined;
 }
 
+type TimingItem = {
+  type: "reasoning_deadline" | "current_time_reminder" | "clock_call" | "clock_call_output";
+  id: string;
+};
+
+export function isResponsesTimingItem(item: unknown): item is TimingItem {
+  if (!isRecord(item) || typeof item.id !== "string") {
+    return false;
+  }
+  switch (item.type) {
+    case "reasoning_deadline":
+      return typeof item.deadline === "string" && typeof item.reason === "string";
+    case "current_time_reminder":
+      return typeof item.current_time === "string";
+    case "clock_call":
+      return typeof item.call_id === "string";
+    case "clock_call_output":
+      return typeof item.call_id === "string" && typeof item.output === "string";
+    default:
+      return false;
+  }
+}
+
+export function recordResponsesTiming(message: AssistantMessage, output: readonly unknown[]) {
+  const timing = output.flatMap((item, index) =>
+    isResponsesTimingItem(item) ? [{ index, item }] : [],
+  );
+  if (timing.length) {
+    Object.assign(message, {
+      openclawResponsesInputReplay: { ...readResponsesInputReplayState(message), timing },
+    });
+  }
+}
+
+function appendTimedOutput(
+  input: Array<ResponseInput[number] | TimingItem>,
+  output: ResponseInput,
+  timing: unknown[],
+) {
+  const start = input.length;
+  input.push(...output);
+  for (const entry of timing) {
+    if (
+      isRecord(entry) &&
+      typeof entry.index === "number" &&
+      Number.isSafeInteger(entry.index) &&
+      entry.index >= 0 &&
+      start + entry.index <= input.length &&
+      isResponsesTimingItem(entry.item)
+    ) {
+      input.splice(start + entry.index, 0, entry.item);
+    }
+  }
+}
+
 export function responsesInputFingerprint(item: unknown): string {
   // The call owns result placement even when payload hooks rewrite its body.
   // Matching result text would lose deferred ordering on saved-history replay.
@@ -50,7 +105,7 @@ export function responsesInputFingerprint(item: unknown): string {
 }
 
 /** Reconstruct delivery order without rewriting durable local completion events. */
-export function createResponsesInputReplay(model: Model) {
+export function createResponsesInputReplay(model: Model, replayTiming = false) {
   const starts = new Map<string, ResponseInput[number]>();
   const ends = new Map<string, ResponseInput[number]>();
   const fingerprints = new Map<ResponseInput[number], string>();
@@ -65,7 +120,18 @@ export function createResponsesInputReplay(model: Model) {
     if (key && start) {
       starts.set(key, start);
     }
-    input.push(...output);
+    const timing =
+      replayTiming &&
+      message.provider === model.provider &&
+      message.api === model.api &&
+      message.model === model.id
+        ? readResponsesInputReplayState(message)?.timing
+        : undefined;
+    if (Array.isArray(timing)) {
+      appendTimedOutput(input, output, timing);
+    } else {
+      input.push(...output);
+    }
     let end = input.at(-1);
     const replay = readResponsesInputReplay(message);
     const parent = replay ? ends.get(replay.afterResponseId) : undefined;

@@ -219,6 +219,7 @@ export { createAssistantOutput as createOpenAIResponsesAssistantOutput } from ".
 
 export type ConvertResponsesMessagesOptions = {
   includeSystemPrompt?: boolean;
+  replayPersistentTiming?: boolean;
   replayResponsesItemIds?: boolean;
   sessionId?: string;
   replayMode?: OpenAIResponsesReplayMode;
@@ -366,7 +367,7 @@ function convertResponsesMessagesWithStyle(
   const recoveredCalls = recoveryAnchor ? new Set<string>() : undefined;
   const replayCallId = (id: string) =>
     recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
-  const appendAssistant = createResponsesInputReplay(model);
+  const appendAssistant = createResponsesInputReplay(model, options?.replayPersistentTiming);
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,
