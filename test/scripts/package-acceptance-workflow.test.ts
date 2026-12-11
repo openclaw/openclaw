@@ -16300,7 +16300,7 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
     expectTextToIncludeAll(releaseCi, [
       "Only the helper creates the immutable",
       "Never raw-dispatch, manually create its ref, or mint",
-      "A new explicit main/protected route is diagnostic",
+      "A new explicit main/protected route is main-qualification or postpublish-confidence only",
       "cannot replace this admitted C/Q/P publish proof",
     ]);
     expectTextToIncludeAll(releaseCi, [
