@@ -350,7 +350,9 @@ const AUTHORIZATION_BEARER_REDACT_PATTERN = String.raw`Authorization${HTTP_AUTH_
 const AUTHORIZATION_BASIC_REDACT_PATTERN = String.raw`Authorization${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \t]*[:=]${HTTP_AUTH_LEGACY_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}Basic${HTTP_AUTH_REQUIRED_VALUE_WHITESPACE_PATTERN}(${HTTP_AUTH_OPAQUE_CREDENTIAL_PATTERN})`;
 const AUTHORIZATION_BOT_REDACT_PATTERN = String.raw`Authorization${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}[ \t]*[:=]${HTTP_AUTH_LEGACY_VALUE_WHITESPACE_PATTERN}${HTTP_AUTH_SERIALIZED_QUOTE_PATTERN}Bot${HTTP_AUTH_REQUIRED_VALUE_WHITESPACE_PATTERN}(${HTTP_AUTH_OPAQUE_CREDENTIAL_PATTERN})`;
 const STANDALONE_BEARER_REDACT_PATTERN = String.raw`\bBearer\s+([-A-Za-z0-9._~+/=]{18,})(?![-A-Za-z0-9._~+/=])`;
-const CONTEXTUAL_CREDENTIAL_REDACT_PATTERNS = [
+const DEFAULT_REDACT_FIELD_PATTERNS: readonly RedactPattern[] = [
+  ENV_ASSIGNMENT_REDACT_PATTERN,
+  ESCAPED_ENV_ASSIGNMENT_REDACT_PATTERN,
   STRUCTURED_JSON_SECRET_REDACT_PATTERN,
   STRUCTURED_JSON_PAYMENT_REDACT_PATTERN,
   AMBIGUOUS_QUOTED_SECRET_FIELD_REDACT_PATTERN,
@@ -369,22 +371,6 @@ const CONTEXTUAL_CREDENTIAL_REDACT_PATTERNS = [
   String.raw`(^|[\s,;])(?:${FORM_BODY_FIRST_PAIR_KEYS})=([^&\s]+)(?=&[A-Za-z_][A-Za-z0-9_.-]*=)`,
   STANDALONE_ASSIGNMENT_QUOTED_REDACT_PATTERN,
   STANDALONE_ASSIGNMENT_REDACT_PATTERN,
-] as const;
-
-const TELEGRAM_TOKEN_REDACT_PATTERNS = [
-  TELEGRAM_BOT_TOKEN_REDACT_PATTERN,
-  TELEGRAM_TOKEN_REDACT_PATTERN,
-] as const;
-
-export const ALWAYS_ON_TEXT_REDACT_PATTERNS = [
-  ...CONTEXTUAL_CREDENTIAL_REDACT_PATTERNS,
-  ...TELEGRAM_TOKEN_REDACT_PATTERNS,
-] as const;
-
-const DEFAULT_REDACT_FIELD_PATTERNS: readonly RedactPattern[] = [
-  ENV_ASSIGNMENT_REDACT_PATTERN,
-  ESCAPED_ENV_ASSIGNMENT_REDACT_PATTERN,
-  ...CONTEXTUAL_CREDENTIAL_REDACT_PATTERNS,
   CONFIG_QUOTED_ASSIGNMENT_REDACT_PATTERN,
   CONFIG_ASSIGNMENT_REDACT_PATTERN,
   // Runs where the generic rule handled bare `pass:`, before the namespaced and prefixed rules.
@@ -486,7 +472,8 @@ export const VENDOR_TOKEN_REDACT_PATTERNS: readonly string[] = [
   String.raw`(hf_[A-Za-z0-9]{10,})`,
   String.raw`(api_org_[A-Za-z0-9]{20,})`,
   String.raw`(r8_[A-Za-z0-9]{10,})`,
-  ...TELEGRAM_TOKEN_REDACT_PATTERNS,
+  TELEGRAM_BOT_TOKEN_REDACT_PATTERN,
+  TELEGRAM_TOKEN_REDACT_PATTERN,
 ];
 
 export const DEFAULT_REDACT_PATTERNS: readonly RedactPattern[] = [
@@ -498,6 +485,16 @@ export const DEFAULT_REDACT_PATTERNS: readonly RedactPattern[] = [
 
 // Browser callers share the canonical patterns without constructing backend-only projections.
 export function createBackendRedactPatterns() {
+  // Select the contiguous contextual rules only in the backend; the browser
+  // consumes the flat default table without constructing this second policy.
+  const alwaysOnText = [
+    ...DEFAULT_REDACT_FIELD_PATTERNS.slice(
+      DEFAULT_REDACT_FIELD_PATTERNS.indexOf(STRUCTURED_JSON_SECRET_REDACT_PATTERN),
+      DEFAULT_REDACT_FIELD_PATTERNS.indexOf(STANDALONE_ASSIGNMENT_REDACT_PATTERN) + 1,
+    ),
+    TELEGRAM_BOT_TOKEN_REDACT_PATTERN,
+    TELEGRAM_TOKEN_REDACT_PATTERN,
+  ];
   const bodySecretKeys = new Set([
     "access_token",
     "auth_token",
@@ -625,6 +622,7 @@ export function createBackendRedactPatterns() {
   ]);
 
   return {
+    alwaysOnText,
     bodySecretKeys,
     credentialHeaderField,
     formAware,

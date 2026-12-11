@@ -44,7 +44,6 @@ import {
   type ResolvedRedactPattern,
 } from "./redact-pattern-runtime.js";
 import {
-  ALWAYS_ON_TEXT_REDACT_PATTERNS,
   AWS_SECRET_ACCESS_KEY_FIELD_KEYS,
   AWS_SECRET_ACCESS_KEY_MATCHER,
   createBackendRedactPatterns,
@@ -678,7 +677,7 @@ export function redactSensitiveText(text: string, options?: RedactOptions): stri
   const patterns = config.patterns;
   if (Array.isArray(patterns) && patterns.length > 0) {
     return redactText(exactRedacted, resolvePatterns(patterns), {
-      independentPatterns: resolvePatterns(ALWAYS_ON_TEXT_REDACT_PATTERNS),
+      independentPatterns: resolvePatterns(backendPatterns.alwaysOnText),
     });
   }
   return redactSensitiveTextWithOptions(exactRedacted, config);
