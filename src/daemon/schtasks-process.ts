@@ -288,7 +288,7 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
       for (const [pid, startedAt] of ancestors) {
         captured.starts.set(pid, startedAt);
       }
-      return [...ancestors.keys()].reverse();
+      return [...ancestors.keys()].toReversed();
     }
     // A listener can be dual-stack or belong to another task; Windows control requires CIM argv proof.
     return [];
