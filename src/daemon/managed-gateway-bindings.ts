@@ -20,7 +20,7 @@ export type ManagedGatewayBinding = {
 /** Inspect the exact discovered owner; Startup definitions must never borrow Task state. */
 export async function readManagedGatewayBindingState(
   binding: ManagedGatewayBinding,
-  options: { timeoutMs?: number; requireStaticWindowsLauncher?: boolean } = {},
+  options: { timeoutMs?: number } = {},
 ): Promise<LoadedLaunchAgentState> {
   if (process.platform === "darwin") {
     const { readLoadedLaunchAgentState } = await import("./launchd-runtime.js");
@@ -45,7 +45,6 @@ export async function readManagedGatewayBindingState(
     requireLoadedCommand: true,
     ...(binding.systemdReadTarget ? { systemdReadTarget: binding.systemdReadTarget } : {}),
     ...(binding.windowsStartupEntry ? { windowsStartupEntry: binding.windowsStartupEntry } : {}),
-    ...(options.requireStaticWindowsLauncher ? { requireStaticWindowsLauncher: true } : {}),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
 }
@@ -150,9 +149,6 @@ export async function discoverManagedGatewayBindings(
         continue;
       }
       if (svc.windowsProfile === undefined) {
-        if (options.requireComplete) {
-          throw new Error("Managed Windows Gateway profile could not be inspected.");
-        }
         continue;
       }
       if (svc.windowsStartupEntry !== undefined) {

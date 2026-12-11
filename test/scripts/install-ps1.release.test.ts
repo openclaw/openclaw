@@ -313,12 +313,16 @@ function Get-Command {
 }
 function Invoke-OpenClawCommand {
     $selected = Get-OpenClawCommandPath
+    if (($args -join ' ') -eq '--version') {
+        if ([IO.File]::ReadAllText($selected) -match [regex]::Escape($script:GitEntry)) { return 'git-fixture-version' }
+        return 'npm-fixture-version'
+    }
     if (-not $selected -or [IO.File]::ReadAllText($selected) -notmatch [regex]::Escape($script:GitEntry)) { throw 'Git CLI was not selected for migration' }
     switch ($args -join ' ') {
         'daemon status --json' { return '{"service":{"loaded":false}}' }
         'doctor --fix --non-interactive' {
             $script:DoctorRan = $true
-            if ($script:PublicationFails -and $layout -eq 'shared') { throw 'saved task still needs npm' }
+            if ($script:DoctorFails) { throw 'saved task still needs npm' }
         }
         '--version' { return 'fixture-version' }
         default { throw "unexpected CLI command: $args" }
@@ -330,7 +334,8 @@ function node {
     if ($args[0] -eq '-') {
         $script:RefreshReached = $true
         if ($args[2] -ne $script:PackageRoot) { throw 'wrong npm owner sent for task inspection' }
-        if ($script:PublicationFails) { $global:LASTEXITCODE = 1; return }
+        try { Invoke-OpenClawCommand doctor --fix --non-interactive } catch { $global:LASTEXITCODE = 1; return }
+        if ($script:PublicationFails) { $global:LASTEXITCODE = 2; return }
         [IO.File]::WriteAllText($script:SavedCommand, $script:GitEntry)
     } elseif ($args[0] -notin @($script:GitEntry, $npmEntry) -or $args[1] -ne '--version') { throw "unexpected node command: $args" }
 }
@@ -388,12 +393,16 @@ try {
             continue
         }
         $script:PublicationFails = $true
+        $script:DoctorFails = $layout -eq 'shared'
         $null = Main
         $expectedExit = if ($layout -eq 'shared') { 1 } else { 0 }
         if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne $expectedExit) { throw 'First fault changed the mandatory Doctor outcome' }
         if (-not (Test-Path -LiteralPath $npmEntry) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Failed publication stranded the saved task' }
-        $script:PublicationFails = $false
+        $script:DoctorFails = $false
         $script:InstallExitCode = 0
+        $retainedOutput = Main 6>&1 | Out-String
+        if ($retainedOutput -match 'OpenClaw installed successfully|Upgrade complete' -or $retainedOutput -notmatch 'Git switch incomplete' -or $retainedOutput -notmatch 'npm-fixture-version' -or $retainedOutput -notmatch [regex]::Escape($npmShim)) { throw 'Retained npm was reported as a completed Git switch' }
+        $script:PublicationFails = $false
         if ($layout -eq 'shared') {
             $script:UninstallFails = $true
             $failedOutput = Main 6>&1 | Out-String

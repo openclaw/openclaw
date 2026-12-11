@@ -173,6 +173,7 @@ async function scanWindowsStartupEntries(
   env: Record<string, string | undefined>,
   errors: GatewayServiceInventory["errors"],
   deadline: number,
+  includeNode = false,
 ): Promise<InspectedGatewayService[]> {
   const {
     readScheduledTaskCommand,
@@ -256,7 +257,9 @@ async function scanWindowsStartupEntries(
     const name = entry.slice(0, -4);
     const pathname = path.join(directory, entry);
     const pathIdentity = path.win32.normalize(pathname).toLowerCase();
-    let gateway = /(?:openclaw|clawdbot).*gateway/i.test(name);
+    let gateway =
+      /(?:openclaw|clawdbot).*gateway/i.test(name) ||
+      (includeNode && /openclaw.*node/iu.test(name));
     let marker: Marker | undefined;
     try {
       const command = await readStartupEntryCommand(pathname, {
@@ -276,7 +279,7 @@ async function scanWindowsStartupEntries(
       marker = serviceMarker ? "openclaw" : (commandMarker ?? undefined);
       const profile = resolveWindowsServiceCommandProfile(command);
       const label = command.environment?.OPENCLAW_WINDOWS_TASK_NAME?.trim() || name;
-      if (!marker || (!gateway && marker !== "clawdbot")) {
+      if (!marker || (!gateway && marker !== "clawdbot" && !includeNode)) {
         continue;
       }
       services.push({
@@ -529,7 +532,11 @@ async function scanGatewayServices(
         ]) ?? [];
       const selected =
         normalizeWindowsTaskIdentity(name) === normalizeWindowsTaskIdentity(resolveTaskName(env));
-      const knownTask = selected || isOpenClawGatewayTaskName(name) || isLegacyLabel(name);
+      const knownTask =
+        selected ||
+        isOpenClawGatewayTaskName(name) ||
+        isLegacyLabel(name) ||
+        (requireComplete && /^\\?OpenClaw Node(?: \([^\r\n]+\))?$/iu.test(name));
       const launcherReference = actionArgv.some((argv) =>
         argv.some((arg) => /\.(?:bat|cmd|vbs)$/i.test(arg) && detectLauncherGatewayMarker(arg)),
       );
@@ -669,7 +676,7 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
-    for (const service of await scanWindowsStartupEntries(env, errors, deadline)) {
+    for (const service of await scanWindowsStartupEntries(env, errors, deadline, requireComplete)) {
       push(service);
     }
     return inventory;
@@ -700,4 +707,19 @@ export async function listManagedOpenClawGatewayServices(
       .map(({ extra: _extra, managedGateway: _managed, ...service }) => service),
     errors: inventory.errors,
   };
+}
+
+export async function hasOtherWindowsServiceBindings(
+  env: Record<string, string | undefined>,
+  selectedTask: string,
+): Promise<boolean> {
+  const inventory = await scanGatewayServices(env, { deep: true }, true);
+  return (
+    inventory.errors.length > 0 ||
+    inventory.services.some(
+      (service) =>
+        service.sourcePath !== undefined ||
+        normalizeWindowsTaskIdentity(service.label) !== normalizeWindowsTaskIdentity(selectedTask),
+    )
+  );
 }

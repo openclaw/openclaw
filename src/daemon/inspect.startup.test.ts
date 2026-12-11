@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { runInstallerDisabledGatewayRefresh } from "../cli/daemon-cli/install.js";
 import { maybeScanExtraGatewayServices } from "../commands/doctor-gateway-services.js";
 import { createDoctorPrompter } from "../commands/doctor-prompter.js";
 import * as doctorServicePolicy from "../commands/doctor-service-repair-policy.js";
@@ -18,6 +17,7 @@ import { encodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.
 import * as probeHosts from "./gateway-service-probe-hosts.js";
 import {
   findExtraGatewayServices,
+  hasOtherWindowsServiceBindings,
   listManagedOpenClawGatewayServices,
   renderGatewayServiceCleanupHints,
 } from "./inspect.js";
@@ -428,55 +428,35 @@ function mockTask(task: ReturnType<typeof taskSnapshot>, list = true) {
 }
 
 const effective = { requireEffective: true, requireLoaded: true };
-it.each(["task", "Startup", "unavailable"])(
-  "keeps npm when the selected task is absent and a sibling is %s",
+it.each(["task", "node", "Startup", "unavailable", "none"])(
+  "vetoes retirement for another binding or incomplete discovery: %s",
   async (kind) => {
-    for (const [key, value] of Object.entries(environment())) {
-      vi.stubEnv(key, value);
-    }
-    vi.stubEnv("USERPROFILE", root);
-    vi.stubEnv("OPENCLAW_STATE_DIR", root);
-    vi.stubEnv("OPENCLAW_TASK_SCRIPT", undefined);
-    const packageRoot = path.join(root, "node_modules", "openclaw");
-    await fs.mkdir(path.join(packageRoot, "dist"), { recursive: true });
-    const entry = path.join(await fs.realpath(packageRoot), "dist", "entry.js");
-    await fs.writeFile(entry, "");
-    await fs.writeFile(path.join(packageRoot, "package.json"), '{"name":"openclaw"}');
-    const sibling = {
-      ...taskSnapshot(
-        "\\OpenClaw Gateway (work)",
-        "C:/Node/node.exe",
-        quoteArgv([entry, "--profile", "work", "gateway"]),
-      ),
-      state: 1,
-      enabled: false,
-    };
+    const env = { ...environment(), USERPROFILE: root, OPENCLAW_STATE_DIR: root };
+    const sibling = taskSnapshot(
+      kind === "node" ? "OpenClaw Node (work)" : "OpenClaw Gateway (work)",
+      "C:/Node/node.exe",
+      quoteArgv([
+        "C:/Applications/openclaw/dist/index.js",
+        "--profile",
+        "work",
+        kind === "node" ? "node" : "gateway",
+      ]),
+    );
     if (kind === "Startup") {
-      const { scriptPath } = await startup("cmd", "OpenClaw Gateway (rescue)");
-      await fs.writeFile(
-        scriptPath,
-        '@echo off\r\n"C:/Node/node.exe" "' + entry + '" --profile rescue gateway\r\n',
-      );
+      await startup("cmd", "OpenClaw Gateway (rescue)");
     }
     vi.mocked(spawnSync).mockImplementation((_command, args) => {
       const script = Buffer.from(args?.at(-1) ?? "", "base64").toString("utf16le");
-      const encoded = /FromBase64String\('([^']*)'\)/.exec(script)?.[1] ?? "";
-      const name = Buffer.from(encoded, "base64").toString("utf8");
       if (script.includes("Read-Folder")) {
         return kind === "unavailable"
           ? nativeResult("", { status: 2 })
-          : nativeResult(JSON.stringify(kind === "task" ? [sibling] : []));
-      }
-      if (name.replace(/^\\/u, "") === "OpenClaw Gateway (work)") {
-        return nativeResult(JSON.stringify(sibling));
+          : nativeResult(JSON.stringify(["task", "node"].includes(kind) ? [sibling] : []));
       }
       return nativeResult("-2147024894", { status: 1 });
     });
-    if (kind === "unavailable") {
-      await expect(runInstallerDisabledGatewayRefresh(packageRoot)).rejects.toThrow();
-    } else {
-      await expect(runInstallerDisabledGatewayRefresh(packageRoot)).resolves.toBe(false);
-    }
+    await expect(hasOtherWindowsServiceBindings(env, "OpenClaw Gateway")).resolves.toBe(
+      kind !== "none",
+    );
   },
 );
 const inspectionError = "Effective Scheduled Task service command could not be inspected.";

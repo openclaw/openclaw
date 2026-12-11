@@ -488,7 +488,24 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   await writePackageRoot(npm, "1.0.0");
   await writePackageRoot(checkout, "2.0.0");
   await fs.writeFile(replacement, "");
-  const runtimePath = path.join(root, path.basename(process.execPath));
+  const doctorProof = path.join(root, "doctor.json");
+  await fs.writeFile(
+    path.join(checkout, "openclaw.mjs"),
+    `
+    import fs from 'node:fs';
+    fs.writeFileSync(${JSON.stringify(doctorProof)}, JSON.stringify({
+      argv: process.argv.slice(2), cwd: process.cwd(), runtime: process.execPath,
+      state: process.env.OPENCLAW_STATE_DIR, config: process.env.OPENCLAW_CONFIG_PATH,
+      launcher: fs.readFileSync(${JSON.stringify(scriptPath)}, 'utf8')
+    }));
+    if (fs.existsSync(${JSON.stringify(doctorProof + ".fail")})) process.exit(1);
+  `,
+  );
+
+  const runtimePath = path.join(
+    root,
+    host === "win32" ? path.basename(process.execPath) : "node.exe",
+  );
   copyTreeCloseOnExec(process.execPath, runtimePath);
   const shellState = path.join(root, ".openclaw-cutover");
   const state = path.join(root, "saved state");
@@ -599,6 +616,11 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
         process.env.CUTOVER_BOOTSTRAP_SCOPE,
       ];
     });
+    await fs.writeFile(doctorProof + ".fail", "");
+    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
+    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    await fs.unlink(doctorProof + ".fail");
     const mayRetire = await runInstallerDisabledGatewayRefresh(npm);
     expect
       .soft(bootstrap)
@@ -613,6 +635,15 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     expect(native.stop).not.toHaveBeenCalled();
     expect(native.exec.mock.calls.every(([command]) => command[0] === "/Query")).toBe(true);
     expect(mayRetire).toBe(true);
+    const doctor = JSON.parse(await fs.readFile(doctorProof, "utf8"));
+    expect(doctor).toMatchObject({
+      argv: ["doctor", "--fix", "--non-interactive"],
+      cwd: root,
+      runtime: runtimePath,
+      state,
+      config,
+    });
+    expect(doctor.launcher).toBe(content);
   } finally {
     await closeStateDatabaseForTest();
     process.argv = callerArgv;

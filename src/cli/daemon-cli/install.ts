@@ -26,12 +26,9 @@ import {
   readServiceHeapExecArgv,
   resolveGatewayHeapNodeOptions,
 } from "../../daemon/gateway-heap.js";
-import {
-  discoverManagedGatewayBindings,
-  readManagedGatewayBindingState,
-} from "../../daemon/managed-gateway-bindings.js";
+import { hasOtherWindowsServiceBindings } from "../../daemon/inspect.js";
 import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daemon/program-args.js";
-import { isNodeRuntime, resolveRuntimeScriptPosition } from "../../daemon/runtime-binary.js";
+import { isNodeRuntime } from "../../daemon/runtime-binary.js";
 import {
   resolveRecordedDaemonRuntime,
   resolveReplacementServiceNode,
@@ -41,14 +38,8 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
+import { readScheduledTaskCommand, resolveTaskName } from "../../daemon/schtasks-layout.js";
 import {
-  readScheduledTaskCommand,
-  resolveTaskName,
-  resolveTaskScriptPath,
-  resolveStartupEntryPaths,
-} from "../../daemon/schtasks-layout.js";
-import {
-  isScheduledTaskDefinitionAbsent,
   probeScheduledTaskState,
   probeScheduledTaskUpdateAccess,
 } from "../../daemon/schtasks-state-probe.js";
@@ -101,6 +92,7 @@ import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
+import { spawnCommand } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
 import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/environment.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
@@ -177,62 +169,6 @@ export function mergeInstallInvocationEnv(params: {
   };
 }
 
-async function savedGatewayIsIndependentOfNpm(
-  npmRoot: string,
-  command: GatewayServiceCommandConfig,
-  launcherPaths: readonly string[] = [],
-  pinnedRuntime = false,
-) {
-  const { programArguments: args, workingDirectory: cwd, environment } = command;
-  const [runner] = args;
-  const entry = resolveServiceEntrypointIndex(args);
-  const { position } = resolveRuntimeScriptPosition(args);
-  const nodeOptions = resolveEnvironmentValue(environment, "NODE_OPTIONS", "win32") ?? "";
-  if (
-    !runner ||
-    !path.isAbsolute(runner) ||
-    !entry ||
-    !(position === entry || (pinnedRuntime && entry === 1)) ||
-    readServiceHeapExecArgv(args).join(" ") !== args.slice(1, entry).join(" ") ||
-    resolveGatewayHeapNodeOptions(nodeOptions) !== nodeOptions ||
-    !isForegroundGatewayRunArgv(args.slice(entry - 1)) ||
-    (await gatewayServiceCommandMatchesRoot(npmRoot, command)) !== false
-  ) {
-    return false;
-  }
-  const paths = [runner, args[entry], cwd, command.sourcePath, ...launcherPaths];
-  for (let i = entry + 1; i < args.length; i++) {
-    const fileOption = /^--(?:password-file|token-file|raw-stream-path)(?:=(.*))?$/u.exec(args[i]!);
-    if (fileOption) {
-      paths.push(fileOption[1] ?? args[++i]);
-    }
-  }
-  for (const [key, value] of Object.entries(environment ?? {})) {
-    if (/^(?:PATH|NODE_PATH|SSL_CERT_DIR)$/iu.test(key)) {
-      paths.push(...value.split(";").map((part) => part.trim().replace(/^"|"$/gu, "")));
-    } else if (
-      /^(?:HOME|USERPROFILE|OPENCLAW_(?:HOME|STATE_DIR|CONFIG_PATH|TASK_SCRIPT|WRAPPER)|NODE_(?:COMPILE_CACHE|EXTRA_CA_CERTS)|SSL_CERT_FILE|OPENSSL_CONF|TEMP|TMP|TMPDIR)$/iu.test(
-        key,
-      )
-    ) {
-      paths.push(value);
-    }
-  }
-  for (const value of paths) {
-    if (!value) {
-      continue;
-    }
-    if (!path.isAbsolute(value) && (!cwd || path.win32.parse(value).root)) {
-      return false;
-    }
-    const file = path.isAbsolute(value) ? value : path.resolve(cwd ?? "", value);
-    if (isPathInside(npmRoot, file) || isPathInside(npmRoot, await fs.realpath(file))) {
-      return false;
-    }
-  }
-  return (await fs.stat(runner)).isFile();
-}
-
 export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   if (process.platform !== "win32") {
     throw new Error("Installer disabled-task refresh requires Windows.");
@@ -252,65 +188,81 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       savedScript = { edit, externalRedirection };
     },
   });
-  const siblingsAreIndependent = async () => {
-    for (const binding of await discoverManagedGatewayBindings(invokingEnv, {
-      requireComplete: true,
-    })) {
-      if (
-        command &&
-        task.status === "found" &&
-        !binding.windowsStartupEntry &&
-        normalizeWindowsTaskIdentity(resolveTaskName(binding.env)) ===
-          normalizeWindowsTaskIdentity(taskName)
-      ) {
-        continue;
-      }
-      const state = await readManagedGatewayBindingState(binding, {
-        requireStaticWindowsLauncher: true,
-      });
-      if (
-        !state.command ||
-        state.loadState.status === "unknown" ||
-        state.runtime?.status === "unknown" ||
-        state.command.managedOverrides?.launcher ||
-        !(await savedGatewayIsIndependentOfNpm(
-          npmRoot,
-          state.command,
-          state.command.definitionPaths,
-        ))
-      ) {
-        return false;
-      }
-    }
-    return true;
-  };
+  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+  if (!root) {
+    throw new Error("Could not locate the candidate Git installation.");
+  }
+  const savedEnv = mergeGatewayServiceEnv(invokingEnv, command);
+  const savedTask = normalizeOptionalString(
+    resolveEnvironmentValue(command?.environment, "OPENCLAW_WINDOWS_TASK_NAME", "win32"),
+  );
+  if (
+    savedTask &&
+    normalizeWindowsTaskIdentity(savedTask) !== normalizeWindowsTaskIdentity(taskName)
+  ) {
+    throw new Error("The saved Gateway scope could not be verified for candidate Doctor.");
+  }
+  savedEnv.OPENCLAW_WINDOWS_TASK_NAME = savedTask ?? taskName;
+  const blocked =
+    resolveDaemonInstallBlockMessage("gateway") ??
+    resolveDaemonInstallBlockMessage("gateway", savedEnv);
+  if (blocked) {
+    throw new Error(blocked);
+  }
+  if (
+    [savedEnv.OPENCLAW_STATE_DIR, savedEnv.OPENCLAW_CONFIG_PATH, command?.workingDirectory].some(
+      (value) =>
+        value && !/^~(?:[\\/]|$)/u.test(value) && path.resolve(value) !== path.normalize(value),
+    )
+  ) {
+    throw new Error("The saved Gateway scope could not be verified for candidate Doctor.");
+  }
+  await spawnCommand(
+    [
+      command?.programArguments[0] ?? process.execPath,
+      path.join(root, "openclaw.mjs"),
+      "doctor",
+      "--fix",
+      "--non-interactive",
+    ],
+    {
+      baseEnv: savedEnv,
+      cwd: command?.workingDirectory,
+      stdin: "ignore",
+      stdout: "inherit",
+      stderr: "inherit",
+    },
+  );
+  const noOtherBindings = async () =>
+    !(await hasOtherWindowsServiceBindings(invokingEnv, taskName));
   if (!command) {
-    return (
-      (await isScheduledTaskDefinitionAbsent({
-        taskName,
-        resolveDefinitionPaths: () => [
-          resolveTaskScriptPath(invokingEnv),
-          ...resolveStartupEntryPaths(invokingEnv),
-        ],
-      })) && siblingsAreIndependent()
-    );
+    return false;
   }
   const matches = await gatewayServiceCommandMatchesRoot(npmRoot, command);
   if (matches === null || task.status !== "found" || typeof task.enabled !== "boolean") {
     return false;
   }
-  const paths = [
-    ...launchers.keys(),
-    ...(task.actions ?? []).flatMap(({ path: executable, workingDirectory }) => [
-      executable,
-      workingDirectory,
-    ]),
-  ];
+  const entry = resolveServiceEntrypointIndex(command.programArguments);
+  const nodeOptions = resolveEnvironmentValue(command.environment, "NODE_OPTIONS", "win32") ?? "";
+  const supported = Boolean(
+    entry &&
+    savedScript &&
+    !savedScript.externalRedirection &&
+    isForegroundGatewayRunArgv(command.programArguments.slice(entry - 1)) &&
+    readServiceHeapExecArgv(command.programArguments).join(" ") ===
+      command.programArguments.slice(1, entry).join(" ") &&
+    resolveGatewayHeapNodeOptions(nodeOptions) === nodeOptions &&
+    !isPathInside(npmRoot, await fs.realpath(command.programArguments[0]!)) &&
+    (!command.workingDirectory ||
+      !isPathInside(npmRoot, await fs.realpath(command.workingDirectory))),
+  );
+  const replacement = path.join(root, "dist", "entry.js");
   if (!matches) {
     return (
-      !savedScript?.externalRedirection &&
-      (await savedGatewayIsIndependentOfNpm(npmRoot, command, paths)) &&
-      siblingsAreIndependent()
+      command.programArguments[resolveServiceEntrypointIndex(command.programArguments) ?? 0] ===
+        replacement &&
+      supported &&
+      noOtherBindings()
     );
   }
   if (
@@ -325,18 +277,15 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   const entryIndex = resolveServiceEntrypointIndex(programArguments);
   const oldEntry = programArguments[entryIndex ?? 0]!;
   const runner = programArguments[0]!;
-  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (
     !sourcePath ||
     !savedScript ||
     command.startupEntryPaths?.length ||
     !entryIndex ||
-    !root ||
     [oldEntry, runner].some((value) => path.resolve(value) !== path.normalize(value))
   ) {
     return false;
   }
-  const replacement = path.join(root, "dist", "entry.js");
   const oldPhysical = await fs.realpath(oldEntry);
   if (
     !(await fs.stat(replacement)).isFile() ||
@@ -349,31 +298,6 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   }
 
   const content = savedScript.edit(entryIndex, replacement);
-  const savedEnv = mergeGatewayServiceEnv(process.env, command);
-  const savedTask = normalizeOptionalString(
-    resolveEnvironmentValue(command.environment, "OPENCLAW_WINDOWS_TASK_NAME", "win32"),
-  );
-  if (
-    savedTask &&
-    normalizeWindowsTaskIdentity(savedTask) !== normalizeWindowsTaskIdentity(taskName)
-  ) {
-    return false;
-  }
-  savedEnv.OPENCLAW_WINDOWS_TASK_NAME = savedTask ?? taskName;
-  const blocked =
-    resolveDaemonInstallBlockMessage("gateway") ??
-    resolveDaemonInstallBlockMessage("gateway", savedEnv);
-  if (blocked) {
-    throw new Error(blocked);
-  }
-  if (
-    [savedEnv.OPENCLAW_STATE_DIR, savedEnv.OPENCLAW_CONFIG_PATH, command.workingDirectory].some(
-      (value) =>
-        value && !/^~(?:[\\/]|$)/u.test(value) && path.resolve(value) !== path.normalize(value),
-    )
-  ) {
-    return false;
-  }
   const { installDatabaseProcessRole } =
     await import("../../infra/database-engine/admission-scope.js");
   const { ensureOpenClawExecMarkerOnProcess } = await import("../../infra/openclaw-exec-env.js");
@@ -426,13 +350,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
             mayRetire = Boolean(
               staged &&
               (!staged.pin || !isPathInside(npmRoot, await fs.realpath(staged.pin.path))) &&
-              !savedScript?.externalRedirection &&
-              (await savedGatewayIsIndependentOfNpm(
-                npmRoot,
-                staged.command,
-                paths,
-                Boolean(staged.pin),
-              )),
+              supported,
             );
           } finally {
             try {
@@ -448,7 +366,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       process.exitCode = 1;
     },
   });
-  return mayRetire && !process.exitCode && siblingsAreIndependent();
+  return mayRetire && !process.exitCode && noOtherBindings();
 }
 
 /** Install or refresh the managed Gateway service. */

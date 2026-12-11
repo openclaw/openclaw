@@ -2333,14 +2333,14 @@ const previousRoot = process.argv[3];
 process.argv = [process.execPath, path.join(root, "openclaw.mjs"), "gateway", "install", "--force"];
 import(pathToFileURL(path.join(root, "dist", "cli", "daemon-cli.js")).href)
   .then(async ({ runInstallerDisabledGatewayRefresh }) => {
-    if (await runInstallerDisabledGatewayRefresh(previousRoot) !== true) process.exitCode = 1;
+    if (await runInstallerDisabledGatewayRefresh(previousRoot) !== true) process.exitCode = 2;
   })
   .catch((error) => { console.error(error); process.exitCode = 1; });
 '@
     $refresh | & node - $installRoot $PreviousNpmRoot | Out-Host
-    if ($LASTEXITCODE -ne 0) {
-        throw "The saved Gateway command still needs the previous npm install, or could not be verified."
-    }
+    if ($LASTEXITCODE -eq 2) { return $false }
+    if ($LASTEXITCODE -ne 0) { throw "Candidate Doctor or saved Gateway inspection failed." }
+    return $true
 }
 
 function Refresh-GatewayServiceIfLoaded {
@@ -2659,15 +2659,16 @@ function Main {
         $mayRetireNpm = $false
         if ($previousNpmRoot) {
             try {
-                Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
-                $mayRetireNpm = $true
+                $mayRetireNpm = Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
             } catch {
-                Write-Host "[!] Keeping the previous npm install because a saved Gateway command may still need it. Run 'openclaw gateway status --no-probe' for the affected profiles. Leave disabled tasks disabled. $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-Host "[!] $($_.Exception.Message) Keeping the previous npm install." -ForegroundColor Red
+                Fail-Install
+                return
             }
         }
 
         # Step 3: Run doctor for migrations if upgrading or git install
-        if ($isUpgrade -or $InstallMethod -eq "git") {
+        if (-not $previousNpmRoot -and ($isUpgrade -or $InstallMethod -eq "git")) {
             $doctorResults = @(Run-Doctor)
             if (-not (Test-BooleanSuccessResult -Results $doctorResults)) {
                 Fail-Install
@@ -2698,9 +2699,6 @@ function Main {
                 return
             }
         }
-        try {
-            $installedVersion = (Invoke-OpenClawCommand --version 2>$null).Trim()
-        } catch { }
     } finally {
         if ($previousNpmRoot) {
             if ($restoreNpm) {
@@ -2713,6 +2711,17 @@ function Main {
             }
             Complete-NpmShimBackup -Backup $npmShimBackup
         }
+    }
+
+    try {
+        $installedVersion = (Invoke-OpenClawCommand --version 2>$null).Trim()
+    } catch { }
+    if ($previousNpmRoot -and $restoreNpm) {
+        Write-Host "[!] Git switch incomplete. Keeping npm because another managed service exists or safe removal could not be verified. Leave disabled tasks disabled." -ForegroundColor Yellow
+        Write-Host "Selected command: $(Get-OpenClawCommandPath)" -ForegroundColor Cyan
+        Write-Host "Selected version: $installedVersion" -ForegroundColor Cyan
+        Write-Host "Source checkout prepared at: $GitDir" -ForegroundColor Cyan
+        return $true
     }
 
     if (-not $installedVersion -and $InstallMethod -eq "npm") {
