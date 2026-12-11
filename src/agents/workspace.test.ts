@@ -242,7 +242,7 @@ it("refuses to re-seed a future-attested workspace after only generated remnants
 });
 
 it("seeds Knowledge workspaces without the file-memory instructions", async () => {
-  await ensureWorkspace(true, { memoryPlugin: "knowledge" });
+  await ensureWorkspace(true, { memoryPlugin: " knowledge " });
   const instructions = await readWorkspaceFile(AGENTS);
   expect(instructions).toContain("## Red Lines");
   expect(instructions).toContain("## Tools");

@@ -313,7 +313,7 @@ it("retains package bootstrap custody through a fresh process after setup fails"
       error: { message: expect.stringContaining("Fixture dependency failure") },
     });
     // The offline CLI gives the kept agent its default files; BOOTSTRAP.md stays held.
-    await seedDeferredWorkspaceDefaults(plan.agent.workspace);
+    await seedDeferredWorkspaceDefaults(plan.agent.workspace, config);
     await closeOpenClawStateDatabaseAsync();
     const script = [
       'import { ensureAgentWorkspace } from "./src/agents/workspace.ts";',
@@ -370,7 +370,15 @@ it.each([
     const workspace = state.path("workspace");
     await fs.mkdir(workspace);
     await holdWorkspaceBootstrap(workspace);
-    await seedDeferredWorkspaceDefaults(workspace, defaults);
+    await seedDeferredWorkspaceDefaults(workspace, {
+      agents: { defaults },
+      plugins: { slots: { memory: "knowledge" } },
+    });
+    if (files.length > 0) {
+      expect(await fs.readFile(path.join(workspace, "AGENTS.md"), "utf8")).not.toContain(
+        "MEMORY.md",
+      );
+    }
     expect((await fs.readdir(workspace)).toSorted()).toEqual(files);
   });
 });

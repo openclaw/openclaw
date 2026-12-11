@@ -6,6 +6,7 @@ import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
+import { normalizeSlotValue } from "../plugins/slots.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import {
   DEFAULT_AGENTS_FILENAME,
@@ -151,14 +152,12 @@ export async function loadWorkspaceTemplate(
   memoryPlugin?: string | null,
 ): Promise<string> {
   const template = await readWorkspaceTemplate(name);
-  const marker = /^<!-- workspace-file-memory -->(\r?\n)\1/mu;
-  if (name !== DEFAULT_AGENTS_FILENAME || !marker.test(template)) {
+  if (name !== DEFAULT_AGENTS_FILENAME) {
     return template;
   }
-  const section =
-    memoryPlugin === "knowledge" ? "" : await readWorkspaceTemplate("AGENTS.file-memory.md");
   return template.replace(
-    marker,
-    (_match, newline: string) => section && section.trimEnd() + newline + newline,
+    /^<!-- workspace-file-memory -->\r?\n(?:\r?\n)?([\s\S]*?)^<!-- \/workspace-file-memory -->\r?\n(?:\r?\n)?/mu,
+    (_section, instructions: string) =>
+      normalizeSlotValue(memoryPlugin) === "knowledge" ? "" : instructions,
   );
 }
