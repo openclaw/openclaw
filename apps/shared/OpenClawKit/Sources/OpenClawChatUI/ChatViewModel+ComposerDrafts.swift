@@ -176,7 +176,17 @@ extension OpenClawChatViewModel {
             attachmentPositions: attachments.compactMap { self.composerDraftAttachmentPositions[$0.id] })
     }
 
-    func retireSubmittedSuggestionDraft(_ text: String, key: String, revision: UInt64, stored: Bool) async {
+    func retireSubmittedSuggestionDraft(
+        _ text: String, key: String, revision: UInt64, stored: Bool, recalled: Bool) async
+    {
+        if recalled {
+            if !self.isTransportDetached, self.visibleComposerKey == key,
+               self.composerRevisionsBySession[key] == revision, self.cancelInputRecall()
+            {
+                self.flushComposerDraftText()
+            }
+            return
+        }
         if stored, self.composerDraftSync.loadingKey == key { await self.composerDraftSync.load?.value }
         guard !self.isTransportDetached else { return }
         if self.visibleComposerKey == key, self.composerRevisionsBySession[key] == revision,

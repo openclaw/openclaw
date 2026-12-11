@@ -169,6 +169,7 @@ extension OpenClawChatViewModel {
         let key = self.visibleComposerKey
         let revision = self.composerRevision(for: session.key)
         let stored = self.composerDraftKey == key
+        let recalled = self.inputHistoriesBySession[key]?.isRecalling == true
         self.sessionParticipation.suggestions.isAdding = true
         self.errorText = nil
         return Task {
@@ -186,7 +187,8 @@ extension OpenClawChatViewModel {
             do {
                 let result = try await lease.request(request, as: OpenClawSessionSuggestionResult.self)
                 if isCurrent() { self.sessionParticipation.suggestions.apply(result.suggestion) }
-                await self.retireSubmittedSuggestionDraft(text, key: key, revision: revision, stored: stored)
+                await self.retireSubmittedSuggestionDraft(
+                    text, key: key, revision: revision, stored: stored, recalled: recalled)
             } catch {
                 guard isCurrent() else { return }
                 self.errorText = String(localized: "Couldn’t send the suggestion. Try again.")

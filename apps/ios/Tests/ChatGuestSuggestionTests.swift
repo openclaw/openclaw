@@ -17,6 +17,19 @@ struct ChatGuestSuggestionTests {
                     .utf8))
     }
 
+    private func guestChat(
+        _ row: OpenClawChatSessionEntry, store: OpenClawChatSQLiteTranscriptCache? = nil) async -> OpenClawChatViewModel
+    {
+        let model = OpenClawChatViewModel(
+            sessionKey: row.key, transport: LocalFixtureChatTransport(fixture: .appScreenshots), outbox: store)
+        model.syncComposerDraftKey()
+        await model.composerDraftSync.load?.value
+        model.sessions = [row]
+        model.healthOK = true
+        model.sessionParticipation.suggestions.target = model.currentSessionTarget
+        return model
+    }
+
     @Test func `invitation selects text suggestions`() throws {
         var row = try self.invitedRow()
         #expect(row.usesSuggestionComposer)
@@ -33,13 +46,8 @@ struct ChatGuestSuggestionTests {
 
     @Test func `guest submission uses the suggestion receipt`() async throws {
         let row = try self.invitedRow()
-        let model = OpenClawChatViewModel(
-            sessionKey: row.key,
-            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        let model = await self.guestChat(row)
         defer { model.detachTransport() }
-        model.sessions = [row]
-        model.healthOK = true
-        model.sessionParticipation.suggestions.target = model.currentSessionTarget
         model.input = "Add a museum stop."
         #expect(model.send() == nil)
         model.sessionParticipation.suggestions.addLease = .init(
@@ -70,15 +78,9 @@ struct ChatGuestSuggestionTests {
         let store = receipt == .acceptedInMemory ? nil : try OpenClawClientDatabases(directoryURL: directory)
             .store(gatewayID: "suggestion-fixture")
         let row = try self.invitedRow()
-        let model = OpenClawChatViewModel(
-            sessionKey: row.key, transport: LocalFixtureChatTransport(fixture: .appScreenshots), outbox: store)
+        let model = await self.guestChat(row, store: store)
         defer { model.detachTransport() }
-        model.syncComposerDraftKey()
-        await model.composerDraftSync.load?.value
         #expect(model.composerDraftKey == (store == nil ? nil : row.key))
-        model.sessions = [row]
-        model.healthOK = true
-        model.sessionParticipation.suggestions.target = model.currentSessionTarget
         let submittedText = "Add a museum stop."
         let otherKey = "agent:main:notes"
         model.sessionParticipation.suggestions.addLease = .init(
@@ -118,15 +120,42 @@ struct ChatGuestSuggestionTests {
         if let store { #expect(await store.loadComposerDraft(key: row.key)?.text == expected) }
     }
 
+    @Test(arguments: [false, true])
+    func `sending recalled text leaves the underlying draft intact`(switchAway: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try OpenClawClientDatabases(directoryURL: directory).store(gatewayID: "suggestion-fixture")
+        let row = try self.invitedRow()
+        let model = await self.guestChat(row, store: store)
+        defer { model.detachTransport() }
+        let submitted = "Add a museum stop."
+        let underlying = switchAway ? submitted : "Unfinished note."
+        model.input = underlying
+        model.recordSuccessfulInput(submitted, sessionKey: model.visibleComposerKey)
+        #expect(model.recallPreviousInput(caretOnFirstLine: true))
+        #expect(model.input == submitted)
+        model.sessionParticipation.suggestions.addLease = .init(
+            routeID: UUID(), methods: ["session.suggestions.add"], userID: "riley", isCurrent: { true },
+            send: { request in
+                #expect(request.params["text"]?.stringValue == submitted)
+                if switchAway { await model.switchSession(to: "agent:main:notes") }
+                return Data(Self.receiptJSON.utf8)
+            })
+        let submission = try #require(model.send())
+        await submission.value
+        if switchAway {
+            model.switchSession(to: row.key)
+            await model.composerDraftSync.load?.value
+        }
+        #expect(model.input == underlying)
+        await model.composerDraftWrites?.value
+        #expect(await store.loadComposerDraft(key: row.key)?.text == underlying)
+    }
+
     @Test func `refused suggestion preserves the draft`() async throws {
         let row = try self.invitedRow()
-        let model = OpenClawChatViewModel(
-            sessionKey: row.key,
-            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        let model = await self.guestChat(row)
         defer { model.detachTransport() }
-        model.sessions = [row]
-        model.healthOK = true
-        model.sessionParticipation.suggestions.target = model.currentSessionTarget
         model.sessionParticipation.suggestions.addLease = .init(
             routeID: UUID(), methods: ["session.suggestions.add", "session.suggestions.list"], userID: "riley",
             isCurrent: { true }, send: { _ in throw CancellationError() })
