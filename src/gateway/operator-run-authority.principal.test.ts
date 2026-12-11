@@ -73,6 +73,7 @@ import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-su
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import { cronWakeHandler } from "./server-methods/cron-wake.js";
+import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
@@ -394,7 +395,18 @@ it.for([
   },
 );
 
-it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
+it.for([
+  "disconnected",
+  "revoked",
+  "opaque",
+  "narrowed",
+  "sdk-expired",
+  "sdk-revoked",
+  "sdk-refused",
+  "sdk-stopped",
+  "sdk-gateway-closed",
+  "sdk-narrowed",
+] as const)(
   "retains only the manual wake writer’s authority: %s",
   async (scenario, { onTestFinished, signal }) => {
     await runEventFixture("manual-wake-writer", onTestFinished, async (state) => {
@@ -427,7 +439,11 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
       const contextParams = makeContextParams();
       const context = createGatewayRequestContext(contextParams);
       context.getRuntimeConfig = context.getCommittedRuntimeConfig = () => cfg;
-      const resolveGatewayContext = () => context;
+      const { createRequestGatewayMethodRegistry } = await import("./server-methods.js");
+      const methodRegistry = createRequestGatewayMethodRegistry();
+      context.getGatewayMethodRegistry = () => methodRegistry;
+      let gatewayCurrent = true;
+      const resolveGatewayContext = () => (gatewayCurrent ? context : undefined);
       const adapter = createGatewayCronTargetResolver(
         state.env,
         { warn: vi.fn() },
@@ -441,6 +457,8 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
         }),
       );
       const connection = new AbortController();
+      const sdkInvocation = new AbortController();
+      const sdkStop = new AbortController();
       const request = captureGatewayDeviceRevocation(
         context,
         { deviceId: "wake-writer", role: "operator" },
@@ -504,21 +522,45 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
       try {
         await expect(first.accepted).resolves.toEqual({ ok: true });
         await withinTest(firstStarted.promise, signal);
-        await withPluginRuntimeGatewayRequestScope(rpcScope, () =>
-          cronWakeHandler({
-            ...rpcScope,
-            req: { type: "req", id: "manual", method: "wake", params },
-            respond,
-            params,
-          }),
-        );
-        expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
+        if (scenario.startsWith("sdk-")) {
+          if (scenario === "sdk-refused") {
+            sdkInvocation.abort(new Error("SDK invocation ended"));
+          }
+          const dispatched = withPluginRuntimeGatewayRequestScope(rpcScope, () =>
+            dispatchGatewayMethodInProcess("wake", params, {
+              signal: sdkStop.signal,
+              sessionMutationCommitGuard: () => sdkInvocation.signal.throwIfAborted(),
+            }),
+          );
+          if (scenario === "sdk-refused") {
+            await expect(dispatched).rejects.toThrow("SDK invocation ended");
+          } else {
+            await expect(dispatched).resolves.toEqual({ ok: true });
+          }
+        } else {
+          await withPluginRuntimeGatewayRequestScope(rpcScope, () =>
+            cronWakeHandler({
+              ...rpcScope,
+              req: { type: "req", id: "manual", method: "wake", params },
+              respond,
+              params,
+            }),
+          );
+          expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
+        }
       } finally {
         request.release();
         connection.abort();
-        if (scenario === "revoked") {
+        sdkInvocation.abort(new Error("SDK invocation ended"));
+        if (scenario === "sdk-stopped") {
+          sdkStop.abort(new Error("SDK wake stopped"));
+        }
+        if (scenario === "sdk-gateway-closed") {
+          gatewayCurrent = false;
+        }
+        if (scenario === "revoked" || scenario === "sdk-revoked") {
           invalidateGatewayDeviceRevocation(context, "wake-writer", "operator");
-        } else if (scenario === "narrowed") {
+        } else if (scenario === "narrowed" || scenario === "sdk-narrowed") {
           setUserProfileRole(profile.id, "chatOnly");
         }
         releaseFirst.resolve();
@@ -526,12 +568,20 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
       await expect(withinTest(first.settled, signal)).resolves.toMatchObject({
         status: "completed",
       });
+      if (scenario === "sdk-refused") {
+        expect(handoff).not.toHaveBeenCalled();
+        expect(observed).toEqual([]);
+        return;
+      }
       const handedOff = handoff.mock.results[0];
       expect.assert(handedOff?.type === "return");
       const receipt = handedOff.value;
       const outcome = await withinTest(receipt.settled, signal);
-      if (scenario !== "disconnected") {
-        expect(outcome).toMatchObject({ status: "failed", executionStarted: false });
+      if (scenario !== "disconnected" && scenario !== "sdk-expired") {
+        expect(outcome).toMatchObject({
+          status: scenario === "sdk-stopped" ? "cancelled" : "failed",
+          executionStarted: false,
+        });
         expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
         expect(observed).toEqual([]);
         return;
