@@ -303,6 +303,15 @@
   height: 28px;
 }
 
+.chat-sharing-mobile__tool-grants {
+  grid-column: 2 / -1;
+  padding-bottom: 8px;
+}
+
+.chat-sharing-mobile__tool-grants .chat-session-tool-grants {
+  margin: 0;
+}
+
 .chat-sharing-mobile__person-name {
   min-width: 0;
   padding-block: 10px;

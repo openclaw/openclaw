@@ -29,12 +29,13 @@ import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat
 import { registerSessionPeopleEnglish } from "../../../i18n/locales/en-session-people.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ChatSessionSharingError } from "./chat-session-sharing-error.tsx";
-import "../../../styles/settings.css";
-import "../../../styles/chat/sharing-mobile.css";
 import {
   chatSessionPermissionLabel,
   type ChatSessionSharingRosterRow,
 } from "./chat-session-sharing-presentation.ts";
+import "../../../styles/settings.css";
+import "../../../styles/chat/sharing-mobile.css";
+import { ChatSessionToolGrants } from "./chat-session-tool-grants.tsx";
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
 
@@ -86,6 +87,9 @@ export type ChatSessionSharingMobileProps = {
     scope: () => unknown;
     personActivity?: PersonActivityRouting;
     onPermissionChange: (identityId: string, level: SessionMemberPermissionLevel) => void;
+    toolGrantRevokeDisabledReason?: string;
+    onToolGrantRevoke?: (identityId: string, tool: string) => void;
+    onToolGrantMakePermanent?: (identityId: string, tools: readonly string[]) => void;
   };
 };
 
@@ -378,6 +382,29 @@ function SharingPermissionRow(props: {
             }
           }}
         />
+      </Show>
+      <Show when={props.row.toolGrants?.length ? props.row.toolGrants : undefined}>
+        {(grants) => (
+          <div class="chat-sharing-mobile__tool-grants">
+            <ChatSessionToolGrants
+              name={name()}
+              grants={grants()}
+              disabledReason={
+                props.data.loading ? t("common.loading") : props.data.toolGrantRevokeDisabledReason
+              }
+              onRevoke={
+                props.data.onToolGrantRevoke
+                  ? (tool) => props.data.onToolGrantRevoke?.(props.row.identity.id, tool)
+                  : undefined
+              }
+              onMakePermanent={
+                props.data.onToolGrantMakePermanent
+                  ? (tools) => props.data.onToolGrantMakePermanent?.(props.row.identity.id, tools)
+                  : undefined
+              }
+            />
+          </div>
+        )}
       </Show>
     </div>
   );

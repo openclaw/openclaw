@@ -521,7 +521,66 @@ Or keep the defaults and add browser access:
 
 Both lists use ordinary tool-policy names, groups, and wildcards. Core, plugin,
 and MCP tools are eligible when otherwise offered and authorized; there is no
-fixed upper allowlist. Agent tool policy and each tool's authorization checks
+fixed upper allowlist.
+
+A participant's turn lists the same tools as the session owner's turn, and
+tool search shows the session's whole catalog. The participant tool list
+applies when a tool is called. Each participant turn tells the agent which tools
+that participant can call. A call to a tool no participant can use, such as
+`openclaw`, never runs and returns a refusal whose `participation.status` is
+`not_grantable`. A tool that sender, group, agent, sandbox, run, or owner-only
+policy also denies keeps that ordinary refusal, which the session creator cannot
+waive. Those calls are never held for the creator.
+
+When the invitation is the only reason a listed tool is refused, the call is held,
+and the session creator gets an access request in their connected approval
+clients, such as the Control UI. The request names the participant, the tool, and
+the call's arguments. Long arguments are shortened on the request and marked as
+truncated; an allowed call still runs with the full arguments. Only the session
+creator can answer it; administrators and other approval reviewers can't, and it
+is not sent to chat channels or push notifications. Tools reached through tool
+search or `dispatch_action` are refused rather than held.
+
+- **Allow once** runs that exact call, with those arguments, in the participant's
+  turn. The participant's permission mode, file root, and other restrictions
+  still apply, and the next call to the tool is held again.
+- **Allow for this session** runs that exact call and also lets this participant
+  use this tool on their later messages in this session. It takes effect from
+  the participant's next message. Inputs already queued or running, and
+  subagents already started, keep the tools they were admitted with, so a
+  further call to the tool in the same turn is refused with
+  `participation.access: "granted"` and does not open another request. The
+  grant only lifts the participant's invitation limit for that tool. Sender,
+  group, agent and owner-only tool policy still apply, as do the participant's
+  permission mode, file root and exec limits. It isn't offered for tools that
+  carry their own authority: Gateway owner-only tools, `session_project`,
+  `automations` and `github_publish`. Those requests offer only Allow once
+  and Deny.
+- **Deny** returns a refusal, and the call does not run.
+- With no answer within two minutes, the call returns a refusal saying access
+  was requested with no response. The expired request stays in approval history
+  without actions. If the creator has no approval client connected, the refusal
+  comes immediately.
+- While one request is pending, another call to the same tool by the same
+  participant in that session does not open a second request or wait for the
+  first answer. It returns a refusal that names the pending request.
+- Stopping the run cancels its pending request.
+
+These refusals have `participation.status: "requestable"` and a
+`participation.access` of `denied`, `no_response`, `no_reviewer`, `pending`,
+`granted`, `cancelled`, or `unavailable`, plus the request's `approvalId` when
+there is one.
+
+Session grants appear in Session details under People as **Allowed for this
+session**, with each tool and who allowed it. The session creator and session
+administrators can **Revoke** a grant there or with
+`session.members.revokeToolGrant`; `session.members.listEvidence` returns the
+grants as `toolGrants`. Revoking stops that participant's running work that was
+admitted with the tool, unless their role already lists it, and their next
+message no longer has it. Grants end when the participant is removed or lowered
+below send access, when the session is reset, and when the session gets a new
+transcript. They are not copied to forks. Inviting the participant again does
+not restore them. Agent tool policy and each tool's authorization checks
 still apply. Listing a tool does not make an unavailable or agent-denied tool
 available. The `openclaw` tool is always denied, and participants cannot mutate
 Gateway configuration, roles, or membership, or restart the Gateway, even with
@@ -529,6 +588,23 @@ Gateway configuration, roles, or membership, or restart the Gateway, even with
 which change Gateway configuration. Plugin reload is also denied because it can
 approve new plugin capabilities. Tool policy belongs to the role, not the individual invitation. To give one
 person a different tool policy, duplicate the role and assign that person to it.
+
+To keep a participant's session grants beyond the session, a role administrator
+can select **Make permanent…** in the same People section. Settings → Team →
+Roles opens a copy of the participant's current role with only that person
+selected for assignment. The copy keeps every setting of the original and adds
+only the tools in that person's grant rows to the role's explicit
+`sessions.invitedTools` list, or to `sessions.invitedAlsoAllow` when the role
+uses the default tools. Creating the copy assigns it with `users.setRole`, which
+reconnects the participant. If the role is created but the assignment fails, the
+dialog says so and retries only the assignment. If the participant is the only person
+explicitly assigned their current role, and it is neither the default role nor
+the target of a GitHub login mapping, **Add to their role** adds the tools to
+that role in place with `config.patch` instead, without creating or reassigning
+a role. The session grants stay until
+they are revoked or end; once the participant has the new role they are
+redundant. `session.members.listEvidence` offers this as the `makePermanent`
+grant action only to viewers who can call `config.patch` and `users.setRole`.
 
 Participant skill tools read only installed skills eligible for that agent, including
 text companions bounded to each skill directory. `invitedTools` can remove these
@@ -555,7 +631,9 @@ child rows or source bindings never restore owner authority. The retained spawn
 record can require current completion custody; it cannot reconstruct that custody
 or serve as a second restart mechanism.
 
-Include the discovery tools when the participant needs deferred tools. Explicitly
+Include the discovery tools when the participant needs deferred tools. Without
+`tool_search`, `tool_describe`, and `dispatch_action`, tools the session defers
+to search are listed but cannot be reached. Explicitly
 allowing tools delegates the agent's or Gateway's capabilities intentionally.
 Existing role and scope checks use the admitted participant, not the session
 creator. Plugin JavaScript, MCP servers, desktop access, and channel credentials

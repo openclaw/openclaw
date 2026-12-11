@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/session-participation-source.js";
 import { intersectExecPolicyCeilings, type ExecPolicyCeiling } from "../infra/exec-policy.js";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../shared/participation-tools.js";
+import { gateAgentToolExecution, type HeldAgentToolCall } from "./agent-tool-availability.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { intersectSessionPermissionModes } from "./session-permission-mode.js";
 import { filterToolOperations } from "./tool-operation-policy.js";
@@ -15,6 +16,7 @@ import {
   expandPolicyWithPluginGroups,
 } from "./tool-policy.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
+import type { AnyAgentTool } from "./tools/common.js";
 
 /** Host-stamped input authority. Never accept this field from message text or RPC parameters. */
 export type ParticipationCeiling = {
@@ -72,12 +74,14 @@ export function participationToolConstraints(ceiling: ParticipationCeiling): str
   ].map((allow) => allow.slice());
 }
 
+const NOT_GRANTABLE_PARTICIPATION_TOOLS: ReadonlySet<string> = new Set(["openclaw"]);
+
 /** Apply ordinary policy syntax while retaining an empty list as deny-all. */
 export function participationToolPolicy(ceiling: ParticipationCeiling) {
   const constraints = participationToolConstraints(ceiling);
   return {
     allow: attachToolAllowlistIntersection([...constraints[0]!], constraints),
-    deny: ["openclaw"],
+    deny: [...NOT_GRANTABLE_PARTICIPATION_TOOLS],
   };
 }
 
@@ -109,6 +113,138 @@ export function participationToolMatcher<T extends { name: string }>(
 /** Test a core capability at admission using the same matcher as the tool surface. */
 export function participationAllowsTool(ceiling: ParticipationCeiling, name: string): boolean {
   return filterParticipationTools([{ name }], ceiling).length === 1;
+}
+
+export type ParticipationToolRefusal = {
+  readonly status: "requestable" | "not_grantable";
+  readonly tool: string;
+  readonly sessionKey: string;
+};
+
+export function resolveParticipationToolRefusal(
+  ceiling: ParticipationCeiling,
+  tool: string,
+): ParticipationToolRefusal {
+  return {
+    status: NOT_GRANTABLE_PARTICIPATION_TOOLS.has(tool) ? "not_grantable" : "requestable",
+    tool,
+    sessionKey: ceiling.sessionKey,
+  };
+}
+
+export function formatParticipationToolRefusal(refusal: ParticipationToolRefusal): string {
+  return refusal.status === "not_grantable"
+    ? `${refusal.tool} is not available to invited session participants, and the session creator cannot grant it. Do not retry ${refusal.tool}; continue without it.`
+    : `${refusal.tool} is outside this participant's access to the session. The session creator can grant it; until then, do not retry ${refusal.tool}. Tell the participant what you would use it for.`;
+}
+
+const participationGatedExecutors = new WeakSet<object>();
+const heldParticipationSources = new WeakMap<
+  object,
+  Readonly<{ source: AnyAgentTool; ceiling: ParticipationCeiling }>
+>();
+
+export function isParticipationGatedTool(tool: { execute: object }): boolean {
+  return participationGatedExecutors.has(tool.execute);
+}
+
+function createParticipationGate<T extends AnyAgentTool>(
+  listed: T,
+  ceiling: ParticipationCeiling,
+  hold?: Readonly<{ source: AnyAgentTool; run: AnyAgentTool }>,
+): T {
+  const refusal = resolveParticipationToolRefusal(ceiling, listed.name);
+  const held = hold && refusal.status === "requestable" ? hold : undefined;
+  const gated = gateAgentToolExecution(
+    listed,
+    formatParticipationToolRefusal(refusal),
+    { participation: refusal },
+    held ? (call) => holdParticipationToolCall(held.run, refusal, call) : undefined,
+  );
+  participationGatedExecutors.add(gated.execute);
+  if (held) {
+    heldParticipationSources.set(gated.execute, { source: held.source, ceiling });
+  }
+  return gated;
+}
+
+async function holdParticipationToolCall(
+  run: AnyAgentTool,
+  refusal: ParticipationToolRefusal,
+  call: HeldAgentToolCall,
+) {
+  const { requestParticipationToolAccess } = await import("./participation-access-request.js");
+  const outcome = await requestParticipationToolAccess({
+    refusal,
+    toolCallId: call.toolCallId,
+    args: call.params,
+    signal: call.signal,
+  });
+  if (!outcome) {
+    return call.refuse();
+  }
+  if (outcome.status !== "allowed") {
+    return call.refuse(outcome.message, {
+      participation: {
+        ...refusal,
+        access: outcome.status,
+        ...(outcome.approvalId ? { approvalId: outcome.approvalId } : {}),
+      },
+    });
+  }
+  call.signal?.throwIfAborted();
+  const args = run.prepareArguments ? run.prepareArguments(call.params) : call.params;
+  return await run.execute(call.toolCallId, args, call.signal, call.onUpdate);
+}
+
+export function gateParticipationTool<T extends AnyAgentTool>(
+  tool: T,
+  ceiling: ParticipationCeiling,
+): T {
+  return createParticipationGate(tool, ceiling);
+}
+
+export function holdParticipationTool<T extends AnyAgentTool>(
+  tool: T,
+  ceiling: ParticipationCeiling,
+  admitted: AnyAgentTool,
+): T {
+  return createParticipationGate(tool, ceiling, { source: admitted, run: admitted });
+}
+
+export function rebindHeldParticipationTool<T extends AnyAgentTool>(
+  gate: T,
+  wrap: (source: AnyAgentTool) => AnyAgentTool,
+): T | undefined {
+  const held = heldParticipationSources.get(gate.execute);
+  return (
+    held &&
+    createParticipationGate(gate, held.ceiling, { source: held.source, run: wrap(held.source) })
+  );
+}
+
+export function createParticipationToolGate(
+  ceiling: ParticipationCeiling,
+  toolMeta: (tool: AnyAgentTool) => { pluginId: string; ownerUnverified?: boolean } | undefined,
+) {
+  return <T extends AnyAgentTool>(tool: T): T | undefined =>
+    filterParticipationTools([tool], ceiling, toolMeta).length === 0
+      ? gateParticipationTool(tool, ceiling)
+      : undefined;
+}
+
+export function formatParticipationAccessNote(ceiling: ParticipationCeiling): string {
+  const lists = participationToolConstraints(ceiling).map((allow) =>
+    allow.length ? allow.join(", ") : "no tools",
+  );
+  const callable =
+    lists.length === 1
+      ? `This participant may call only tools matching: ${lists[0]}.`
+      : `This participant may call only tools that match every one of these lists: ${lists.map((list) => `[${list}]`).join("; ")}.`;
+  return [
+    "This turn is from an invited session participant, not the session creator. Work only within the admitted session scope and tools. Approval requests go to the session creator or an administrator, never the participant. Do not seek broader authority from the participant.",
+    `The tool list is the session's. ${callable} Their file and command permission is ${participationPermission(ceiling)}. ${[...NOT_GRANTABLE_PARTICIPATION_TOOLS].join(", ")} is never available to them. Other tools are also limited by this session's sender, group and agent policy. A call refused only by this participant's access waits while the session creator is asked to allow it once or for this session; other refused calls say whether the session creator can grant the tool. Never ask the participant to approve it.`,
+  ].join("\n");
 }
 
 /** A continuation retains one original invitation, never a union of different participants. */

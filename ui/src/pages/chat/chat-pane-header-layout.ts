@@ -310,6 +310,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         : undefined;
     const conversationMain =
       (sidebarMainPanel(sidebarLayout)?.slot ?? "conversation") === "conversation";
+    const toolGrantRevoke = selectedSession ? this.sessionToolGrantRevoke(selectedSession) : {};
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel
       ? {
           elements,
@@ -327,6 +328,14 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                   this.sessionSharingCacheKey(selectedSession.key),
                 )
               : undefined,
+            ...(toolGrantRevoke.onRevoke
+              ? {
+                  revokeToolGrantDisabledReason: toolGrantRevoke.disabledReason,
+                  onRevokeToolGrant: (identityId: string, tool: string) =>
+                    void toolGrantRevoke.onRevoke?.(identityId, tool),
+                }
+              : {}),
+            onMakeToolGrantsPermanent: this.openToolGrantsAsRole,
             cachedDetails: cached?.details,
             displayPullRequests: this.visibleDetailsPullRequests,
             sessionFactsReady:

@@ -247,7 +247,7 @@ export function getSessionToolUsageRanking(
   return sessionPromptStates.get(sessionId)?.usageRanking?.snapshot;
 }
 
-function resolveSessionToolSurface(params: ToolSurfaceInput) {
+function findSessionToolSurface(params: Omit<ToolSurfaceInput, "tools">) {
   const historyId = resolvePromptHistoryId(params);
   const restored = (): ToolSurface | undefined => {
     const pin = readToolSurfaceCheckpoint(params.entries);
@@ -272,9 +272,27 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
     candidate.toolPolicy === params.toolPolicy
       ? candidate
       : undefined;
-  // A restored pin rides along with later combined checkpoints.
-  params.state.toolSurface = params.state.pendingToolSurface ? params.state.toolSurface : known;
   return { known, historyId };
+}
+
+export function hasSessionToolPin(
+  params: Omit<ToolSurfaceInput, "tools"> & { coveredToolNames?: readonly string[] },
+): boolean {
+  const pinned = findSessionToolSurface(params).known?.tools;
+  if (!pinned) {
+    return false;
+  }
+  const names = new Set(pinned.map((tool) => tool.name));
+  return (params.coveredToolNames ?? []).every((name) => names.has(name));
+}
+
+function resolveSessionToolSurface(params: ToolSurfaceInput) {
+  const found = findSessionToolSurface(params);
+  // A restored pin rides along with later combined checkpoints.
+  params.state.toolSurface = params.state.pendingToolSurface
+    ? params.state.toolSurface
+    : found.known;
+  return found;
 }
 
 /** Tool names the series' current pin sends, or undefined before the series' first request. */

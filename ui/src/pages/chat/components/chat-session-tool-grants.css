@@ -1,0 +1,50 @@
+.chat-session-tool-grants {
+  display: grid;
+  gap: 4px;
+  margin: 2px 0 6px 34px;
+  font-size: calc(12px * var(--control-ui-text-scale));
+  line-height: 18px;
+}
+
+.chat-session-tool-grants__heading {
+  color: var(--muted);
+}
+
+.chat-session-tool-grants__permanent {
+  justify-self: start;
+}
+
+.chat-session-tool-grants__list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-session-tool-grants__grant {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-session-tool-grants__label {
+  display: grid;
+  min-width: 0;
+}
+
+.chat-session-tool-grants__tool {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-session-tool-grants__by {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

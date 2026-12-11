@@ -28,6 +28,8 @@ export function summarizeApprovalScope(scope: ApprovalScope): string {
         scope.expiresInDays !== undefined ? `for ${scope.expiresInDays} days` : "until revoked";
       return `Always allow runs this exact command for "${scope.automation}" without asking, ${term} (revocable)`;
     }
+    case "participant-session-grant":
+      return `Allow for this session lets ${scope.participant} use ${scope.tool} on their later messages in this session, until revoked or the session is reset`;
   }
   scope satisfies never;
   throw new Error("Unsupported approval scope");
@@ -40,6 +42,13 @@ export function sanitizeApprovalScope(scope: ApprovalScope): ApprovalScope | nul
     return exceedsApprovalTextLimit(automation, 128) || exceedsApprovalTextLimit(command, 256)
       ? null
       : { ...scope, automation, command };
+  }
+  if (scope.kind === "participant-session-grant") {
+    const participant = sanitizeExecApprovalDisplayText(scope.participant);
+    const tool = sanitizeExecApprovalDisplayText(scope.tool);
+    return exceedsApprovalTextLimit(participant, 128) || exceedsApprovalTextLimit(tool, 128)
+      ? null
+      : { ...scope, participant, tool };
   }
   const target = sanitizeExecApprovalDisplayText(scope.target);
   if (exceedsApprovalTextLimit(target, 128)) {

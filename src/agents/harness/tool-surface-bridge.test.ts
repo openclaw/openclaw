@@ -21,6 +21,7 @@ import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/att
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
 import * as builtInModelProfiles from "../model-profiles/built-in.js";
+import { createParticipationTestAuthority } from "../participation-ceiling.test-support.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
@@ -139,6 +140,33 @@ it("certifies plugin reads only from the concrete direct or dispatchable binding
 });
 
 describe("createAgentHarnessToolSurfaceRuntime", () => {
+  it("gates discovery controls compaction adds for a participant outside its ceiling", async () => {
+    const runtime = createAgentHarnessToolSurfaceRuntimeCore(
+      {
+        config: createCanonicalAgentConfigFixture({
+          tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
+        }).config,
+        modelToolsEnabled: true,
+      },
+      createParticipationTestAuthority({
+        kind: "send",
+        profileId: "participant",
+        sessionKey: "agent:main:shared",
+        tools: ["read"],
+      }),
+    );
+    runtimes.push(runtime);
+    const surface = runtime.compactTools(tools(["read", "fixture_target"]));
+    const describeTool = expectDefined(
+      surface.tools.find((tool) => tool.name === "tool_describe"),
+      "listed tool_describe",
+    );
+    expect((await describeTool.execute("describe", { id: "read" })).details).toMatchObject({
+      gated: true,
+      participation: { status: "requestable", tool: "tool_describe" },
+    });
+  });
+
   it.each(["direct", "catalog"] as const)(
     "keeps refused %s definitions out of the callable guidance",
     (mode) => {

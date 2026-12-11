@@ -607,24 +607,27 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
       config,
       "world__calendar_list",
     );
-    expect(run.listed).toEqual(run.callable);
-    expect(run.dispatched).toBeUndefined();
+    const ordinary = await prepareTools(
+      { runId: "ordinary", trigger: "user", senderIsOwner: true },
+      config,
+    );
+    expect(run.listed).toEqual(ordinary.listed);
+    expect(run.dispatched).toMatchObject({
+      details: { gated: true, participation: { status: "requestable" } },
+    });
     if (tools) {
       expect(run.callable).toEqual(tools.filter((name) => name !== "web_fetch").toSorted());
-      expect(run.catalogNames).toEqual(run.callable);
     } else {
       expect(run.callable.length).toBeGreaterThan(0);
       expect(run.callable.every((name) => DEFAULT_PARTICIPATION_TOOLS.includes(name))).toBe(true);
-      expect(run.catalogNames.every((name) => DEFAULT_PARTICIPATION_TOOLS.includes(name))).toBe(
-        true,
-      );
-      const ordinary = await prepareTools(
-        { runId: "ordinary", trigger: "user", senderIsOwner: true },
-        config,
-      );
       expect(ordinary.listed).toEqual(
         expect.arrayContaining(["message", "sessions_spawn", "world__calendar_list"]),
       );
+    }
+    expect(run.catalogNames).toEqual(ordinary.catalogNames);
+    const refusals = new Map(run.refusals);
+    for (const name of run.listed.filter((listed) => !run.callable.includes(listed))) {
+      expect(refusals.get(name)).toMatchObject({ direct: true, dispatch: true });
     }
   },
 );

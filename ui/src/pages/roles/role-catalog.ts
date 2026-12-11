@@ -68,6 +68,41 @@ export function isValidRoleName(name: string): boolean {
   return ROLE_NAME.test(name);
 }
 
+export function personalRole(
+  catalog: Pick<RoleCatalog, "defaultRole" | "githubMappings" | "roles">,
+  profiles: readonly { id: string; role?: string; effectiveRole?: string; roleSource?: string }[],
+  personId: string,
+): string | null {
+  const person = profiles.find((profile) => profile.id === personId);
+  const role = person?.effectiveRole;
+  if (
+    !role ||
+    person.roleSource !== "assigned" ||
+    person.role !== role ||
+    catalog.defaultRole === role ||
+    !catalog.roles.some((entry) => entry.name === role) ||
+    Object.values(catalog.githubMappings).includes(role)
+  ) {
+    return null;
+  }
+  return profiles.some(
+    (profile) =>
+      profile.id !== personId && (profile.effectiveRole === role || profile.role === role),
+  )
+    ? null
+    : role;
+}
+
+export function personalRoleName(role: string, person: string): string {
+  const slug = person
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  const name = (role + "-" + (slug || "copy")).slice(0, 64).replace(/-+$/u, "");
+  return isValidRoleName(name) ? name : role + "-copy";
+}
+
 export function isAdminRole(definition: RoleDefinition): boolean {
   return definition.scopes.includes(ADMIN_SCOPE);
 }
@@ -76,6 +111,24 @@ export function isAdminRole(definition: RoleDefinition): boolean {
 export function participantTools(definition: RoleDefinition): readonly string[] {
   const { invitedTools, invitedAlsoAllow } = definition.sessions;
   return invitedTools ?? [...new Set([...DEFAULT_PARTICIPANT_TOOLS, ...(invitedAlsoAllow ?? [])])];
+}
+
+export function withParticipantTools(
+  definition: RoleDefinition,
+  tools: readonly string[],
+): RoleDefinition {
+  const copy = structuredClone(definition);
+  const { sessions } = copy;
+  if (sessions.invitedTools) {
+    sessions.invitedTools = [...new Set([...sessions.invitedTools, ...tools])];
+    return copy;
+  }
+  const current = participantTools(definition);
+  const added = tools.filter((tool) => !current.includes(tool));
+  if (added.length) {
+    sessions.invitedAlsoAllow = [...new Set([...(sessions.invitedAlsoAllow ?? []), ...added])];
+  }
+  return copy;
 }
 
 /** Session access where an invitation ceiling applies: everywhere for invited, member sessions otherwise. */

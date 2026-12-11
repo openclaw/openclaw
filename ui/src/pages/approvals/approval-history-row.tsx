@@ -5,6 +5,7 @@ import type {
   ApprovalTerminalReason,
   TerminalApprovalSnapshot,
 } from "../../../../packages/gateway-protocol/src/schema/approvals.js";
+import { grantsForSession } from "../../app/approval-presentation.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -55,7 +56,13 @@ function statusLabel(item: TerminalApprovalSnapshot) {
   return item.status === "allowed" ? (
     <>
       <span class="approval-log__allowed">{t(APPROVAL_STATUS_LABELS.allowed)} · </span>
-      {t(APPROVAL_ALLOW_LABELS[item.decision])}
+      {t(
+        item.decision === "allow-always" &&
+          item.presentation.kind !== "system-agent" &&
+          grantsForSession(item.presentation.scope)
+          ? "approvalHistory.decisions.allowForSession"
+          : APPROVAL_ALLOW_LABELS[item.decision],
+      )}
     </>
   ) : (
     t(APPROVAL_STATUS_LABELS[item.status])

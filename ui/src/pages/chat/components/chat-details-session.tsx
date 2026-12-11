@@ -37,6 +37,7 @@ import { getChatOutputsCount, hasChatDesktopOutputs } from "./chat-outputs-data.
 import { isProcessesPresentationReady } from "./chat-processes-presentation.ts";
 import { ChatPullRequests, type ChatPullRequestsProps } from "./chat-pull-requests.tsx";
 import { syncSessionPanelInputs, useSessionPanel } from "./chat-session-panel.tsx";
+import { projectChatSessionToolGrants } from "./chat-session-tool-grants-data.ts";
 import { ChatSummaryAutomations } from "./chat-summary-automations.tsx";
 import type { SessionAutomationInventory } from "./session-automation-inventory.tsx";
 
@@ -242,6 +243,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
             participants().length;
           const partialPeople = () => (session()?.participantCount ?? 0) > participants().length;
           const desktopPeople = createMemo(() => projectSessionPeople(session(), sharing()));
+          const toolGrants = createMemo(() => projectChatSessionToolGrants(sharing()));
           const outputs = createMemo<ChatDetailsOutputs | null>(() => {
             const snapshot = props.props?.outputs;
             if (!snapshot) {
@@ -465,6 +467,12 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                               people={desktopPeople()}
                               ownerIdentity={owner()?.identity}
                               personActivity={props.props?.personActivity}
+                              toolGrants={toolGrants()}
+                              revokeToolGrantDisabledReason={
+                                props.props?.revokeToolGrantDisabledReason
+                              }
+                              onRevokeToolGrant={props.props?.onRevokeToolGrant}
+                              onMakeToolGrantsPermanent={props.props?.onMakeToolGrantsPermanent}
                             />
                           </ChatLazyBoundary>
                           <Show when={count() > people().length}>
