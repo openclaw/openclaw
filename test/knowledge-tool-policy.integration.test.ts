@@ -844,8 +844,8 @@ it("saves paraphrases with their own verified date clauses and recovers an older
     ["Alice", "2022-03-02", meeting],
     ["lodging", "2023-04-18", hotel],
     ["closed", "2023-04-18", compound],
-    ["canceled", undefined, excerpt],
-    ["departed", undefined, excerpt],
+    ["canceled", undefined, compound],
+    ["departed", undefined, flight],
     ["Cedar", undefined, excerpt],
   ] as const) {
     const [hit] = await hits(term);
