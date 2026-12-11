@@ -146,7 +146,7 @@ function buildChildSessionIndex(
   for (const [childSessionKey, entry] of readIndex.latestRunsByChildSessionKey) {
     const controllerSessionKey =
       entry.controllerSessionKey?.trim() || entry.requesterSessionKey?.trim();
-    if (!controllerSessionKey) {
+    if (!controllerSessionKey || controllerSessionKey === childSessionKey) {
       continue;
     }
     if (

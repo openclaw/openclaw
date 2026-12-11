@@ -1,8 +1,10 @@
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { buildConfigSchemaCore } from "../../../src/config/schema.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { objectSchema, pageRunner } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installNativeEmbed } from "./native-nav.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Settings config publication recovery" });
 const withPage = pageRunner(suite, { viewport: { width: 1280, height: 900 } });
@@ -54,6 +56,75 @@ const scenario = {
 };
 
 suite.define(() => {
+  it.each(["floating", "embedded"] as const)(
+    "keeps keyboard focus on a refused %s retry of a hook mapping name",
+    (presenter) =>
+      withPage(async ({ page }) => {
+        if (presenter === "embedded") {
+          await installNativeEmbed(page, { platform: "macos", formFactor: "desktop" });
+        }
+        const hookConfig = {
+          hooks: {
+            enabled: false,
+            mappings: [{ id: "studio-violet", name: "Violet Studio Review" }],
+          },
+        };
+        const gateway = await installMockGateway(page, {
+          awaitInitialRoster: false,
+          methodResponses: {
+            "config.get": { ...snapshot, config: hookConfig, raw: JSON.stringify(hookConfig) },
+            "config.schema": buildConfigSchemaCore(),
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}settings/automation`);
+        await page.getByRole("tab", { name: "Hooks", exact: true }).click();
+        const name = page.getByRole("textbox", { name: "Hook mapping name", exact: true });
+        await expect.poll(() => name.inputValue()).toBe("Violet Studio Review");
+        const status = page.locator(
+          presenter === "embedded" ? ".native-embed-header" : ".settings-save-status",
+        );
+        const retry = status.getByRole("button", { name: "Retry", exact: true });
+        const draft = "Violet Studio Review annex";
+        await gateway.deferNext("config.set");
+        await name.click();
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.insertText(draft);
+        const initial = await gateway.waitForRequest("config.set");
+        await gateway.rejectDeferred("config.set", {
+          code: "UNAVAILABLE",
+          message: "Try again later",
+        });
+        await gateway.deferNext("config.set");
+        await retry.click();
+        const held = await gateway.waitForRequest("config.set", { after: 1 });
+        expect(held.params).toEqual(initial.params);
+        await expect
+          .poll(() => retry.evaluate((element) => element === document.activeElement))
+          .toBe(true);
+        expect(await retry.getAttribute("aria-disabled")).toBe("true");
+        await page.keyboard.press("Enter");
+        expect(await gateway.getRequests("config.set")).toHaveLength(2);
+        await gateway.rejectDeferred("config.set", {
+          code: "UNAVAILABLE",
+          message: "Still unavailable",
+        });
+        await expect.poll(() => retry.getAttribute("aria-disabled")).toBeNull();
+        expect(await retry.evaluate((element) => element === document.activeElement)).toBe(true);
+        expect(await name.inputValue()).toBe(draft);
+        await gateway.deferNext("config.set");
+        await page.keyboard.press("Enter");
+        const repeated = await gateway.waitForRequest("config.set", { after: 2 });
+        expect(repeated.params).toEqual(initial.params);
+        const bindings = page.getByRole("tab", { name: "Bindings", exact: true });
+        await bindings.click();
+        await gateway.resolveDeferred("config.set");
+        await expect.poll(() => retry.count()).toBe(0);
+        expect(await bindings.evaluate((element) => element === document.activeElement)).toBe(true);
+        await page.getByRole("tab", { name: "Hooks", exact: true }).click();
+        expect(await name.inputValue()).toBe(draft);
+      }),
+  );
+
   it("shows saved-but-deferred settings until the Gateway confirms application", () =>
     withPage(async ({ page }) => {
       await page.clock.install();
@@ -142,9 +213,11 @@ suite.define(() => {
         if (!restored) {
           const recoverySummary =
             rollbackStatus === "unknown"
-              ? "OpenClaw couldn’t confirm that it restored the previous settings."
-              : "OpenClaw couldn’t restore the previous settings.";
-          expect(await indicator.textContent()).toContain(recoverySummary);
+              ? "OpenClaw can’t confirm whether settings were restored."
+              : "Settings weren’t restored.";
+          const recoveryText = await indicator.textContent();
+          expect(recoveryText).toContain(recoverySummary);
+          expect(recoveryText).toContain("Any unsaved edits are still here.");
           expect(await prefix.inputValue()).toBe("retained draft");
           const secondPage = await context.newPage();
           const secondGateway = await installMockGateway(secondPage, {

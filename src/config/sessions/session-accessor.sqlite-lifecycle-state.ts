@@ -63,6 +63,7 @@ export function deleteMaterializedSessionStatePlans(
   protectedSessionIds?: ReadonlySet<string>,
   excludedSessionKeys?: ReadonlySet<string>,
   diskBudget?: { preserveRecentMs?: number | null },
+  custody?: { coldFilesPending?: true },
 ): SessionLifecycleArchivedTranscript[] {
   if (plans.length === 0) {
     return [];
@@ -82,14 +83,14 @@ export function deleteMaterializedSessionStatePlans(
       continue;
     }
     const cold = readSessionColdTranscript(database.db, plan.sessionId);
-    const archiveCold = plan.snapshot.coldArchiveSha256 !== undefined;
-    if (cold && !archiveCold) {
+    const reclaimCold = plan.snapshot.coldArchiveSha256 !== undefined;
+    if (cold && !reclaimCold) {
       continue;
     }
     const currentSnapshot = readSessionStateDeleteSnapshot(
       database.db,
       plan.sessionId,
-      archiveCold ? (cold ?? null) : undefined,
+      reclaimCold ? (cold ?? null) : undefined,
     );
     if (!sqliteSessionStateDeleteSnapshotsEqual(currentSnapshot, plan.snapshot)) {
       throw new Error(`SQLite session state changed before deletion for ${plan.sessionId}`);
@@ -97,8 +98,11 @@ export function deleteMaterializedSessionStatePlans(
     if (plan.archive) {
       persistSessionTranscriptArchive(database, plan);
     }
-    if (cold) {
-      retainSessionColdFilesForReset(database, cold);
+    if (cold?.storage === "file") {
+      retainSessionColdFilesForReset(database, cold, undefined, custody ? "purge" : "reset");
+      if (custody) {
+        custody.coldFilesPending = true;
+      }
     }
     deleteSqliteSessionStateRows(database, plan.sessionId);
     if (plan.snapshot.lastSeq !== null && plan.archivedTranscript) {
@@ -113,7 +117,7 @@ export function deleteMaterializedSessionStatePlans(
 export function planSessionStateAfterEntryRemoval(params: {
   archiveDirectory: string;
   archiveTranscript?: boolean;
-  archiveCold?: boolean;
+  reclaimCold?: boolean;
   database: OpenClawAgentDatabase;
   entry: SessionEntry;
   referencedSessionIds?: ReadonlySet<string>;
@@ -124,7 +128,7 @@ export function planSessionStateAfterEntryRemoval(params: {
   return candidates.flatMap((sessionId) => {
     const plan = planSessionStateDeleteIfUnreferenced({
       archiveTranscript: params.archiveTranscript,
-      archiveCold: params.archiveCold,
+      reclaimCold: params.reclaimCold,
       archiveDirectory: params.archiveDirectory,
       database: params.database,
       reason: "deleted",

@@ -23,6 +23,11 @@ import {
   withCdpSocket,
 } from "./cdp.helpers.js";
 import { assertBrowserNavigationAllowed, withBrowserNavigationPolicy } from "./navigation-guard.js";
+import {
+  readScreenshotViewport,
+  SCREENSHOT_VIEWPORT_EXPRESSION,
+  type ScreenshotCapture,
+} from "./screenshot.js";
 import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
 
 export { appendCdpPath, normalizeCdpWsUrl } from "./cdp.helpers.js";
@@ -99,7 +104,7 @@ export async function captureScreenshot(
     /** Effective launch mode recorded on the owned Chrome process, when known. */
     headless?: boolean;
   },
-): Promise<Buffer> {
+): Promise<ScreenshotCapture> {
   return await withCdpSocket(
     opts.wsUrl,
     async (send) =>
@@ -118,6 +123,17 @@ export async function captureScreenshot(
             ? Math.max(0, Math.min(100, Math.round(opts.quality ?? 85)))
             : undefined;
 
+        const viewport = opts.fullPage
+          ? undefined
+          : readScreenshotViewport(
+              (
+                (await send("Runtime.evaluate", {
+                  expression: SCREENSHOT_VIEWPORT_EXPRESSION,
+                  returnByValue: true,
+                  // SAFETY: Runtime.evaluate returns a RemoteObject; its by-value payload stays unknown until validated.
+                })) as { result?: { value?: unknown } }
+              ).result?.value,
+            );
         // This path has no Playwright viewport owner. Chromium captures the whole
         // document without changing its layout; emulated pages use their owner session.
         const result = (await send("Page.captureScreenshot", {
@@ -130,7 +146,7 @@ export async function captureScreenshot(
         if (!base64) {
           throw new Error("Screenshot failed: missing data");
         }
-        return Buffer.from(base64, "base64");
+        return { buffer: Buffer.from(base64, "base64"), ...(viewport && { viewport }) };
       }),
     {
       commandTimeoutMs: opts.timeoutMs,

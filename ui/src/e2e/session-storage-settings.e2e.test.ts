@@ -74,6 +74,67 @@ async function openStorage(page: Page, options: Parameters<typeof installMockGat
 }
 
 suite.define(() => {
+  it("keeps keyboard focus for retrying a refused location check", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const method = "storage.locations.probe";
+      const names = ["harness-archive-amber", "harness-archive-violet"] as const;
+      const amber = button(page, `Check ${names[0]}`);
+      const violet = button(page, `Check ${names[1]}`);
+      const gateway = await openStorage(page, {
+        methodResponses: {
+          "backup.status": {
+            targets: [],
+            schedules: [],
+            locations: names.map((name) => ({ name, provider: "filesystem", encrypted: true })),
+          },
+        },
+      });
+      await amber.waitFor();
+      await amber.focus();
+      await page.keyboard.press("Tab");
+      expect(await violet.evaluate((element) => element === document.activeElement)).toBe(true);
+
+      const first = await gateway.deferNext(method);
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest(method, { after: first })).params).toEqual({
+        name: names[1],
+      });
+      await expect.poll(() => violet.textContent()).toBe("Checking…");
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => done()));
+          }),
+      );
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      expect(await gateway.getRequests(method)).toHaveLength(1);
+      await gateway.rejectDeferred(method, { code: "UNAVAILABLE", message: "Violet unavailable" });
+      await expectRow(page, names[1], "Violet unavailable");
+      expect(await violet.evaluate((element) => element === document.activeElement)).toBe(true);
+
+      const retry = await gateway.deferNext(method);
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest(method, { after: retry })).params).toEqual({
+        name: names[1],
+      });
+      await expect.poll(() => violet.textContent()).toBe("Checking…");
+      await page.keyboard.press("Shift+Tab");
+      await gateway.setMethodResponse(method, { state: "ok", message: "Amber ready" });
+      await page.keyboard.press("Enter");
+      await expectRow(page, names[0], "Amber ready");
+      expect(await violet.textContent()).toBe("Checking…");
+      await gateway.resolveDeferred(method, { state: "ok", message: "Violet ready" });
+      await expectRow(page, names[1], "Violet ready");
+      expect(await amber.evaluate((element) => element === document.activeElement)).toBe(true);
+      expect((await gateway.getRequests(method)).map(({ params }) => params)).toEqual([
+        { name: names[1] },
+        { name: names[1] },
+        { name: names[0] },
+      ]);
+    });
+  });
+
   it("uses default archival settings and preserves an explicit opt-out", async () => {
     await suite.withPage({}, async ({ page }) => {
       const config = {};
@@ -244,7 +305,10 @@ suite.define(() => {
         operatorScopes: ["operator.read"],
       });
       // A read-scope config.get carries no session maintenance config: no form of defaults.
-      await page.getByText("These settings are managed by Gateway operators.").first().waitFor();
+      await page
+        .getByText("These settings require Gateway admin access. Ask an admin for help.")
+        .first()
+        .waitFor();
       expect(await ageInput(page).count()).toBe(0);
       expect(await archiveSwitch(page).count()).toBe(0);
       for (const method of ["sessions.storage.status", "config.set"]) {

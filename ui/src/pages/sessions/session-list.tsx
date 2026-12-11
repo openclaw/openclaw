@@ -22,7 +22,7 @@ type SessionListGroup = SessionRowGroup & { label?: string; collapsed?: true };
 
 const PINNED_GROUP_ID = "\u0000pinned";
 
-export function labelAgentGroups(
+function labelAgentGroups(
   groups: SessionRowGroup[],
   props: Pick<SessionsProps, "agents" | "agentIdentityById">,
 ): SessionListGroup[] {

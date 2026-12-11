@@ -27,7 +27,7 @@ interactive content such as a 3D viewer or a code block.
 A deliberate edge swipe opens the full drawer while your finger is still down,
 rather than holding a partly clipped sidebar over the conversation. Short drags
 and vertical scrolling leave navigation closed. In the mobile browser, opening
-**Automations**, **Customize**, **Systems**, or **Workboard** from the rail or
+**Automations**, **ClawHub**, **Systems**, or **Workboard** from the rail or
 **Pages** keeps the drawer open so you can use that section's list. Tap outside
 the drawer to close it and see the page underneath.
 
@@ -485,6 +485,13 @@ also shows a dot when Status differs from Active. **Reset** appears at the right
 whenever any visible Filters or Display setting differs from its default. It restores
 all visible panel settings: Active status, automation and system sessions off,
 Custom groups, Last updated sort, When filtering for empty groups, and message previews off.
+When **Group by** is set to **Project**, turn on **Nest custom groups** under
+**Display** to show collapsible custom group headings inside each project. A
+custom group can appear in several projects; each heading shows only that
+project’s chats. Chats without a custom group stay directly under their project.
+This browser remembers the choice (off by default). It does not move chats or
+change the standalone **Custom groups** view.
+
 Last updated is also the initial sort when no valid saved choice exists; an explicit
 saved Created, Last updated, or Owners sort is preserved.
 Reset preserves the owner choice in the title. Display choices never add a filter dot. Tab moves between rows; Left and Right choose within a segmented
@@ -614,6 +621,10 @@ The sidebar uses a window of at most 300 sessions across agents for activity and
 With **Group by → None**, scrolling to the end of the flat list reveals more of
 the sessions already loaded. **Collapse** returns to the first page without
 revealing more rows. Scroll to the end again or select **Show more** to continue.
+
+In a grouped sidebar, **Show more** in a group reveals conversations that are
+already loaded in that group. **Load more sessions** at the end of the sidebar
+fetches older conversations for the entire filtered list.
 
 A saved session shortcut whose title has not loaded is labeled **Open session**. Selecting it looks up that session on demand. A missing session shows **Session not found**; a failed lookup asks you to try again.
 

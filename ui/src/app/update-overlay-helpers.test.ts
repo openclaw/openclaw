@@ -194,8 +194,12 @@ describe("update status localization", () => {
     });
 
     expect(projected?.banner?.tone).toBe("warn");
-    expect(projected?.banner?.text).toContain("managed by an external supervisor");
-    expect(projected?.banner?.text).toContain("Use your server or deployment's update workflow");
+    expect(projected?.banner?.text).toContain(
+      "skipped this attempt because it was externally managed",
+    );
+    expect(projected?.banner?.text).toContain(
+      "Ask whoever manages this deployment to update OpenClaw",
+    );
     expect(projected?.banner?.text).not.toContain("openclaw triage");
     expect(projected?.attempt?.reason).toBe("external-supervisor-update-required");
     expect(projected?.failure).toBeNull();
@@ -210,6 +214,26 @@ describe("update status localization", () => {
     expect(resolveUpdateStatusBanner({ status: "error", reason: "build-failed" })).toMatchObject({
       tone: "danger",
       text: expect.stringContaining("Couldn’t update OpenClaw. build-failed"),
+    });
+  });
+
+  it.each([
+    [
+      "doctor-failed",
+      "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
+    ],
+    [
+      "restart-revision-mismatch",
+      "The Gateway is running a different Git commit. Check the service install root and retry.",
+    ],
+    [
+      "restart-revision-unavailable",
+      "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
+    ],
+  ])("gives recovery guidance for a recorded %s without a detailed cause", (reason, guidance) => {
+    expect(resolveUpdateStatusBanner({ status: "error", reason })).toEqual({
+      tone: "danger",
+      text: `Couldn’t update OpenClaw. ${reason}. ${guidance}`,
     });
   });
 
@@ -257,10 +281,15 @@ describe("update status localization", () => {
   it.each([
     { reason: "dirty", key: "dirty", guidance: "Commit or stash changes, then retry." },
     {
+      reason: "not-git-install",
+      key: "notGitInstall",
+      guidance: "Use the original install method to update OpenClaw.",
+    },
+    {
       reason: "managed-service-handoff-unavailable",
       key: "managedServiceHandoffUnavailable",
       guidance:
-        "Stop the foreground Gateway, run `openclaw update`, then launch it again. For automatic updates, install a managed Gateway service.",
+        "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
     },
   ])("localizes known update failure guidance for $reason", ({ reason, key, guidance }) => {
     const translate = vi.spyOn(i18n, "t");
@@ -282,6 +311,20 @@ describe("update status localization", () => {
       tone: "danger",
       text: "Couldn’t update OpenClaw. ui-build-failed. OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
     });
+  });
+
+  it("directs retained root failures to the Gateway host maintainer", () => {
+    const projected = projectUpdateSentinel({
+      kind: "update",
+      status: "error",
+      ts: 123,
+      stats: { mode: "unknown", reason: "not-openclaw-root", steps: [] },
+    });
+
+    expect(projected?.banner?.tone).toBe("danger");
+    expect(projected?.banner?.text).toContain(
+      "Couldn’t update OpenClaw. not-openclaw-root. Ask the maintainer to locate OpenClaw on the Gateway host.",
+    );
   });
 
   it("names the recorded cause instead of the reason slug when a retained step failed", () => {

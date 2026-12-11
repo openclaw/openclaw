@@ -19,6 +19,7 @@ import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete
 import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
+import { SESSION_PURGE_COLD_FILES_SCOPE } from "./session-cold-storage-reset-files.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
@@ -145,6 +146,16 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
             plans,
             externalizations,
             freePages,
+            purgePending:
+              !isPostgresSqlConnection(database.db) &&
+              executeSqliteQuerySync(
+                database.db,
+                db
+                  .selectFrom("cache_entries")
+                  .select("key")
+                  .where("scope", "=", SESSION_PURGE_COLD_FILES_SCOPE)
+                  .limit(1),
+              ).rows.length > 0,
             ...cleanup,
             needsReconcile: plans.some(({ sessionId }) =>
               sessionTranscriptIndexNeedsReconcile(database.db, sessionId),
@@ -161,7 +172,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
 const RETAINED_WITH_NAVIGATION = 1;
 
 function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_events">) {
-  return (
+  return [
     eb
       .case()
       .when(eb.and([eb("event_json", "is", null), eb("event_zstd", "is", null)]))
@@ -174,8 +185,14 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
       .when(eb(eb.fn<number>("octet_length", ["event_json"]), "<=", MAX_COMPRESSED_EVENT_BYTES))
       .then(eb.ref("event_json"))
       .end()
-      .as("candidate")
-  );
+      .as("candidate"),
+    eb
+      .case()
+      .when(eb.and([eb("event_json", "is", null), eb("navigation_json", "is", null)]))
+      .then(eb.ref("event_utf8_bytes"))
+      .end()
+      .as("event_utf8_bytes"),
+  ];
 }
 
 /** Bound discovery even when no archive needs cleanup; cursors wrap to revisit interrupted work. */
@@ -238,7 +255,7 @@ function selectSessionColdCleanupSessions(
         .orderBy("seq")
         .limit(remainingRows);
       // Apply the row budget before filtering so stripped events still advance discovery.
-      const page = events.select(["seq", "event_utf8_bytes"]);
+      const page = events.select("seq");
       const rows = filterCleanupPage
         ? iterateSqliteQuerySync(
             database.db,

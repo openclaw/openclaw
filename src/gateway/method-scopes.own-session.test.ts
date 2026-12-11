@@ -252,6 +252,7 @@ describe("method scope resolution and authorization", () => {
       { ...archivedParams, archivedOnly: "yes" },
       { ...archivedParams, emitLifecycleHooks: false },
       { ...archivedParams, expectedSessionId: "sess-1", futureField: true },
+      { ...archivedParams, expectedSessionId: "sess-1", purge: true },
     ]) {
       deny(ADMIN, "sessions.delete", [WRITE], params);
     }
@@ -262,6 +263,11 @@ describe("method scope resolution and authorization", () => {
     expectScope(ADMIN, "sessions.delete", {
       ...archivedParams,
       emitLifecycleHooks: false,
+    });
+    allow("sessions.delete", [ADMIN], {
+      ...archivedParams,
+      expectedSessionId: "sess-1",
+      purge: true,
     });
     allow("sessions.delete", [ADMIN]);
   });
@@ -432,6 +438,17 @@ describe("session-only dictation admission", () => {
     ],
     ["talk.session.appendAudio", { sessionId: "recording", audioBase64: "AAA=" }],
     ["talk.session.close", { sessionId: "recording" }],
+    [
+      "talk.session.create",
+      {
+        sessionKey,
+        mode: "transcription",
+        transport: "gateway-relay",
+        brain: "none",
+        recoverDraft: true,
+      },
+    ],
+    ["talk.dictation.recovery", { sessionKey, recordingId: "recording" }],
   ])("admits %s through the session scope", (method, params) => {
     expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(true);
   });
@@ -443,6 +460,11 @@ describe("session-only dictation admission", () => {
     ["talk.session.create", { sessionKey, mode: "realtime" }],
     ["talk.session.create", { sessionKey, mode: "transcription", provider: "other" }],
     ["talk.session.create", { sessionKey, mode: "transcription", model: "other" }],
+    ["talk.dictation.recovery", {}],
+    ["talk.dictation.recovery", { sessionKey }],
+    ["talk.dictation.recovery", { sessionKey: " ", recordingId: "recording" }],
+    ["talk.dictation.recovery", { sessionKey, recordingId: " " }],
+    ["talk.dictation.recovery", { sessionKey, recordingId: "recording", recoveryScope: "other" }],
     ["talk.config", {}],
   ])("does not grant broad access via %s", (method, params) => {
     expect(authorizeOperatorScopesForMethod(method, scopes, params).allowed).toBe(false);

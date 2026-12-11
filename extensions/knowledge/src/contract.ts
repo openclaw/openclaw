@@ -67,6 +67,7 @@ import { RecentInput, RecentOutput } from "./recent.js";
 import { RelinkInput, RelinkOutput } from "./relink-contract.js";
 import { conversationTools, RememberInput, RememberOutput } from "./remember-contract.js";
 import { SearchInput, SearchOutput, LookupInput, LookupOutput } from "./retrieval-contract.js";
+import { ScribeCheckpointInput, ScribeCheckpointOutput } from "./scribe-checkpoint-contract.js";
 import { SessionActivityInput, SessionActivityOutput } from "./session-activity.js";
 import {
   AgentProxyInput,
@@ -394,6 +395,14 @@ export const contract = defineFeatureContract({
         label: "Save or check Memory import progress",
       },
     },
+    scribe_checkpoint: {
+      kind: "action",
+      description:
+        "Knowledge scribe runs only: per-source progress for this agent, kept in the store's database rather than on pages. read returns the given keys, or entries in key order (optional prefix; pass next as after). record upserts up to 100 entries {key, state, expiresAt?}: state is a flat object of short values; an entry is dropped after its expiresAt date (YYYY-MM-DD) in timezone (IANA; default UTC). Pass the scribe’s configured timezone on reads and records. remove deletes keys. Record an entry only after its source's ingestion is verified.",
+      input: ScribeCheckpointInput,
+      output: ScribeCheckpointOutput,
+      tool: { name: "knowledge_scribe_checkpoint", label: "Read or save scribe progress" },
+    },
     remember: {
       kind: "action",
       description:
@@ -637,6 +646,13 @@ export const contract = defineFeatureContract({
         "Read current authorized-scope validation findings and merge candidates. mergeCandidates groups current pages of one type that share an identity-key alias such as discord:<id> (strong) or a title (weak); confirm identity before calling knowledge_merge. Not a mutation or ingestion history. Files are never repaired or rewritten.",
       input: empty,
       output: DiagnosticsOutput,
+    },
+    scribe_preflight: {
+      kind: "query",
+      description:
+        "Check the selected agent's required Scribe tools without starting work or changing policy.",
+      input: Type.Object({ agent: text(64), scribe: text(64) }, { additionalProperties: false }),
+      output: Type.Object({ missing: Type.Array(text(128)) }, { additionalProperties: false }),
     },
     maintenance_status: {
       kind: "query",

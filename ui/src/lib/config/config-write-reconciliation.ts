@@ -79,9 +79,12 @@ export function createConfigWriteReconciliation({
     client !== null &&
     (submission.gatewayUrl === client.gatewayUrl ||
       gatewayCredentialScope(submission.gatewayUrl) === gatewayCredentialScope(client.gatewayUrl));
-  const canWriteDraft = () => {
+  const draftWriteMatchesCurrentGateway = () => {
     const submitted = unacknowledgedDraftWrite();
-    if (!submitted || matchesGateway(submitted, state.client)) {
+    return !submitted || matchesGateway(submitted, state.client);
+  };
+  const canWriteDraft = () => {
+    if (draftWriteMatchesCurrentGateway()) {
       return true;
     }
     if (!state.client) {
@@ -141,6 +144,9 @@ export function createConfigWriteReconciliation({
   return {
     applySnapshot,
     canWriteDraft,
+    get draftWriteTargetsDifferentGateway() {
+      return state.client !== null && !draftWriteMatchesCurrentGateway();
+    },
     unacknowledgedDraftWrite,
     hasUnacknowledgedDraftWrite,
     get latestSubmission() {
