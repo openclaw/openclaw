@@ -96,7 +96,6 @@ export type DeleteSessionEntryLifecycleResult = {
   expectedEntryMismatch?: true;
   deletedEntry?: SessionEntry;
   deletedSessionId?: string;
-  coldFilesPending?: true;
 };
 
 export type DeleteSessionEntryLifecycleParams = {

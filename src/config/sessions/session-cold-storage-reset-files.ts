@@ -39,7 +39,6 @@ export function retainSessionColdFilesForReset(
   database: Store,
   archive: Omit<SessionColdArchive, "archive_blob">,
   existingChunks?: readonly ColdFile[],
-  custody: "reset" | "purge" = "reset",
 ): void {
   if (archive.storage !== "file") {
     return;
@@ -55,8 +54,7 @@ export function retainSessionColdFilesForReset(
       db
         .insertInto("cache_entries")
         .values({
-          scope:
-            custody === "purge" ? SESSION_PURGE_COLD_FILES_SCOPE : SESSION_RESET_COLD_FILES_SCOPE,
+          scope: SESSION_RESET_COLD_FILES_SCOPE,
           key: file.archive_name,
           value_json: owner,
           blob: hash,
@@ -74,30 +72,22 @@ export function retainSessionColdFilesForReset(
 
 export function readRetainedSessionColdFiles(
   database: Store,
-  options?: { purgeOnly: true; limit: number },
-): ColdFile[] {
+): (ColdFile & { legacyPurge: boolean })[] {
   const db = getNodeSqliteKysely<Pick<DB, "cache_entries">>(database.db);
   const query = db
     .selectFrom("cache_entries")
-    .select(["key", "blob"])
-    .where(
-      "scope",
-      "in",
-      options
-        ? [SESSION_PURGE_COLD_FILES_SCOPE]
-        : [SESSION_RESET_COLD_FILES_SCOPE, SESSION_PURGE_COLD_FILES_SCOPE],
-    )
+    .select(["key", "blob", "scope"])
+    .where("scope", "in", [SESSION_RESET_COLD_FILES_SCOPE, SESSION_PURGE_COLD_FILES_SCOPE])
     .where("value_json", "=", sessionColdResetStoreBinding(database));
-  return executeSqliteQuerySync(
-    database.db,
-    options
-      ? query.orderBy("updated_at").orderBy("key").limit(options.limit)
-      : query.orderBy("key"),
-  ).rows.map((row) => {
+  return executeSqliteQuerySync(database.db, query.orderBy("key")).rows.map((row) => {
     if (row.blob?.length !== 32) {
       throw new Error("Invalid retained cold file digest");
     }
-    return { archive_name: row.key, archive_sha256: Buffer.from(row.blob).toString("hex") };
+    return {
+      archive_name: row.key,
+      archive_sha256: Buffer.from(row.blob).toString("hex"),
+      legacyPurge: row.scope === SESSION_PURGE_COLD_FILES_SCOPE,
+    };
   });
 }
 

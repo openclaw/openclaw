@@ -396,11 +396,7 @@ async function deleteGatewaySessionInScope(
         archived: deletion.archivedTranscripts.map((entry) => entry.archivedPath),
         ...(purge
           ? {
-              purgeStatus: !deletion.deleted
-                ? "already-absent"
-                : deletion.coldFilesPending
-                  ? "files-pending"
-                  : "purged",
+              purgeStatus: deletion.deleted ? "purged" : "already-absent",
             }
           : {}),
         ...(worktreePreserved ? { worktreePreserved } : {}),

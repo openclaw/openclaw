@@ -49,9 +49,7 @@ export const SessionsDeleteResultSchema = closedObject({
   key: NonEmptyString,
   deleted: Type.Boolean(),
   archived: Type.Array(NonEmptyString),
-  purgeStatus: Type.Optional(
-    Type.Enum(["purged", "files-pending", "already-absent"], { type: "string" }),
-  ),
+  purgeStatus: Type.Optional(Type.Enum(["purged", "already-absent"], { type: "string" })),
   worktreePreserved: Type.Optional(PreservedSessionWorktreeSchema),
 });
 
