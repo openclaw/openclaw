@@ -7,12 +7,13 @@ import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { WebSocket } from "ws";
 import { buildDeviceAuthPayloadV3 } from "../packages/gateway-client/src/device-auth.js";
 import { rawDataToString } from "../packages/gateway-client/src/websocket-data.js";
-import type { ResponseFrame } from "../packages/gateway-protocol/src/schema/frames.js";
+import type { HelloOk, ResponseFrame } from "../packages/gateway-protocol/src/schema/frames.js";
 import { isRetryableGatewayStartupUnavailableError } from "../packages/gateway-protocol/src/startup-unavailable.js";
 import { PROTOCOL_VERSION } from "../packages/gateway-protocol/src/version.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import type { GatewayClientOptions } from "../src/gateway/client.js";
 import type { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
+import { loadDeviceAuthToken, storeDeviceAuthToken } from "../src/infra/device-auth-store.js";
 import {
   loadOrCreateDeviceIdentity,
   publicKeyRawBase64UrlFromPem,
@@ -283,9 +284,11 @@ export async function connectProxiedRestartOperator(
   instance: OpenClawTestInstance,
   params: { user: string; origin: string; scopes: string[]; signal: AbortSignal },
 ) {
-  const identity = loadOrCreateDeviceIdentity({
-    path: instance.state.path("proxied", params.user, "client", "credentials.sqlite"),
-  });
+  const env = { ...instance.env, OPENCLAW_STATE_DIR: instance.state.path("proxied", params.user) };
+  const identity = loadOrCreateDeviceIdentity({ env });
+  const credentials = { env, deviceId: identity.deviceId, role: "operator", signal: params.signal };
+  const stored = await loadDeviceAuthToken(credentials);
+  const scopes = stored?.scopes ?? params.scopes;
   const socket = new WebSocket(instance.url, {
     headers: {
       origin: params.origin,
@@ -361,17 +364,18 @@ export async function connectProxiedRestartOperator(
         clientMode: client.mode,
         platform: client.platform,
         role: "operator",
-        scopes: params.scopes,
-        token: null,
+        scopes,
+        token: stored?.token ?? null,
         nonce,
         signedAtMs: signedAt,
       });
-      await call("connect", {
+      const hello = await call<HelloOk>("connect", {
         minProtocol: PROTOCOL_VERSION,
         maxProtocol: PROTOCOL_VERSION,
         client,
         role: "operator",
-        scopes: params.scopes,
+        scopes,
+        auth: stored ? { deviceToken: stored.token } : undefined,
         device: {
           id: identity.deviceId,
           publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
@@ -380,6 +384,14 @@ export async function connectProxiedRestartOperator(
           nonce,
         },
       });
+      if (hello.auth?.deviceToken && hello.auth.deviceToken !== stored?.token) {
+        await storeDeviceAuthToken({
+          ...credentials,
+          token: hello.auth.deviceToken,
+          scopes: hello.auth.scopes,
+          expectedToken: stored?.token ?? null,
+        });
+      }
     });
     return { call, close };
   } catch (error) {
