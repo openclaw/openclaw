@@ -25,6 +25,7 @@ vi.mock("@modelcontextprotocol/ext-apps/app-bridge", async (importOriginal) => {
       if (bridgeMocks.resultHeight !== undefined) {
         this.onsizechange?.({ height: bridgeMocks.resultHeight });
       }
+      return undefined;
     });
     override async connect() {
       await super.connect();
