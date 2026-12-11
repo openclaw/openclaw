@@ -465,6 +465,13 @@ or poll to wake them. A `paused` child yielded with `waitFor: "message"` and
 will not complete until it receives a continuation; send one with
 `sessions_send` if this session owns that follow-up.
 
+A requester woken by part of a yielded batch while siblings still work is told
+which siblings remain. When the requester is not itself a subagent and nothing
+needs the user's attention yet, the wake tells it that it may end the turn with
+exactly `NO_REPLY`: the turn ends quietly and each remaining result wakes the
+session again. A subagent requester is not offered that ending, because its
+turn's reply is the result its own parent receives.
+
 `sessions_yield` only waits for child sessions. With nothing to wait for, it
 returns `status: "nothing_pending"`: guidance for the model, not a tool failure,
 so the conversation gets no failure warning. Detached `image_generate`,
