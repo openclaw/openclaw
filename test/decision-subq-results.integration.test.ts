@@ -32,7 +32,7 @@ const cases = [
 ] satisfies { question: DecisionBatch["questions"][string]; answer: unknown }[];
 
 beforeAll(async () => {
-  await import("../extensions/subq/src/runtime.js");
+  await import("openclaw/plugin-sdk/decisions-http-runtime");
 });
 
 afterEach(() => {
