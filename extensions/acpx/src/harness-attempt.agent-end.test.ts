@@ -3726,3 +3726,43 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     expect(text.endsWith("Current turn:\nhello")).toBe(true);
   });
 });
+
+describe("runAcpHarnessAttempt tool-result verbosity gating", () => {
+  it.each([
+    { label: "verboseLevel off", overrides: { verboseLevel: "off" as const }, expectedCalls: 0 },
+    { label: "verboseLevel on", overrides: { verboseLevel: "on" as const }, expectedCalls: 1 },
+    {
+      label: "shouldEmitToolResult false overrides verboseLevel on",
+      overrides: { verboseLevel: "on" as const, shouldEmitToolResult: () => false },
+      expectedCalls: 0,
+    },
+    {
+      label: "shouldEmitToolResult true overrides verboseLevel off",
+      overrides: { verboseLevel: "off" as const, shouldEmitToolResult: () => true },
+      expectedCalls: 1,
+    },
+  ])("$label", async ({ overrides, expectedCalls }) => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => Promise<void>;
+        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+      }) => {
+        await params.onPromptStarted?.();
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "tc-1",
+          title: "run_command",
+          status: "completed",
+          text: "run_command (completed): ok",
+        });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "done" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onToolResult = vi.fn();
+    const result = await runAttempt(makeInput({ ...overrides, onToolResult }), makeRuntime());
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(onToolResult).toHaveBeenCalledTimes(expectedCalls);
+    expect(result.toolMetas).toHaveLength(1);
+  });
+});
