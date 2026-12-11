@@ -15,6 +15,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
+import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -27,6 +28,7 @@ import {
 import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
@@ -243,6 +245,12 @@ export function createCronPromptExecutor(
       prompt: promptText,
       messageChannel,
     });
+    const speedModel =
+      resolveSessionSpeedModelRef(
+        params.cfgWithAgentDefaults,
+        params.cronSession.sessionEntry,
+        params.agentId,
+      ) ?? params.liveSelection;
     const fallbackResult = await runEmbeddedAgentEntry({
       preparedRunAdmission: cronAdmission.preparedRunAdmission,
       modelResolve,
@@ -250,6 +258,7 @@ export function createCronPromptExecutor(
         cfg: params.cfgWithAgentDefaults,
         provider: params.liveSelection.provider,
         model: params.liveSelection.model,
+        sessionEntry: params.cronSession.sessionEntry,
         requestedRouteResolution: "resolved",
         cyberAccessProgram: params.job.cyberAccessProgram,
         agentDir: params.agentDir,
@@ -410,6 +419,7 @@ export function createCronPromptExecutor(
           model: modelOverride,
           agentId: params.agentId,
           sessionEntry: params.cronSession.sessionEntry,
+          sessionModel: speedModel,
         });
         // Snapshot mutable session and transcript facts only when the runtime is invoked.
         const buildCommonRunParams = () =>
@@ -423,6 +433,7 @@ export function createCronPromptExecutor(
             agentId: params.agentId,
             trigger,
             jobId: params.job.id,
+            toolBindings: scheduledKnowledgeScribeBindings(job),
             // Embedded, Codex and CLI candidates share this one sender bit for the run;
             // the CLI loopback reads the same decision from the run's context.
             ...cronAdmission.scheduledSender,

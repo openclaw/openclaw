@@ -362,6 +362,16 @@ async function prepareLaunchAgentActivation(
 }
 
 export async function startLaunchAgent(params: GatewayServiceControlArgs): Promise<void> {
+  // A registered idle job can still hold the command from before a file-only refresh.
+  const env = params.env ?? process.env;
+  if (
+    launchAgentNeedsReloadSync(env, params.deadline?.remainingMs()) &&
+    (await readLaunchAgentRuntime(env, { timeoutMs: params.deadline?.remainingMs() })).status ===
+      "stopped"
+  ) {
+    await restartLaunchAgent({ ...params, preserveDefinition: true });
+    return;
+  }
   const activation = await prepareLaunchAgentActivation(params, "start");
 
   // Enable is an independent mutation; audit it even if the later launch fails.

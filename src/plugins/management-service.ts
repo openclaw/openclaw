@@ -16,7 +16,6 @@ import { resolvePluginActivationSourceConfig } from "./activation-source-config.
 import { resolvePendingPluginCapabilityReview } from "./capability-consent.js";
 import {
   buildPluginCapabilitySummary,
-  computeDeclaredSurfaceHash,
   resolvePluginInstallRecordIntegrity,
   resolvePluginInstallRecordTrust,
   resolvePluginPackageDeclaredSurface,
@@ -29,6 +28,7 @@ import {
 import { resolvePluginCredentialDescriptors } from "./credential-descriptors.js";
 import { inspectPluginCredentialPresence } from "./credential-inspection.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import {
   emptyInstalledPluginComponents,
   projectInstalledPluginComponents,
@@ -427,6 +427,17 @@ export const listManagedPlugins = withManagedPluginCache(
         plugin.hasToolBrandIcon = true;
       }
     }
+    // Rows offer sign-in without an inspection; only plugins declaring a server read the store.
+    await Promise.all(
+      plugins.map(async (plugin) => {
+        const mcpAuth = plugin.enabled
+          ? await readPluginMcpAuthStatus({ config: params.config, pluginId: plugin.id, metadata })
+          : undefined;
+        if (mcpAuth) {
+          plugin.mcpAuth = mcpAuth;
+        }
+      }),
+    );
     for (const [baseUrl, categoryTargets] of categoryTargetsByRegistry) {
       const resolved = await loadInstalledPluginCategories({
         baseUrl,

@@ -454,19 +454,6 @@
   }
 }
 
-.openclaw-id-approval__details {
-  min-height: 40px;
-  margin-top: 20px;
-  align-content: center;
-  color: var(--muted);
-  font-size: calc(12px * var(--control-ui-text-scale, 1));
-}
-
-.openclaw-id-approval__details > div {
-  margin-top: 4px;
-  overflow-wrap: anywhere;
-}
-
 .openclaw-id-owner-enter {
   animation: openclaw-id-owner-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }

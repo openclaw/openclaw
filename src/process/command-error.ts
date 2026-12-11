@@ -1,6 +1,6 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi-strip.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { SpawnResult } from "./exec-result.js";
 import type { runCommandBuffered } from "./exec.js";

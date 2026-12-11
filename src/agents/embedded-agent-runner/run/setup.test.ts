@@ -312,7 +312,7 @@ describe("resolveEmbeddedRuntimeModelPolicy", () => {
         streamParams: { fastMode: undefined },
         config: {
           agents: {
-            defaults: { params: { fastMode: "ultrafast", responsesServerCompaction: false } },
+            defaults: { params: { fastMode: "ultrafast" } },
           },
         },
       },

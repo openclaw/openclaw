@@ -28,22 +28,38 @@ export function configValidationIssuesToHealthFindings(
 export function configValidationWarningsToHealthFindings(
   warnings: readonly ConfigValidationIssue[],
 ): readonly HealthFinding[] {
-  return warnings
-    .filter(
-      (warning) =>
-        isConfiguredPluginPathDiagnosticCode(warning.code) && warning.path === "plugins.load.paths",
-    )
-    .map((warning) => ({
-      checkId: FINAL_CONFIG_VALIDATION_CHECK_ID,
-      severity: PLUGIN_AVAILABILITY_POLICY.severity,
-      target: PLUGIN_AVAILABILITY_POLICY.state,
-      requirement: warning.code,
-      source: warning.source,
-      errorCode: warning.errorCode,
-      message: warning.message,
-      path: warning.path,
-      fixHint: warning.fixHint ?? PLUGIN_AVAILABILITY_POLICY.repairCommand,
-    }));
+  return warnings.flatMap((warning): HealthFinding[] => {
+    if (warning.errorCode === "tool-policy-denied-write-patch") {
+      return [
+        {
+          checkId: FINAL_CONFIG_VALIDATION_CHECK_ID,
+          severity: "warning",
+          errorCode: warning.errorCode,
+          message: warning.message,
+          path: warning.path,
+        },
+      ];
+    }
+    if (
+      !isConfiguredPluginPathDiagnosticCode(warning.code) ||
+      warning.path !== "plugins.load.paths"
+    ) {
+      return [];
+    }
+    return [
+      {
+        checkId: FINAL_CONFIG_VALIDATION_CHECK_ID,
+        severity: PLUGIN_AVAILABILITY_POLICY.severity,
+        target: PLUGIN_AVAILABILITY_POLICY.state,
+        requirement: warning.code,
+        source: warning.source,
+        errorCode: warning.errorCode,
+        message: warning.message,
+        path: warning.path,
+        fixHint: warning.fixHint ?? PLUGIN_AVAILABILITY_POLICY.repairCommand,
+      },
+    ];
+  });
 }
 
 export async function runFinalConfigValidationHealth(ctx: DoctorHealthFlowContext): Promise<void> {

@@ -264,12 +264,34 @@ describe("Gateway core reload policy", () => {
       "discovery.wideArea.domain",
       "security.unknownPolicy",
       "secrets.egressProxy.enabled",
+      "env.shellEnv.enabled",
+      "env.vars.OPENCLAW_STATE_DIR",
+      "env.vars.openclaw_state_dir",
+      "env.vars.OPENCLAW_GATEWAY_PORT",
+      "env.vars.OPENCLAW_GATEWAY_TOKEN",
+      "env.vars.OPENCLAW_GATEWAY_PASSWORD",
+      "env.vars.OPENCLAW_SKIP_CANVAS_HOST",
+      "env.vars.OPENCLAW_SKIP_CRON",
+      "env.vars.OPENCLAW_SKIP_GMAIL_WATCHER",
+      "env.vars.OPENCLAW_SSH_PORT",
+      "env.vars.OPENCLAW_TAILNET_DNS",
+      "env.vars.OPENCLAW_CLI_PATH",
+      "env.vars.TELNYX_API_KEY",
+      "env.vars.PLIVO_AUTH_TOKEN",
+      "env.vars.NGROK_AUTHTOKEN",
+      "env.vars.TWILIO_AUTH_TOKEN",
+      "env.vars.OTEL_SERVICE_NAME",
+      "env.vars.HOME",
+      "env.OPENCLAW_STATE_DIR",
     ].map((path) => ({ path, restart: true })),
     ...[
       "tools.codeMode.enabled",
       "gateway.controlUi.experimental.customPlugins",
       "gateway.controlUi.experimental.templates",
       "gateway.controlUi.experimental.chatBubbles",
+      "env.vars.OPENROUTER_API_KEY",
+      "env.vars.OPENAI_API_KEY",
+      "env.OPENROUTER_API_KEY",
     ].map((path) => ({
       path,
       restart: false,
@@ -281,6 +303,106 @@ describe("Gateway core reload policy", () => {
     expect(plan.restartReasons).toEqual(restart ? [path] : []);
     expect(plan.hotReasons).toEqual(restart ? [] : [path]);
     expect(resolveConfigReloadMetadata(path).kind).toBe(restart ? "restart" : "hot");
+  });
+
+  it("refines newly added and removed env.vars entries down to individual keys", () => {
+    const refinementPrefixes = listConfigReloadRefinementPrefixes();
+    const withProviderKey: OpenClawConfig = {
+      env: { vars: { OPENROUTER_API_KEY: "sk-or-test" } },
+    };
+    const addedHotPaths = diffGatewayReloadPaths({}, withProviderKey, refinementPrefixes);
+    expect(addedHotPaths).toEqual(["env.vars.OPENROUTER_API_KEY"]);
+    expect(buildGatewayReloadPlan(addedHotPaths)).toMatchObject({
+      restartGateway: false,
+      hotReasons: ["env.vars.OPENROUTER_API_KEY"],
+    });
+
+    const removedHotPaths = diffGatewayReloadPaths(withProviderKey, {}, refinementPrefixes);
+    expect(removedHotPaths).toEqual(["env.vars.OPENROUTER_API_KEY"]);
+    expect(buildGatewayReloadPlan(removedHotPaths)).toMatchObject({
+      restartGateway: false,
+      hotReasons: ["env.vars.OPENROUTER_API_KEY"],
+    });
+
+    const withSelectorKey: OpenClawConfig = {
+      env: { vars: { OPENROUTER_API_KEY: "sk-or-test", OPENCLAW_STATE_DIR: "/tmp/other" } },
+    };
+    const addedRestartPaths = diffGatewayReloadPaths({}, withSelectorKey, refinementPrefixes);
+    expect(addedRestartPaths).toEqual([
+      "env.vars.OPENROUTER_API_KEY",
+      "env.vars.OPENCLAW_STATE_DIR",
+    ]);
+    expect(buildGatewayReloadPlan(addedRestartPaths)).toMatchObject({
+      restartGateway: true,
+      restartReasons: ["env.vars.OPENCLAW_STATE_DIR"],
+      hotReasons: ["env.vars.OPENROUTER_API_KEY"],
+    });
+  });
+
+  it("restarts loaded channels or the gateway when channel-owned env credentials change", () => {
+    // Unloaded channel env credentials still require a Gateway restart.
+    for (const path of [
+      "env.vars.TELEGRAM_BOT_TOKEN",
+      "env.vars.DISCORD_BOT_TOKEN",
+      "env.vars.SLACK_BOT_TOKEN",
+      "env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT",
+      "env.vars.SYNOLOGY_ALLOWED_USER_IDS",
+      "env.vars.SYNOLOGY_RATE_LIMIT",
+      "env.vars.ZCA_PROFILE",
+    ]) {
+      expect(buildGatewayReloadPlan([path])).toMatchObject({
+        restartGateway: true,
+        restartReasons: [path],
+      });
+    }
+
+    // Loaded channels route their implicit env credentials through channel replacement.
+    const registry = createEmptyPluginRegistry();
+    for (const id of [
+      "telegram",
+      "discord",
+      "slack",
+      "googlechat",
+      "synology-chat",
+      "zalouser",
+    ] as const) {
+      registry.channels.push({
+        pluginId: id,
+        source: "test",
+        plugin: {
+          id,
+          meta: {
+            id,
+            label: id,
+            selectionLabel: id,
+            docsPath: `/channels/${id}`,
+            blurb: id,
+          },
+          capabilities: { chatTypes: ["direct"] },
+          config: {
+            listAccountIds: () => ["default"],
+            resolveAccount: () => ({}),
+          },
+        },
+      });
+    }
+    setActivePluginRegistry(registry);
+
+    for (const [path, channelId] of [
+      ["env.vars.TELEGRAM_BOT_TOKEN", "telegram"],
+      ["env.vars.DISCORD_BOT_TOKEN", "discord"],
+      ["env.vars.SLACK_BOT_TOKEN", "slack"],
+      ["env.vars.SLACK_APP_TOKEN", "slack"],
+      ["env.vars.GOOGLE_CHAT_SERVICE_ACCOUNT", "googlechat"],
+      ["env.vars.SYNOLOGY_ALLOWED_USER_IDS", "synology-chat"],
+      ["env.vars.SYNOLOGY_RATE_LIMIT", "synology-chat"],
+      ["env.vars.ZCA_PROFILE", "zalouser"],
+    ] as const) {
+      const plan = buildGatewayReloadPlan([path]);
+      expect(plan.restartGateway).toBe(false);
+      expect(plan.hotReasons).toEqual([path]);
+      expect([...plan.restartChannels]).toEqual([channelId]);
+    }
   });
 });
 

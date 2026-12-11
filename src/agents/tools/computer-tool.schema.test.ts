@@ -819,6 +819,34 @@ describe("computer screenshot context binding", () => {
     expect(contextEpoch).toMatchObject({ value: 1, frameToolCallId: "shot-3" });
   });
 
+  it.each(["dispatch_action", "exec", "wait"])(
+    "finds the exact screenshot among other images on the delivering %s row",
+    (toolName) => {
+      const contextEpoch = trackedContextEpoch(0);
+      const content: AgentToolResult<unknown>["content"] = [
+        { type: "image", data: "unrelated-before", mimeType: "image/png" },
+        { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" },
+        { type: "image", data: "unrelated-after", mimeType: "image/png" },
+      ];
+      const message = { ...computerToolResult("shot-1", content), toolName };
+      expect(invalidateComputerFrameIfMissing({ contextEpoch, messages: [message] })).toBe(false);
+      expect(
+        invalidateComputerFrameIfMissing({
+          contextEpoch,
+          messages: [
+            {
+              ...message,
+              content: content.filter(
+                (block) => block.type !== "image" || block.data !== TINY_PNG_BASE64,
+              ),
+            },
+          ],
+        }),
+      ).toBe(true);
+      expect(contextEpoch).toEqual({ value: 1 });
+    },
+  );
+
   it.each([
     ["missing", [computerToolResult("shot-1", [{ type: "text", text: "compacted" }])], false],
     ["blocked", [screenshotToolResult()], true],

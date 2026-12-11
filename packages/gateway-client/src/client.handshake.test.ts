@@ -57,6 +57,45 @@ const {
   proxy = undefined;
 });
 
+it("records node frame receipt bytes before delivering an invocation without logging its content", async () => {
+  const { server, url } = await startWebSocketServer();
+  const received = createDeferred();
+  const logs: string[] = [];
+  let receiptAtDelivery: string | undefined;
+  const event = {
+    type: "event",
+    event: "node.invoke.request",
+    payload: { paramsJSON: JSON.stringify({ prompt: "private frame content 🦞" }) },
+  };
+  server.on("connection", (socket) => {
+    sendChallenge(socket, { nonce: "frame-receipt", ts: Date.now() });
+    socket.once("message", (raw) => {
+      const { id } = JSON.parse(rawDataToString(raw)) as { id: string };
+      sendResponse(socket, id, { type: "hello-ok", protocol: PROTOCOL_VERSION });
+      sendFrame(socket, event);
+    });
+  });
+  startClient({
+    url,
+    role: "node",
+    deviceIdentity: null,
+    hostDeps: { logDebug: (line) => logs.push(line) },
+    onEvent: () => {
+      receiptAtDelivery = logs.at(-1);
+      received.resolve();
+    },
+    onConnectError: received.reject,
+  });
+  await received.promise;
+  const prefix = "gateway node socket message received: ";
+  expect(receiptAtDelivery?.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(receiptAtDelivery?.slice(prefix.length) ?? "null")).toEqual({
+    atMs: expect.any(Number),
+    bytes: Buffer.byteLength(JSON.stringify(event)),
+  });
+  expect(logs.join("\n")).not.toContain("private frame content");
+});
+
 it("rejects oversized UTF-8 requests without disconnecting or losing a smaller retry", async () => {
   const { server, url } = await startWebSocketServer();
   server.options.maxPayload = 8_192;
@@ -262,7 +301,7 @@ it("does not follow an edge redirect and redacts its Location URL", async () => 
   const edgeHttpsServer = tlsServer();
   edgeHttpsServer.on("upgrade", (_request, socket) => {
     socket.end(
-      `HTTP/1.1 302 Found\r\nLocation: wss://127.0.0.1:${targetPort}/?access_token=test-token&safe=1\r\nConnection: close\r\n\r\n`,
+      `HTTP/1.1 302 Found\r\nLocation: wss://127.0.0.1:${targetPort}/?access_token=test-token&safe=1\r\nConnection: close\r\n\r\n<a href="/?access_token=test-token">Continue</a>`,
     );
   });
   const edgePort = await listen(edgeHttpsServer);
@@ -273,6 +312,7 @@ it("does not follow an edge redirect and redacts its Location URL", async () => 
   });
 
   await expect(failed).resolves.toMatchObject({
+    message: expect.not.stringContaining("test-token"),
     details: {
       reason: "websocket-upgrade-rejected",
       httpStatus: 302,
@@ -400,16 +440,15 @@ it("keeps a hello received during WebSocket closing in the pre-hello failure pat
 
 it.each([true, false])("preserves upgrade rejection details (typed=%s)", async (typed) => {
   const gatewayErrorType = "proxy_attribution_required";
-  const gatewayErrorMessage = "Configure gateway.trustedProxies narrowly";
   const body = typed
-    ? JSON.stringify({ error: { type: gatewayErrorType, message: gatewayErrorMessage } })
+    ? JSON.stringify({ error: { type: gatewayErrorType, message: "untrusted peer message" } })
     : "null";
   const error = await rejectedUpgrade(403, body);
   expect(error).toMatchObject({
     details: {
       reason: "websocket-upgrade-rejected",
       httpStatus: 403,
-      ...(typed ? { gatewayErrorType, gatewayErrorMessage } : {}),
+      ...(typed ? { gatewayErrorType } : {}),
     },
   });
   if (!typed) {
@@ -418,13 +457,10 @@ it.each([true, false])("preserves upgrade rejection details (typed=%s)", async (
 });
 
 it("caps a rejected websocket upgrade body before the peer ends it", async () => {
-  const omittedTail = "omitted-tail-marker";
-  const error = await rejectedUpgrade(503, `${"x".repeat(3_000)}${omittedTail}`, false);
-
-  expect(error.message).toHaveLength(
-    "gateway rejected websocket upgrade (HTTP 503): ".length + 2 * 1024,
-  );
-  expect(error.message).not.toContain(omittedTail);
+  const body = JSON.stringify({ padding: "x".repeat(3_000), error: { type: "past-limit" } });
+  const error = await rejectedUpgrade(503, body, false);
+  expect(error).toMatchObject({ details: { httpStatus: 503 } });
+  expect(error).not.toHaveProperty("details.gatewayErrorType");
 });
 
 test("decodes every ws raw-data shape", () => {

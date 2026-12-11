@@ -118,6 +118,10 @@
   white-space: normal;
 }
 
+.agent-chat__composer-status-dismiss {
+  margin-inline-start: auto;
+}
+
 .agent-chat__composer-status-icon {
   display: grid;
   flex: 0 0 var(--chat-composer-footer-icon-size, 16px);
@@ -244,6 +248,12 @@
   min-height: 0;
   height: 100%;
   max-height: 100%;
+}
+
+/* Full-width rows need their keyboard outline inside the scrollport's clip. */
+.agent-chat__capability-menu-scroll,
+.chat-plugin-menu-scroll {
+  --control-ui-focus-ring-offset: -0.1875rem;
 }
 
 .agent-chat__capability-menu-scroll {
@@ -2902,6 +2912,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__reasoning-track {
   background: color-mix(in srgb, var(--text) 8%, var(--card));
   overflow: hidden;
+}
+
+.chat-controls__reasoning-track:dir(rtl) {
+  transform: scaleX(-1);
 }
 
 .chat-controls__reasoning-fill {

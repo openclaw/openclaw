@@ -4,6 +4,7 @@ import { pathForRoute } from "../app-route-paths.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { presenceActivityLabel, presenceViewerLabel } from "../lib/presence-users.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { projectSessionGroupId, splitSidebarProjectRows } from "../lib/sessions/grouping.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import type {
   RenderableSessionSection,
@@ -30,7 +31,9 @@ import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link
 
 // Most sections fit their first page, so Show more/Collapse load on first need.
 const SessionPagination = lazy(() => import("./app-sidebar-session-pagination.tsx"));
-export function renderSessionSection(params: {
+export { SessionSection as renderSessionSection };
+
+function SessionSection(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
   personHeaders: PersonHeaders | undefined;
@@ -39,25 +42,22 @@ export function renderSessionSection(params: {
     section = createMemo(() => params.section),
     personHeaders = createMemo(() => params.personHeaders);
   const renameScope = createSidebarRenameScope();
+  const projectRows = createMemo(() =>
+    section().project && host().sessionsNestProjectGroups
+      ? splitSidebarProjectRows(section().rows)
+      : undefined,
+  );
+  const directRows = () => projectRows()?.direct ?? section().rows;
   const displayRows = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
-    orderWhileRenaming(section().rows, previous, renameScope.editing),
+    orderWhileRenaming(directRows(), previous, renameScope.editing),
   );
   const collapsed = createMemo(
     () =>
       (section().renderHeader || section().id.startsWith("agent:")) &&
-      (section().revealOnOpen || host().collapsedSessionSections.has(section().id)),
+      host().collapsedSessionSections.has(section().id),
   );
   const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
-  const toggle = () => {
-    const group = section();
-    if (group.revealOnOpen) {
-      host().setVisibleSessionLimit(group.id, group.collapsedVisibleRowCount);
-      if (!host().collapsedSessionSections.has(group.id)) {
-        return;
-      }
-    }
-    host().toggleSection(group.id);
-  };
+  const toggle = () => host().toggleSection(section().id);
   const group = createMemo(() => section().category);
   const personOwner = createMemo(() => section().personOwner);
   const personIdentity = createMemo(() => personOwner()?.identity);
@@ -114,9 +114,7 @@ export function renderSessionSection(params: {
               ? t("chat.sidebar.groups")
               : sectionValue.work
                 ? t("chat.sidebar.coding")
-                : groupValue
-                  ? groupValue
-                  : t("chat.sidebar.otherSessions");
+                : (sectionValue.projectCategory ?? groupValue ?? t("chat.sidebar.otherSessions"));
   });
   const zone = createMemo(() => {
     const personOwnerValue = personOwner();
@@ -134,7 +132,9 @@ export function renderSessionSection(params: {
               ? "coding"
               : groupValue
                 ? "category"
-                : "threads";
+                : sectionValue.projectCategory
+                  ? "project-category"
+                  : "threads";
   });
   // Collapsed Coding still signals live runs so background work stays visible.
   const collapsedRunningDot = createMemo(
@@ -156,7 +156,13 @@ export function renderSessionSection(params: {
   // Person/project/agent sections are derived, not stored: dropping a session on
   // them cannot persist anything, so they take no drags at all.
   const derivedSection = createMemo(() =>
-    Boolean(pinned() || personOwner() || section().project || section().id.startsWith("agent:")),
+    Boolean(
+      pinned() ||
+      personOwner() ||
+      section().project ||
+      section().projectCategory ||
+      section().id.startsWith("agent:"),
+    ),
   );
   const sectionDrag = (event: DragEvent) => {
     if (pinned() || !derivedSection()) {
@@ -253,6 +259,9 @@ export function renderSessionSection(params: {
             host().sessionOrganizer.sessionDropTarget === section().id,
         },
       ]}
+      style={
+        section().projectCategory ? { "margin-inline-start": "var(--sidebar-inset)" } : undefined
+      }
       data-session-section={section().id}
       data-zone={zone()}
       onDragOver={sectionDrag}
@@ -402,7 +411,7 @@ export function renderSessionSection(params: {
       ) : undefined}
       {collapsed() ? undefined : (
         <>
-          {section().rows.length > 0 ? (
+          {directRows().length > 0 ? (
             <div class="sidebar-recent-sessions__list" role="list" aria-label={label()}>
               <div
                 ref={sessionWindow.bind}
@@ -420,7 +429,7 @@ export function renderSessionSection(params: {
                         window={sessionWindow}
                         listPosition={{
                           index: displayRows().indexOf(session()),
-                          count: section().rows.length,
+                          count: directRows().length,
                         }}
                       />
                     )}
@@ -429,10 +438,29 @@ export function renderSessionSection(params: {
               </div>
             </div>
           ) : undefined}
+          <For each={projectRows()?.groups ?? []} keyed={([name]) => name}>
+            {(slice) => {
+              const subgroup = createMemo((): RenderableSessionSection => {
+                const [name, rows] = slice();
+                return {
+                  id: projectSessionGroupId(section().project!.path, name),
+                  projectCategory: name,
+                  rows,
+                  totalRowCount: rows.length,
+                  visibleRowCount: rows.length,
+                  visibleLimit: rows.length,
+                  collapsedVisibleRowCount: rows.length,
+                  renderHeader: true,
+                };
+              });
+              return (
+                <SessionSection host={host()} section={subgroup()} personHeaders={undefined} />
+              );
+            }}
+          </For>
           <Show
             when={
               section().visibleRowCount < section().totalRowCount ||
-              section().canReadRoster ||
               section().visibleRowCount > section().collapsedVisibleRowCount
             }
           >

@@ -110,15 +110,53 @@ function step(job: Job | undefined, name: string): Step {
   return found;
 }
 
-function runPublishBranchPolicy(prelude: string, env: Record<string, string>, cwd = process.cwd()) {
-  const policy = readFileSync("scripts/plugin-npm-release-admission.py", "utf8");
-  return spawnSync("python3", ["-c", `${prelude}${policy}`], {
+function runPublishBranchPolicy(env: Record<string, string>, cwd = process.cwd()) {
+  const policy = join(process.cwd(), "scripts/plugin-npm-release-admission.py");
+  const fixture = `
+import fnmatch, os, runpy, subprocess, sys, types
+class GitFailure(Exception):
+    pass
+source = os.environ["SOURCE_REF"]
+main_tip = "c" * 40
+release_tip = "d" * 40
+branches = {
+    "refs/heads/main": main_tip,
+    "refs/heads/release/2026.8": release_tip,
+    "refs/heads/extended-stable/2026.8.33": os.environ["BRANCH_TIP"],
+}
+def git_output(_workspace, *args, **kwargs):
+    if args[0] == "rev-parse":
+        return source
+    assert args[:3] == ("ls-remote", "--heads", "origin"), args
+    return chr(10).join(f"{sha}{chr(9)}{ref}" for ref, sha in branches.items()
+                        if any(fnmatch.fnmatchcase(ref, pattern) for pattern in args[3:]))
+def compare(args, **kwargs):
+    prefix = "repos/openclaw/openclaw/compare/"
+    suffix = "?per_page=1&page=2"
+    assert args[-1].startswith(prefix) and args[-1].endswith(suffix)
+    base, tip = args[-1].removeprefix(prefix).removesuffix(suffix).split("...")
+    if base == os.environ["WORKFLOW_SHA"]:
+        assert tip == main_tip
+        return types.SimpleNamespace(returncode=0, stdout="ahead" if os.environ["TOOLING_REACHABLE"] == "true" else "diverged")
+    assert base == source
+    assert tip in (main_tip, release_tip)
+    return types.SimpleNamespace(returncode=0, stdout=os.environ["MAIN_STATUS" if tip == main_tip else "RELEASE_STATUS"])
+subprocess.run = compare
+sys.modules["ci_git_owner"] = types.SimpleNamespace(GitFailure=GitFailure, git_output=git_output)
+runpy.run_path(sys.argv[1], run_name="__main__")
+`;
+  return spawnSync("python3", ["-c", fixture, policy], {
     cwd,
     encoding: "utf8",
     env: {
       PATH: process.env.PATH,
       GITHUB_WORKSPACE: cwd,
+      GITHUB_REPOSITORY: "openclaw/openclaw",
       WORKFLOW_SHA: "b".repeat(40),
+      TOOLING_REACHABLE: "true",
+      MAIN_STATUS: "ahead",
+      RELEASE_STATUS: "diverged",
+      BRANCH_TIP: env.SOURCE_REF ?? "a".repeat(40),
       TRUSTED_PUBLISHER_PREFLIGHT: "false",
       PREPARED_ARTIFACT: "",
       RELEASE_PUBLISH_RUN_ID: "",
@@ -151,34 +189,6 @@ function runTrustedPublisherPreflightPolicy({
   const root = tempDirs.make("plugin-trusted-publisher-preflight-");
   writeFileSync(join(root, "package.json"), JSON.stringify({ version: "2026.8.33" }));
   return runPublishBranchPolicy(
-    `
-import os, sys, types
-class GitFailure(Exception):
-    def __init__(self, code=1):
-        self.code = code
-target = os.environ["SOURCE_REF"]
-def git_output(_workspace, *args):
-    if args[0] == "rev-parse":
-        if args[1] == "refs/remotes/origin/extended-stable/2026.8.33":
-            return os.environ["BRANCH_TIP"]
-        return target
-    raise RuntimeError(f"unexpected git_output call: {args!r}")
-def run_git(_workspace, *args, **_kwargs):
-    if args[0] == "fetch":
-        return None
-    if args == ("merge-base", "--is-ancestor", os.environ["WORKFLOW_SHA"], "origin/main"):
-        if os.environ["TOOLING_REACHABLE"] != "true":
-            raise GitFailure(1)
-        return None
-    if args == ("merge-base", "--is-ancestor", "HEAD", "origin/main"):
-        return None
-    raise RuntimeError(f"unexpected run_git call: {args!r}")
-sys.modules["ci_git_owner"] = types.SimpleNamespace(
-    GitFailure=GitFailure,
-    git_output=git_output,
-    run_git=run_git,
-)
-`,
     {
       BRANCH_TIP: branchTip,
       NPM_DIST_TAG: npmDistTag,
@@ -697,33 +707,6 @@ it.each([
 
     writeFileSync(join(root, "package.json"), JSON.stringify({ version: "2026.8.33" }));
     const result = runPublishBranchPolicy(
-      `
-import os, sys, types
-class GitFailure(Exception):
-    def __init__(self, code=1):
-        self.code = code
-target = os.environ["SOURCE_REF"]
-def git_output(_workspace, *args):
-    if args[0] == "rev-parse":
-        return args[1] if args[1] == os.environ["WORKFLOW_SHA"] else target
-    raise RuntimeError("unexpected git_output call")
-def run_git(_workspace, *args, **_kwargs):
-    if args[0] == "merge-base":
-        expected = ("merge-base", "--is-ancestor", os.environ["WORKFLOW_SHA"], "origin/main")
-        if args != expected:
-            raise RuntimeError(f"unexpected merge-base arguments: {args!r}")
-        if os.environ["TOOLING_REACHABLE"] != "true":
-            raise GitFailure(1)
-        return None
-    if args[0] == "fetch":
-        return None
-    raise RuntimeError("unexpected run_git call")
-sys.modules["ci_git_owner"] = types.SimpleNamespace(
-    GitFailure=GitFailure,
-    git_output=git_output,
-    run_git=run_git,
-)
-`,
       {
         REQUIRE_NPM_PUBLISH_ENVIRONMENT: "false",
         WORKFLOW_REF: workflowRef,
@@ -975,24 +958,12 @@ it.each([
 ] as const)(
   "enforces npm-publish tag admission before planning: %s/%s/%s",
   (ref, preflight, oidc, admitted) => {
-    const result = runPublishBranchPolicy(
-      `
-import sys, types
-class GitFailure(Exception):
-    pass
-sys.modules["ci_git_owner"] = types.SimpleNamespace(
-    GitFailure=GitFailure,
-    git_output=lambda *args: "${"a".repeat(40)}",
-    run_git=lambda *args, **kwargs: None,
-)
-`,
-      {
-        REQUIRE_NPM_PUBLISH_ENVIRONMENT: String(!preflight || oidc),
-        WORKFLOW_REF: ref,
-        PREFLIGHT_ONLY: String(preflight),
-        TRUSTED_PUBLISHER_PREFLIGHT: String(oidc),
-      },
-    );
+    const result = runPublishBranchPolicy({
+      REQUIRE_NPM_PUBLISH_ENVIRONMENT: String(!preflight || oidc),
+      WORKFLOW_REF: ref,
+      PREFLIGHT_ONLY: String(preflight),
+      TRUSTED_PUBLISHER_PREFLIGHT: String(oidc),
+    });
     expect(result.status, result.stderr).toBe(admitted ? 0 : 1);
     if (!admitted) {
       expect(result.stderr).toContain("--ref release-publish/");

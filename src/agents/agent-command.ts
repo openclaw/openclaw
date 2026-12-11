@@ -485,7 +485,7 @@ async function agentCommandInternalOwned(
         { config: cfg },
       );
       sessionEntry = modelSelection.sessionEntry;
-      const { prepared: attemptPrepared, admission } = await prepareCommandForegroundRun({
+      const { prepared: attemptPrepared, admission } = prepareCommandForegroundRun({
         prepared,
         opts,
         sessionEntry,
@@ -493,11 +493,6 @@ async function agentCommandInternalOwned(
         modelSelection,
         lifecycleGeneration,
         ingress: admissionIngress,
-        suppressVisibleSessionEffects,
-        onCommittedSessionId: (committedSessionId) => {
-          runOwnedSessionId = committedSessionId;
-          recordCompactionSessionId(committedSessionId);
-        },
       });
       preparedRunAdmission = admission;
       sessionEntry = attemptPrepared.sessionEntry;
