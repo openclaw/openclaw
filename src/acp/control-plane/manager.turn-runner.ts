@@ -57,6 +57,10 @@ import {
 
 const ACP_TURN_TIMEOUT_GRACE_MS = 1_000;
 
+function observedRequestCursor(handle?: AcpRuntimeHandle): string | null | undefined {
+  return handle?.lastRequestId === undefined ? undefined : handle.lastRequestId?.trim() || null;
+}
+
 export async function runManagerTurn(params: {
   input: AcpRunTurnInput;
   sessionKey: string;
@@ -384,10 +388,7 @@ export async function runManagerTurn(params: {
               // Publish custody before controls or state persistence can yield, so a
               // forced discard reaches this exact late handle.
               params.activeTurnBySession.set(actorKey, activeTurn);
-              if (
-                staleCursor !== undefined &&
-                (handle.lastRequestId?.trim() || null) !== staleCursor
-              ) {
+              if (staleCursor !== undefined && observedRequestCursor(handle) !== staleCursor) {
                 throw new AcpRuntimeError(
                   "ACP_TURN_FAILED",
                   "The conversation changed before your message was sent. Send your message again.",
@@ -644,7 +645,7 @@ export async function runManagerTurn(params: {
               assertActorCurrent();
               if (retryFreshHandle) {
                 if (retryFreshHandle === "current-record") {
-                  staleCursor = handle?.lastRequestId?.trim() || null;
+                  staleCursor = observedRequestCursor(handle);
                 }
                 continue;
               }

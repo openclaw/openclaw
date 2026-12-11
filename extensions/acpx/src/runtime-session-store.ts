@@ -90,6 +90,7 @@ export type GenerationHandle = OpenClawRuntimeHandle & { [acpxGenerationKey]?: A
 export const acpxOperationScope = new AsyncLocalStorage<{
   generation: AcpxGeneration;
   closeRecord?: AcpLoadedSessionRecord;
+  onRecordSaved?: (record: AcpSessionRecord) => void;
 }>();
 
 export function readRecordAgentCommand(
@@ -278,6 +279,7 @@ export function createResetAwareSessionStore(
         await baseStore.save(recordToSave);
         if (scope && !scope.generation.retired) {
           scope.generation.awaitPriorWrites = false;
+          scope.onRecordSaved?.(record);
         }
         if (sessionName && !scope?.generation.retired) {
           freshSessionKeys.delete(sessionName);

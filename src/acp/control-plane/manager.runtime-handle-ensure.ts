@@ -160,7 +160,7 @@ export async function ensureManagerRuntimeHandle(
   const backendOwnsPreviousIdentity = previousMeta.backend === backend.id;
   const previousIdentity = backendOwnsPreviousIdentity ? persistedIdentity : undefined;
   const persistedHandle =
-    backendOwnsPreviousIdentity && previousMeta.runtimeSessionName
+    backendOwnsPreviousIdentity && Boolean(previousIdentity)
       ? persistedAcpRuntimeHandle(params, previousMeta)
       : undefined;
   let identityForEnsure = previousIdentity;

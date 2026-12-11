@@ -190,7 +190,8 @@ it.each([
   ["stale twice", 2, 2, 0, "failed", true],
   ["after text", 1, 1, 0, "failed", false],
   ["after tool", 1, 1, 0, "failed", false],
-  ["abort on attach", 2, 0, 2, "aborted", true],
+  ["abort on attach", 2, 0, 1, "aborted", true],
+  ["configure error after refresh", 2, 1, 0, "failed", true],
   ["refresh attached", 3, 2, 1, "ok", true],
   ["history drift", 3, 1, 1, "failed", false],
   ["lost tools", 3, 1, 1, "failed", false],
@@ -219,6 +220,11 @@ it.each([
       vi.mocked<CompleteAcpRuntime["getStatus"]>(runtime.getStatus)
         .mockResolvedValueOnce(status)
         .mockResolvedValue({ ...status, lastRequestId: "newer" });
+    }
+    if (kind === "configure error after refresh") {
+      vi.mocked<CompleteAcpRuntime["getStatus"]>(runtime.getStatus)
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error("status temporarily unavailable"));
     }
     const ensure = vi.mocked(runtime.ensureSession);
     if (kind === "abort on attach") {
@@ -253,8 +259,8 @@ it.each([
     expect(runtime.close).toHaveBeenCalledTimes(closes);
     if (kind === "abort on attach") {
       expect(runtime.close).toHaveBeenLastCalledWith({
-        handle: expect.objectContaining({ runtimeSessionName: "attached" }),
-        reason: "native-preparation-failed",
+        handle: expect.objectContaining({ runtimeSessionName: "first" }),
+        reason: "native-tools-reattach",
         discardPersistentState: false,
       });
     }
@@ -536,6 +542,42 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
       sessionId: "session-1",
       sessionKey: "agent:agent-1:session-1",
     });
+  });
+
+  it("commits a completed assistant reply when usage is unavailable", async () => {
+    const runtime = makeRuntime();
+    const getStatus = vi.mocked(runtime.getStatus);
+    getStatus
+      .mockResolvedValueOnce({
+        models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+      })
+      .mockRejectedValueOnce(
+        new AcpRuntimeError("ACP_TURN_FAILED", "usage unavailable", {
+          detailCode: ACPX_STALE_HANDLE,
+        }),
+      );
+    streamMock.consume.mockImplementationOnce(
+      async ({ onPromptStarted, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await onPromptStarted?.({ authoritative: true });
+        await onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "completed-tool",
+          status: "completed",
+          text: "Done",
+        });
+        await onOutputEvent?.({ type: "text_delta", text: "Completed reply" });
+        return { terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput(), runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.currentAttemptAssistant).toMatchObject({
+      stopReason: "stop",
+      content: [{ type: "text", text: "Completed reply" }],
+      usage: { totalTokens: 0 },
+    });
+    expect(transcriptMock.appendStrict).toHaveBeenCalledTimes(1);
+    expect(streamMock.consume).toHaveBeenCalledTimes(1);
   });
 
   it("fires agent_end exactly once with the error on failure", async () => {

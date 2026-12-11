@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 import {
   AcpxRuntime as BaseAcpxRuntime,
@@ -116,6 +118,59 @@ const nativeInput = (mcpServers?: ReturnType<typeof gatewayServer>[]) => ({
   ...admissionInput,
   bridgeSession: { ...admissionTarget, native: true, ...(mcpServers ? { mcpServers } : {}) },
 });
+
+it("follows this turn's recovered backend ID before prompt delivery and through completion", async () => {
+  await withProcessRuntime(
+    "acpx-owned-reconnect",
+    async ({ runtime: seed, create, directory, store }) => {
+      const initial = await persistedHandle(seed);
+      expect(initial.backendSessionId).toBeTruthy();
+      await fs.rm(path.join(directory, initial.backendSessionId + ".json"));
+      const runtime = create();
+      const handle = await runtime.ensureSession(admissionInput);
+      const prior = { ...handle };
+      expect(handle.backendSessionId).toBe(initial.backendSessionId);
+      const turn = runtime.startTurn({
+        handle,
+        text: "one message",
+        mode: "prompt",
+        requestId: "recovered-turn",
+      });
+      const terminal = turn.result;
+      try {
+        await turn.promptStarted;
+        const saved = await store.load(handle.acpxRecordId!);
+        expect(saved?.lastRequestId).toBe("recovered-turn");
+        expect(saved?.acpSessionId).not.toBe(prior.backendSessionId);
+        expect(handle.backendSessionId).toBe(saved?.acpSessionId);
+        expect(handle.runtimeSessionName).toBe(prior.runtimeSessionName);
+        await runtime.setMode({ handle, mode: "review" });
+        expect(
+          JSON.parse(
+            await fs.readFile(path.join(directory, handle.backendSessionId + ".json"), "utf8"),
+          ).mode,
+        ).toBe("review");
+        await expect(runtime.getStatus({ handle })).resolves.toMatchObject({
+          backendSessionId: saved?.acpSessionId,
+        });
+        await expect(runtime.getStatus({ handle: prior })).rejects.toMatchObject({
+          detailCode: "ACPX_STALE_HANDLE",
+        });
+      } finally {
+        await fs.writeFile(path.join(directory, "prompt-reply-release"), "release");
+        await terminal;
+      }
+      expect(await terminal).toMatchObject({ status: "completed" });
+      expect((await runtime.getStatus({ handle })).backendSessionId).toBe(handle.backendSessionId);
+      expect(
+        JSON.parse(
+          await fs.readFile(path.join(directory, handle.backendSessionId + ".json"), "utf8"),
+        ).history,
+      ).toEqual(["one message"]);
+    },
+    { args: ["--hold-prompt-reply"] },
+  );
+}, 25000);
 
 it("re-attaches a native session with each turn's Gateway tool server", async () => {
   await withProcessRuntime(

@@ -34,6 +34,7 @@ import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harne
 import { buildSessionContext, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -55,6 +56,7 @@ type ToolLoopback = NonNullable<
     ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
   >
 >;
+const log = createSubsystemLogger("acpx");
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 const ACP_ACTIVITY_GRACE_MS = 60_000;
 const ACP_QUIET_TOOL_MS = 15 * 60_000;
@@ -275,58 +277,43 @@ export async function runAcpHarnessAttempt(params: {
       bridgeSession: { agentId, sessionKey, native: true, ...(mcpServers && { mcpServers }) },
       cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
     });
-    let handle: AcpRuntimeHandle | undefined;
-    try {
+    let handle = await runtime.ensureSession(target());
+    assertActive();
+    const supportsToolAttachment = await runtime.advertisesHttpMcp({ handle });
+    if (
+      (!supportsToolAttachment && mcpServers) ||
+      (expected && supportsToolAttachment !== expected.supportsToolAttachment)
+    ) {
+      throw sessionChanged();
+    }
+    if (supportsToolAttachment && !mcpServers) {
+      assertActive();
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      mcpServers = loopback
+        ? [
+            {
+              type: "http" as const,
+              name: "openclaw",
+              url: loopback.url,
+              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
+            },
+          ]
+        : [];
+      await runtime.close({
+        handle,
+        reason: "native-tools-reattach",
+        discardPersistentState: false,
+      });
+      assertActive();
       handle = await runtime.ensureSession(target());
       assertActive();
-      const supportsToolAttachment = await runtime.advertisesHttpMcp({ handle });
-      if (
-        (!supportsToolAttachment && mcpServers) ||
-        (expected && supportsToolAttachment !== expected.supportsToolAttachment)
-      ) {
-        throw sessionChanged();
-      }
-      if (supportsToolAttachment && !mcpServers) {
-        assertActive();
-        loopback = await input.hostCapabilities.openToolLoopback?.({
-          ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-          excludedTools: ["sessions_yield"],
-        });
-        assertActive();
-        mcpServers = loopback
-          ? [
-              {
-                type: "http" as const,
-                name: "openclaw",
-                url: loopback.url,
-                headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
-              },
-            ]
-          : [];
-        await runtime.close({
-          handle,
-          reason: "native-tools-reattach",
-          discardPersistentState: false,
-        });
-        handle = undefined;
-        assertActive();
-        handle = await runtime.ensureSession(target());
-        assertActive();
-      }
-      const status = await configureHandle(handle, Boolean(contained), expected);
-      return { handle, status, supportsToolAttachment };
-    } catch (error) {
-      if (
-        handle &&
-        replaySafe &&
-        !(error instanceof AcpRuntimeError && error.detailCode === ACPX_STALE_HANDLE)
-      ) {
-        await runtime
-          .close({ handle, reason: "native-preparation-failed", discardPersistentState: false })
-          .catch(() => {});
-      }
-      throw error;
     }
+    const status = await configureHandle(handle, Boolean(contained), expected);
+    return { handle, status, supportsToolAttachment };
   }
   async function configureHandle(
     handle: AcpRuntimeHandle,
@@ -785,7 +772,18 @@ export async function runAcpHarnessAttempt(params: {
     ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
-    const usage = (await runtime.getStatus({ handle: turn.handle })).usage?.perRequest?.[requestId];
+    const finalStatus = await runtime
+      .getStatus({ handle: turn.handle, signal })
+      .catch((error: unknown) => {
+        if (!signal.aborted) {
+          log.warn("ACP turn completed without usage information", {
+            runId: input.runId,
+            ...(error instanceof AcpRuntimeError ? { code: error.detailCode ?? error.code } : {}),
+          });
+        }
+        return undefined;
+      });
+    const usage = finalStatus?.usage?.perRequest?.[requestId];
     assertActive();
     assistant = {
       role: "assistant",

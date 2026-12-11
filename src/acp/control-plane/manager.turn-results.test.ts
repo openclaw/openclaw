@@ -272,16 +272,37 @@ describe("AcpSessionManager turn results", () => {
     expect(states.at(-1)).toBe("error");
   });
 
+  it("retains the ensured cursor when a cached handle's status does not report one", async () => {
+    const { state } = setupPersistentRuntime(["observed", "observed"]);
+    state.getStatus.mockResolvedValue({ summary: "status=alive" });
+    await state.run();
+    await state.run();
+    expect(state.ensureSession).toHaveBeenCalledOnce();
+    expect(state.runTurn.mock.calls[1]?.[0].handle.lastRequestId).toBe("observed");
+  });
+
   it.each([
     [" original ", "original", false],
     [undefined, "", false],
+    [undefined, "first-observed", false],
     ["  ", null, false],
     [null, "new", true],
+    [null, undefined, true],
     ["original", "newer", true],
   ] as const)(
     "checks rebound cursor %j against %j (changed=%s)",
     async (original, refreshed, advanced) => {
       const { state } = setupPersistentRuntime([original, refreshed]);
+      const ensure = state.ensureSession.getMockImplementation()!;
+      state.ensureSession.mockImplementation(async (input) => {
+        if (!input.resumeSessionId) {
+          expect(state.sessionMeta.currentMeta?.runtimeSessionName).toBe(
+            `${state.sessionKey}:persistent:runtime`,
+          );
+          expect(state.sessionMeta.currentMeta?.identity).toBeUndefined();
+        }
+        return ensure(input);
+      });
       state.runTurn.mockImplementationOnce(async function* () {
         yield {
           type: "error",

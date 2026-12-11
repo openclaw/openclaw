@@ -145,7 +145,7 @@ async function clearPersistedRuntimeResumeState(params: {
         return current.backend === stale.backend &&
           current.runtimeSessionName === stale.runtimeSessionName &&
           identityEquals(current.identity, stale.identity)
-          ? { ...current, identity: undefined, runtimeSessionName: "", state: "idle" }
+          ? { ...current, identity: undefined, state: "idle" }
           : undefined;
       }
       const currentIdentity = resolveSessionIdentityFromMeta(current);
@@ -189,7 +189,12 @@ async function clearPersistedRuntimeResumeState(params: {
     }
     return false;
   }
-  return !stale || updated.acp?.runtimeSessionName === "";
+  return (
+    !stale ||
+    (updated.acp !== undefined &&
+      updated.acp.identity === undefined &&
+      updated.acp.runtimeSessionName === stale.runtimeSessionName)
+  );
 }
 
 /** Clears persisted runtime resume identifiers while preserving the manager session shell. */

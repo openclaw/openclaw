@@ -143,7 +143,9 @@ export class ManagerRuntimeHandleCache {
         );
         return false;
       }
-      params.handle.lastRequestId = status.lastRequestId?.trim() || null;
+      if (status?.lastRequestId !== undefined) {
+        params.handle.lastRequestId = status.lastRequestId.trim() || null;
+      }
       return true;
     } catch (error) {
       if (isAcpOwnerRepairRequired(error)) {

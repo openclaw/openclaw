@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   AcpxRuntime as BaseAcpxRuntime,
   decodeAcpxRuntimeHandleState,
+  type AcpSessionRecord,
   type AcpAgentRegistry,
   type AcpRuntimeDoctorReport,
   type AcpRuntimeEvent,
@@ -339,6 +340,43 @@ function resolveBridgeSession(
   handle: BridgeSession & { bridgeSession?: BridgeSession | null },
 ): BridgeSession | null {
   return handle.bridgeSession === undefined ? handle : handle.bridgeSession;
+}
+
+function followTurnBackendSession(
+  input: OpenClawRuntimeTurnInput,
+  snapshot: AcpxHandleOperationSnapshot,
+): ((record: AcpSessionRecord) => void) | undefined {
+  const handle = input.handle;
+  const { acpxRecordId, backendSessionId } = handle;
+  if (!acpxRecordId || !backendSessionId || !snapshot.record) {
+    return undefined;
+  }
+  const { createdAt, name } = snapshot.record;
+  let prepared: AcpSessionRecord | undefined;
+  return (record) => {
+    if (
+      record.closed ||
+      record.acpxRecordId !== acpxRecordId ||
+      record.createdAt !== createdAt ||
+      record.name !== name
+    ) {
+      return;
+    }
+    if (record.acpSessionId === backendSessionId) {
+      prepared = record;
+      return;
+    }
+    if (
+      record !== prepared ||
+      record.lastRequestId !== input.requestId ||
+      !record.acpSessionId ||
+      handle.backendSessionId !== backendSessionId
+    ) {
+      return;
+    }
+    handle.backendSessionId = record.acpSessionId;
+    handle.agentSessionId = record.agentSessionId;
+  };
 }
 
 export class AcpxRuntime implements CompleteAcpRuntime {
@@ -981,9 +1019,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         const record = generation.records.get(resolved.acpxRecordId ?? resource);
         const handle = {
           ...resolved,
-          ...(record && record.acpSessionId === resolved.backendSessionId
-            ? { lastRequestId: record.lastRequestId?.trim() || null }
-            : {}),
+          lastRequestId:
+            (record && record.acpSessionId === resolved.backendSessionId
+              ? record.lastRequestId?.trim()
+              : undefined) || null,
           [acpxGenerationKey]: generation,
         };
         if (generation.retired && !this.generationRegistry.isStopping) {
@@ -1132,14 +1171,16 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const turnPromise = this.runWithOperationSnapshot(input.handle, (snapshot) => {
       const { command, generation } = snapshot;
       const delegate = this.resolveDelegateForOperationSnapshot(input.handle, snapshot);
+      const scope = { generation, onRecordSaved: followTurnBackendSession(input, snapshot) };
       return this.sessionScope.run(resolveBridgeSession(input.handle), () =>
-        acpxOperationScope.run({ generation }, () =>
+        acpxOperationScope.run(scope, () =>
           withTurnDiagnostics(command, async () => {
             const release = this.generationRegistry.retainGenerationOperation(
               generation,
               snapshot.record?.acpxRecordId ?? input.handle.acpxRecordId ?? generation.resource,
             );
             const settle = () => {
+              scope.onRecordSaved = undefined;
               release();
               this.scheduleIdleReap(input.handle, generation);
             };
@@ -1152,6 +1193,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
               void turn.result.then(settle, settle);
               return { command, turn };
             } catch (error) {
+              scope.onRecordSaved = undefined;
               release();
               throw error;
             }
