@@ -101,7 +101,6 @@ pub struct HomeRelayStatus {
     pub connected: bool,
     /// Most recent connection error, for display only.
     pub last_error: Option<String>,
-    /// True when the relay reports no compatible protocol version.
     pub protocol_incompatible: bool,
     /// Set when the relay refused this endpoint's admission; retrying will not help
     /// until the relay's access policy changes.

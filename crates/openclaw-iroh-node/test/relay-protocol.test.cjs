@@ -12,7 +12,6 @@ test(
     timeout: 15000,
   },
   async (t) => {
-    // A 1.7 relay without public URLs can offer only the legacy protocols.
     const relay = await startRelay({ urlBound: false });
     t.after(() => relay.stop());
     const endpoint = await binding.bind({

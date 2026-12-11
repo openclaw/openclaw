@@ -14,8 +14,6 @@ export function nextRelayState(previous: RelayState, relays: IrohHomeRelayStatus
   const reason = relays.find((relay) => relay.authDeniedReason)?.authDeniedReason ?? null;
   const url = relays.find((relay) => relay.connected)?.url ?? relays[0]?.url ?? previous.url;
   const denied = reason ?? (url === previous.url ? previous.denied : null);
-  // Older relays cannot classify negotiation failures. Keep the unknown-cause
-  // message actionable without interpreting an unstable dependency error string.
   const failure = relays.find((relay) => relay.protocolIncompatible || relay.lastError);
   const error = reason
     ? null

@@ -71,7 +71,6 @@ export type TunnelSupervisorStatus =
       relayOnline: boolean;
       /** The relay's reason when it refused this claw's endpoint; null otherwise. */
       relayDenied: string | null;
-      /** Actionable connection diagnostic, without raw relay error details. */
       relayError?: string | null;
       connections: number;
       restarts: number;
