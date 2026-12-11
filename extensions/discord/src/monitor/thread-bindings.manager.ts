@@ -58,7 +58,6 @@ import {
   resolveThreadBindingIdleTimeoutMs,
   resolvePreparedThreadBindingLifecycle,
   resolveThreadBindingMaxAgeMs,
-  THREAD_BINDINGS_STATE,
   THREAD_BINDING_TOUCH_PERSIST_MIN_INTERVAL_MS,
   THREAD_BINDINGS_STATE,
   shouldDefaultPersist,
