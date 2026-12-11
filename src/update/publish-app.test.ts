@@ -4,8 +4,9 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerUpdateCli } from "../cli/update-cli.js";
-import * as launchd from "../daemon/launchd-runtime.js";
+import * as launchctl from "../daemon/launchd-exec.js";
 import * as services from "../daemon/service.js";
+import { nativeExit } from "../daemon/systemd-exec.test-support.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
 import { defaultRuntime } from "../runtime.js";
@@ -54,13 +55,9 @@ beforeEach(() => {
   mocks.check.mockReset();
   mocks.attach.mockReset();
   mocks.buildId = "new-build";
-  vi.spyOn(launchd, "readLoadedLaunchAgentState").mockResolvedValue({
-    installed: false,
-    loadState: { status: "not-loaded" },
-    running: false,
-    env: {},
-    command: null,
-  });
+  vi.spyOn(launchctl, "execLaunchctl").mockResolvedValue(
+    nativeExit("", "Could not find service", 113),
+  );
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -131,29 +128,45 @@ it("keeps the recorded rollback release across an interrupted launcher switch", 
   expect(await fs.realpath(slot)).toBe(await fs.realpath(serving));
 });
 
-it("keeps the selected release when staging the direct service refuses", async () => {
-  const { env, prefix, serving: selected } = await seedPublication(true);
-  await installDirectGateway(prefix);
-  vi.spyOn(conversion, "stageReleaseService").mockRejectedValue(new Error("pin mismatch"));
+it.each(["selected", "missing"])(
+  "preserves the %s release link when service staging refuses",
+  async (selection) => {
+    const { env, prefix, serving } = await seedPublication(true);
+    const slot = path.join(prefix, "openclaw");
+    const pending = selection === "missing" ? await publishAppRelease(env) : null;
+    if (pending) {
+      await fs.unlink(slot);
+    }
+    await installDirectGateway(prefix);
+    vi.spyOn(conversion, "stageReleaseService").mockRejectedValue(new Error("pin mismatch"));
 
-  await expect(publishAppRelease(env)).rejects.toThrow("pin mismatch");
-  expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(selected));
-  expect(await readTrial(prefix)).toBeNull();
-});
+    await expect(publishAppRelease(env)).rejects.toThrow("pin mismatch");
+    if (pending) {
+      await expect(fs.lstat(slot)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(await fs.realpath(slot)).toBe(await fs.realpath(serving));
+    }
+    expect(await readTrial(prefix)).toEqual(pending);
+  },
+);
 
 it("keeps the loaded launcher's release for rollback when the saved command names another build", async () => {
   mockProcessPlatform("darwin");
   const { env, prefix, serving: loaded } = await seedPublication(true);
   await installDirectGateway(prefix);
-  vi.mocked(launchd.readLoadedLaunchAgentState).mockResolvedValue({
-    installed: true,
-    loadState: { status: "loaded" },
-    running: true,
-    env,
-    command: {
-      programArguments: [process.execPath, path.join(prefix, "openclaw-launcher.mjs"), "gateway"],
-    },
-  });
+  vi.mocked(launchctl.execLaunchctl).mockImplementation(async ([, target]) =>
+    nativeExit(
+      [
+        `${target} = {`,
+        "\tstate = running",
+        "\tpath = /gateway.plist",
+        `\tprogram = ${process.execPath}`,
+        `\targuments = {\n\t\t${process.execPath}\n\t\t${path.join(prefix, "openclaw-launcher.mjs")}\n\t\tgateway\n\t}`,
+        "\tenvironment = {\n\t\tapp.mode => test\n\t}",
+        "}",
+      ].join("\n"),
+    ),
+  );
   vi.spyOn(conversion, "stageReleaseService").mockResolvedValue();
   const trial = await publishAppRelease(env);
   expect(await fs.realpath(path.resolve(prefix, trial.previous))).toBe(await fs.realpath(loaded));

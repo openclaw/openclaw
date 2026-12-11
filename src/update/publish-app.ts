@@ -77,31 +77,32 @@ export async function publishAppRelease(
     const serviceRoot = await rootFor(saved);
     let serving = serviceRoot ?? selected;
     if (process.platform === "darwin") {
-      const { readLoadedLaunchAgentState } = await import("../daemon/launchd-runtime.js");
-      const loaded = await readLoadedLaunchAgentState(env, { plistPath: saved?.sourcePath });
+      const { readRunningLaunchAgentCommand } = await import("../daemon/launchd-runtime.js");
+      const loaded = await readRunningLaunchAgentCommand(env, saved?.sourcePath);
       if (
-        loaded.running &&
-        (loaded.command?.workingDirectory !== saved?.workingDirectory ||
-          !isDeepStrictEqual(loaded.command?.programArguments, saved?.programArguments))
+        loaded &&
+        (loaded.workingDirectory !== saved?.workingDirectory ||
+          !isDeepStrictEqual(loaded.programArguments, saved?.programArguments))
       ) {
-        serving = await rootFor(loaded.command);
+        serving = await rootFor(loaded);
       }
     }
+    const pendingTrial = inFlight?.phase === "pending" ? inFlight : undefined;
     let recordedPrevious: string | undefined;
     if (
-      inFlight?.phase === "pending" &&
+      pendingTrial &&
       (!serving ||
         serving ===
-          (await fs.realpath(path.resolve(prefix, inFlight.target)).catch(ignoreMissingPath)))
+          (await fs.realpath(path.resolve(prefix, pendingTrial.target)).catch(ignoreMissingPath)))
     ) {
-      recordedPrevious = inFlight.previous;
+      recordedPrevious = pendingTrial.previous;
       const fallback = await fs.realpath(path.resolve(prefix, recordedPrevious));
       serving ??= fallback;
     }
     if (!serving) {
       throw new Error("The serving Gateway release could not be found.");
     }
-    const pending = inFlight?.phase === "pending" && inFlight.target === target ? inFlight : null;
+    const pending = pendingTrial?.target === target ? pendingTrial : null;
     if (!pending) {
       if (!(await fs.stat(release).catch(() => null))) {
         const staging = await allocateStaging({ id: buildId }, prefix);
@@ -117,6 +118,7 @@ export async function publishAppRelease(
     const attachment = await attachLauncher({
       prefix,
       runningRoot: serving,
+      pendingTarget: pendingTrial?.target,
       serviceRoot,
       serviceRuntime,
       env,

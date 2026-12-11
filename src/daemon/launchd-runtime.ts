@@ -224,11 +224,10 @@ export function launchAgentNeedsReloadSync(
   }
 }
 
-/** Observe the discovered job's loaded command and runtime without granting lifecycle authority. */
-export async function readLoadedLaunchAgentState(
+async function readLoadedLaunchAgentJob(
   env: GatewayServiceEnv,
   options: { plistPath?: string; timeoutMs?: number } = {},
-): Promise<LoadedLaunchAgentState> {
+) {
   const label = resolveLaunchAgentLabel(env);
   const expectedPath = options.plistPath ?? resolveLaunchAgentPlistPath(env);
   // Global LaunchAgents also have system file scope, but still run in the GUI domain.
@@ -238,16 +237,8 @@ export async function readLoadedLaunchAgentState(
       : resolveLaunchAgentGuiDomain();
   const target = `${domain}/${label}`;
   const result = await execLaunchctl(["print", target], options.timeoutMs ?? 5_000);
-  const empty: GatewayServiceState = {
-    installed: false,
-    loadState: { status: "not-loaded" },
-    running: false,
-    env,
-    command: null,
-    runtime: { status: "stopped" },
-  };
   if (isLaunchctlNotLoaded(result)) {
-    return empty;
+    return null;
   }
   if (result.code !== 0) {
     throw new Error(`Cannot inspect launchd job ${target}: ${formatLaunchctlResultDetail(result)}`);
@@ -266,24 +257,20 @@ export async function readLoadedLaunchAgentState(
     args,
     resolveLaunchAgentEnvironmentReadOptions(env, label),
   );
-  const environment = Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.environment ?? ""));
-  const command: GatewayServiceCommandConfig = {
+  const command = {
     programArguments: layout ? args.slice(layout.commandStartIndex) : args,
     ...(job.fields.get("working directory")
       ? { workingDirectory: job.fields.get("working directory") }
       : {}),
-    ...(Object.keys(environment).length ? { environment } : {}),
     sourcePath,
   };
-  const parsed = job.runtime;
-  const running = parsed.state === "running" || (parsed.pid !== undefined && parsed.pid > 1);
+  const runtime = job.runtime;
+  const running = runtime.state === "running" || (runtime.pid !== undefined && runtime.pid > 1);
   return {
-    installed: true,
-    loadState: { status: "loaded" },
-    running,
-    env: mergeGatewayServiceEnv(env, command),
     command,
-    runtime: { ...parsed, status: running ? "running" : "stopped" },
+    running,
+    runtime: { ...runtime, status: running ? "running" : "stopped" },
+    environmentBlock: job.environment,
     launchAgent: {
       target,
       runs: job.runs,
@@ -291,8 +278,49 @@ export async function readLoadedLaunchAgentState(
       program,
       programArguments: job.arguments,
       workingDirectory: command.workingDirectory,
-      environment,
     },
+  };
+}
+
+export async function readRunningLaunchAgentCommand(
+  env: GatewayServiceEnv,
+  plistPath?: string,
+): Promise<GatewayServiceCommandConfig | null> {
+  const job = await readLoadedLaunchAgentJob(env, { plistPath });
+  return job?.running ? job.command : null;
+}
+
+/** Observe the discovered job's loaded command and runtime without granting lifecycle authority. */
+export async function readLoadedLaunchAgentState(
+  env: GatewayServiceEnv,
+  options: { plistPath?: string; timeoutMs?: number } = {},
+): Promise<LoadedLaunchAgentState> {
+  const job = await readLoadedLaunchAgentJob(env, options);
+  if (!job) {
+    return {
+      installed: false,
+      loadState: { status: "not-loaded" },
+      running: false,
+      env,
+      command: null,
+      runtime: { status: "stopped" },
+    };
+  }
+  const environment = Object.fromEntries(
+    parseLoadedLaunchAgentEnvironment(job.environmentBlock ?? ""),
+  );
+  const command = {
+    ...job.command,
+    ...(Object.keys(environment).length ? { environment } : {}),
+  };
+  return {
+    installed: true,
+    loadState: { status: "loaded" },
+    running: job.running,
+    env: mergeGatewayServiceEnv(env, command),
+    command,
+    runtime: job.runtime,
+    launchAgent: { ...job.launchAgent, environment },
   };
 }
 

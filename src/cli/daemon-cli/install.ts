@@ -629,31 +629,37 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     );
     return;
   }
-  if (configSnapshot.valid && cfg.gateway?.mode === undefined) {
-    const baseConfig = configSnapshot.sourceConfig ?? configSnapshot.config;
-    await replaceConfigFile({
-      sourceConfig: { ...baseConfig, gateway: { ...baseConfig.gateway, mode: "local" } },
-      snapshot: configSnapshot,
-      writeOptions: {
-        baseSnapshot: configSnapshot,
-        ...configWriteOptions,
-        ...(isUpdateOwnedGatewayServiceCommand()
-          ? {
-              assertCurrent: () => {
-                configWriteOptions.assertCurrent?.();
-                assertGatewayServiceUpdateCurrent();
-              },
-            }
-          : {}),
-        skipRuntimeSnapshotRefresh: true,
-      },
-      afterWrite: { mode: "auto" },
-    });
-    const refreshed = await readInstallConfig();
-    configSnapshot = refreshed.snapshot;
-    configWriteOptions = refreshed.writeOptions;
-    cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;
-    warn("No gateway.mode found. Set gateway.mode=local for managed gateway install.");
+  const prepareInstallConfig = createLazyPromise(async () => {
+    if (configSnapshot.valid && cfg.gateway?.mode === undefined) {
+      const baseConfig = configSnapshot.sourceConfig ?? configSnapshot.config;
+      await replaceConfigFile({
+        sourceConfig: { ...baseConfig, gateway: { ...baseConfig.gateway, mode: "local" } },
+        snapshot: configSnapshot,
+        writeOptions: {
+          baseSnapshot: configSnapshot,
+          ...configWriteOptions,
+          ...(isUpdateOwnedGatewayServiceCommand()
+            ? {
+                assertCurrent: () => {
+                  configWriteOptions.assertCurrent?.();
+                  assertGatewayServiceUpdateCurrent();
+                },
+              }
+            : {}),
+          skipRuntimeSnapshotRefresh: true,
+        },
+        afterWrite: { mode: "auto" },
+      });
+      const refreshed = await readInstallConfig();
+      configSnapshot = refreshed.snapshot;
+      configWriteOptions = refreshed.writeOptions;
+      cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;
+      warn("No gateway.mode found. Set gateway.mode=local for managed gateway install.");
+    }
+    return { snapshot: configSnapshot, writeOptions: configWriteOptions };
+  });
+  if (!pinSnapshot.recoveredDefinition) {
+    await prepareInstallConfig();
   }
 
   if (loaded && !opts.force && !autoRefreshMessage) {
@@ -673,12 +679,13 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     config: cfg,
     env: installEnv,
     explicitToken: opts.token,
-    generateIfMissing: { snapshot: configSnapshot, writeOptions: configWriteOptions },
+    generateIfMissing: prepareInstallConfig,
   });
   if (tokenResolution.unavailableReason) {
     fail(`Gateway install blocked: ${tokenResolution.unavailableReason}`);
     return;
   }
+  await prepareInstallConfig();
   for (const warning of tokenResolution.warnings) {
     warn(warning);
   }

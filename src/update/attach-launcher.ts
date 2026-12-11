@@ -16,6 +16,7 @@ export async function attachLauncher(params: {
   runningRoot: string;
   /** The slot's current selection, when one already serves. */
   selected?: string;
+  pendingTarget?: string;
   serviceRoot?: string;
   /** Executable the converted service runs; defaults to the one it runs now. */
   serviceRuntime?: string;
@@ -27,7 +28,8 @@ export async function attachLauncher(params: {
   const slot = path.join(prefix, "openclaw");
   const current = params.selected ?? (await fs.readlink(slot).catch(ignoreMissingPath));
   const target = path.relative(prefix, runningRoot);
-  if (!current) {
+  const seedSelection = !current && !params.pendingTarget;
+  if (seedSelection) {
     await switchLink(target, prefix);
   }
   if (params.serviceRoot) {
@@ -41,7 +43,7 @@ export async function attachLauncher(params: {
   }
   if (
     !params.selected &&
-    current &&
+    !seedSelection &&
     (await fs.realpath(slot).catch(ignoreMissingPath)) !== runningRoot
   ) {
     await switchLink(target, prefix);
