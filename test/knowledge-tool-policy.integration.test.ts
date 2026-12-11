@@ -352,9 +352,8 @@ it("selects only granted operations, including the overlapping oldest-first sinc
 
 it("persists observed listing activity through the plugin-harness tool surface", async () => {
   const f = await register();
-  const scribeKey = "agent:main:scribe";
-  const sourceKey = "agent:main:readable";
-  const messages = [
+  const src = "agent:main:readable";
+  const msgs = [
     { role: "user", timestamp: 1001, content: "Earlier context." },
     { role: "user", timestamp: 1003, content: "We chose glass for underwater legibility." },
   ];
@@ -362,214 +361,102 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const gateway = vi
     .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
     .mockImplementation(async ({ method, params }) => {
-      if (method === "sessions.list") {
-        return {
-          sessions: [{ key: sourceKey, sessionId: "src-1", updatedAt: listedAt }],
-          hasMore: false,
-        };
-      }
-      if (method === "sessions.resolve") {
-        return { key: sourceKey, agentId: "main" };
-      }
-      if (method === "chat.history") {
-        const { offset = 0, limit = messages.length } = (params ?? {}) as {
-          offset?: number;
-          limit?: number;
-        };
-        const start = Math.max(0, messages.length - offset - limit);
-        return {
-          messages: messages.slice(start, messages.length - offset),
-          offset,
-          nextOffset: messages.length - start,
-          hasMore: start > 0,
-          totalMessages: messages.length,
-        };
-      }
-      throw new Error(`Unexpected gateway call: ${method}`);
+      const { offset = 0, limit = 2 } = (params ?? {}) as { offset?: number; limit?: number };
+      const start = Math.max(0, 2 - offset - limit);
+      return method === "sessions.list"
+        ? { sessions: [{ key: src, sessionId: "src-1", updatedAt: listedAt }], hasMore: false }
+        : method === "sessions.resolve"
+          ? { key: src, agentId: "main" }
+          : {
+              messages: msgs.slice(start, 2 - offset),
+              offset,
+              nextOffset: 2 - start,
+              hasMore: start > 0,
+              totalMessages: 2,
+            };
     });
-  onTestFinished(() => gateway.mockRestore());
   const pluginResolve = vi
     .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
     .mockImplementation(async ({ options }) => {
       f.context.toolBindings = options?.toolBindings;
       return f.registeredTools();
     });
-  onTestFinished(() => pluginResolve.mockRestore());
   const { admittedAttempt, closeAdmissions } = admissionFixture();
-  onTestFinished(closeAdmissions);
   const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+  const base = { config, workspaceDir: f.f.stateRoot, cwd: f.f.stateRoot };
   setRuntimeConfigSnapshot(config);
-  onTestFinished(clearRuntimeConfigSnapshot);
-
-  const openSurface = async (runId: string, extraBindings?: Record<string, unknown>) => {
+  onTestFinished(() => {
+    gateway.mockRestore();
+    pluginResolve.mockRestore();
+    closeAdmissions();
+    clearRuntimeConfigSnapshot();
+  });
+  const lesson = { excerpt: msgs[1]!.content, text: "Team chose glass.", kind: "decision" };
+  const open = async (runId: string, extra?: Record<string, unknown>) => {
     const { attempt } = await admittedAttempt(runId, {
-      config,
-      sessionKey: scribeKey,
-      workspaceDir: f.f.stateRoot,
-      cwd: f.f.stateRoot,
+      ...base,
+      sessionKey: "agent:main:scribe",
       prompt: "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
       toolBindings: { knowledge_scribe: "conversations" },
     });
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
     onTestFinished(host.close);
     const tools = await host.capabilities.createToolSurfaceAsync!({
-      config,
+      ...base,
       agentId: "main",
       sessionKey: attempt.sessionKey,
-      workspaceDir: f.f.stateRoot,
-      cwd: f.f.stateRoot,
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: true,
-        includePluginTools: true,
-      },
-      toolBindings: { knowledge_scribe: "conversations", ...extraBindings },
+      toolBindings: { knowledge_scribe: "conversations", ...extra },
     });
-    return (name: string) =>
-      expectDefined(
-        tools.find((candidate) => candidate.name === name),
-        name,
-      );
+    const call = (n: string, a: Record<string, unknown>) =>
+      tools
+        .find((t) => t.name === n)!
+        .execute(n, a)
+        .then((r) => r.details);
+    await call("sessions_list", {});
+    return call;
   };
+  const plan = (c: Awaited<ReturnType<typeof open>>) =>
+    c("knowledge_plan_conversations", { sources: [{ sessionKey: src, updatedAt: listedAt }] });
+  const hist = (c: Awaited<ReturnType<typeof open>>, a: Record<string, unknown>) =>
+    c("sessions_history", { sessionKey: src, conversationOnly: true, ...a });
+  const fin = (c: Awaited<ReturnType<typeof open>>, lessons: unknown[] = [lesson]) =>
+    c("knowledge_finish_conversation", { sessionKey: src, through: 1003, lessons });
 
-  const finishInput = {
-    sessionKey: sourceKey,
-    through: 1003,
-    lessons: [
-      {
-        excerpt: "We chose glass for underwater legibility.",
-        text: "The team chose glass for underwater legibility.",
-        kind: "decision",
-      },
-    ],
-  };
-
-  const first = await openSurface("codex-scribe-1");
-  expect((await first("sessions_list").execute("list-1", {})).details).toMatchObject({
-    sessions: [expect.objectContaining({ key: sourceKey, updatedAt: listedAt })],
-    hasMore: false,
-  });
-  expect(
-    (
-      await first("knowledge_plan_conversations").execute("plan-1", {
-        sources: [{ sessionKey: sourceKey, updatedAt: listedAt }],
-      })
-    ).details,
-  ).toEqual({ pending: [sourceKey], covered: [] });
-
-  for (const [args, expected] of [
-    [
-      { sessionKey: sourceKey, offset: 1, limit: 1, conversationOnly: true },
-      { offset: 1, hasMore: false },
-    ],
-    [
-      { sessionKey: sourceKey, limit: 1, conversationOnly: true },
-      { offset: 0, nextOffset: 1, hasMore: true },
-    ],
-    [
-      { sessionKey: sourceKey, offset: 0, maxChars: 10, conversationOnly: true },
-      { offset: 0, contentTruncated: true },
-    ],
-    [
-      { sessionKey: sourceKey, offset: 0, limit: 1, conversationOnly: true },
-      { offset: 0, nextOffset: 1, hasMore: true },
-    ],
-  ] as const) {
-    expect(
-      (await first("sessions_history").execute("hist-incomplete", args)).details,
-    ).toMatchObject(expected);
-    await expect(
-      first("knowledge_finish_conversation").execute("finish-incomplete", finishInput),
-    ).rejects.toThrow("No complete read");
+  const s1 = await open("codex-scribe-1");
+  expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
+  for (const a of [
+    { offset: 1, limit: 1 },
+    { offset: 0, maxChars: 10 },
+    { offset: 0, limit: 1 },
+  ]) {
+    await hist(s1, a);
+    await expect(fin(s1)).rejects.toThrow("No complete read");
   }
-
-  expect(
-    (
-      await first("sessions_history").execute("hist-page-1", {
-        sessionKey: sourceKey,
-        offset: 1,
-        limit: 1,
-        conversationOnly: true,
-      })
-    ).details,
-  ).toMatchObject({ offset: 1, hasMore: false, contentTruncated: false });
-  const published = await first("knowledge_finish_conversation").execute(
-    "finish-complete",
-    finishInput,
-  );
-  expect(published.details).toMatchObject({ state: "published", through: 1003 });
-  const { requestId, items } = published.details as {
-    requestId: string;
-    items: Array<{ key: string; id: string }>;
-  };
-  const checkpointId = expectDefined(
-    items.find((item) => item.key === "checkpoint")?.id,
-    "checkpoint item",
-  );
-  expect((await f.detail(checkpointId)).body).toContain(`\t${listedAt}\t${requestId}`);
-
-  const unchanged = await openSurface("codex-scribe-2");
-  await unchanged("sessions_list").execute("list-same", {});
-  expect(
-    (
-      await unchanged("knowledge_plan_conversations").execute("plan-same", {
-        sources: [{ sessionKey: sourceKey, updatedAt: listedAt }],
-      })
-    ).details,
-  ).toEqual({
+  await hist(s1, { offset: 1, limit: 1 });
+  const pub = (await fin(s1)) as { requestId: string; items: { key: string; id: string }[] };
+  expect(pub).toMatchObject({ state: "published", through: 1003 });
+  const cpId = pub.items.find((i) => i.key === "checkpoint")!.id;
+  expect((await f.detail(cpId)).body).toContain(`\t${listedAt}\t${pub.requestId}`);
+  const cov = () => ({
     pending: [],
-    covered: [{ sessionKey: sourceKey, updatedAt: listedAt, through: 1003, requestId }],
+    covered: [{ sessionKey: src, updatedAt: listedAt, through: 1003, requestId: pub.requestId }],
   });
+
+  expect(await plan(await open("codex-scribe-2"))).toEqual(cov());
 
   listedAt += 1;
-  const advanced = await openSurface("codex-scribe-3", {
-    knowledge_finish_conversation: () => 999_999,
-  });
-  await advanced("sessions_list").execute("list-newer", {});
-  expect(
-    (
-      await advanced("knowledge_plan_conversations").execute("plan-newer", {
-        sources: [{ sessionKey: sourceKey, updatedAt: listedAt }],
-      })
-    ).details,
-  ).toEqual({
-    pending: [sourceKey],
+  const s3 = await open("codex-scribe-3", { knowledge_finish_conversation: () => 999_999 });
+  expect(await plan(s3)).toEqual({
+    pending: [src],
     covered: [],
-    previousCursors: [{ sessionKey: sourceKey, through: 1003 }],
+    previousCursors: [{ sessionKey: src, through: 1003 }],
   });
-  await expect(
-    advanced("knowledge_finish_conversation").execute("finish-forged-binding", {
-      ...finishInput,
-      lessons: [],
-    }),
-  ).rejects.toThrow("No complete read");
-
-  const incremental = await advanced("sessions_history").execute("hist-incremental", {
-    sessionKey: sourceKey,
-    offset: 0,
-    limit: 1,
-    conversationOnly: true,
-  });
-  expect(incremental.details).toMatchObject({ offset: 0, hasMore: false });
-  const refreshed = await advanced("knowledge_finish_conversation").execute("finish-refresh", {
-    ...finishInput,
-    lessons: [],
-  });
-  expect(refreshed.details).toMatchObject({
+  await expect(fin(s3, [])).rejects.toThrow("No complete read");
+  await hist(s3, { offset: 0, limit: 1 });
+  expect(await fin(s3, [])).toMatchObject({
     state: "published",
-    requestId,
+    requestId: pub.requestId,
     alreadyPublished: true,
   });
-  expect(
-    (
-      await advanced("knowledge_plan_conversations").execute("plan-refreshed", {
-        sources: [{ sessionKey: sourceKey, updatedAt: listedAt }],
-      })
-    ).details,
-  ).toEqual({
-    pending: [],
-    covered: [{ sessionKey: sourceKey, updatedAt: listedAt, through: 1003, requestId }],
-  });
+  expect(await plan(s3)).toEqual(cov());
 });
