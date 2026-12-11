@@ -41,7 +41,9 @@ describe("buildLineMediaMessage", () => {
     {
       name: "malformed media URL",
       run: () => build("not a url?query=fixture#fragment"),
-      expected: new Error("LINE outbound media currently requires a public HTTPS URL"),
+      expected: new Error(
+        "LINE local media requires gateway.publicOrigin to be a public HTTPS origin",
+      ),
     },
     {
       name: "insecure preview URL",

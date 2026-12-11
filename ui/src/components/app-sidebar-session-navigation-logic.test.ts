@@ -68,6 +68,38 @@ it("indexes held pin backing rows once while preserving route and source precede
   ).toBe(duplicate);
 });
 
+it("does not collect an unrelated child graph for an archived tree root", () => {
+  const links = vi.fn(() => ["agent:main:subagent:worker"]);
+  const archived: GatewaySessionRow = {
+    key: "agent:main:archived",
+    kind: "direct",
+    updatedAt: 1,
+    archived: true,
+  };
+  const unrelated: GatewaySessionRow = {
+    key: "agent:main:unrelated",
+    kind: "direct",
+    updatedAt: 1,
+    get childSessions() {
+      return links();
+    },
+  };
+  const projected = projectSessionTree({
+    roots: [archived],
+    rowsByKey: new Map([
+      [archived.key, archived],
+      [unrelated.key, unrelated],
+    ]),
+    loadingChildKeys: new Set(),
+    resolveAttention: () => ({ kind: "none" }),
+    toSidebarSession: (row) => projectSidebarSession(row),
+  });
+  expect(projected[0]?.key).toBe(archived.key);
+  expect(projected[0]?.children).toEqual([]);
+  expect(projected[0]?.childSessionKeys).toEqual([]);
+  expect(links).not.toHaveBeenCalled();
+});
+
 it("does not manufacture personal pins from plugin defaults", () => {
   const pluginNavigation = [
     { id: "boards", label: "Boards", page: { id: "boards" } },

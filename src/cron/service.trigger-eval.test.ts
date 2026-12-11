@@ -19,6 +19,7 @@ import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
 import { waitForCronRunQueue } from "./service/run-queue.js";
 import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
 import { createCronServiceState, type CronServiceDeps } from "./service/state.js";
+import { isRunnableJob } from "./service/timer-runnable.js";
 import { loadCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
 import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-support.js";
@@ -431,7 +432,7 @@ describe("cron trigger evaluation", () => {
     const h = await createHarness({
       evaluateCronTrigger: async ({ state }) => evaluated(state === undefined, { state: 1 }),
     });
-    const job = await h.cron.add(watcher({ trigger: { script } }));
+    const job = await h.cron.add(watcher({ trigger: { script }, delivery: { mode: "none" } }));
     await runWhenDue(h.cron, job.id);
     expect(readHistory(h.storePath, job.id)).toHaveLength(1);
 
@@ -571,19 +572,19 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  it("keeps a once watcher and its cursor until required delivery succeeds", async () => {
+  it.each([false, true])("retries failed required delivery (once=%s)", async (once) => {
     const sendCronWebhook = vi
       .fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>()
       .mockResolvedValueOnce({ status: "not-delivered", error: "HTTP 503" })
       .mockResolvedValueOnce({ status: "delivered" });
     const h = await createHarness({
-      evaluateCronTrigger: async () => evaluated(true, { state: "seen" }),
+      evaluateCronTrigger: async ({ state }) => evaluated(state !== "seen", { state: "seen" }),
       runIsolatedAgentJob: async () => ({ status: "ok", summary: "new event" }),
       sendCronWebhook,
     });
     const job = await h.cron.add(
       watcher({
-        trigger: { script: "fire", once: true },
+        trigger: { script: "fire", once },
         state: { triggerState: "unseen" },
         delivery: { mode: "webhook", to: "https://example.invalid/hook" },
       }),
@@ -599,10 +600,15 @@ describe("cron trigger evaluation", () => {
     await runWhenDue(h.cron, job.id);
     expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("succeeded");
     expect(h.cron.getJob(job.id)).toMatchObject({
-      enabled: false,
+      enabled: !once,
       state: { triggerState: "seen" },
     });
-    expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
+    if (once) {
+      expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
+    } else {
+      await runWhenDue(h.cron, job.id);
+      expect(sendCronWebhook).toHaveBeenCalledTimes(2);
+    }
   });
 
   it("keeps a once trigger armed after malformed evaluator output", async () => {
@@ -1314,4 +1320,96 @@ describe("cron trigger cadence", () => {
     expect(h.cron.getJob("missed-watcher")?.state.nextRunAtMs).toBe(nowMs + 150_000);
     expect(h.cron.getJob("missed-watcher")?.state.startupCatchupAtMs).toBeUndefined();
   });
+
+  it.each(["ordinary update", "declarative convergence"] as const)(
+    "fences pre-edit cron catch-up when %s edits a quiet condition trigger without reviving old slots",
+    async (mutationPath) => {
+      const { storePath } = await makeStorePath();
+      const lastRealRunAt = Date.parse("2026-12-03T07:40:00Z");
+      const lastQuietEvalAt = Date.parse("2026-12-08T07:40:00Z");
+      const editAt = Date.parse("2026-12-08T19:07:00Z");
+      const offScheduleCheckAt = Date.parse("2026-12-09T00:38:00Z");
+      const nextScheduledSlotAt = Date.parse("2026-12-09T07:40:00Z");
+      const postEditMissedAt = Date.parse("2026-12-09T09:00:00Z");
+
+      vi.setSystemTime(editAt);
+      const declarationKey =
+        mutationPath === "declarative convergence" ? "daily-quiet-watch" : undefined;
+      await writeCronStoreSnapshot({
+        storePath,
+        jobs: [
+          {
+            ...watcher({
+              name: "daily quiet watcher",
+              schedule: { kind: "cron", expr: "40 7 * * *", tz: "UTC", staggerMs: 0 },
+              trigger: { script: "json({ fire: false })" },
+              ...(declarationKey ? { declarationKey } : {}),
+            }),
+            id: "daily-quiet-watcher",
+            createdAtMs: lastRealRunAt - 86_400_000,
+            updatedAtMs: lastQuietEvalAt,
+            state: {
+              lastRunAtMs: lastRealRunAt,
+              lastRunStatus: "ok",
+              lastTriggerEvalAtMs: lastQuietEvalAt,
+              lastTriggerFireAtMs: lastRealRunAt,
+              triggerEvalCount: 5,
+              triggerState: { seen: 5 },
+              nextRunAtMs: nextScheduledSlotAt,
+            },
+          },
+        ],
+      });
+
+      const evaluate = vi.fn(async () => evaluated(true));
+      const h = await createHarness({
+        storePath,
+        evaluateCronTrigger: evaluate,
+        cronConfig: undefined,
+      });
+
+      if (mutationPath === "ordinary update") {
+        await h.cron.update("daily-quiet-watcher", {
+          trigger: { script: "/* cosmetic edit */ json({ fire: false })" },
+        });
+      } else {
+        await h.cron.add(
+          watcher({
+            name: "daily quiet watcher",
+            declarationKey,
+            schedule: { kind: "cron", expr: "40 7 * * *", tz: "UTC", staggerMs: 0 },
+            trigger: { script: "/* cosmetic edit */ json({ fire: false })" },
+          }),
+        );
+      }
+
+      const persistedAfterEdit = await readStoredJob(storePath, "daily-quiet-watcher");
+      expect(persistedAfterEdit?.state.triggerState).toBeUndefined();
+      expect(persistedAfterEdit?.state.triggerEvalCount).toBeUndefined();
+      expect(persistedAfterEdit?.state.lastTriggerEvalAtMs).toBeUndefined();
+      expect(persistedAfterEdit?.state.lastTriggerFireAtMs).toBeUndefined();
+      expect(persistedAfterEdit?.state.scheduleActivatedAtMs).toBe(editAt);
+      expect(persistedAfterEdit?.state.nextRunAtMs).toBe(nextScheduledSlotAt);
+
+      expect(
+        isRunnableJob({
+          job: persistedAfterEdit!,
+          nowMs: offScheduleCheckAt,
+          allowCronMissedRunByLastRun: true,
+        }),
+      ).toBe(false);
+
+      await h.restart(offScheduleCheckAt);
+      expect(evaluate).not.toHaveBeenCalled();
+      expect(h.cron.getJob("daily-quiet-watcher")?.state.nextRunAtMs).toBe(nextScheduledSlotAt);
+
+      expect(
+        isRunnableJob({
+          job: (await readStoredJob(storePath, "daily-quiet-watcher"))!,
+          nowMs: postEditMissedAt,
+          allowCronMissedRunByLastRun: true,
+        }),
+      ).toBe(true);
+    },
+  );
 });

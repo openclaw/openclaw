@@ -1,9 +1,11 @@
 import { createSignal, flush } from "solid-js";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
+import { getRenderedModalDialog, installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { showPluginMcpPreview } from "./mcp-preview.tsx";
 import { queryWithin } from "./plugins-page.lifecycle-test-support.ts";
 import {
   createDiscoveryDetail,
@@ -67,7 +69,7 @@ async function selectSettingAction(row: Element, value: "ask" | "reset") {
 
 it.each(["multiple-servers", "mixed-capabilities", "missing-description", "disabled"] as const)(
   "retains server-specific setup for %s instead of misattributing the plugin summary",
-  (scenario) => {
+  async (scenario) => {
     const plugin = createPlugin({
       enabled: scenario !== "disabled",
       state: scenario === "disabled" ? "disabled" : "enabled",
@@ -90,10 +92,27 @@ it.each(["multiple-servers", "mixed-capabilities", "missing-description", "disab
     } else if (scenario === "mixed-capabilities") {
       inspection.declared.tools = ["workspace_sync"];
     }
-    const { container } = mount({ result: createResult(plugin), catalog, inspection });
-    const details = container.querySelector(".plugin-capability__details")!;
-    expect(details.textContent).toContain("Connect the workspace account.");
-    expect(details.textContent).not.toContain("What this server does");
+    const restoreDialog = installDialogPolyfill();
+    const abort = new AbortController();
+    onTestFinished(() => {
+      abort.abort();
+      restoreDialog();
+    });
+    const { container } = mount({
+      result: createResult(plugin),
+      catalog,
+      inspection,
+      onOpenMcpServer: (server) => void showPluginMcpPreview(server, abort.signal),
+    });
+    expect(container.querySelector(".plugin-capabilities details")).toBeNull();
+    expect(container.textContent).not.toContain("Connect the workspace account.");
+    [...container.querySelectorAll<HTMLButtonElement>(".plugin-capabilities button")]
+      .find((button) => button.textContent === "workspace")!
+      .click();
+    const { dialog } = await getRenderedModalDialog(document.body);
+    expect(dialog.getAttribute("aria-label")).toBe("workspace");
+    expect(dialog.textContent).toContain("Connect the workspace account.");
+    expect(dialog.textContent).not.toContain("What this server does");
   },
 );
 

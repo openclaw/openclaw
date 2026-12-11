@@ -400,11 +400,13 @@ A liveness check sent to your own number can therefore become agent input with `
 
     Authorized group voice notes are transcribed before mention gating when the body is only `<media:audio>`, so saying the bot mention in the voice note can trigger the reply. If the transcript still does not mention the bot, it stays in pending group history instead of the raw placeholder.
 
-    Location bodies render as terse coordinate text. Location labels/comments and contact/vCard details render as fenced untrusted metadata, not inline prompt text.
+    Location bodies render as terse coordinate text. Location labels/comments and contact/vCard details render as fenced untrusted metadata, not inline prompt text. Ad titles, descriptions, and source URLs also stay in this metadata when a quick follow-up text is combined with the ad reply.
 
   </Accordion>
 
   <Accordion title="Pending group history injection">
+    If you edit a pending group message without tagging the bot, the next mention uses the corrected text. To get a reply to the edit itself, add a WhatsApp @mention of the bot. Once the bot has received that message as part of a turn, editing it won't start another reply.
+
     Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 

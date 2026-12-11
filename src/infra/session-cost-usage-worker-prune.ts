@@ -164,15 +164,3 @@ export function isCarriedArchiveCurrent(
     isUsageCostRollupFresh({ checkpoint: { ...checkpoint, undecodable: undefined }, file })
   );
 }
-
-/** Prior rows of archives whose current identity has no committed rollup yet. */
-export function collectSupersededArchiveRows(
-  rows: readonly SessionCostUsageRollupRow[],
-  supersededArchiveKey: (key: string) => string | undefined,
-  committed: ReadonlyMap<string, unknown>,
-) {
-  return rows.flatMap((row) => {
-    const current = supersededArchiveKey(row.key);
-    return current && current !== row.key && !committed.has(current) ? [{ row, current }] : [];
-  });
-}

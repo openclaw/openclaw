@@ -2335,6 +2335,31 @@ function Refresh-GatewayServiceIfLoaded {
         return
     }
 
+    if (-not $status.service.command.startupEntryPaths) {
+        $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
+        if (-not $taskName) {
+            $taskName = "OpenClaw Gateway"
+            $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
+            if ($profile -and $profile -ine "default") {
+                $taskName += " ($profile)"
+            }
+        }
+        try {
+            $scheduler = New-Object -ComObject 'Schedule.Service'
+            $scheduler.Connect()
+            $taskEnabled = $scheduler.GetFolder('\').GetTask($taskName).Enabled
+            if ($taskEnabled -isnot [bool]) {
+                throw "Scheduled Task enabled policy is unavailable."
+            }
+            if (-not $taskEnabled) {
+                return
+            }
+        } catch {
+            Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
+            return
+        }
+    }
+
     Write-Host "[*] Refreshing loaded gateway service..." -ForegroundColor Yellow
     try {
         $installArgs = @("gateway", "install", "--force")

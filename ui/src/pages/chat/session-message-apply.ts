@@ -73,17 +73,7 @@ export function applySessionMessagePayload(
         (isAssistant
           ? producerRunId || (!incoming.runId && runActive !== true)
           : nestedAutomationCreation ||
-            (ownedProducer &&
-              normalizeRoleForGrouping(incoming.role) === "tool" &&
-              Array.isArray(sourceRecord.content) &&
-              sourceRecord.content.some((part) => {
-                const block = asNonArrayRecord(part);
-                return (
-                  block.type === "image" &&
-                  typeof block.artifactId === "string" &&
-                  block.artifactId.trim()
-                );
-              })))
+            (ownedProducer && normalizeRoleForGrouping(incoming.role) === "tool"))
       ) {
         // Persisted replies can follow terminal delivery. Only an exact producer
         // or the matching legacy reply may reuse the pane's terminal tombstone.

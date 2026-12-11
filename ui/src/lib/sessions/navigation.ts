@@ -39,6 +39,10 @@ type SessionNavigationInput = {
   showSystem?: boolean;
   archivedFilter?: SessionArchivedFilter;
   compareSessions?: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
+  projectRows?: (
+    rows: readonly GatewaySessionRow[],
+    options: VisibleSessionRowOptions,
+  ) => GatewaySessionRow[];
 };
 
 export type SessionScopeHost = {
@@ -273,7 +277,7 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
           key: currentSessionKey,
         }
       : undefined;
-  const sortedSessions = filterVisibleSessionRows(input.result?.sessions ?? [], {
+  const visibilityOptions: VisibleSessionRowOptions = {
     currentSessionKey: currentSessionKey || undefined,
     agentId: selectedAgentId,
     defaultAgentId,
@@ -281,7 +285,20 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     showCron: input.showCron,
     showSystem: input.showSystem,
     archivedFilter: input.archivedFilter,
-  }).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
+  };
+  // A listed visible row needs no selection exception. Its roster projection
+  // can be shared while the selected identity and presentation stay current.
+  if (
+    selectedSession?.key === currentSessionKey &&
+    !isSubagentSessionKey(currentSessionKey) &&
+    sessionMatchesVisibleSessionScope(selectedSession, visibilityOptions)
+  ) {
+    visibilityOptions.currentSessionKey = undefined;
+  }
+  const sortedSessions = (input.projectRows ?? filterVisibleSessionRows)(
+    input.result?.sessions ?? [],
+    visibilityOptions,
+  ).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
   // The sidebar is the session list, not a recent-session preview. Keep every
   // active row in its sorted slot so selecting a session never reshuffles or
   // hides another one behind a separate route.

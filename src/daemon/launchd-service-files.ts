@@ -32,6 +32,7 @@ import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
 import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
+import { hasEnvironmentFileSource, hasInlineEnvironmentSource } from "./service-managed-env.js";
 import {
   publishServiceFile,
   matchesServiceFilePublication,
@@ -554,6 +555,14 @@ export async function writeLaunchAgentPlist(
   return { plistPath, stdoutPath };
 }
 
+function resolveNvmOpenClawPackageRoot(entry: string): string | undefined {
+  return entry.match(/^(\/.*\/versions\/node\/v[^/]+\/lib\/node_modules\/openclaw)\//u)?.[1];
+}
+
+function isMissing(file: string): Promise<boolean> {
+  return fs.access(file).then(() => false, isMissingPathError);
+}
+
 /** Switch only the managed runtime prefix. The saved CLI arguments and launchd policy belong to the service. */
 export async function stageLaunchAgentBunRuntime({
   env,
@@ -581,18 +590,24 @@ export async function stageLaunchAgentBunRuntime({
   });
   const argv = command.programArguments;
   const gateway = argv.indexOf("gateway");
-  const oldEntry = argv[gateway - 1];
+  const oldEntry = argv[gateway - 1] ?? "";
   const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
   const { buildGatewayInstallEntrypointCandidates, resolveGatewayInstallEntrypoint } =
     await import("./gateway-entrypoint.js");
   // The service installer saves pnpm's stable package link, not its versioned store path.
-  const oldRoot = oldEntry && (await resolveOpenClawPackageRoot({ cwd: path.dirname(oldEntry) }));
+  let oldRoot = oldEntry && (await resolveOpenClawPackageRoot({ cwd: path.dirname(oldEntry) }));
+  const nvmRoot = resolveNvmOpenClawPackageRoot(oldEntry);
+  if (!oldRoot && nvmRoot && (await fs.lstat(nvmRoot).then(() => false, isMissingPathError))) {
+    oldRoot = nvmRoot;
+  }
   const packaged =
     oldRoot &&
     [
       path.join(oldRoot, "openclaw.mjs"),
       ...buildGatewayInstallEntrypointCandidates(oldRoot),
     ].includes(oldEntry);
+  const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+  const resident = !packaged && (await isManagedReleaseLauncher(oldEntry, env));
   const { resolveRuntimeArgs } = await import("../infra/runtime-worker-url.js");
   const { readServiceHeapExecArgv } = await import("./gateway-heap.js");
   const runtime = argv[0] ?? "";
@@ -603,7 +618,7 @@ export async function stageLaunchAgentBunRuntime({
   const raw = readLaunchAgentCommandFields(plist).args;
   const prefix = raw.slice(0, raw.length - argv.length);
   if (
-    !packaged ||
+    (!packaged && !resident) ||
     !path.isAbsolute(runtime) ||
     !(isNodeRuntime(runtime) || isBunRuntime(runtime)) ||
     !isDeepStrictEqual(flags, heap) ||
@@ -627,13 +642,26 @@ export async function stageLaunchAgentBunRuntime({
       "The saved Gateway uses a different config or state directory. Check it with openclaw gateway status --deep.",
     );
   }
-  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-  const entry = await resolveGatewayInstallEntrypoint(root ?? undefined);
+  const entry = resident
+    ? oldEntry
+    : await resolveGatewayInstallEntrypoint(
+        (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url })) ?? undefined,
+      );
   const { isDisposableEntrypoint } = await import("./durable-service-entrypoint.js");
   if (!entry || (await isDisposableEntrypoint(entry))) {
     throw new Error("A persistent OpenClaw installation is required.");
   }
   const { resolvePinnedDaemonRuntimePath } = await import("./runtime-paths.js");
+  const { absoluteBunSqliteLibraryPath } = await import("../infra/bun-sqlite-library-probe.js");
+  const savedValue = command.environment?.OPENCLAW_SQLITE_LIBRARY?.trim();
+  const savedLibrary =
+    savedValue && absoluteBunSqliteLibraryPath(savedValue, command.workingDirectory ?? "/");
+  const requestedLibrary = env.OPENCLAW_SQLITE_LIBRARY?.trim();
+  const sqliteLibrary =
+    requestedLibrary && (!savedLibrary || (await isMissing(savedLibrary)))
+      ? absoluteBunSqliteLibraryPath(requestedLibrary)
+      : undefined;
+  effectiveEnv.OPENCLAW_SQLITE_LIBRARY = sqliteLibrary ?? savedLibrary;
   const bun = await resolvePinnedDaemonRuntimePath(runtimePath, "bun", effectiveEnv);
   if (!bun) {
     throw new Error("A pinned Bun executable is required.");
@@ -649,22 +677,36 @@ export async function stageLaunchAgentBunRuntime({
     await import("./runtime-pin-state.js");
   const scope = { kind: "gateway", env } as const;
   const expected = readDaemonRuntimePinForInstall(scope, command, true);
+  const sources = command.environmentValueSources;
+  const librarySource = sources?.OPENCLAW_SQLITE_LIBRARY;
   const contents = await retargetLaunchAgentPlist(
     saved.contents,
     [...prefix, ...programArguments],
-    command.environment?.OPENCLAW_SQLITE_LIBRARY === undefined
-      ? env.OPENCLAW_SQLITE_LIBRARY
-      : undefined,
+    hasInlineEnvironmentSource(librarySource) ? sqliteLibrary : undefined,
   );
   await withGatewayServiceInstallationRecovery(
-    () =>
-      publishLaunchAgentPlist({
+    async () => {
+      if (sqliteLibrary && hasEnvironmentFileSource(librarySource)) {
+        const fileEntries = Object.entries({
+          ...command.environment,
+          OPENCLAW_SQLITE_LIBRARY: sqliteLibrary,
+        }).filter(([key]) => hasEnvironmentFileSource(sources?.[key]));
+        await publishServiceFile({
+          filePath: resolveLaunchAgentEnvFilePath(env, label),
+          contents: buildLaunchAgentEnvironmentFile(fileEntries),
+          mode: LAUNCH_AGENT_ENV_FILE_MODE,
+          definitionTransaction: publication.hooks,
+          beforeRename: () => assertNoSystemLaunchDaemonOwnership(label),
+        });
+      }
+      await publishLaunchAgentPlist({
         label,
         plistPath,
         contents,
         mode: saved.mode,
         definitionTransaction: publication.hooks,
-      }),
+      });
+    },
     publication.restore,
     () =>
       commitDaemonRuntimePin(
@@ -686,7 +728,6 @@ async function repairMissingLaunchAgentPaths(
   if (!node || !path.isAbsolute(node) || !isNodeRuntime(node)) {
     return undefined;
   }
-  const isMissing = (file: string) => fs.access(file).then(() => false, isMissingPathError);
   const missingNode = await isMissing(node);
   const { position } = resolveRuntimeScriptPosition(argv);
   const npmPackage = "lib/node_modules/openclaw";
@@ -694,11 +735,8 @@ async function repairMissingLaunchAgentPaths(
   if (typeof position === "number") {
     const entry = argv[position]!;
     if (path.isAbsolute(entry) && (await isMissing(entry))) {
-      // nvm's npm prefix can differ from the prefix of the Node saved by launchd.
-      const nvmRoot = entry.match(
-        /^(.+\/versions\/node\/v[^/]+\/lib\/node_modules\/openclaw)\//u,
-      )?.[1];
-      const oldRoot = nvmRoot ?? path.resolve(path.dirname(node), "..", npmPackage);
+      const oldRoot =
+        resolveNvmOpenClawPackageRoot(entry) ?? path.resolve(path.dirname(node), "..", npmPackage);
       const { buildGatewayInstallEntrypointCandidates } = await import("./gateway-entrypoint.js");
       if (buildGatewayInstallEntrypointCandidates(oldRoot).includes(entry)) {
         missingEntry = position;

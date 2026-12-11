@@ -889,6 +889,8 @@ esac
       mkdir -p "$target" "$replacement"
       ln -s "$target" "$alias_path"
       PREFIX="$ROOT/prefix"
+      mkdir -p "$PREFIX/tools/node/bin"
+      ln -s "$FIXTURE_NODE" "$PREFIX/tools/node/bin/node"
 
       ensure_git() { :; }
       resolve_git_openclaw_ref() { printf 'main\\n'; }
@@ -901,6 +903,9 @@ esac
         [[ "$1" == "-C" && "$2" == "$target" ]] || return 1
         if [[ "\${3:-}" == "install" ]]; then
           [[ " $* " == *" --no-frozen-lockfile "* ]]
+        elif [[ "\${3:-}" == "build" ]]; then
+          mkdir -p "$target/dist"
+          printf 'console.log("fixture-version");\\n' > "$target/dist/entry.js"
         fi
       }
       git() {
@@ -920,7 +925,7 @@ esac
       [[ -z "$(ls -A "$replacement")" ]]
       [[ -z "$(find "$target" -maxdepth 1 -name '.openclaw-clone.*' -print -quit)" ]]
     `,
-      { ROOT: root },
+      { ROOT: root, FIXTURE_NODE: nodeExecutable },
     );
 
     expect(result.status, result.stderr || result.stdout).toBe(0);

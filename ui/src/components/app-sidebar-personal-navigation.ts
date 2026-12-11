@@ -44,7 +44,7 @@ import {
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import type { SessionOwnerFilter } from "./session-owner-filter.ts";
-import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+import { sidebarInitialChildLoading, SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 
 type PersonalNavigationHost = {
@@ -196,7 +196,7 @@ export function createSidebarPinnedSessions(
     }
     return source;
   }
-  function synchronize() {
+  function synchronize(retryFailedChildren = false) {
     synchronizeSource();
     const pins = savedSessionReferences(host.sidebarEntries);
     for (const key of reads.keys()) {
@@ -219,6 +219,14 @@ export function createSidebarPinnedSessions(
       // including while another owner filter is displayed.
       if (!pins.get(key)) {
         retireBranch(key, branch);
+      } else if (retryFailedChildren) {
+        for (const [parentKey, read] of branch) {
+          const snapshot = source?.listSnapshot(read.query);
+          if (snapshot?.error && !snapshot.result) {
+            read.observation?.dispose();
+            branch.delete(parentKey);
+          }
+        }
       }
     }
     return source;
@@ -610,7 +618,7 @@ function resolvePinnedSession(
       host.sessionOwnerFilterId,
       host.gatewayPinTime,
       data.childSessionRowsByParent,
-      data.loadingChildSessionKeys,
+      sidebarInitialChildLoading(data),
       data.loadedChildSessionKeys,
       data.childSessionErrorsByParent,
       host.resolveSessionAttention,

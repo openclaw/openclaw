@@ -8,6 +8,12 @@ export function validReview(headSha = REVIEWED_HEAD) {
   return {
     pr: { number: REVIEWED_PR, headSha },
     recommendation: "NEEDS WORK",
+    simplification: {
+      performed: true,
+      head: headSha,
+      summary: "The synthetic candidate has no unrelated changes or redundant paths.",
+      evidence: ["Inspected the complete synthetic diff and its distinct regression boundaries."],
+    },
     findings: [] as Array<{
       id: string;
       title: string;

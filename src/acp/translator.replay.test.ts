@@ -11,13 +11,17 @@ it("replays user and assistant text without unsupported roles, empty text, or no
         { role: "system", content: "ignore" },
         { role: "assistant", content: "" },
         { role: "assistant", content: [{ type: "image", image: "skip" }, null, []] },
+        { role: "assistant", content: "Draft." },
+        { role: "assistant", content: "Reading.", excludeFromContext: true, endTurn: false },
         { role: "assistant", content: "Answer" },
       ],
     }),
   );
   expect(await readSessionReplayChunks(gateway, "session")).toEqual([
     { sessionUpdate: "user_message_chunk", text: "Question" },
-    { sessionUpdate: "agent_message_chunk", text: "Answer" },
+    { sessionUpdate: "agent_message_chunk", text: "Draft." },
+    { sessionUpdate: "agent_message_chunk", text: "\n\nReading." },
+    { sessionUpdate: "agent_message_chunk", text: "\n\nAnswer" },
   ]);
 });
 
