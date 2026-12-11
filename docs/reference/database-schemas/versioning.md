@@ -838,11 +838,11 @@ readers ignore it safely.
 
 Installing OpenClaw manually through npm bypasses the updater guard. Database open checks still refuse an incompatible build.
 
-Structured [Goal controls](/tools/goal#gateway-requests-and-retries) use a lazy
-per-agent `session_goal_operations` table without changing the schema version.
-The table is retained for compatibility and no longer written; Goal operations
-are compare-and-set writes on the session row. Older readers ignore the added
-table.
+The per-agent `session_goal_operations` table stays in the agent schema for
+compatibility, but OpenClaw no longer creates or writes it. Structured
+[Goal controls](/tools/goal#gateway-requests-and-retries) are compare-and-set
+writes on the session row. Older releases create the table lazily when they
+need it, and older readers ignore it.
 There is no backfill or configuration switch. Downgrading preserves the table
 but disables the new structured controls.
 
