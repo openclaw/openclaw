@@ -4,6 +4,7 @@ import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import {
   admitObservationRoot,
   isPathInside,
+  isPathStrictlyInside,
   observationPrefixKind,
   type ObservationRoot,
   type WatchEntry,
@@ -38,6 +39,22 @@ type ParsedSelectionFilterKey = {
   pattern: [string, string | null] | null;
 };
 
+function isSelectionFilterKey(
+  value: unknown,
+): value is [unknown, ParsedSelectionFilterKey["pattern"], unknown, unknown] {
+  if (!Array.isArray(value) || value.length !== 4) {
+    return false;
+  }
+  const pattern: unknown = value[1];
+  return (
+    pattern === null ||
+    (Array.isArray(pattern) &&
+      pattern.length === 2 &&
+      typeof pattern[0] === "string" &&
+      (pattern[1] === null || typeof pattern[1] === "string"))
+  );
+}
+
 export function canonicalizeMemorySelectionKeys(keys: Iterable<string>): string[] {
   const scopeKeys = new Set<string>();
   const filterEntries: ParsedSelectionFilterKey[] = [];
@@ -51,16 +68,11 @@ export function canonicalizeMemorySelectionKeys(keys: Iterable<string>): string[
       scopeKeys.add(raw);
       continue;
     }
-    if (!Array.isArray(parsed) || parsed.length !== 4) {
+    if (!isSelectionFilterKey(parsed)) {
       scopeKeys.add(raw);
       continue;
     }
-    const [filter, pattern, modality, exclusions] = parsed as [
-      string,
-      [string, string | null] | null,
-      string,
-      unknown,
-    ];
+    const [filter, pattern, modality, exclusions] = parsed;
     const bucket = JSON.stringify([filter, modality, exclusions]);
     filterEntries.push({ raw, bucket, pattern });
     if (pattern && pattern[1] === null) {
@@ -86,7 +98,7 @@ export function canonicalizeMemorySelectionKeys(keys: Iterable<string>): string[
             subsumed = true;
             break;
           }
-        } else if (coverRoot !== extraPath && isPathInside(coverRoot, extraPath)) {
+        } else if (coverRoot !== extraPath && isPathStrictlyInside(coverRoot, extraPath)) {
           subsumed = true;
           break;
         }
