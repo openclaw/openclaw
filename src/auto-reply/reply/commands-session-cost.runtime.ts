@@ -64,14 +64,9 @@ export async function loadCurrentSessionCostSummary(params: SessionCostTarget) {
 export async function getSessionUsageCostReport(params: SessionCostTarget) {
   const agentId = resolveSessionCostAgentId(params);
   const session = await loadCurrentSessionCostSummary(params);
-  const query = {
-    config: params.cfg,
-    agentId,
-    ...recentUsageCostWindow(),
-    requestRefresh: "background" as const,
-  };
+  const query = { config: params.cfg, agentId, ...recentUsageCostWindow() };
   const today = new Date(query.endMs).toLocaleDateString("en-CA");
-  const initial = await loadCostUsageSummaryFromCache(query);
+  const initial = await loadCostUsageSummaryFromCache({ ...query, requestRefresh: "background" });
   const text = formatSessionUsageCostSummary(session, initial, today);
   if (!initial.cacheStatus || initial.cacheStatus.status === "fresh") {
     return { text };

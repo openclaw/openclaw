@@ -8,7 +8,7 @@ import {
 } from "../../gateway/server-methods/chat-send-command-replies.js";
 import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
 import type {
-  CostUsageSummary,
+  loadCostUsageSummaryFromCache,
   CostUsageTotals,
   SessionCostSummary,
 } from "../../infra/session-cost-usage.js";
@@ -24,7 +24,7 @@ const resolveSessionAgentIdMock = vi.hoisted(() => vi.fn(() => "main"));
 const loadSessionCostSummaryMock = vi.hoisted(() =>
   vi.fn<() => Promise<SessionCostSummary | null>>(),
 );
-const loadCachedCostMock = vi.hoisted(() => vi.fn<() => Promise<CostUsageSummary>>());
+const loadCachedCostMock = vi.hoisted(() => vi.fn<typeof loadCostUsageSummaryFromCache>());
 type FastModeStateMockResult = {
   mode: boolean | "auto" | undefined;
   enabled: boolean;
@@ -153,20 +153,23 @@ describe("handleUsageCommand", () => {
       vi.useFakeTimers();
       try {
         const report = { updatedAt: Date.now(), days: 30, daily: [] };
-        loadCachedCostMock.mockResolvedValueOnce({
-          ...report,
-          totals: buildCostTotals({ totalCost: 1 }),
-          cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 1 },
-        });
-        if (outcome === "failed") {
-          loadCachedCostMock.mockRejectedValueOnce(new Error("refresh unavailable"));
-        } else {
-          loadCachedCostMock.mockResolvedValueOnce({
+        loadCachedCostMock.mockImplementation(async ({ requestRefresh }) => {
+          if (requestRefresh === "background") {
+            return {
+              ...report,
+              totals: buildCostTotals({ totalCost: 1 }),
+              cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 1 },
+            };
+          }
+          if (outcome === "failed") {
+            throw new Error("refresh unavailable");
+          }
+          return {
             ...report,
             totals: buildCostTotals({ totalCost: 3 }),
             cacheStatus: { status: "fresh", cachedFiles: 2, pendingFiles: 0, staleFiles: 0 },
-          });
-        }
+          };
+        });
         const onBlockReply = vi.fn<(payload: ReplyPayload) => void>();
         const answer = handleUsageCommand(
           buildUsageParams(undefined, { opts: { onBlockReply } }),
@@ -181,7 +184,7 @@ describe("handleUsageCommand", () => {
         const correction = (await answer)?.reply;
         if (outcome === "fresh") {
           const partial = onBlockReply.mock.lastCall?.[0];
-          assert(partial?.text && correction?.text);
+          assert(partial?.text && correction?.text, "The reread must return the published total");
           const savedText = (final: ReplyPayload) =>
             buildTranscriptReplyTextFromInputs(
               selectChatSendFinalReplyInputs({
