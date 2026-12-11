@@ -15,7 +15,6 @@ describe("deep security audit plugin collectors", () => {
   ])("selects collectors with browser $label", async ({ config, enabled }) => {
     const report = await runSecurityAuditCore({
       config,
-      // Exercise the CLI's enablement rather than the loader's Vitest defaults.
       env: { ...process.env, VITEST: undefined },
       deep: true,
       includeFilesystem: false,
