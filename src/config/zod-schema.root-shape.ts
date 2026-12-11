@@ -208,6 +208,10 @@ export const OpenClawSchemaShape = {
       lastRunCommand: z.string().optional(),
       lastRunMode: z.union([z.literal("local"), z.literal("remote")]).optional(),
       securityAcknowledgedAt: z.string().optional(),
+      firstAgentSetupId: z
+        .uuid()
+        .optional()
+        .describe("Setup-owned identifier removed when the first agent is created."),
     })
     .optional(),
   diagnostics: DiagnosticsConfigSchema,

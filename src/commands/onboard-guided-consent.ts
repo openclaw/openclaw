@@ -26,6 +26,7 @@ async function persistRiskAcknowledgement(config: OpenClawConfig): Promise<strin
   }
   const { mutateConfigFileWithRetry } = await import("../config/config.js");
   const committed = await mutateConfigFileWithRetry({
+    writeOptions: { startsFirstAgentSetup: true },
     mutate: (draft) => {
       if (!draft.wizard?.securityAcknowledgedAt) {
         draft.wizard = { ...draft.wizard, securityAcknowledgedAt };

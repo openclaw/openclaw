@@ -22,6 +22,25 @@ data. Load once and consume committed postimages or invalidations rather than
 adding freshness queries. [Authority publication](/reference/database-schemas/worker-access#final-authority-without-sql)
 is a separate owner contract: a data receipt alone never grants permission.
 
+## First-agent memory enrollment
+
+An unfinished fresh local setup carries a generated `wizard.firstAgentSetupId` in
+its config and the same string in `pendingFirstAgentMemory` on its existing
+`onboarding.local.<sha256>` row in `config_machine_state`. The digest identifies
+the absolute config path. A standalone credential save can start this record
+before the wizard has a run. The ID represents setup provenance and grants no
+permissions.
+
+Formatting, unrelated edits, and global model selection preserve the binding.
+A replacement config without the matching ID keeps its own memory choices.
+Creating the first agent writes its enrollment and the Knowledge selection
+together and removes the temporary config ID. An explicit memory choice retires
+the database receipt. A rolled-back write restores the matching receipt. Replacing
+the file or interrupting the first publication can leave an unmatched ID in SQLite.
+It has no effect on the replacement, and a later fresh setup can replace it.
+The database schema version stays the same. Older binaries may reject the temporary
+config field during unfinished setup. Completing agent creation removes it.
+
 ## Agent JSON predicate columns
 
 [Agent schema 26](/reference/database-schemas/agent-schema-history#json-predicate-columns)

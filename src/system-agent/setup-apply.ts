@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { listAgentEntries, toAgentEntriesRecord } from "../agents/agent-scope-config.js";
+import { prepareFirstAgentMemory } from "../cli/fresh-install-config.js";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
 import {
   resolveOnboardingAgentTarget,
@@ -251,6 +252,9 @@ export async function applySystemAgentSetup(
 
   let expectedWriteHash = expectedConfigHash;
   if (startedWithoutAuthoredRoster) {
+    const enroll =
+      verifiedRoute &&
+      (await prepareFirstAgentMemory(snapshot, { plugins: verifiedRoute.plugins }));
     const { ensureOnboardingAgent } = await import("../commands/onboard-agent.js");
     beforePersistentApply?.();
     const created = await ensureOnboardingAgent({
@@ -281,7 +285,11 @@ export async function applySystemAgentSetup(
       throw new Error("OpenClaw first-agent ownership changed during setup. Retry setup.");
     }
     coordinatorId = params.firstAgent?.team ? created.agentId : undefined;
-    const rebasedRoute = await assertVerifiedRoute(snapshot, verifiedRoute, "before", true);
+    const expectedRoute =
+      verifiedRoute && enroll
+        ? { ...verifiedRoute, plugins: enroll(created.agentId).plugins }
+        : verifiedRoute;
+    const rebasedRoute = await assertVerifiedRoute(snapshot, expectedRoute, "after", true);
     verifiedRoute = rebasedRoute ?? verifiedRoute;
     agentScope = await import("../agents/agent-scope.js");
     guardedExpectedAgentId = created.agentId;

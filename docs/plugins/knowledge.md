@@ -15,9 +15,9 @@ relationship keeps its supporting source excerpt, every change is journaled with
 automatic local Git checkpoints, and you can inspect everything in a read-only
 **Knowledge** explorer and project **Timeline** inside the Control UI.
 
-Knowledge ships with OpenClaw and stays off until you select it as the memory
-provider. Switching takes one config line, hot-reloads without a Gateway
-restart, and leaves your existing `memory-core` files untouched.
+Fresh local setup selects Knowledge and enrolls the first agent in Active Memory
+when both plugins are installed and the agent is created. Signing in or saving a
+global default model can come first. Existing installations keep their memory settings.
 
 ## What Knowledge does
 
@@ -112,13 +112,13 @@ Knowledge is a `kind: "memory"` plugin. Only one plugin owns
 
 | Plugin                                      | Role                                                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, dreaming, `memory_search`/`memory_get`.                                                 |
+| `memory-core` (when the slot is unset)      | `MEMORY.md` and daily notes, semantic and hybrid search, dreaming, `memory_search`/`memory_get`.                                                 |
 | [`memory-wiki`](/plugins/memory-wiki)       | Companion plugin. Compiles a wiki beside the active memory plugin; does not own the slot.                                                        |
 | [`memory-lancedb`](/plugins/memory-lancedb) | External memory provider with LanceDB vector search and auto-capture.                                                                            |
 | `knowledge`                                 | Memory provider with typed records, mandatory evidence on claims, keyword retrieval, journaled writes, local Git history, and a native explorer. |
 
-Knowledge does not use embeddings. Retrieval is keyword (SQLite FTS5) plus exact
-identity lookup and structured date queries. Selecting Knowledge does not migrate,
+Knowledge uses keyword search (SQLite FTS5), exact identity lookup, and structured
+date queries. Setup skips the embedding-provider question when Knowledge owns search. Selecting Knowledge does not migrate,
 change, or delete `memory-core` data. Switching back leaves the vault intact.
 
 ## Enable Knowledge

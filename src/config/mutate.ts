@@ -3,6 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
+import {
+  firstAgentMemoryPublication,
+  startFirstAgentMemorySetup,
+} from "../cli/fresh-install-config.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { assertUpdateDoctorConfigInputHash } from "../infra/update-doctor-config-capture.js";
@@ -49,12 +53,13 @@ import {
   resolveManagedRuntimeEnvBaseline,
 } from "./io.runtime-env.js";
 import { configWriteCommittedSnapshot } from "./io.types.js";
-import { recoverConfigWriteFailure } from "./io.write-errors.js";
+import { ConfigWritePostCommitError, recoverConfigWriteFailure } from "./io.write-errors.js";
 import {
   injectExplicitlySetPaths,
   prepareConfigWriteValues,
   projectConfigWriteSource,
 } from "./io.write-prepare.js";
+import { resolveAgentModelPrimaryValue } from "./model-input.js";
 import { projectIncludeModelPolicyWrite } from "./model-policy-allowlist-migration.js";
 import { reportCommittedBillingRouteChanges } from "./mutate.billing-route.js";
 import {
@@ -596,6 +601,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               includePath,
               includeHash,
             });
+          let receipt: ReturnType<typeof firstAgentMemoryPublication>;
           const pathProof = await writeRootBoundJsonFile({
             env: writeEnv,
             databaseAccess: params.writeOptions?.databaseAccess,
@@ -626,12 +632,26 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               }
             },
             assertOwnerForRollback: assertScopedOwner,
-            beforeCommit: params.writeOptions?.beforeCommit,
+            beforeCommit: async () => {
+              await params.writeOptions?.beforeCommit?.();
+              if (params.writeOptions?.databaseAccess !== "none") {
+                receipt = firstAgentMemoryPublication(params.snapshot, nextConfig, writeEnv);
+              }
+            },
             assertBeforePublish: params.writeOptions?.assertBeforePublish,
             skipOutputLogs: params.writeOptions?.skipOutputLogs,
             preCommitRuntimePreflight: async () => {
               await callerPreCommit?.(runtimeConfigToWrite);
             },
+          }).catch(async (error: unknown) => {
+            assertScopedOwner();
+            if (
+              !(error instanceof ConfigWritePostCommitError) ||
+              error.rollbackStatus === "restored"
+            ) {
+              await receipt?.restore();
+            }
+            throw error;
           });
           const assertPostCommitCurrent = () => {
             pathProof.assertCurrent();
@@ -648,6 +668,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               !hadRuntimeSnapshot &&
               !getRuntimeConfigSnapshotRefreshHandler()
             ) {
+              await receipt?.commit();
               return {
                 persistedHash: null,
                 persistedConfig: runtimeConfigToWrite,
@@ -721,6 +742,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                 new Error(`runtime snapshot refresh failed: ${detail}`, { cause }),
             });
             assertPostCommitCurrent();
+            await receipt?.commit();
             return {
               persistedHash,
               persistedConfig: refreshedSnapshot.sourceConfig,
@@ -738,8 +760,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                   committedRaw: committedIncludeRaw,
                   pathProof,
                 }),
-              restoreEffects: () => {
+              restoreEffects: async () => {
                 assertScopedOwner();
+                await receipt?.restore();
                 restorePostWriteEnv?.();
               },
             });
@@ -803,7 +826,7 @@ async function replaceConfigFileUnlocked(
     mergedWriteOptions.databaseAccess === "none"
       ? undefined
       : await readConfigWriteMigrationFacts(snapshot, params.io?.env);
-  const nextConfig = preserveDeferredPluginMigrationConfig({
+  let nextConfig = preserveDeferredPluginMigrationConfig({
     sourceConfig: snapshot.sourceConfig,
     nextConfig: params.sourceConfig ?? params.nextConfig,
     pending: deferredPluginMigrations ?? [],
@@ -819,6 +842,28 @@ async function replaceConfigFileUnlocked(
   const afterWrite = resolveConfigWriteAfterWrite(
     params.afterWrite ?? params.writeOptions?.afterWrite,
   );
+  const firstModel =
+    !resolveAgentModelPrimaryValue(snapshot.sourceConfig.agents?.defaults?.model) &&
+    resolveAgentModelPrimaryValue(nextConfig.agents?.defaults?.model) &&
+    isDeepStrictEqual(nextConfig.agents?.entries, snapshot.sourceConfig.agents?.entries);
+  if (
+    mergedWriteOptions.databaseAccess !== "none" &&
+    (mergedWriteOptions.startsFirstAgentSetup || firstModel)
+  ) {
+    const setup = await startFirstAgentMemorySetup(
+      snapshot,
+      nextConfig,
+      params.io?.env ?? process.env,
+    );
+    if (setup) {
+      nextConfig = setup.config;
+      const beforeCommit = mergedWriteOptions.beforeCommit;
+      mergedWriteOptions.beforeCommit = async () => {
+        await beforeCommit?.();
+        await setup.reserve();
+      };
+    }
+  }
   let writeResult = await tryWriteIncludeOwnedConfigMutation({
     snapshot,
     nextConfig,
