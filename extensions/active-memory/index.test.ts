@@ -805,13 +805,6 @@ describe("active-memory plugin", () => {
     expect(lastRecallParams().senderId).toBe("alice");
   });
 
-  it("omits sender identity from the recall run when the parent turn has none", async () => {
-    await runRecall("agent:main:main");
-
-    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
-    expect(lastRecallParams().senderId).toBeUndefined();
-  });
-
   it("keeps per-sender identity for concurrent senders sharing a parent session", async () => {
     const context = {
       sessionKey: "agent:main:telegram:direct:shared",

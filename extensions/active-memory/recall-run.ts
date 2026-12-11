@@ -115,7 +115,6 @@ export async function runRecallSubagent(params: {
   sessionId?: string;
   messageProvider?: string;
   channelId?: string;
-  /** Originating sender identity for toolsBySender resolution inside the recall run. */
   senderId?: string;
   query: string;
   searchQuery: string;
