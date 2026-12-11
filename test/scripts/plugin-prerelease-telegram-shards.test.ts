@@ -15,6 +15,7 @@ import { codexExtensionTestRoots } from "../vitest/vitest.extension-codex-paths.
 import { createExtensionVitestConfig } from "../vitest/vitest.extension-config.ts";
 import { createExtensionDatabaseWorkersVitestConfig } from "../vitest/vitest.extension-database-workers.config.ts";
 import { createExtensionTelegramVitestConfig } from "../vitest/vitest.extension-telegram.config.ts";
+import { createExtensionsVitestConfig } from "../vitest/vitest.extensions.config.ts";
 import { readWorkflow, requiredWorkflowStep } from "./ci-workflow.test-support.js";
 import {
   createPrereleaseFixtures,
@@ -35,7 +36,9 @@ function listRunnableExtensionTestFiles(worker = false, extensionId = "telegram"
       ? createExtensionDatabaseWorkersVitestConfig({})
       : extensionId === "codex"
         ? createExtensionVitestConfig("codex", codexExtensionTestRoots, {})
-        : createExtensionTelegramVitestConfig({})
+        : extensionId === "knowledge"
+          ? createExtensionsVitestConfig({})
+          : createExtensionTelegramVitestConfig({})
     ).test ?? {};
   const dir = testConfig.dir ?? process.cwd();
   const exclude = (testConfig.exclude ?? []).map((pattern) =>
@@ -150,6 +153,28 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
       roots: ["extensions/telegram"],
     });
     expect(new Set(genericIds).size).toBe(genericExtensionIds.length);
+  });
+
+  it("bounds full-release Knowledge coverage on both runtimes", () => {
+    const matrix = runPluginPrereleaseManifest(process.cwd(), true);
+    const knowledgeRows = matrix.include.filter((row) =>
+      row.extensions_csv.split(",").includes("knowledge"),
+    );
+    const files = listRunnableExtensionTestFiles(false, "knowledge");
+    expect(files.length).toBeGreaterThan(24);
+    expect(knowledgeRows.every((row) => row.task === "extension-file-shard")).toBe(true);
+    for (const runtime of ["node", "bun"] as const) {
+      const rows = knowledgeRows.filter((row) => row.test_runtime === runtime);
+      expect(rows.flatMap((row) => row.includePatterns).toSorted()).toEqual(files);
+      for (const row of rows) {
+        expect(row.includePatterns.length).toBeLessThanOrEqual(24);
+        expect(row).toMatchObject({
+          requires_bun: runtime === "bun",
+          test_runtime_policy: "dual-all",
+          vitest_config: "test/vitest/vitest.extensions.config.ts",
+        });
+      }
+    }
   });
 
   it("keeps dedicated Telegram and Codex file shards inside the existing aggregate job contract", () => {
@@ -282,6 +307,7 @@ export const collectBundledPluginSources=()=>[{dirName:'source-only',manifestPat
     expect(runStep?.run).toContain("extension-file-shard)");
     expect(runStep?.run).toContain("OPENCLAW_TEST_PROJECTS_PARALLEL=2");
     expect(runStep?.run).toContain('OPENCLAW_VITEST_INCLUDE_FILE="$include_file"');
+    expect(runStep?.run).toContain('OPENCLAW_VITEST_RUNTIME="${OPENCLAW_CI_TEST_RUNTIME:-node}"');
     expect(runStep?.run).toContain('pnpm test -- "$OPENCLAW_EXTENSION_VITEST_CONFIG"');
     const shellCheck = spawnSync("bash", ["-n"], {
       encoding: "utf8",
