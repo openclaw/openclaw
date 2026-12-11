@@ -73,7 +73,7 @@ export class GatewayProtocolClient<TPlan> {
   private socketOpened = false;
   private helloReceived = false;
   private readyForRequests = false;
-  private pipelinedCursorSubscription = false;
+  private cursorPipelined = false;
   private connectFailure: GatewayProtocolCloseContext["connectFailure"];
   private connectTiming: ConnectTimingState | null = null;
   private stoppedSocket?: { socket: GatewayProtocolSocket; context: CloseSnapshot };
@@ -158,26 +158,18 @@ export class GatewayProtocolClient<TPlan> {
     if (typeof method !== "string" || method.length === 0) {
       return Promise.reject(new Error("invalid request frame: method must be a non-empty string"));
     }
-    // The Gateway admits buffered frames only after authentication and queues
-    // hello before replaying them. Older Gateways keep the normal hello fence.
-    const pipeline =
-      !this.readyForRequests &&
+    if (
       !this.helloReceived &&
       this.connectRequestSent &&
-      !this.pipelinedCursorSubscription &&
+      !this.cursorPipelined &&
       method === "sessions.messages.subscribe" &&
       this.serverCapabilities.includes(CHAT_CURSOR_SUBSCRIBE_PIPELINE) &&
-      typeof asRecord(asRecord(params)?.initialHistory)?.cursor === "string";
-    if (pipeline) {
-      this.pipelinedCursorSubscription = true;
+      typeof asRecord(asRecord(params)?.initialHistory)?.cursor === "string"
+    ) {
+      this.cursorPipelined = true;
+      return this.requests.request<T>(socket, method, params, options);
     }
-    return this.requests.request<T>(
-      socket,
-      method,
-      params,
-      options,
-      !this.readyForRequests && !pipeline,
-    );
+    return this.requests.request<T>(socket, method, params, options, !this.readyForRequests);
   }
 
   addEventListener(listener: (event: EventFrame) => void): () => void {
@@ -238,7 +230,7 @@ export class GatewayProtocolClient<TPlan> {
     this.socketOpened = false;
     this.helloReceived = false;
     this.readyForRequests = false;
-    this.pipelinedCursorSubscription = false;
+    this.cursorPipelined = false;
     this.connectFailure = undefined;
     let socket: GatewayProtocolSocket;
     try {

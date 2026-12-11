@@ -1,3 +1,6 @@
+import { sameTranscriptIdentity } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
+import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
+import type { ChatHistoryHost } from "./chat-state-contract.ts";
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import type { TranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
 import {
@@ -292,4 +295,37 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
     olderCursor: older.olderCursor,
     nextOffset: older.nextOffset,
   };
+}
+
+export function pruneReplacedLiveRows(
+  state: ChatHistoryHost,
+  beforeCursorRead: ReturnType<typeof getChatSessionProjection>,
+  response: Pick<ChatHistoryResult, "inFlightRun" | "sessionInfo">,
+): void {
+  const previousLive = beforeCursorRead.entries.filter((entry) => entry.live && !entry.pending);
+  const activeRunId =
+    response.inFlightRun?.runId ??
+    (response.sessionInfo?.hasActiveRun === true ? state.chatRunId : undefined);
+  const current = getChatSessionProjection(state);
+  const entries = current.entries.filter((entry) => {
+    if (
+      !entry.live ||
+      entry.pending ||
+      (activeRunId && entry.identity?.runId === activeRunId)
+    ) {
+      return true;
+    }
+    // A replay can rebuild the projection entry without changing the transcript row.
+    return !previousLive.some(
+      (previous) =>
+        previous === entry || sameTranscriptIdentity(previous.identity, entry.identity),
+    );
+  });
+  if (entries.length !== current.entries.length) {
+    publishChatSessionProjection(state, {
+      ...current,
+      entries,
+      messages: entries.map((entry) => entry.message),
+    });
+  }
 }

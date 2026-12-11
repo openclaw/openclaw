@@ -1,4 +1,3 @@
-import { sameTranscriptIdentity } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   isVisibleChatHistoryMessage,
@@ -257,10 +256,10 @@ export async function hydrateChatHistory(
     }
     // First history has no held transcript to reconcile. Load recovery only
     // after other async prerequisites, before capturing the state it may retain.
-    const { fillHeldHistoryGap, reconcileHistoryTail } =
-      !isHistoryCursor(response) && state.currentSessionId
+    const { fillHeldHistoryGap, reconcileHistoryTail, pruneReplacedLiveRows } =
+      (!isHistoryCursor(response) && state.currentSessionId) || replaceWindow
         ? await import("./chat-history-held-gap.ts")
-        : { fillHeldHistoryGap: undefined, reconcileHistoryTail: undefined };
+        : { fillHeldHistoryGap: undefined, reconcileHistoryTail: undefined, pruneReplacedLiveRows: undefined };
     if (!isCurrent()) {
       return undefined;
     }
@@ -424,32 +423,7 @@ export async function hydrateChatHistory(
       ...(hasActiveLeafEntryId ? { activeLeafEntryId: nextDisplayedLeafEntryId } : {}),
     });
     if (replaceWindow && beforeCursorRead) {
-      const previousLive = beforeCursorRead.entries.filter((entry) => entry.live && !entry.pending);
-      const activeRunId =
-        res.inFlightRun?.runId ??
-        (res.sessionInfo?.hasActiveRun === true ? state.chatRunId : undefined);
-      const current = getChatSessionProjection(state);
-      const entries = current.entries.filter((entry) => {
-        if (
-          !entry.live ||
-          entry.pending ||
-          (activeRunId && entry.identity?.runId === activeRunId)
-        ) {
-          return true;
-        }
-        // A replay can rebuild the projection entry without changing the transcript row.
-        return !previousLive.some(
-          (previous) =>
-            previous === entry || sameTranscriptIdentity(previous.identity, entry.identity),
-        );
-      });
-      if (entries.length !== current.entries.length) {
-        publishChatSessionProjection(state, {
-          ...current,
-          entries,
-          messages: entries.map((entry) => entry.message),
-        });
-      }
+      pruneReplacedLiveRows?.(state, beforeCursorRead, res);
     }
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
     // Only the pane-owned reducer proves which live and pending rows survive;
