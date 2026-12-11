@@ -2191,6 +2191,12 @@ importers:
         specifier: workspace:*
         version: link:../..
 
+  extensions/plivo-speech:
+    devDependencies:
+      '@openclaw/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
   extensions/policy:
     dependencies:
       json5:

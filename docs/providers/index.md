@@ -78,6 +78,7 @@ Looking for chat channel docs (WhatsApp/Telegram/Discord/Slack/Mattermost (plugi
 - [OpenRouter](/providers/openrouter)
 - [Particle](/providers/particle)
 - [Perplexity (web search)](/providers/perplexity-provider)
+- [Plivo (Koyal text-to-speech)](/providers/plivo)
 - [Poolside (Laguna)](/providers/poolside)
 - [Qianfan](/providers/qianfan)
 - [Qwen Cloud](/providers/qwen)

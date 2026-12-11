@@ -1,0 +1,24 @@
+{
+  "id": "plivo-speech",
+  "categories": ["voice"],
+  "capabilityCatalogEntry": "./capability-catalog.ts",
+  "activation": {
+    "onStartup": false
+  },
+  "setup": {
+    "providers": [
+      {
+        "id": "plivo",
+        "envVars": ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN"]
+      }
+    ]
+  },
+  "contracts": {
+    "speechProviders": ["plivo"]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

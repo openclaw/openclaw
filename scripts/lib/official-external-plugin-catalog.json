@@ -487,6 +487,29 @@
       }
     },
     {
+      "name": "@openclaw/plivo-speech",
+      "description": "OpenClaw Plivo (Koyal) speech plugin.",
+      "source": "official",
+      "kind": "plugin",
+      "openclaw": {
+        "plugin": {
+          "id": "plivo-speech",
+          "label": "Plivo"
+        },
+        "contracts": {
+          "speechProviders": [
+            "plivo"
+          ]
+        },
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/plivo-speech",
+          "npmSpec": "@openclaw/plivo-speech",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.6.8"
+        }
+      }
+    },
+    {
       "name": "@openclaw/inworld-speech",
       "description": "OpenClaw Inworld speech plugin.",
       "source": "official",
