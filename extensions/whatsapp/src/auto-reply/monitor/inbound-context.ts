@@ -41,10 +41,8 @@ export function snapshotGroupHistory(
   reserve: boolean,
   edit?: AdmittedWebInboundMessage,
 ) {
-  const entries = histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry));
-  if (!entries?.length) {
-    return undefined;
-  }
+  const entries =
+    histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry)) ?? [];
   let contextEntries = entries;
   if (edit) {
     const rowIndex = entries.findIndex(

@@ -36,17 +36,25 @@ export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "mess
   message: WAMessage;
 };
 
-export type GroupHistorySnapshot = NonNullable<
+type GroupHistorySnapshot = NonNullable<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>["restored"]
 >;
 
-export type WhatsAppIngressMetadata = { groupHistory?: Record<string, GroupHistorySnapshot> };
+export type WhatsAppIngressMetadata = {
+  groupHistory?: Record<string, GroupHistorySnapshot>;
+  groupHistoryIngressIds?: readonly string[];
+};
 
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> & {
   groupHistory?: {
-    restored: boolean;
+    ingressId: string;
+    restoredIngressIds?: readonly string[];
     read: (sessionKey: string) => GroupHistorySnapshot | undefined;
-    capture: (sessionKey: string, snapshot: GroupHistorySnapshot) => Promise<void>;
+    capture: (
+      sessionKey: string,
+      snapshot: GroupHistorySnapshot,
+      ingressIds?: readonly string[],
+    ) => Promise<void>;
     settled: () => Promise<void>;
   };
 };
@@ -165,15 +173,17 @@ export function createWhatsAppIngressMonitor(params: {
       return params.dispatch(admission, {
         ...lifecycle,
         groupHistory: {
-          restored: claim.metadata?.groupHistory !== undefined,
-          read: (sessionKey) => metadata.groupHistory?.[sessionKey],
-          capture: (sessionKey, snapshot) => {
+          ingressId: claim.id,
+          restoredIngressIds: claim.metadata?.groupHistoryIngressIds,
+          read: (sessionKey) => claim.metadata?.groupHistory?.[sessionKey],
+          capture: (sessionKey, snapshot, ingressIds = [claim.id]) => {
             if (adopted) {
               return pending;
             }
             const next = {
               ...metadata,
               groupHistory: { ...metadata.groupHistory, [sessionKey]: structuredClone(snapshot) },
+              groupHistoryIngressIds: [...ingressIds],
             };
             metadata = next;
             pending = pending.then(async () => {

@@ -28,11 +28,16 @@ import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
-it("checkpoints deferred overflow history without replacing the queued reply note", async () => {
+it.each([false, true])("checkpoints deferred history (restored=%s)", async (restored) => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   let captured: GroupHistorySnapshot | undefined;
-  const makeRequest = (senderId: string, bodies: string[], limit: number) => {
+  const makeRequest = (
+    senderId: string,
+    bodies: string[],
+    limit: number,
+    restoredHistory?: GroupHistorySnapshot,
+  ) => {
     const entries = bodies.map((body) => ({ sender: "Room", body }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
       { ChatType: "group", ReplyToBody: "quote-" + senderId, InboundHistory: entries },
@@ -44,6 +49,7 @@ it("checkpoints deferred overflow history without replacing the queued reply not
         rowCount: entries.length,
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
+        restored: restoredHistory,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
         capture: async (history) => {
           captured = history;
@@ -63,7 +69,12 @@ it("checkpoints deferred overflow history without replacing the queued reply not
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
   };
-  const evicted = makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
+  const evicted = restored
+    ? makeRequest("Alice", [], 1, {
+        entries: [{ line: "Room: quiet", senderIds: ["quiet"] }],
+        truncated: true,
+      })
+    : makeRequest("Alice", ["too-old", "quiet", "hidden"], 3);
   const survivor = makeRequest("Bob", ["newest"], 2);
   const disposition = vi.fn();
   evicted.onQueueDisposition = disposition;
@@ -100,9 +111,12 @@ it("checkpoints deferred overflow history without replacing the queued reply not
     expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
     const context = calls[0]!.currentInboundContext!;
     expect(context.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
-    expect(captured?.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
+    expect(captured?.entries.map(({ line }) => line).join("\n")).toMatch(
+      /Room: quiet[\s\S]*Room: newest/,
+    );
     expect(JSON.stringify(captured)).not.toMatch(/too-old|hidden|quote-|ask-|preceding turn/);
-    expect(captured?.spare).toBe(0);
+    expect(captured?.entries).toHaveLength(2);
+    expect(captured?.truncated).toBe(true);
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);

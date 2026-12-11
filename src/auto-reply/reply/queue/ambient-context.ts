@@ -6,11 +6,7 @@ import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { markInboundContextLabel } from "../inbound-context-marker.js";
-import {
-  isFollowupRunAborted,
-  type InternalFollowupRun,
-  type QueuedGroupHistory,
-} from "./types.js";
+import { isFollowupRunAborted, type InternalFollowupRun } from "./types.js";
 
 function roomKey(source: InternalFollowupRun): string {
   return JSON.stringify([
@@ -62,7 +58,7 @@ export function carryPendingGroupHistory(
       return;
     }
     const combined = [...older, ...target.carried];
-    if (combined.length > target.spare) {
+    if (combined.length > target.spare || history.truncated || history.ownTruncated) {
       target.truncated = true;
     }
     target.carried = target.spare ? combined.slice(-target.spare) : [];
@@ -82,28 +78,12 @@ export function capturePendingGroupHistory(run: InternalFollowupRun): void {
   }
   void history
     .capture({
-      text: [
-        history.carried.length || history.truncated ? formatCarriedGroupHistory(history) : "",
-        history.text,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
       entries: [...history.carried, ...history.own],
-      spare: Math.max(0, history.spare - history.carried.length),
+      ...(history.truncated || history.ownTruncated ? { truncated: true } : {}),
     })
     .catch((error: unknown) => {
       diagnosticLogger.warn("followup queue could not persist group history: " + String(error));
     });
-}
-
-function formatCarriedGroupHistory(history: QueuedGroupHistory): string {
-  return [
-    markInboundContextLabel("Earlier unread group history:"),
-    ...(history.truncated
-      ? ["[Earlier visible messages omitted at this turn's history limit.]"]
-      : []),
-    ...history.carried.map(({ line }) => line),
-  ].join("\n");
 }
 
 /** Prepend only the missing older rows; the recipient's own history and later queue notes stay intact. */
@@ -113,7 +93,13 @@ export function attachPendingGroupHistory(run: InternalFollowupRun): void {
   if (!current || !history || history.attached || (!history.carried.length && !history.truncated)) {
     return;
   }
-  const block = formatCarriedGroupHistory(history);
+  const block = [
+    markInboundContextLabel("Earlier unread group history:"),
+    ...(history.truncated
+      ? ["[Earlier visible messages omitted at this turn's history limit.]"]
+      : []),
+    ...history.carried.map(({ line }) => line),
+  ].join("\n");
   const prepend = (text: string) => [block, text].filter(Boolean).join("\n\n");
   run.currentInboundContext = {
     ...current,

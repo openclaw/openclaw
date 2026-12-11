@@ -11,7 +11,6 @@ import {
 } from "./durable-payload.js";
 import {
   createWhatsAppIngressMonitor,
-  type GroupHistorySnapshot,
   type WhatsAppIngressAdmission,
   type WhatsAppIngressMetadata,
 } from "./durable-receive.js";
@@ -131,79 +130,6 @@ describe("WhatsApp durable receive", () => {
     }
     expect(dispatched).toEqual(ids);
   });
-  it("retains checkpointed turns and context through debounce reconstruction", async () => {
-    const sessionKey = "agent:main:whatsapp:group:deliveries";
-    const history: GroupHistorySnapshot = {
-      text: "Chat history since last reply:\nBob: The delivery is Thursday.",
-      entries: [{ line: "Bob: The delivery is Thursday.", senderIds: ["Bob"] }],
-      spare: 19,
-    };
-    const empty: GroupHistorySnapshot = { text: "", entries: [], spare: 20 };
-    const restored: Array<{ body: string; history?: GroupHistorySnapshot }> = [];
-    let recovering = false;
-    const onError = vi.fn();
-    const debouncer = createWhatsAppInboundMessageDebouncer({
-      resolveDebounceMs: () => 60_000,
-      markRead: async () => {},
-      onError,
-      onPendingWorkChanged: () => {},
-      onMessage: async (msg) => {
-        const lifecycle = resolveWhatsAppIngressLifecycle(msg);
-        if (recovering) {
-          restored.push({
-            body: msg.payload.body,
-            history: lifecycle?.groupHistory?.read(sessionKey),
-          });
-          await lifecycle?.onAdopted();
-        } else {
-          await lifecycle?.groupHistory?.capture(
-            sessionKey,
-            msg.event.id === "first" ? history : empty,
-          );
-          lifecycle?.onDeferred();
-        }
-      },
-    });
-    const dispatch: Parameters<typeof monitor>[0] = async (inbound, lifecycle) => {
-      const id = transportId(inbound);
-      await debouncer.enqueue({
-        ...createTestWebInboundMessage({
-          event: { id, timestamp: Number(inbound.message.messageTimestamp) },
-          payload: { body: id },
-          admission: { conversation: { id: JID } },
-        }),
-        receiveOrder: inbound.receiveOrder,
-        turnAdoptionLifecycle: lifecycle,
-      });
-      return { kind: "deferred" };
-    };
-    const original = monitor(dispatch);
-    let order = 0;
-    for (const window of [["first-part", "first"], ["second"]]) {
-      for (const id of window) {
-        order++;
-        await original.admit({
-          message: { ...message(id), messageTimestamp: order },
-          receivedAt: order,
-          receiveOrder: order,
-        });
-      }
-      await original.waitForIdle();
-      await debouncer.drain();
-    }
-    await original.stop();
-    recovering = true;
-    const recovered = monitor(dispatch);
-    await recovered.waitForIdle();
-    await debouncer.drain();
-    expect(restored).toEqual([
-      { body: "first-part\nfirst", history },
-      { body: "second", history: empty },
-    ]);
-    expect(onError).not.toHaveBeenCalled();
-    await completed(["first-part", "first", "second"]);
-  });
-
   it("orders debounced messages before adopting claims and marking read", async () => {
     const bodies: string[] = [];
     const markRead = vi.fn(async () => {});

@@ -154,34 +154,6 @@ describe("buildInboundMetaSystemPrompt", () => {
 });
 
 describe("buildInboundUserContext", () => {
-  it.each([false, true])("restores admitted history with a current window: %s", (withWindow) => {
-    const restored = {
-      text: "Chat history since last reply:\nBob: The delivery is Thursday.",
-      entries: [{ line: "Bob: The delivery is Thursday.", senderIds: ["Bob"] }],
-      spare: 19,
-    };
-    const context: TemplateContext = withWindow
-      ? createChatWindowContext({
-          chatType: "group",
-          payload: { messages: [{ sender: "Bob", body: "The delivery is Thursday." }] },
-        })
-      : { ChatType: "group" };
-    const result = buildInboundUserContext(context, undefined, undefined, {
-      owner: Symbol("history"),
-      key: "deliveries",
-      limit: 20,
-      rowCount: 0,
-      senders: new WeakMap(),
-      includesSender: () => true,
-      restored,
-    });
-    expect(result.text.match(/The delivery is Thursday\./g)).toHaveLength(1);
-    expect(result.hasHistory).toBe(true);
-    if (!withWindow) {
-      expect(result.pendingGroupHistory).toMatchObject({ own: restored.entries, spare: 19 });
-    }
-  });
-
   it("bounds and normalizes the active goal objective", () => {
     const text = buildInboundUserContext(
       {} as TemplateContext,

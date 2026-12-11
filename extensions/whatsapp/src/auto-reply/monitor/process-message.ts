@@ -126,7 +126,8 @@ export async function processMessage(params: {
   }
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   const ingressHistory = ingressLifecycle?.groupHistory;
-  const admittedGroupHistory = ingressHistory?.read(params.route.sessionKey);
+  const admittedGroupHistory =
+    params.groupHistory !== null ? ingressHistory?.read(params.route.sessionKey) : undefined;
   const conversationId = admission.conversation.id;
   const conversationKind = admission.conversation.kind;
   const self = getSelfIdentity(params.msg);
@@ -231,10 +232,12 @@ export async function processMessage(params: {
   };
   const visibleRows =
     conversationKind === "group"
-      ? resolveVisibleWhatsAppGroupHistory({
-          history: historySnapshot?.entries ?? [],
-          ...historyVisibility,
-        })
+      ? historyLimit > 0
+        ? resolveVisibleWhatsAppGroupHistory({
+            history: historySnapshot?.entries ?? [],
+            ...historyVisibility,
+          }).slice(-historyLimit)
+        : []
       : undefined;
 
   const visibleGroupHistory = visibleRows?.map(({ entry }) => entry);
@@ -510,9 +513,10 @@ export async function processMessage(params: {
           ...replyPlan,
           replyOptions: {
             ...replyPlan.replyOptions,
-            ...(visibleRows &&
+            ...(params.groupHistory !== null &&
+            visibleRows &&
             turnAdmission.kind === "dispatch" &&
-            (historyLimit > 0 || admittedGroupHistory !== undefined)
+            (historyLimit > 0 || ingressHistory !== undefined)
               ? {
                   pendingGroupHistory: {
                     owner: groupHistoryOwner(params.groupHistories),

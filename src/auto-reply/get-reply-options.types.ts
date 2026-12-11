@@ -203,9 +203,8 @@ export type ReasoningStreamPayload = Pick<
 type ProgressCallbackResult = boolean | void;
 
 export type GroupHistorySnapshot = {
-  text: string;
   entries: readonly { line: string; senderIds: readonly string[] }[];
-  spare: number;
+  truncated?: true;
 };
 
 /** Reply generation options shared by auto-reply, webchat, channels, and tests. */

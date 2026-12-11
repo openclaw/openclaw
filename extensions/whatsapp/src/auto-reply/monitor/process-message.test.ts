@@ -129,7 +129,9 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
 }));
 
 import { clearInternalHooks, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
+import type { WhatsAppIngressLifecycle } from "../../inbound/durable-receive.js";
 import { attachWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
+import { snapshotGroupHistory } from "./inbound-context.js";
 import { blockedAdmission, createMonitorContext } from "./monitor.test-support.js";
 import { processMessage } from "./process-message.js";
 
@@ -509,6 +511,55 @@ describe("processMessage inbound context", () => {
       });
     },
   );
+
+  it("keeps empty first-round history eligible without restoring a later null round", async () => {
+    using empty = snapshotGroupHistory(new Map(), "group", true);
+    expect(empty?.entries).toEqual([]);
+    const saved = {
+      entries: [{ line: "Alice: retained history", senderIds: ["+15550002222"] }],
+    };
+    for (const scenario of [
+      { enabled: true, limit: 20, recovered: true },
+      { enabled: true, limit: 0, recovered: false },
+      { enabled: false, limit: 20, recovered: true },
+    ]) {
+      const read = vi.fn(() => (scenario.recovered ? saved : undefined));
+      const lifecycle: WhatsAppIngressLifecycle = {
+        abortSignal: new AbortController().signal,
+        onAdopted: async () => {},
+        onDeferred: () => {},
+        onAdoptionFinalizing: () => {},
+        onAbandoned: async () => {},
+        groupHistory: {
+          ingressId: "claim",
+          read,
+          capture: async () => {},
+          settled: async () => {},
+        },
+      };
+      const dispatch = vi.fn<
+        NonNullable<Parameters<typeof processMessage>[0]["dispatchReplyFromConfig"]>
+      >(async ({ replyOptions }) => {
+        if (scenario.enabled) {
+          expect(replyOptions?.pendingGroupHistory).toMatchObject({
+            limit: scenario.limit,
+            capture: expect.any(Function),
+          });
+        } else {
+          expect(replyOptions?.pendingGroupHistory).toBeUndefined();
+        }
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      });
+      await callProcessMessage({
+        msg: attachWhatsAppIngressLifecycle(makeBaseMsg(), lifecycle),
+        groupHistory: scenario.enabled ? empty : null,
+        groupHistoryLimit: scenario.limit,
+        dispatchReplyFromConfig: dispatch,
+      });
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledTimes(scenario.enabled ? 1 : 0);
+    }
+  });
 
   it("passes one lifecycle and owning dispatcher through the portable turn boundary", async () => {
     buildContextMock.mockImplementationOnce(() => ({
