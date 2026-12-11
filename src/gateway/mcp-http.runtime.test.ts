@@ -118,17 +118,15 @@ describe("resolveMcpLoopbackScopedTools", () => {
   });
 
   it.each([
-    { mode: "exact", allow: ["write"], expected: ["write"] },
-    { mode: "policy", allow: ["write"], expected: ["write", "apply_patch"] },
+    { mode: "exact", allow: [" Write ", "bash"], expected: ["write"] },
+    { mode: "policy", allow: ["write", "bash"], expected: ["write", "apply_patch", "exec"] },
     { mode: "policy", allow: [] as string[], expected: [] },
   ])(
     "resolves $mode names without confusing grants and policy: $allow",
     async ({ mode, allow, expected }) => {
       const exact = mode === "exact";
       resolveGatewayScopedTools.mockReturnValue(
-        scopedToolFixture(
-          exact ? ["write", "apply_patch"] : ["read", "write", "apply_patch", "message"],
-        ),
+        scopedToolFixture(["read", "write", "apply_patch", "exec", "message"]),
       );
       const resolve = exact ? resolveExact : resolvePolicy;
       const scoped = await resolve(
@@ -264,9 +262,10 @@ describe("McpLoopbackToolCache", () => {
   it("lists one tool set for every grant of a session and refuses what a grant omits", async () => {
     const cfg = {};
     const admittedRunContext = createTestAdmittedRunContext("run-session-grants");
+    resolveGatewayScopedTools.mockReturnValue(scopedToolFixture(["memory_search", "exec"]));
     const unrestricted = await cache.resolve({ ...scopeParams({ cfg }), admittedRunContext });
     const restricted = await cache.resolve({
-      ...scopeParams({ cfg, toolsAllow: ["memory_search"] }),
+      ...scopeParams({ cfg, toolsAllow: ["memory_search", "bash"] }),
       admittedRunContext,
     });
 
