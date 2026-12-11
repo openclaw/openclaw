@@ -86,6 +86,7 @@ export type ChatSessionSharingMobileProps = {
     onPermissionChange: (identityId: string, level: SessionMemberPermissionLevel) => void;
     toolGrantRevokeDisabledReason?: string;
     onToolGrantRevoke?: (identityId: string, tool: string) => void;
+    onToolGrantMakePermanent?: (identityId: string, tools: readonly string[]) => void;
   };
 };
 
@@ -388,6 +389,11 @@ function SharingPermissionRow(props: {
               onRevoke={
                 props.data.onToolGrantRevoke
                   ? (tool) => props.data.onToolGrantRevoke?.(props.row.identity.id, tool)
+                  : undefined
+              }
+              onMakePermanent={
+                props.data.onToolGrantMakePermanent
+                  ? (tools) => props.data.onToolGrantMakePermanent?.(props.row.identity.id, tools)
                   : undefined
               }
             />

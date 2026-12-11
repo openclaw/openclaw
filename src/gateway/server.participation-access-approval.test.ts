@@ -562,7 +562,7 @@ it("allows a participant's tool for the session from their next message", async 
           identityId: carol.id,
           tool: "write",
           grantedBy: alice.id,
-          actions: ["revoke"],
+          actions: ["revoke", "makePermanent"],
         }),
       ]);
       const updated = await fixture.connectCreator(

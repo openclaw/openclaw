@@ -281,6 +281,17 @@ function isProfileUuid(id: string): boolean {
   return id.length === 36 && SESSION_UUID_SUFFIX_RE.test(id);
 }
 
+export const ROLES_PERMANENT_PERSON_PARAM = "permanent";
+export const ROLES_PERMANENT_TOOL_PARAM = "tool";
+
+export function rolesMakePermanentSearch(personId: string, tools: readonly string[]): string {
+  const params = new URLSearchParams({ [ROLES_PERMANENT_PERSON_PARAM]: personId });
+  for (const tool of tools) {
+    params.append(ROLES_PERMANENT_TOOL_PARAM, tool);
+  }
+  return `?${params}`;
+}
+
 export function activityPersonLocation(
   personId: string,
   basePath = "",

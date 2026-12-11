@@ -66,6 +66,16 @@ export function isValidRoleName(name: string): boolean {
   return ROLE_NAME.test(name);
 }
 
+export function personalRoleName(role: string, person: string): string {
+  const slug = person
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+  const name = (role + "-" + (slug || "copy")).slice(0, 64).replace(/-+$/u, "");
+  return isValidRoleName(name) ? name : role + "-copy";
+}
+
 export function isAdminRole(definition: RoleDefinition): boolean {
   return definition.scopes.includes(ADMIN_SCOPE);
 }
@@ -73,6 +83,24 @@ export function isAdminRole(definition: RoleDefinition): boolean {
 export function participantTools(definition: RoleDefinition): readonly string[] {
   const { invitedTools, invitedAlsoAllow } = definition.sessions;
   return invitedTools ?? [...new Set([...DEFAULT_PARTICIPANT_TOOLS, ...(invitedAlsoAllow ?? [])])];
+}
+
+export function withParticipantTools(
+  definition: RoleDefinition,
+  tools: readonly string[],
+): RoleDefinition {
+  const copy = structuredClone(definition);
+  const { sessions } = copy;
+  if (sessions.invitedTools) {
+    sessions.invitedTools = [...new Set([...sessions.invitedTools, ...tools])];
+    return copy;
+  }
+  const current = participantTools(definition);
+  const added = tools.filter((tool) => !current.includes(tool));
+  if (added.length) {
+    sessions.invitedAlsoAllow = [...new Set([...(sessions.invitedAlsoAllow ?? []), ...added])];
+  }
+  return copy;
 }
 
 export function acceptsInvitations(others: SessionsOthers): boolean {

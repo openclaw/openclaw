@@ -11,7 +11,10 @@ export function ChatSessionToolGrants(props: {
   grants: readonly ChatSessionToolGrantRow[];
   disabledReason?: string;
   onRevoke?: (tool: string) => void;
+  onMakePermanent?: (tools: readonly string[]) => void;
 }) {
+  const permanentTools = () =>
+    props.grants.filter((grant) => grant.permanent).map((grant) => grant.tool);
   return (
     <div class="chat-session-tool-grants">
       <span class="chat-session-tool-grants__heading">
@@ -46,6 +49,18 @@ export function ChatSessionToolGrants(props: {
           )}
         </For>
       </ul>
+      <Show when={props.onMakePermanent && permanentTools().length}>
+        <button
+          type="button"
+          class="btn btn--sm chat-session-tool-grants__permanent"
+          aria-label={t("chat.sessionSharing.makeToolGrantsPermanentLabel", {
+            name: props.name,
+          })}
+          onClick={() => props.onMakePermanent?.(permanentTools())}
+        >
+          {t("chat.sessionSharing.makeToolGrantsPermanent")}
+        </button>
+      </Show>
     </div>
   );
 }

@@ -88,6 +88,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     sharing?: ChatSessionSharingState;
     revokeToolGrantDisabledReason?: string;
     onRevokeToolGrant?: (identityId: string, tool: string) => void;
+    onMakeToolGrantsPermanent?: (identityId: string, tools: readonly string[]) => void;
     cachedDetails?: ChatDetailsSnapshot;
     sessionFactsReady?: boolean;
     onDetailsSnapshot?: (patch: DetailsSnapshotPatch) => void;
