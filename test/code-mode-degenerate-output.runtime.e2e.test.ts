@@ -17,18 +17,38 @@ const MARKER = "CODE_MODE_WHITESPACE_RECOVERED";
 const PROMPT = "Run the synthetic Code Mode tool and reply with its result.";
 type InputItem = { type?: string; role?: string; call_id?: string; output?: string };
 
-it.for([false, true])(
-  "retries after settled exec and commentary (repeat runaway: %s)",
+const loopingLine = "The work is settled; check it again.\n";
+
+it.for([
+  { kind: "blank", optIn: false, repeatRunaway: false },
+  { kind: "blank", optIn: false, repeatRunaway: true },
+  { kind: "repetition", optIn: false, repeatRunaway: false },
+  { kind: "repetition", optIn: true, repeatRunaway: false },
+  { kind: "repetition", optIn: true, repeatRunaway: true },
+] as const)(
+  "recovers after settled work (kind=$kind optIn=$optIn repeat=$repeatRunaway)",
   { timeout: 60_000 },
-  async (repeatRunaway, { signal }) => {
+  async ({ kind, optIn, repeatRunaway }, { signal }) => {
+    const shouldContinue = kind === "blank" || optIn;
     const inputs: InputItem[][] = [];
     const toolEvents: unknown[] = [];
     const provider = createTrackedProvider(
       (raw, response, request) => {
         expect(request.url).toBe("/v1/responses");
-        const body = JSON.parse(raw) as { input: InputItem[]; stream?: boolean };
+        const body = JSON.parse(raw) as { input: InputItem[]; stream?: boolean; model: string };
         expect(body.stream).toBe(true);
+        expect(body.model).toBe("gpt-5.4");
+        expect(body).not.toHaveProperty("repetitionRecovery");
         const step = inputs.push(body.input);
+        if (kind === "repetition" && step > 1 && (step === 2 || repeatRunaway)) {
+          expect(step).toBeLessThanOrEqual(3);
+          writeOpenAiResponsesText(response, {
+            text: loopingLine.repeat(1_024),
+            messageId: `msg_loop_${step}`,
+            responseId: `resp_loop_${step}`,
+          });
+          return;
+        }
         if (step === 3 && !repeatRunaway) {
           writeOpenAiResponsesText(response, {
             text: MARKER,
@@ -110,7 +130,13 @@ it.for([false, true])(
                 skipBootstrap: true,
                 model: { primary: mock.modelRef },
                 models: {
-                  [mock.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } },
+                  [mock.modelRef]: {
+                    params: {
+                      transport: "sse",
+                      openaiWsWarmup: false,
+                      ...(optIn ? { repetitionRecovery: "continue-once" } : {}),
+                    },
+                  },
                 },
               },
             },
@@ -162,9 +188,11 @@ it.for([false, true])(
         // The failed baseline already reaches the next model request with one successful tool.
         expect(tools[1]?.map((item) => item.call_id)).toEqual(["call_completed", "call_completed"]);
         expect(tools[1]?.[1]?.output).toMatch(/\n42$/);
-        if (repeatRunaway) {
+        if (!shouldContinue || repeatRunaway) {
           expect(waited.status).toBe("error");
-          expect(waited.error).toContain("The model returned only blank output");
+          expect(waited.error).toContain(
+            kind === "blank" ? "The model returned only blank output" : "Repetitive output stopped",
+          );
         } else {
           expect(waited.terminalReply?.text).toBe(MARKER);
           expect(waited.status).toBe("ok");
@@ -173,9 +201,17 @@ it.for([false, true])(
           });
           expect(JSON.stringify(history.messages)).toContain(MARKER);
         }
-        expect(inputs).toHaveLength(3);
-        expect(tools[2]).toEqual(tools[1]);
-        expect(JSON.stringify(inputs[2])).not.toContain("call_runaway");
+        expect(inputs).toHaveLength(shouldContinue ? 3 : 2);
+        if (shouldContinue) {
+          expect(tools[2]).toEqual(tools[1]);
+          const replay = JSON.stringify(inputs[2]);
+          expect(replay).not.toContain("call_runaway");
+          if (kind === "repetition") {
+            expect(replay).toContain("[Repetitive output stopped]");
+            expect(replay).not.toContain(loopingLine.trim());
+            expect(replay).toContain("Continue the current task from the existing transcript");
+          }
+        }
         const starts = toolEvents.filter((data) => (data as { phase?: string })?.phase === "start");
         expect(starts).toHaveLength(3);
         expect(starts).toEqual(
