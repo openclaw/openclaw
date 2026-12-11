@@ -3,7 +3,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   expectRow,
   expectRows,
@@ -163,7 +163,7 @@ describe("prepared worker schema migration", () => {
         })),
       );
       expect(readObligations(db)).toEqual(before.obligations);
-      const publishedVersion = deferred ? 15 : OPENCLAW_STATE_SCHEMA_VERSION;
+      const publishedVersion = deferred ? 15 : STATE_SQLITE_LAYOUT_VERSION;
       expectRow(db, "PRAGMA user_version", {
         user_version: publishedVersion,
       });
@@ -174,7 +174,7 @@ describe("prepared worker schema migration", () => {
         expectRow(
           db,
           "SELECT value_json FROM config_machine_state WHERE state_key = ?",
-          { value_json: String(OPENCLAW_STATE_SCHEMA_VERSION) },
+          { value_json: String(STATE_SQLITE_LAYOUT_VERSION) },
           "state.schema.contentVersion",
         );
       }

@@ -1,5 +1,5 @@
 import { formatCliCommand } from "../cli/command-format.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
@@ -69,7 +69,7 @@ export const stateSchemaHealthCheck: HealthCheck = {
     if (unavailable && findings.length === 0) {
       findings.push({ ...recovery, path: state.path, message: unavailable.reason });
     }
-    if (state.version >= OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (state.version >= STATE_SQLITE_LAYOUT_VERSION) {
       return findings;
     }
     return [
@@ -79,7 +79,7 @@ export const stateSchemaHealthCheck: HealthCheck = {
         severity: "warning",
         path: state.path,
         requirement: "state-schema-migration-pending",
-        message: `Shared state schema migration pending (${state.version} → ${OPENCLAW_STATE_SCHEMA_VERSION}); run ${command}.`,
+        message: `Shared state schema migration pending (${state.version} → ${STATE_SQLITE_LAYOUT_VERSION}); run ${command}.`,
         fixHint: `Run \`${command}\` to migrate the shared state database.`,
       },
     ];

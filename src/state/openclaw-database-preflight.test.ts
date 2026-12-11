@@ -36,7 +36,7 @@ import {
   snapshotPreflightSourceManifest,
   snapshotSourceFamily,
 } from "./openclaw-database-preflight.test-support.js";
-import { agentReaderFloor } from "./openclaw-schema-versions.js";
+import { agentReaderFloor, STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS,
   CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS,
@@ -201,7 +201,7 @@ it("admits supported forward state migration with backup custody after the Docto
   await withStateMigrationBackupForTest({ env: fixture.env }, () => fixture.state());
   const migrated = fixture.state();
   expect(migrated.db.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: supportedVersions.state,
+    user_version: STATE_SQLITE_LAYOUT_VERSION,
   });
 });
 
@@ -553,11 +553,11 @@ it("upgrades captured subagent authority state without rewriting rows and refuse
   await withStateMigrationBackupForTest({ env: fixture.env }, () => fixture.state());
   const { db } = fixture.state();
   expect(db.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: supportedVersions.state,
+    user_version: STATE_SQLITE_LAYOUT_VERSION,
   });
   expect(
     db.prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'").get(),
-  ).toEqual({ schema_version: supportedVersions.state });
+  ).toEqual({ schema_version: STATE_SQLITE_LAYOUT_VERSION });
   expect(
     db.prepare("SELECT payload_json FROM subagent_runs WHERE run_id = 'interrupted-child'").get(),
   ).toEqual({ payload_json: payload });
@@ -569,7 +569,7 @@ it("upgrades captured subagent authority state without rewriting rows and refuse
       supportedVersions: { state: 24, agent: supportedVersions.agent },
     }),
   ).toMatchObject({
-    incompatible: [versionRow("state", pathname, supportedVersions.state, 24)],
+    incompatible: [versionRow("state", pathname, STATE_SQLITE_LAYOUT_VERSION, 24)],
     indeterminate: [],
   });
 });
@@ -582,9 +582,7 @@ it("keeps readiness on the admitted shared-state snapshot and observes changes i
     await withArtifactPreservingStateReads(() =>
       withOpenClawStateDatabaseReadSnapshot(
         async () => {
-          state.db.exec(
-            `PRAGMA user_version = ${supportedVersions.state + 1}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
-          );
+          state.db.exec(`PRAGMA user_version = ${supportedVersions.state + 1};`);
           expect(await inspect()).toEqual(compatible);
         },
         { env: fixture.env },
@@ -623,9 +621,7 @@ it.each(["DELETE", "WAL"])(
     } finally {
       writer.exec("ROLLBACK;");
     }
-    writer.exec(
-      `PRAGMA user_version=${supportedVersions.state + 1}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
-    );
+    writer.exec(`PRAGMA user_version=${supportedVersions.state + 1};`);
     expect(await inspect()).toMatchObject({
       incompatible: [versionRow("state", pathname, supportedVersions.state + 1)],
       indeterminate: [],

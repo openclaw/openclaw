@@ -99,6 +99,18 @@ function setup() {
   return { options, reservation, cohort, rows };
 }
 
+it("keeps ordinary recovery reservations writable by the released three-column owner", () => {
+  const f = setup();
+  const db = openOpenClawStateDatabase(f.options).db;
+  expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 42 });
+  expect(
+    db.prepare("SELECT name FROM pragma_table_info('config_machine_state') ORDER BY cid").all(),
+  ).toEqual([{ name: "state_key" }, { name: "value_json" }, { name: "updated_at_ms" }]);
+  const pair = beginPluginCohortRecovery(f.reservation, f.cohort, fence, f.options);
+  expect(loadPluginCohortRecovery(f.cohort.runId, f.options)).toEqual(pair);
+  expect(loadUpdateRecovery(f.cohort.runId, f.options)).toEqual(f.reservation);
+});
+
 it("preserves a released updater's SQLite capture before Doctor starts", async () => {
   const f = setup();
   await closeOpenClawStateDatabaseAsync();

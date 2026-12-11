@@ -125,9 +125,7 @@ it.each(["unchanged schema", "future schema"] as const)(
       expect(opened?.isOpen && opened.isTransaction).toBe(false);
       if (schema === "future schema") {
         using peer = new DatabaseSync(options.path);
-        peer.exec(
-          "PRAGMA user_version = 999999; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';",
-        );
+        peer.exec("PRAGMA user_version = 999999;");
       }
       fs.unlinkSync(marker);
       foreignHeld = false;

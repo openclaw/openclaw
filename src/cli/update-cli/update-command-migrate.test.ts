@@ -25,7 +25,7 @@ import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-con
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { unregisterOpenClawAgentDatabase } from "../../state/openclaw-agent-db-registry.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -290,7 +290,7 @@ it("migrates retired heartbeat config with its backed-up state only once", async
       db.exec(`
           PRAGMA user_version=29;
           UPDATE schema_meta SET schema_version=29 WHERE meta_key='primary';
-          UPDATE config_machine_state SET value_json='29', min_reader=NULL
+          UPDATE config_machine_state SET value_json='29'
             WHERE state_key='state.schema.contentVersion';
         `);
     }
@@ -307,7 +307,7 @@ it("migrates retired heartbeat config with its backed-up state only once", async
     const readJobs = () => {
       using db = new DatabaseSync(databasePath, { readOnly: true });
       expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(
-        OPENCLAW_STATE_SCHEMA_VERSION,
+        STATE_SQLITE_LAYOUT_VERSION,
       );
       return db
         .prepare("SELECT job_json FROM cron_jobs ORDER BY job_id")

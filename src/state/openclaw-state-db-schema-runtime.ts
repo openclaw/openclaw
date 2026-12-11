@@ -15,6 +15,7 @@ import { withStateDatabaseSchemaMaintenance } from "../infra/state-database-main
 import { migrateLegacyCronRunLogsToTaskRuns } from "../infra/state-migrations.cron-run-logs.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { hasPreJournalStateSchema } from "./agent-deletion-journal-history.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { publishStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import { captureOpenClawStateIntegrityAdmission } from "./openclaw-state-db-cache.js";
 import {
@@ -175,7 +176,7 @@ export function ensureOpenClawStateRuntimeSchema(
           runtimeReady = true;
           return [];
         }
-        if (previousVersion === OPENCLAW_STATE_SCHEMA_VERSION) {
+        if (previousVersion >= STATE_SQLITE_LAYOUT_VERSION) {
           assertNoLegacyStateRuntimeRepair(db, pathname);
           assertStateDatabaseIntegrityOnce(db, pathname);
           const indexes = repairCanonicalSqliteIndexes(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {

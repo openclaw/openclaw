@@ -17,7 +17,7 @@ import {
 } from "./openclaw-agent-db.js";
 import { removeCanonicalValidationFromHistoricalAgentFixture } from "./openclaw-agent-db.test-support.js";
 import { restoreEmptyV21StorageForHistoricalFixture } from "./openclaw-agent-schema-v21.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import {
   addPreCutoverClientCredentialTablesForTest,
@@ -169,7 +169,7 @@ describe("creator namespace upgrades", () => {
       );
       const reopened = openOpenClawStateDatabase({ env: state.env });
       expect(reopened.db.prepare("PRAGMA user_version").get()?.user_version).toBe(
-        OPENCLAW_STATE_SCHEMA_VERSION,
+        STATE_SQLITE_LAYOUT_VERSION,
       );
       expect((await loadCronStore(storePath)).jobs[0]).toMatchObject({
         createdActor: {

@@ -6,7 +6,7 @@ import {
   readPersistedQuarantineRow,
   seedOpenClawDatabaseQuarantine,
 } from "../state/openclaw-quarantine-store.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   CRON_DEFAULT_STORE_IDENTITY_SCHEMA_VERSION,
   readCronDefaultStoreKeyInDatabase,
@@ -152,7 +152,7 @@ it("keeps the missing shared-state table and recovery advice in Doctor's refusal
   {
     using db = openNodeSqliteDatabase(pathname, { readOnly: true });
     expect(db.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
     expect(
       db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get("apns_registration_tombstones"),

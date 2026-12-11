@@ -8,16 +8,14 @@ import {
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { SqliteSchemaErrorContext } from "../infra/sqlite-user-version.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   getStateSchemaVersionAdmission,
   publishStateRuntimeSchemaAdmission,
 } from "./openclaw-state-db-admission.js";
 import type { OpenClawStateIntegrityAdmission } from "./openclaw-state-db-async-lifecycle.js";
-import {
-  OPENCLAW_STATE_SCHEMA_VERSION,
-  type OpenClawStateDatabase,
-} from "./openclaw-state-db-contract.js";
+import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
 import {
   assertCurrentStateRuntimeSchema,
   assertNoLegacyStateRuntimeRepair,
@@ -54,7 +52,7 @@ function assertExistingOpenClawStateRuntimeMetadata(
     undefined,
     context,
   );
-  if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
+  if (readStateSchemaContentVersion(database) < STATE_SQLITE_LAYOUT_VERSION) {
     throw new Error(
       `Existing shared-state database ${pathname} requires schema migration by its owning installation; run openclaw doctor --fix there before using it.`,
     );

@@ -17,6 +17,7 @@ import type {
   DeferredStateSchemaPublication,
   OpenClawStateSchemaPreflightResult,
 } from "./openclaw-database-preflight.types.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -102,7 +103,7 @@ export async function preflightOpenClawStateDatabasePath(
     }
     assertSqliteIntegrity(database, resolvedPath);
     ownership = inspectOpenClawStateOwnershipFromDatabase(database, resolvedPath);
-    if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (readStateSchemaContentVersion(database) < STATE_SQLITE_LAYOUT_VERSION) {
       return result("migration-required", { requiresWrite: true });
     }
     if (foundVersion < contentVersion) {

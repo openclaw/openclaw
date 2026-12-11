@@ -19,7 +19,7 @@ import { readExecApprovalsConfigRow as approvals } from "../infra/exec-approvals
 import { loadExecApprovalsReadOnly } from "../infra/exec-approvals-store.js";
 import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { withExistingOpenClawStateSchema } from "../state/openclaw-state-db-schema-policy.js";
 import * as stateDb from "../state/openclaw-state-db.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
@@ -296,7 +296,7 @@ describe("node-host state readiness", () => {
     });
     const { db } = stateDb.openOpenClawStateDatabase({ env });
     expect(db.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
     expect(approvals(db)!.raw_json).toBe(nativePolicy);
   });

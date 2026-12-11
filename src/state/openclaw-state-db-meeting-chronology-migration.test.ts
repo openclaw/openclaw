@@ -11,11 +11,9 @@ import {
   inspectScopedMigrationSnapshot,
 } from "../infra/sqlite-migration-scoped-snapshot.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { STATE_SQLITE_LAYOUT_VERSION as SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { createOpenClawDatabaseMaintenanceScope as createMaintenance } from "./openclaw-state-db-async-lifecycle.js";
-import {
-  MEETING_TRANSCRIPT_START_TIME_SCHEMA_VERSION as CHRONOLOGY_VERSION,
-  OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION,
-} from "./openclaw-state-db-contract.js";
+import { MEETING_TRANSCRIPT_START_TIME_SCHEMA_VERSION as CHRONOLOGY_VERSION } from "./openclaw-state-db-contract.js";
 import {
   expectRow,
   expectRows,

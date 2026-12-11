@@ -39,6 +39,7 @@ import {
   witnessIdentifierSchema as identifier,
   witnessSchema,
 } from "./openclaw-migration-witness.schema.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { assertCurrentStateRuntimeSchema } from "./openclaw-state-db-fast-path.js";
 import { readStateSchemaContentVersion } from "./openclaw-state-db-schema-version.js";
@@ -106,7 +107,9 @@ function parseOpenClawMigrationWitness(value: unknown): OpenClawMigrationWitness
     (witness.role !== "global" && witness.registryMigrationBinding !== null) ||
     (witness.role !== "agent" &&
       (witness.gaps.missingWindows !== 0 || witness.gaps.emptyWindows !== 0)) ||
-    (witness.role === "global" && witness.schemaVersion !== OPENCLAW_STATE_SCHEMA_VERSION)
+    (witness.role === "global" &&
+      (witness.schemaVersion < STATE_SQLITE_LAYOUT_VERSION ||
+        witness.schemaVersion > OPENCLAW_STATE_SCHEMA_VERSION))
   ) {
     throw new Error("Unsupported migration witness owner or schema version");
   }
@@ -435,7 +438,10 @@ export function captureOpenClawMigrationWitness(
           getOpenClawAgentMigrationSchema(schemaVersion),
         );
       } else {
-        if (schemaVersion !== OPENCLAW_STATE_SCHEMA_VERSION) {
+        if (
+          schemaVersion < STATE_SQLITE_LAYOUT_VERSION ||
+          schemaVersion > OPENCLAW_STATE_SCHEMA_VERSION
+        ) {
           throw new Error(`Unsupported shared-state migration witness schema: ${schemaVersion}`);
         }
         assertCurrentStateRuntimeSchema(database, "migration witness");

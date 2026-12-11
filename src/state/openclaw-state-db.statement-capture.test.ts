@@ -5,7 +5,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { threadId } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { withOpenClawStateReadOnlyLocation } from "./openclaw-state-db-read-connection.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -86,7 +86,7 @@ it.skipIf(!output)(
     try {
       const first = openOpenClawStateDatabase(options);
       expect(first.db.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+        user_version: STATE_SQLITE_LAYOUT_VERSION,
       });
       expect(first.db.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
       phase = "restart";

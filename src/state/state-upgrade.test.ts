@@ -45,6 +45,7 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_SQLITE_LAYOUT_VERSION,
 } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
@@ -671,7 +672,7 @@ describe("startup retained deletion", () => {
 });
 
 describe("canonical in-place migration", () => {
-  it("retains the additive v43 shared store and its writes through a real trial rollback", async () => {
+  it("retains the released v42 shared-store contract and its writes through a real trial rollback", async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-additive-floor-"));
     dirs.push(stateDir);
     const env = {
@@ -711,7 +712,7 @@ describe("canonical in-place migration", () => {
         withLiveStateReads(() =>
           lock?.run(() => upgradeStateDirectory({ env, log: { info() {}, warn() {} } })),
         ),
-      ).resolves.toEqual({ status: "upgraded" });
+      ).resolves.toEqual({ status: "current" });
     } finally {
       await lock?.release();
     }
@@ -722,12 +723,12 @@ describe("canonical in-place migration", () => {
     expect(manifest.files.some((file) => file.live.startsWith(statePath))).toBe(false);
     {
       using state = new DatabaseSync(statePath);
-      expect(state.prepare("PRAGMA user_version").get()).toEqual({ user_version: 43 });
+      expect(state.prepare("PRAGMA user_version").get()).toEqual({ user_version: 42 });
       expect(
         state
-          .prepare("SELECT min_reader FROM config_machine_state WHERE state_key = ?")
+          .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
           .get("state.schema.contentVersion"),
-      ).toEqual({ min_reader: 42 });
+      ).toEqual({ value_json: "42" });
       state
         .prepare("UPDATE config_machine_state SET value_json = ? WHERE state_key = ?")
         .run('"allowlist"', "plugins.bundledDiscovery");
@@ -738,7 +739,7 @@ describe("canonical in-place migration", () => {
       { fs, path, stateDir, generation, suffix: `.pre-${generation}` },
     );
     using retained = new DatabaseSync(statePath, { readOnly: true });
-    expect(retained.prepare("PRAGMA user_version").get()).toEqual({ user_version: 43 });
+    expect(retained.prepare("PRAGMA user_version").get()).toEqual({ user_version: 42 });
     expect(
       retained
         .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")
@@ -911,14 +912,12 @@ describe("canonical in-place migration", () => {
         using state = new DatabaseSync(statePath);
         expect(state.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
         expect(state.prepare("PRAGMA user_version").get()).toEqual({
-          user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+          user_version: STATE_SQLITE_LAYOUT_VERSION,
         });
         const metadata = state
           .prepare("SELECT * FROM schema_meta WHERE meta_key = 'primary'")
           .get();
-        expect(metadata?.min_reader ?? metadata?.schema_version).toBe(
-          OPENCLAW_STATE_SCHEMA_VERSION,
-        );
+        expect(metadata?.min_reader ?? metadata?.schema_version).toBe(STATE_SQLITE_LAYOUT_VERSION);
         state.exec(
           `UPDATE config_machine_state SET value_json = '"allowlist"' WHERE state_key = 'plugins.bundledDiscovery'`,
         );

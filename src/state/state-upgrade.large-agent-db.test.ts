@@ -35,7 +35,7 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
-  OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_SQLITE_LAYOUT_VERSION,
 } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -205,7 +205,7 @@ describe("startup canonical ownership", () => {
       {
         using state = new DatabaseSync(statePath, { readOnly: true });
         expect(state.prepare("PRAGMA user_version").get()).toEqual({
-          user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+          user_version: STATE_SQLITE_LAYOUT_VERSION,
         });
         const ownership = state
           .prepare(

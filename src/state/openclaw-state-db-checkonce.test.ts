@@ -15,6 +15,7 @@ import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
 import { requireNativeSqliteDatabase as nativeDatabase } from "../test-utils/native-sqlite.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS as BUSY_TIMEOUT_MS,
   OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION,
@@ -158,7 +159,7 @@ it("checks fresh-state integrity without repeating its admitted catalog presence
   const env = { OPENCLAW_STATE_DIR: directories.make("state-checkonce-fresh-") };
   const observation = observeSqliteReadSql(StatementSync.prototype);
   const opened = openState({ env });
-  expect(readVersion(opened.db)).toBe(SCHEMA_VERSION);
+  expect(readVersion(opened.db)).toBe(STATE_SQLITE_LAYOUT_VERSION);
   expect(observation.queries.filter((sql) => /^PRAGMA integrity_check\b/iu.test(sql))).toHaveLength(
     1,
   );

@@ -1,8 +1,8 @@
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import { STATE_SQLITE_LAYOUT_VERSION as SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS as FIRST_USE_COLUMNS } from "./openclaw-state-db-additive-columns.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { expectRow, expectRows, readRows } from "./openclaw-state-db-fixtures.test-support.js";
 import {
   closeOpenClawStateDatabaseForTest as closeState,

@@ -12,7 +12,7 @@ import {
   preparation as historicalPreparation,
 } from "./openclaw-historical-imports.test-support.js";
 import { seedOpenClawDatabaseQuarantine } from "./openclaw-quarantine-store.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { createDanglingSkillWorkshopReviewIndex } from "./openclaw-state-db-corruption.test-support.js";
 import { planOpenClawStateDatabaseDoctorRepair } from "./openclaw-state-db-doctor-repair-plan.js";
 import { repairStateSchemaAsync } from "./openclaw-state-db-repair.js";
@@ -333,10 +333,10 @@ describe("each condition the doctor repair acts on", () => {
       create: ({ gateway }) =>
         gateway
           .prepare("UPDATE schema_meta SET schema_version = ? WHERE meta_key = 'primary'")
-          .run(OPENCLAW_STATE_SCHEMA_VERSION - 1),
+          .run(STATE_SQLITE_LAYOUT_VERSION - 1),
       verify: ({ databasePath }) =>
         expect(dumpContent(databasePath).rows.schema_meta).toContainEqual(
-          expect.objectContaining({ schema_version: OPENCLAW_STATE_SCHEMA_VERSION }),
+          expect.objectContaining({ schema_version: STATE_SQLITE_LAYOUT_VERSION }),
         ),
     }));
 
@@ -586,9 +586,7 @@ describe("each condition the doctor repair acts on", () => {
     expectConditionDrivesRepair({
       condition: "canonical-catalog",
       create: ({ gateway }) =>
-        gateway.exec(
-          "ALTER TABLE config_machine_state DROP COLUMN min_reader; ALTER TABLE config_machine_state ADD COLUMN min_reader TEXT",
-        ),
+        gateway.exec("ALTER TABLE config_machine_state ADD COLUMN min_reader TEXT"),
       refusal: true,
       verify: ({ gateway }) => {
         expect(

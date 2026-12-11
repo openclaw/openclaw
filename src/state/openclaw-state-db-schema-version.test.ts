@@ -13,7 +13,10 @@ import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.j
 import { createUpdateRun } from "../infra/update-run-ledger.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
-import { STATE_DEFAULT_READER_FLOOR } from "./openclaw-schema-versions.js";
+import {
+  STATE_SQLITE_LAYOUT_VERSION,
+  STATE_DEFAULT_READER_FLOOR,
+} from "./openclaw-schema-versions.js";
 import {
   getStateSchemaVersionAdmission,
   publishStateSchemaVersionAdmission,
@@ -298,15 +301,15 @@ it("publishes migration-owned content markers through rollback and authorizer ch
   expect(() =>
     runSqliteImmediateTransactionSync(database, () => {
       markCurrentStateSchemaVersion(database);
-      expect(readVersion()).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+      expect(readVersion()).toBe(STATE_SQLITE_LAYOUT_VERSION);
       throw refusal;
     }),
   ).toThrow(refusal);
   expect(readVersion()).toBe(1);
   runSqliteImmediateTransactionSync(database, () => markCurrentStateSchemaVersion(database));
-  expect(readVersion()).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  expect(readVersion()).toBe(STATE_SQLITE_LAYOUT_VERSION);
   expect(readVersion(OPENCLAW_STATE_SCHEMA_VERSION + 1)).toBe(OPENCLAW_STATE_SCHEMA_VERSION + 1);
-  expect(readVersion()).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  expect(readVersion()).toBe(STATE_SQLITE_LAYOUT_VERSION);
   database.setAuthorizer((action, table) =>
     action === constants.SQLITE_READ && table === "config_machine_state"
       ? constants.SQLITE_DENY
@@ -316,13 +319,14 @@ it("publishes migration-owned content markers through rollback and authorizer ch
     expect.objectContaining({ code: "ERR_SQLITE_ERROR", errcode: 23 }),
   );
   database.setAuthorizer(null);
-  expect(readVersion()).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  expect(readVersion()).toBe(STATE_SQLITE_LAYOUT_VERSION);
 });
 
 async function createDeferredState() {
   const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("state-publication-worker-") } };
   const { db } = openOpenClawStateDatabase(options);
   const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } }, options);
+  db.exec("ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER");
   // Model completed content migration while the running legacy updater retains its version floor.
   db.prepare(
     "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms, min_reader) VALUES (?, ?, ?, NULL) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, min_reader=NULL",
@@ -412,7 +416,7 @@ it("publishes a monotonic state floor in the version writer's transaction", () =
     resolveStateSchemaVersionToPublish(database, 1),
   );
   admitSqliteSchema(database);
-  expect(read(database)).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  expect(read(database)).toBe(STATE_SQLITE_LAYOUT_VERSION);
   expect(getStateSchemaVersionAdmission(database)?.minReader).toBe(1);
   const floor = database.prepare("SELECT min_reader FROM config_machine_state WHERE state_key=?");
   expect(() =>
@@ -423,7 +427,8 @@ it("publishes a monotonic state floor in the version writer's transaction", () =
   ).toThrow("rollback strict publication");
   expect(floor.get(CONTENT_VERSION_KEY)).toEqual({ min_reader: 1 });
   runSqliteImmediateTransactionSync(database, () => resolveStateSchemaVersionToPublish(database));
-  expect(floor.get(CONTENT_VERSION_KEY)).toEqual({ min_reader: STATE_DEFAULT_READER_FLOOR });
+  expect(floor.get(CONTENT_VERSION_KEY)).toEqual({ min_reader: null });
+  expect(readStateSchemaMinReader(database)).toBe(STATE_DEFAULT_READER_FLOOR);
   runSqliteImmediateTransactionSync(database, () =>
     writeStateSchemaContentVersion(database, OPENCLAW_STATE_SCHEMA_VERSION),
   );
@@ -494,6 +499,7 @@ describe("shared-state reader floor", () => {
       using writer = openNodeSqliteDatabase(pathname);
       writer.exec("BEGIN IMMEDIATE");
       writer.exec(`
+        ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER;
         CREATE TABLE future_state_notes (note TEXT) STRICT;
         ALTER TABLE audit_events ADD COLUMN future_note TEXT;
         PRAGMA user_version = ${futureVersion};

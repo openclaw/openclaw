@@ -5,7 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { digestGitHubPublicationRequest } from "../gateway/github-publication-receipt.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION as version } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION as version } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync as closeDatabase,
   detectOpenClawStateDatabaseSchemaMigrations as detectMigrations,

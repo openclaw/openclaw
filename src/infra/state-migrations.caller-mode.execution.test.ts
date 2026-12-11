@@ -18,7 +18,7 @@ async function loadFixtureGraph() {
   return {
     surfaces: await import("../plugins/legacy-session-surfaces.types.js"),
     agentDb: await import("../state/openclaw-agent-db.js"),
-    contract: await import("../state/openclaw-state-db-contract.js"),
+    contract: await import("../state/openclaw-schema-versions.js"),
     stateDatabase: await import("../state/openclaw-state-db.js"),
     paths: await import("../state/openclaw-state-db.paths.js"),
     schema: await import("../state/openclaw-state-schema.test-support.js"),
@@ -295,7 +295,7 @@ describe("legacy state migration caller execution", () => {
         await migration;
         using database = new DatabaseSync(stateDatabasePath, { readOnly: true });
         expect(database.prepare("PRAGMA user_version").get()).toEqual({
-          user_version: modules.contract.OPENCLAW_STATE_SCHEMA_VERSION,
+          user_version: modules.contract.STATE_SQLITE_LAYOUT_VERSION,
         });
       }
       expect(fs.readFileSync(authStorePath)).toEqual(sourceBytes);

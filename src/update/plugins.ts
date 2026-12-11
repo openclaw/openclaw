@@ -9,7 +9,7 @@ import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plu
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { readTrial } from "./store.js";
@@ -27,7 +27,7 @@ export async function maintainPlugins(
   const schemaVersion = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
     ({ db }) => readStateSchemaContentVersion(db),
   );
-  if (schemaVersion !== undefined && schemaVersion < OPENCLAW_STATE_SCHEMA_VERSION) {
+  if (schemaVersion !== undefined && schemaVersion < STATE_SQLITE_LAYOUT_VERSION) {
     const phase = (await readTrial())?.phase;
     if (phase !== "pending" && phase !== "trial" && phase !== "restoring") {
       return createPostCorePluginUpdateResult({

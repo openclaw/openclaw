@@ -13,7 +13,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "./openclaw-agent-db.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseForTest as closeState,
   openExistingOpenClawStateDatabaseReadOnly as readState,
@@ -36,7 +36,7 @@ const voiceQuery = `SELECT key AS id FROM cache_entries WHERE scope = 'talk-clie
 const cases = [
   {
     role: "state",
-    version: OPENCLAW_STATE_SCHEMA_VERSION,
+    version: STATE_SQLITE_LAYOUT_VERSION,
     schema: () => getOpenClawStateRuntimeSchema({ includeVersionLazyAdditiveTables: false }),
     compatibility: OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
     indexes: [

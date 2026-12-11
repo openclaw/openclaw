@@ -14,7 +14,7 @@ import { runSqliteSchemaReadSnapshotSync } from "../infra/sqlite-pinned-read-sna
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
 import { requireNativeSqliteDatabase as nativeDatabase } from "../test-utils/native-sqlite.js";
 import { preflightOpenClawDatabaseSchemas } from "./openclaw-database-preflight.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION as SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { expectRow, expectRows } from "./openclaw-state-db-fixtures.test-support.js";
 import { openOpenClawStateReadOnlyLocation } from "./openclaw-state-db-read-connection.js";
 import { readStateSchemaContentVersion as readVersion } from "./openclaw-state-db-schema-version.js";

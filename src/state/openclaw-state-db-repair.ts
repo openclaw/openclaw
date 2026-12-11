@@ -33,6 +33,7 @@ import {
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { hasPreJournalStateSchema } from "./agent-deletion-journal-history.js";
 import { clearOpenClawDatabaseQuarantine } from "./openclaw-quarantine-store.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { publishStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import { repairAuditEventsSchema } from "./openclaw-state-db-audit-migration.js";
 import { clearOpenClawStateDatabaseOpenFailure } from "./openclaw-state-db-cache.js";
@@ -277,7 +278,7 @@ function* repairOpenedStateSchemaSteps(
       apply?.();
     }
     const normalizationVersion = scope === "doctor" ? readSqliteUserVersion(db) : 0;
-    if (normalizationVersion > 0 && normalizationVersion < OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (normalizationVersion > 0 && normalizationVersion < STATE_SQLITE_LAYOUT_VERSION) {
       // The first async resume can precede capture; yield before this existing repair writes.
       const applyNormalization = yield {
         sync() {
@@ -331,7 +332,7 @@ function* repairOpenedStateSchemaSteps(
             fromVersion: previousVersion,
             custody: preparation.credentialCustody,
           });
-          if (previousVersion === OPENCLAW_STATE_SCHEMA_VERSION) {
+          if (previousVersion >= STATE_SQLITE_LAYOUT_VERSION) {
             recoverClientCredentialStore(db, {
               path: pathname,
               env,
@@ -504,7 +505,7 @@ function* repairOpenedStateSchemaSteps(
           assertSqliteIntegrity(db, pathname, integrity);
         }
         applied.push(...migrateHistoricalStateImports(db, previousVersion, "doctor"));
-        if (previousVersion !== OPENCLAW_STATE_SCHEMA_VERSION) {
+        if (previousVersion < STATE_SQLITE_LAYOUT_VERSION) {
           openClawStateMigrationAssertions.get(previousVersion)?.(db, { pathname });
           const boundedChanges = migrateBoundedStateSchema(db, previousVersion, {
             env,
@@ -520,7 +521,7 @@ function* repairOpenedStateSchemaSteps(
         }
         const includeAgentDeletionJournal =
           tableExists(db, "agent_deletion_journal") || hasPreJournalStateSchema(db);
-        if (previousVersion === OPENCLAW_STATE_SCHEMA_VERSION) {
+        if (previousVersion >= STATE_SQLITE_LAYOUT_VERSION) {
           recoverClientCredentialStore(db, {
             path: pathname,
             env,
@@ -574,7 +575,7 @@ function* repairOpenedStateSchemaSteps(
             }
           }
           executeCanonicalStateSchema(db, {
-            includeVersionLazyAdditiveTables: previousVersion !== OPENCLAW_STATE_SCHEMA_VERSION,
+            includeVersionLazyAdditiveTables: previousVersion < STATE_SQLITE_LAYOUT_VERSION,
             includeAgentDeletionJournal,
           });
           migrateLegacyCronRunLogsToTaskRuns(db);
@@ -585,7 +586,7 @@ function* repairOpenedStateSchemaSteps(
           const strictMigration = migrateSqliteSchemaToStrictInTransaction(
             db,
             getOpenClawStateRuntimeSchema({
-              includeVersionLazyAdditiveTables: previousVersion !== OPENCLAW_STATE_SCHEMA_VERSION,
+              includeVersionLazyAdditiveTables: previousVersion < STATE_SQLITE_LAYOUT_VERSION,
               includeAgentDeletionJournal: tableExists(db, "agent_deletion_journal"),
             }),
             { databaseLabel: pathname, integrityCheck },
@@ -603,12 +604,12 @@ function* repairOpenedStateSchemaSteps(
           }
         }
         markCurrentStateSchemaVersion(db, {
-          createMetadataIfMissing: previousVersion < OPENCLAW_STATE_SCHEMA_VERSION,
+          createMetadataIfMissing: previousVersion < STATE_SQLITE_LAYOUT_VERSION,
         });
-        if (readStateSchemaContentVersion(db) === OPENCLAW_STATE_SCHEMA_VERSION) {
+        if (readStateSchemaContentVersion(db) >= STATE_SQLITE_LAYOUT_VERSION) {
           assertCurrentStateRuntimeSchema(db, pathname);
         }
-        if (previousVersion < OPENCLAW_STATE_SCHEMA_VERSION) {
+        if (previousVersion < STATE_SQLITE_LAYOUT_VERSION) {
           assertMigratedStateTableIntegrity(db, pathname, previousVersion, true);
         }
         if (rebuiltIndexNames.size > 0) {
@@ -628,7 +629,7 @@ function* repairOpenedStateSchemaSteps(
     );
     const quarantineCleared = clearOpenClawDatabaseQuarantine(pathname, { env });
     clearOpenClawStateDatabaseOpenFailure(pathname);
-    if (readStateSchemaContentVersion(db) === OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (readStateSchemaContentVersion(db) >= STATE_SQLITE_LAYOUT_VERSION) {
       publishStateRuntimeSchemaAdmission(db, true);
     }
     return {

@@ -2,10 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
-import {
-  OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-  OPENCLAW_STATE_SCHEMA_VERSION,
-} from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
@@ -233,7 +231,7 @@ export function inspectEarlyGitReleaseSchemaChange(
   const agent = agents.length > 0 ? Math.min(...agents) : null;
   const pending =
     versions &&
-    (versions.state < OPENCLAW_STATE_SCHEMA_VERSION ||
+    (versions.state < STATE_SQLITE_LAYOUT_VERSION ||
       (agent !== null && agent < OPENCLAW_AGENT_SCHEMA_VERSION))
       ? { state: versions.state, agent }
       : null;
@@ -259,8 +257,8 @@ export function formatEarlyGitReleaseRefusal(
   const { pending } = change;
   const changes = pending
     ? [
-        ...(pending.state < OPENCLAW_STATE_SCHEMA_VERSION
-          ? [`state schema ${pending.state} to ${OPENCLAW_STATE_SCHEMA_VERSION}`]
+        ...(pending.state < STATE_SQLITE_LAYOUT_VERSION
+          ? [`state schema ${pending.state} to ${STATE_SQLITE_LAYOUT_VERSION}`]
           : []),
         ...(pending.agent !== null && pending.agent < OPENCLAW_AGENT_SCHEMA_VERSION
           ? [`agent schema ${pending.agent} to ${OPENCLAW_AGENT_SCHEMA_VERSION}`]

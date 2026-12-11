@@ -8,7 +8,7 @@ import * as kyselySync from "../../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
 import { isSecretValueRegisteredForRedaction as isRegistered } from "../../logging/secret-redaction-registry.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../../state/openclaw-schema-versions.js";
 import * as stateDb from "../../state/openclaw-state-db.js";
 import {
   closeOpenClawStateDatabaseAsync as closeDatabase,
@@ -581,7 +581,7 @@ describe("secret store", () => {
     const { DatabaseSync } = requireNodeSqlite();
     const before = new DatabaseSync(database.path);
     expect(before.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
     before.exec("DROP TABLE secret_store_entries;");
     before.close();
@@ -608,7 +608,7 @@ describe("secret store", () => {
     await closeDatabase();
     const after = new DatabaseSync(database.path, { readOnly: true });
     expect(after.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
     expect(
       after

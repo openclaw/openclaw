@@ -9,7 +9,10 @@ import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/
 import { runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { assertDatabaseArtifact, captureDatabaseArtifact } from "../snapshot/database-backup.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_SQLITE_LAYOUT_VERSION,
+} from "../state/openclaw-schema-versions.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { requireRepositoryWorkspaceDiskAuthority } from "../state/session-repository-workspaces.authority.js";
 import {
@@ -175,7 +178,10 @@ export async function readSessionDependencyInput(directory: string, sha256: stri
       sessionId: request.sessionId,
       environmentId: authority.environmentId,
     };
-    if (readSqliteUserVersion(db) !== OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (
+      readSqliteUserVersion(db) < STATE_SQLITE_LAYOUT_VERSION ||
+      readSqliteUserVersion(db) > OPENCLAW_STATE_SCHEMA_VERSION
+    ) {
       throw new Error("Retained recovery requires a current-schema source image");
     }
     const original = runSqliteReadOperationSync(db, () =>
@@ -189,7 +195,10 @@ export async function readSessionDependencyInput(directory: string, sha256: stri
     using expectedDb = openNodeSqliteDatabase(resolveImmutableSqliteFileUri(expectedPath), {
       readOnly: true,
     });
-    if (readSqliteUserVersion(expectedDb) !== OPENCLAW_STATE_SCHEMA_VERSION) {
+    if (
+      readSqliteUserVersion(expectedDb) < STATE_SQLITE_LAYOUT_VERSION ||
+      readSqliteUserVersion(expectedDb) > OPENCLAW_STATE_SCHEMA_VERSION
+    ) {
       throw new Error("Retained recovery requires a current-schema expected image");
     }
     const expected = runSqliteReadOperationSync(expectedDb, () =>

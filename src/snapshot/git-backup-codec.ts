@@ -26,7 +26,7 @@ import {
   assertSupportedAgentSchemaVersion,
   getOpenClawAgentMigrationSchema,
 } from "../state/openclaw-agent-db-schema-helpers.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { openClawStateMigrationAssertions } from "../state/openclaw-state-db-maintenance.js";
 import {
   assertSupportedStateSchemaVersion,
@@ -678,7 +678,7 @@ export async function restoreGitBackupDirectory(params: {
         : getOpenClawAgentMigrationSchema(manifest.userVersion);
     if (
       restoreIdentity.role === "global" &&
-      readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION
+      readStateSchemaContentVersion(database) < STATE_SQLITE_LAYOUT_VERSION
     ) {
       // Historical tables already have their recorded DDL. Only recreate omitted
       // tables here; current indexes can depend on columns owned by a later migration.

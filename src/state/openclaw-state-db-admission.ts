@@ -3,6 +3,7 @@ import {
   requireNativeDatabaseFile,
   getPostgresPhysicalFacts,
 } from "../infra/database-engine/physical-facts.js";
+import { isValidSchemaMinReader } from "../infra/database-engine/schema-floor.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
@@ -20,7 +21,14 @@ import {
   isSqliteSchemaAdmissionCold,
 } from "../infra/sqlite-schema-facts.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_SQLITE_LAYOUT_VERSION,
+} from "./openclaw-schema-versions.js";
+import {
+  parseStateSchemaContentVersion,
+  readStateSchemaContentVersionRow,
+} from "./openclaw-state-db-schema-version.js";
 
 function getStateSchemaFacts(database: EngineConnection) {
   return isPostgresSqlConnection(database)
@@ -246,18 +254,32 @@ export function publishStateSchemaVersionAdmission(
 export function adoptPeerPublishedStateSchemaVersion(
   database: DatabaseSync,
   metadata: { schema_version?: unknown } | undefined,
-): boolean {
+): number | undefined {
+  const version = readSqliteUserVersion(database);
   if (
-    metadata?.schema_version !== OPENCLAW_STATE_SCHEMA_VERSION ||
-    readSqliteUserVersion(database) !== OPENCLAW_STATE_SCHEMA_VERSION
+    version < STATE_SQLITE_LAYOUT_VERSION ||
+    version > OPENCLAW_STATE_SCHEMA_VERSION ||
+    metadata?.schema_version !== version
   ) {
-    return false;
+    return undefined;
+  }
+  const row = readStateSchemaContentVersionRow(database);
+  const contentVersion = parseStateSchemaContentVersion(row?.value_json);
+  const storedFloor = row?.min_reader ?? contentVersion;
+  const minReader = typeof storedFloor === "bigint" ? Number(storedFloor) : storedFloor;
+  if (
+    contentVersion !== version ||
+    typeof minReader !== "number" ||
+    !isValidSchemaMinReader(version, minReader)
+  ) {
+    return undefined;
   }
   publishStateSchemaVersionAdmission(database, {
-    userVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-    contentVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+    userVersion: version,
+    contentVersion,
+    ...(row?.min_reader == null ? {} : { minReader }),
   });
-  return true;
+  return version;
 }
 
 /** Runtime shape and integrity are physical-file facts, independent of live write authority. */

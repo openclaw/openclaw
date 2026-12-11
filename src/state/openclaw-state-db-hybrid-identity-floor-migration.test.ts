@@ -13,7 +13,7 @@ import { assertSqliteMigrationScopePreserved } from "./sqlite-migration-scope.te
 
 const directories = useStateDatabaseTempDirs();
 
-it("upgrades ordinary v42 through the bounded metadata owner without creating unrelated features", async () => {
+it("keeps the released ordinary v42 storage contract without creating unrelated features", async () => {
   const options = { env: { OPENCLAW_STATE_DIR: directories.make("hybrid-identity-floor-v42-") } };
   const pathname = resolveOpenClawStateSqlitePath(options.env);
   mkdirSync(path.dirname(pathname), { recursive: true });
@@ -34,8 +34,13 @@ it("upgrades ordinary v42 through the bounded metadata owner without creating un
     const current = await assertSqliteMigrationScopePreserved(source, scope, () =>
       openOpenClawStateDatabase(options),
     );
-    expect(current.db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 43 });
+    expect(current.db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 42 });
     expect(readStateSchemaMinReader(current.db)).toBe(42);
+    expect(
+      current.db
+        .prepare("SELECT name FROM pragma_table_info('config_machine_state') ORDER BY cid")
+        .all(),
+    ).toEqual([{ name: "state_key" }, { name: "value_json" }, { name: "updated_at_ms" }]);
     expect(
       current.db
         .prepare(

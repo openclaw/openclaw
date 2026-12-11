@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { loadStatePortDescriptor } from "../infra/database-engine/state-port-descriptor.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { stateEngineSchema } from "./openclaw-state-db-engine.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -72,10 +72,10 @@ it.each(["runtime", "doctor"] as const)(
         before.map((row) => Object.assign({}, row, { requested_by_profile_id: null })),
       );
       expect(db.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+        user_version: STATE_SQLITE_LAYOUT_VERSION,
       });
       expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
-        schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
+        schema_version: STATE_SQLITE_LAYOUT_VERSION,
       });
       expect(
         resolveSchemaMigrationBackupTables({

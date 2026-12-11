@@ -13,7 +13,6 @@ import {
   getCanonicalSqliteTableNames,
 } from "../infra/sqlite-schema-contract.js";
 import { readMainTableList } from "../infra/sqlite-strict.js";
-import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { hasLegacyCronRunLogs } from "../infra/state-legacy-cron-presence.js";
 import { hasPreJournalStateSchema } from "./agent-deletion-journal-history.js";
 import { hasOpenClawDatabaseQuarantineClearWork } from "./openclaw-quarantine-store.js";
@@ -50,7 +49,6 @@ import {
   LEGACY_STATE_TABLES,
 } from "./openclaw-state-db-schema-repair.js";
 import { needsPublicationDraftMigration } from "./openclaw-state-db-schema-v28-publication.js";
-import { readStateSchemaContentVersion } from "./openclaw-state-db-schema-version.js";
 import { needsSessionWatchCursorProvenanceMigration } from "./openclaw-state-db-session-watch-migration.js";
 import { hasOrphanTaskDeliveryRows } from "./openclaw-state-db-task-delivery-recovery-preservation.js";
 import { resolveDatabasePath, resolveQuarantineStorePath } from "./openclaw-state-db.paths.js";
@@ -99,10 +97,7 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
   // normalizeSqliteText, bounded migrations and markCurrentStateSchemaVersion.
   {
     id: "schema-version",
-    work: ({ db }) =>
-      readSqliteUserVersion(db) !== OPENCLAW_STATE_SCHEMA_VERSION ||
-      readStateSchemaContentVersion(db) !== OPENCLAW_STATE_SCHEMA_VERSION ||
-      hasCurrentStateSchemaVersionWork(db),
+    work: ({ db }) => hasCurrentStateSchemaVersionWork(db),
   },
   // classifyStateDatabaseIntegrity: index scan, orphan foreign keys, or the integrity refusal.
   {

@@ -18,7 +18,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
 } from "./openclaw-agent-db.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -155,7 +155,7 @@ it("keeps the maintenance lease live across an explicitly owned migration", asyn
     lease.assertOwned();
   });
   expect(inspect(f.pathname)).toMatchObject({
-    version: { user_version: OPENCLAW_STATE_SCHEMA_VERSION },
+    version: { user_version: STATE_SQLITE_LAYOUT_VERSION },
     leases: [],
   });
 });

@@ -8,7 +8,7 @@ import {
   deriveMeetingTranscriptSessionColumns,
   deriveMeetingTranscriptSummaryColumns,
 } from "../transcripts/store-columns.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION as SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { expectRow, readRow } from "./openclaw-state-db-fixtures.test-support.js";
 import { migratePredicateColumnsV21 } from "./openclaw-state-db-schema-v21-columns.js";
 import {

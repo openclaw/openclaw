@@ -10,7 +10,7 @@ import {
   recordSkillUsageInDatabase as recordUsage,
 } from "../skills/runtime/skill-usage.kernel.js";
 import { stateV24Schema } from "./openclaw-historical-imports.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync as closeState,
   openOpenClawStateDatabase as openState,
@@ -109,7 +109,7 @@ it.each(["runtime", "doctor"] as const)(
         },
       );
       expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+        user_version: STATE_SQLITE_LAYOUT_VERSION,
       });
       expect(retained(database.db)).toEqual(before);
       expect(indexes(database.db).map((index) => index.name)).toEqual(["idx_state_leases_owner"]);

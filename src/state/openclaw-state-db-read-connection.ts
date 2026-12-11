@@ -33,6 +33,7 @@ import {
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
   observeOpenClawDatabaseMaintenanceResource,
@@ -40,7 +41,6 @@ import {
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import {
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-  OPENCLAW_STATE_SCHEMA_VERSION,
   type OpenClawStateDatabaseOptions,
   type OpenClawStateDatabase,
   type OpenClawStateSchemaReadAdmission,
@@ -666,7 +666,7 @@ export async function openExistingOpenClawStateDatabaseReadOnly(
     } else {
       assertSupportedStateSchemaVersion(db, pathname);
       assertSqliteIntegrity(db, pathname, { check: options.integrityCheck });
-      if (readStateSchemaContentVersion(db) >= OPENCLAW_STATE_SCHEMA_VERSION) {
+      if (readStateSchemaContentVersion(db) >= STATE_SQLITE_LAYOUT_VERSION) {
         assertOpenClawStateDatabaseForMaintenance(db, { pathname });
       }
     }

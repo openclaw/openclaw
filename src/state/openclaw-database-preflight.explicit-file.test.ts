@@ -18,6 +18,7 @@ import {
   snapshotSourceFamily,
   writeUnreadableNewerStateSchema,
 } from "./openclaw-database-preflight.test-support.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
   expectRow,
@@ -242,7 +243,7 @@ it("repairs fractional trace timestamps while captured doctor migration advances
   const { db } = openOpenClawStateDatabase(options);
   expectVersion(db);
   expectRow(db, "SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'", {
-    schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    schema_version: STATE_SQLITE_LAYOUT_VERSION,
   });
   expectRow(db, "SELECT strict FROM pragma_table_list WHERE name = 'gateway_restart_handoff'", {
     strict: 1,
@@ -301,7 +302,7 @@ function projection(database: EngineConnection) {
   return readRow(database, "SELECT rowid, * FROM local_workspace_projections");
 }
 
-function expectVersion(database: EngineConnection, version = OPENCLAW_STATE_SCHEMA_VERSION) {
+function expectVersion(database: EngineConnection, version = STATE_SQLITE_LAYOUT_VERSION) {
   expectRow(database, "PRAGMA user_version", { user_version: version });
 }
 
@@ -416,9 +417,9 @@ function createStateDatabase(filename = "candidate.sqlite") {
   runSqliteImmediateTransactionSync(database, () => {
     database.exec(
       `${OPENCLAW_STATE_SCHEMA_SQL};
-         PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION};
+         PRAGMA user_version = ${STATE_SQLITE_LAYOUT_VERSION};
          INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, app_version, created_at, updated_at)
-         VALUES ('primary', 'global', ${OPENCLAW_STATE_SCHEMA_VERSION}, NULL, NULL, 1, 1);`,
+         VALUES ('primary', 'global', ${STATE_SQLITE_LAYOUT_VERSION}, NULL, NULL, 1, 1);`,
     );
   });
   return { stateDir, databasePath };
@@ -482,7 +483,7 @@ it.each([
   const before = snapshotSourceFamily(databasePath);
   const result = await preflightOpenClawStateDatabasePath(databasePath);
   expect(result).toMatchObject({
-    foundVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+    foundVersion: STATE_SQLITE_LAYOUT_VERSION,
     issues: [],
     requiresWrite: false,
     ...expected,
@@ -501,7 +502,7 @@ it("rejects genuine drift alongside legacy additive columns without writes", asy
   );
   const before = snapshotSourceFamily(databasePath);
   expect(await preflightOpenClawStateDatabasePath(databasePath)).toMatchObject({
-    foundVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+    foundVersion: STATE_SQLITE_LAYOUT_VERSION,
     status: "incompatible",
   });
   const admission = assertOpenClawDatabasesReady({
@@ -608,7 +609,7 @@ it.each([33, 34])(
         });
       }
       expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+        user_version: STATE_SQLITE_LAYOUT_VERSION,
       });
     });
   },

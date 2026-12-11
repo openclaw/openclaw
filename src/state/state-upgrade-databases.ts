@@ -77,6 +77,7 @@ import {
   agentReaderFloor,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   STATE_DEFAULT_READER_FLOOR,
+  STATE_SQLITE_LAYOUT_VERSION,
 } from "./openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
@@ -424,7 +425,14 @@ export const expectedVersion = (target: Pick<DatabaseTarget, "kind">) =>
 
 /** Version zero is a fresh catalog; normal bootstrap owns it. */
 export function outdatedDatabases(targets: readonly DatabaseTarget[]): DatabaseTarget[] {
-  return targets.filter((target) => target.version > 0 && target.version < expectedVersion(target));
+  return targets.filter(
+    (target) =>
+      target.version > 0 &&
+      target.version <
+        (target.kind === "state" && target.engine === "sqlite"
+          ? STATE_SQLITE_LAYOUT_VERSION
+          : expectedVersion(target)),
+  );
 }
 
 /** Only a raised reader floor needs a rollback image. Keep classification with inventory. */

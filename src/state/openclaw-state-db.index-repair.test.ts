@@ -8,7 +8,7 @@ import { readSqliteNumberPragma } from "../infra/sqlite-pragma.test-support.js";
 import { sqliteSchemaFixture } from "../infra/sqlite-schema-contract.test-support.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { VERSION } from "../version.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -56,7 +56,7 @@ it("upgrades the plugin listing index through runtime without rewriting entries"
     entries = legacy.prepare(entriesSql).all();
     metadata = legacy.prepare(metadataSql).get();
     expect(metadata).toMatchObject({
-      schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      schema_version: STATE_SQLITE_LAYOUT_VERSION,
       app_version: VERSION,
     });
   }
@@ -76,7 +76,7 @@ it("upgrades the plugin listing index through runtime without rewriting entries"
   const upgraded = openOpenClawStateDatabase(options);
   expect(columns(upgraded)).toEqual([...oldColumns.split(", "), "expires_at"]);
   expectPreserved(upgraded);
-  expect(pragma(upgraded, "user_version")).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  expect(pragma(upgraded, "user_version")).toBe(STATE_SQLITE_LAYOUT_VERSION);
   const schemaVersion = pragma(upgraded, "schema_version");
   await closeOpenClawStateDatabaseAsync();
 
@@ -94,6 +94,6 @@ it("upgrades the plugin listing index through runtime without rewriting entries"
   ).toEqual([index]);
   expect(columns(reopened)).toEqual(oldColumns.split(", "));
   expectPreserved(reopened);
-  expect(pragma(reopened, "user_version")).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  expect(pragma(reopened, "user_version")).toBe(STATE_SQLITE_LAYOUT_VERSION);
   expect(reopened.db.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
 });

@@ -8,7 +8,7 @@ import { bindFreshClientCredentialStore } from "../infra/client-credential-migra
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { assertExistingOpenClawStateRuntimeSchema } from "./openclaw-state-db-existing-schema.js";
 import { readStateSchemaContentVersion } from "./openclaw-state-db-schema-version.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
@@ -93,11 +93,11 @@ function fixture(provenance = true, refusePublication = false) {
 }
 
 function expectCanonical(db: EngineConnection) {
-  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(STATE_SQLITE_LAYOUT_VERSION);
   expect(
     db.prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'").get(),
-  ).toEqual({ schema_version: OPENCLAW_STATE_SCHEMA_VERSION });
-  expect(readStateSchemaContentVersion(db)).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  ).toEqual({ schema_version: STATE_SQLITE_LAYOUT_VERSION });
+  expect(readStateSchemaContentVersion(db)).toBe(STATE_SQLITE_LAYOUT_VERSION);
   expect(
     db
       .prepare(

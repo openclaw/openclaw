@@ -10,7 +10,7 @@ import { createUnattributedExecutionContext } from "../audit/execution-decision-
 import { presentExecutionDecisionReceiptsInDatabase } from "../audit/execution-decision-receipts.js";
 import type { SessionAcpIdentity } from "../config/sessions/types.js";
 import { listWorkshopChangesInDatabase } from "../skills/workshop-changes/changes.kernel.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   migratePortableIdentityColumnsV22,
   STATE_CURSOR_TABLES_V22,
@@ -302,7 +302,7 @@ describe("v21 upgrade preserves portable cursor and resume identities", () => {
       });
       const { db } = openOpenClawStateDatabase(options);
       expect(db.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+        user_version: STATE_SQLITE_LAYOUT_VERSION,
       });
       expect(db.prepare("SELECT image FROM sandbox_registry_entries").all()).toEqual([]);
       const columns = db.prepare("PRAGMA index_info(idx_operator_approvals_status_expiry)").all();

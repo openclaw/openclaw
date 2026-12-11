@@ -7,7 +7,7 @@ import {
   seedHistoricalPlacements,
   stateV21Schema,
 } from "./openclaw-historical-imports.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   repairOpenClawStateDatabaseSchema,
@@ -89,10 +89,10 @@ it.each([
         );
       }
       expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(
-        OPENCLAW_STATE_SCHEMA_VERSION,
+        STATE_SQLITE_LAYOUT_VERSION,
       );
       expect(db.prepare("SELECT schema_version FROM schema_meta").get()?.schema_version).toBe(
-        OPENCLAW_STATE_SCHEMA_VERSION,
+        STATE_SQLITE_LAYOUT_VERSION,
       );
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     }

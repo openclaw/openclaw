@@ -7,7 +7,7 @@ import { afterEach, expect, it } from "vitest";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
 import { redactSupportString } from "../logging/diagnostic-support-redaction.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   formatEarlyGitReleaseRefusal,
   inspectEarlyGitReleaseSchemaChange as inspect,
@@ -67,7 +67,7 @@ function install(params: {
   });
   sqlite(
     path.join(stateDir, "state", "openclaw.sqlite"),
-    params.state ?? OPENCLAW_STATE_SCHEMA_VERSION - 1,
+    params.state ?? STATE_SQLITE_LAYOUT_VERSION - 1,
     `CREATE TABLE agent_databases (path TEXT, agent_id TEXT);
      ${(params.registered === false ? [] : agents).map((file, index) => `INSERT INTO agent_databases VALUES ('${file}', 'a${index}');`).join("\n")}`,
   );
@@ -102,7 +102,7 @@ it("refuses a schema change for the early release updater and names the rebuild 
   for (const platform of ["darwin", "linux"] as const) {
     const lines = refuse(root, homeEnv, platform)!.split("\n");
     expect(lines[0]).toContain(
-      `state schema ${OPENCLAW_STATE_SCHEMA_VERSION - 1} to ${OPENCLAW_STATE_SCHEMA_VERSION}, agent schema ${OPENCLAW_AGENT_SCHEMA_VERSION - 1} to ${OPENCLAW_AGENT_SCHEMA_VERSION}`,
+      `state schema ${STATE_SQLITE_LAYOUT_VERSION - 1} to ${STATE_SQLITE_LAYOUT_VERSION}, agent schema ${OPENCLAW_AGENT_SCHEMA_VERSION - 1} to ${OPENCLAW_AGENT_SCHEMA_VERSION}`,
     );
     expect(lines).toContain(
       "The update stopped before switching releases; the Gateway was not touched. Running `openclaw update` again stops here the same way.",
@@ -249,7 +249,7 @@ it("says the release finishes the update when the recovery started, and names no
 it("keeps stopping an early updater while an earlier recovery's release exists", () => {
   // That recovery migrated state, so this updater would pass the schema test and strand.
   const { root, env, stateDir } = install({
-    state: OPENCLAW_STATE_SCHEMA_VERSION,
+    state: STATE_SQLITE_LAYOUT_VERSION,
     agents: [OPENCLAW_AGENT_SCHEMA_VERSION],
   });
   expect(inspect(root, env)).toBeNull();
@@ -261,7 +261,7 @@ it("keeps stopping an early updater while an earlier recovery's release exists",
 it("refuses when one agent store is older, registered or not", () => {
   for (const registered of [true, false]) {
     const { root, env } = install({
-      state: OPENCLAW_STATE_SCHEMA_VERSION,
+      state: STATE_SQLITE_LAYOUT_VERSION,
       agents: [OPENCLAW_AGENT_SCHEMA_VERSION, OPENCLAW_AGENT_SCHEMA_VERSION - 1],
       registered,
     });
@@ -281,10 +281,10 @@ it("finds the early release layout through a linked state directory", () => {
 
 it("lets the early release updater through when nothing migrates or state is unreadable", () => {
   for (const agents of [[OPENCLAW_AGENT_SCHEMA_VERSION], []]) {
-    const { root, env } = install({ state: OPENCLAW_STATE_SCHEMA_VERSION, agents });
+    const { root, env } = install({ state: STATE_SQLITE_LAYOUT_VERSION, agents });
     expect(refuse(root, env)).toBeNull();
   }
-  const newer = install({ state: OPENCLAW_STATE_SCHEMA_VERSION + 1, agents: [] });
+  const newer = install({ state: STATE_SQLITE_LAYOUT_VERSION + 1, agents: [] });
   expect(refuse(newer.root, newer.env)).toBeNull();
   // A PostgreSQL-backed store's local anchor has user_version 0; the server holds the schema.
   const postgres = install({ state: 0, agents: [] });
@@ -295,7 +295,7 @@ it("lets the early release updater through when nothing migrates or state is unr
 });
 
 it("reads a rollback-journal store with locks, so a writer's commit is not skipped", async () => {
-  const { root, env, stateDir } = install({ state: OPENCLAW_STATE_SCHEMA_VERSION });
+  const { root, env, stateDir } = install({ state: STATE_SQLITE_LAYOUT_VERSION });
   const file = path.join(stateDir, "agents", "a0", "agent", "openclaw-agent.sqlite");
   // A Gateway on a network filesystem, inside the transaction that migrates this store.
   const sql = `PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE; PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};`;

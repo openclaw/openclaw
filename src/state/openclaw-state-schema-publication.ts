@@ -12,7 +12,10 @@ import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { invalidateSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { readSqliteUserVersion, writeSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../infra/update-run-timeouts.js";
-import { STATE_DEFAULT_READER_FLOOR } from "./openclaw-schema-versions.js";
+import {
+  STATE_DEFAULT_READER_FLOOR,
+  STATE_SQLITE_LAYOUT_VERSION,
+} from "./openclaw-schema-versions.js";
 import { publishStateSchemaVersionAdmission } from "./openclaw-state-db-admission.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { ensureColumn, tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
@@ -120,7 +123,9 @@ export function resolveStateSchemaVersionToPublish(
   db: DatabaseSync,
   minReader = STATE_DEFAULT_READER_FLOOR,
 ): number {
-  const effectiveMinReader = Math.max(minReader, physicalStateSchemaVersion(db).minReader);
+  const physical = physicalStateSchemaVersion(db);
+  const effectiveMinReader = Math.max(minReader, physical.minReader);
+  const targetVersion = Math.max(STATE_SQLITE_LAYOUT_VERSION, physical.version, effectiveMinReader);
   const published = readSqliteUserVersion(db);
   const physicalContent = tableExists(db, "config_machine_state")
     ? parseStateSchemaContentVersion(readStateSchemaContentVersionRow(db)?.value_json)
@@ -128,23 +133,21 @@ export function resolveStateSchemaVersionToPublish(
   if (Math.max(published, physicalContent) > OPENCLAW_STATE_SCHEMA_VERSION) {
     return published;
   }
-  const deferred =
-    published < OPENCLAW_STATE_SCHEMA_VERSION &&
-    readStateSchemaPublicationBlocker(db) !== undefined;
+  const deferred = published < targetVersion && readStateSchemaPublicationBlocker(db) !== undefined;
   if (deferred && !tableExists(db, "config_machine_state")) {
     throw new Error(
       "Shared state schema publication cannot be deferred without config_machine_state.",
     );
   }
-  if (deferred || effectiveMinReader < OPENCLAW_STATE_SCHEMA_VERSION) {
+  if (deferred || effectiveMinReader < targetVersion || physicalContent === 0) {
     writeStateSchemaContentVersion(db, effectiveMinReader);
   } else {
     advanceStateSchemaContentVersion(db, {
-      toVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+      toVersion: targetVersion,
       minReader: effectiveMinReader,
     });
   }
-  const version = deferred ? published : OPENCLAW_STATE_SCHEMA_VERSION;
+  const version = deferred ? published : targetVersion;
   if (version !== published) {
     writeSqliteUserVersion(db, version);
   } else if (deferred) {
@@ -152,10 +155,8 @@ export function resolveStateSchemaVersionToPublish(
   }
   publishStateSchemaVersionAdmission(db, {
     userVersion: version,
-    contentVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-    ...(effectiveMinReader < OPENCLAW_STATE_SCHEMA_VERSION
-      ? { minReader: effectiveMinReader }
-      : {}),
+    contentVersion: targetVersion,
+    ...(effectiveMinReader < targetVersion ? { minReader: effectiveMinReader } : {}),
   });
   return version;
 }
@@ -179,10 +180,31 @@ function stateReaderFloor(
 
 export function raiseStateSchemaMinReader(db: DatabaseSync, minReader: number): void {
   const physical = physicalStateSchemaVersion(db);
-  if (!isValidSchemaMinReader(physical.version, minReader)) {
+  const targetVersion = Math.max(physical.version, OPENCLAW_STATE_SCHEMA_VERSION);
+  if (!isValidSchemaMinReader(targetVersion, minReader)) {
     throw new Error("invalid shared state reader floor");
   }
   if (physical.minReader >= minReader) {
+    return;
+  }
+  if (physical.version < minReader) {
+    const priorPublished = readSqliteUserVersion(db);
+    const version = resolveStateSchemaVersionToPublish(db, minReader);
+    if (version < minReader) {
+      throw new Error("Shared state reader floor publication is deferred.");
+    }
+    const metadata = db
+      .prepare(`UPDATE schema_meta SET schema_version = ?
+      WHERE meta_key = 'primary' AND role = 'global' AND schema_version = ?`)
+      .run(version, priorPublished);
+    if (
+      Number(metadata.changes) !== 1 ||
+      parseStateSchemaContentVersion(readStateSchemaContentVersionRow(db)?.value_json) !==
+        version ||
+      physicalStateSchemaVersion(db).minReader < minReader
+    ) {
+      throw new Error("Failed to establish shared state owner reader floor.");
+    }
     return;
   }
   const result = executeSqliteQuerySync(
@@ -192,7 +214,7 @@ export function raiseStateSchemaMinReader(db: DatabaseSync, minReader: number): 
       .set(stateReaderFloor(db, physical.version, minReader))
       .where("state_key", "=", CONTENT_VERSION_KEY),
   );
-  if (result.numAffectedRows !== 1n) {
+  if (result.numAffectedRows !== 1n || physicalStateSchemaVersion(db).minReader < minReader) {
     throw new Error("Failed to establish shared state reader floor.");
   }
 }
@@ -216,14 +238,21 @@ export function writeStateSchemaContentVersion(
   const effectiveMinReader = isPostgresSqlConnection(db)
     ? minReader
     : Math.max(minReader, physicalStateSchemaVersion(db).minReader);
-  const floor = stateReaderFloor(db, OPENCLAW_STATE_SCHEMA_VERSION, effectiveMinReader);
+  const targetVersion = isPostgresSqlConnection(db)
+    ? OPENCLAW_STATE_SCHEMA_VERSION
+    : Math.max(
+        STATE_SQLITE_LAYOUT_VERSION,
+        physicalStateSchemaVersion(db).version,
+        effectiveMinReader,
+      );
+  const floor = stateReaderFloor(db, targetVersion, effectiveMinReader);
   executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<PublicationDatabase>(db)
       .insertInto("config_machine_state")
       .values({
         state_key: CONTENT_VERSION_KEY,
-        value_json: String(OPENCLAW_STATE_SCHEMA_VERSION),
+        value_json: String(targetVersion),
         ...floor,
         updated_at_ms: Date.now(),
       })
@@ -231,13 +260,13 @@ export function writeStateSchemaContentVersion(
         conflict
           .column("state_key")
           .doUpdateSet({
-            value_json: String(OPENCLAW_STATE_SCHEMA_VERSION),
+            value_json: String(targetVersion),
             ...floor,
             updated_at_ms: Date.now(),
           })
           .where((eb) =>
             eb.or([
-              eb("config_machine_state.value_json", "!=", String(OPENCLAW_STATE_SCHEMA_VERSION)),
+              eb("config_machine_state.value_json", "!=", String(targetVersion)),
               ...(floor.min_reader === undefined
                 ? []
                 : floor.min_reader === null
@@ -299,29 +328,17 @@ export function hasCurrentStateSchemaVersionWork(db: DatabaseSync): boolean {
     return false;
   }
   const published = readSqliteUserVersion(db);
-  if (published < OPENCLAW_STATE_SCHEMA_VERSION) {
+  const physical = physicalStateSchemaVersion(db);
+  const targetVersion = Math.max(STATE_SQLITE_LAYOUT_VERSION, physical.version);
+  if (published < targetVersion) {
     return true;
   }
-  if (published === OPENCLAW_STATE_SCHEMA_VERSION && tableExists(db, "config_machine_state")) {
-    const hasFloor = tableHasColumn(db, "config_machine_state", "min_reader");
-    const contentRows = getNodeSqliteKysely<PublicationDatabase>(db)
-      .selectFrom("config_machine_state")
-      .where("state_key", "=", CONTENT_VERSION_KEY);
-    const row = executeSqliteQueryTakeFirstSync(
-      db,
-      hasFloor
-        ? contentRows.select(["value_json", "min_reader"])
-        : contentRows.select(["value_json"]),
-    );
-    if (
-      row &&
-      (row.value_json !== String(OPENCLAW_STATE_SCHEMA_VERSION) ||
-        ("min_reader" in row &&
-          row.min_reader !== null &&
-          row.min_reader !== STATE_DEFAULT_READER_FLOOR))
-    ) {
-      return true;
-    }
+  if (
+    tableExists(db, "config_machine_state") &&
+    parseStateSchemaContentVersion(readStateSchemaContentVersionRow(db)?.value_json) !==
+      targetVersion
+  ) {
+    return true;
   }
   if (
     !tableExists(db, "schema_meta") ||

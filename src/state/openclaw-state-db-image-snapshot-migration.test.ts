@@ -8,7 +8,7 @@ import {
   preparation,
   stateV22Schema,
 } from "./openclaw-historical-imports.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { ensureSecretStoreSchema } from "./openclaw-state-db-schema-additive.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { withStateMigrationBackupForTest } from "./openclaw-state-schema.test-support.js";
@@ -59,11 +59,9 @@ it("ordinary open with a lazy-column gap rolls back malformed images, then impor
     ).run(original);
     openOpenClawStateDatabase(options);
     await closeOpenClawStateDatabaseAsync();
-    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(
-      OPENCLAW_STATE_SCHEMA_VERSION,
-    );
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(STATE_SQLITE_LAYOUT_VERSION);
     expect(db.prepare("SELECT schema_version FROM schema_meta").get()?.schema_version).toBe(
-      OPENCLAW_STATE_SCHEMA_VERSION,
+      STATE_SQLITE_LAYOUT_VERSION,
     );
     const after = db.prepare("SELECT * FROM worker_environments ORDER BY environment_id").all();
     expect(after).toHaveLength(rows.length);

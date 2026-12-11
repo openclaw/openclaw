@@ -91,7 +91,7 @@ export function agentReaderFloor(
 // v6 makes every committed shared-state table part of the canonical runtime schema.
 // v5 records durable cloud-worker result refs on pending workspace fences.
 export const OPENCLAW_STATE_SCHEMA_VERSION = 43;
-/** Ordinary v43 stores remain readable by v42 until hybrid identity metadata is durably installed. */
+export const STATE_SQLITE_LAYOUT_VERSION = 42;
 export const STATE_DEFAULT_READER_FLOOR = 42;
 
 export type OpenClawSchemaVersions = {

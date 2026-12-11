@@ -23,7 +23,7 @@ import {
   writePluginCohortRecovery,
 } from "../infra/update-run-recovery-store.js";
 import type { UpdateRecoveryFence } from "../infra/update-run-recovery-types.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import { withOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
 import { assertSupportedStateSchemaVersion } from "../state/openclaw-state-db-schema-version.js";
 import { commitPluginInstallRecordsOnly } from "./install-record-commit.js";
@@ -399,7 +399,7 @@ export async function settleUpdatePluginCohort(
   // The canonical reader still rejects newer content before selecting the stable lease subset.
   const schemaPolicy = withOpenClawStateDatabaseReadOnly<"existing" | undefined>(
     ({ db, path }) =>
-      assertSupportedStateSchemaVersion(db, path) < OPENCLAW_STATE_SCHEMA_VERSION
+      assertSupportedStateSchemaVersion(db, path) < STATE_SQLITE_LAYOUT_VERSION
         ? "existing"
         : undefined,
     { env: params.env },

@@ -9,7 +9,7 @@ import { corruptSqliteIndexKey } from "../infra/sqlite-index-corruption.test-sup
 import { recordSessionStateEventsInDatabase } from "../sessions/session-state-events.kernel.js";
 import { readSessionStateSequence } from "../sessions/session-state-events.read.worker.js";
 import { stateV24Schema } from "./openclaw-historical-imports.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -183,7 +183,7 @@ it.each(["runtime", "doctor"] as const)(
         },
       );
       expect(db.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+        user_version: STATE_SQLITE_LAYOUT_VERSION,
       });
       expect(
         db.prepare("SELECT wr FROM pragma_table_list WHERE name = 'session_state_heads'").get(),

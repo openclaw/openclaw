@@ -6,7 +6,10 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  STATE_SQLITE_LAYOUT_VERSION,
+} from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -46,7 +49,7 @@ function setStateUserVersion(version: number) {
   const database = new DatabaseSync(databasePath);
   try {
     database.exec(
-      `PRAGMA user_version = ${version}; UPDATE config_machine_state SET value_json = '${version}', min_reader = NULL WHERE state_key = 'state.schema.contentVersion'`,
+      `PRAGMA user_version = ${version}; UPDATE config_machine_state SET value_json = '${version}' WHERE state_key = 'state.schema.contentVersion'`,
     );
   } finally {
     database.close();
@@ -83,7 +86,7 @@ it("refuses state written at a newer schema than this build supports", async () 
 
 it("refuses state whose migration to this build did not finish", async () => {
   openOpenClawStateDatabase();
-  setStateUserVersion(OPENCLAW_STATE_SCHEMA_VERSION - 1);
+  setStateUserVersion(STATE_SQLITE_LAYOUT_VERSION - 1);
 
   const verdict = await verify();
 
@@ -182,7 +185,7 @@ it.each([
       path: state.path("external-store", "openclaw-agent.sqlite"),
     }).path;
     closeOpenClawAgentDatabasesForTest();
-    setStateUserVersion(OPENCLAW_STATE_SCHEMA_VERSION - 1);
+    setStateUserVersion(STATE_SQLITE_LAYOUT_VERSION - 1);
     if (leftover) {
       await fs.writeFile(`${agentPath}.migrated-run-1`, "migrated state");
     }
@@ -269,7 +272,7 @@ it("does not defer an unfinished migration while another database cannot be read
   }).path;
   closeOpenClawAgentDatabasesForTest();
   openOpenClawStateDatabase();
-  setStateUserVersion(OPENCLAW_STATE_SCHEMA_VERSION - 1);
+  setStateUserVersion(STATE_SQLITE_LAYOUT_VERSION - 1);
   await fs.writeFile(agentPath, "not a sqlite database".repeat(256));
 
   const verdict = await verify();

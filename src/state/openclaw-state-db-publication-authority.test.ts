@@ -8,7 +8,7 @@ import { resolveGatewayStateOwnerPath } from "../infra/gateway-state-owner.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   expectRow,
   expectRows,
@@ -158,7 +158,7 @@ describe("GitHub publication requester authority schema migration", () => {
     await withStateMigrationBackupForTest(options, () => openOpenClawStateDatabase(options));
     const migrated = openOpenClawStateDatabase(options);
     expectRow(migrated.db, "PRAGMA user_version", {
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
     expect(fs.existsSync(projectionPath)).toBe(false);
   });
@@ -198,7 +198,7 @@ describe("GitHub publication requester authority schema migration", () => {
           ]),
         ),
       );
-      const publishedVersion = deferred ? 15 : OPENCLAW_STATE_SCHEMA_VERSION;
+      const publishedVersion = deferred ? 15 : STATE_SQLITE_LAYOUT_VERSION;
       expectRow(db, "PRAGMA user_version", { user_version: publishedVersion });
       expectRow(db, "SELECT schema_version FROM schema_meta", {
         schema_version: publishedVersion,
@@ -207,7 +207,7 @@ describe("GitHub publication requester authority schema migration", () => {
         expectRow(
           db,
           "SELECT value_json FROM config_machine_state WHERE state_key = ?",
-          { value_json: String(OPENCLAW_STATE_SCHEMA_VERSION) },
+          { value_json: String(STATE_SQLITE_LAYOUT_VERSION) },
           "state.schema.contentVersion",
         );
       }

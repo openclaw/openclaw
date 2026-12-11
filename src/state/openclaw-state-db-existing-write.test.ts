@@ -8,6 +8,7 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import * as maintenance from "../infra/state-database-maintenance.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseByPathAsync as closePath } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
@@ -369,11 +370,11 @@ it.each(metadataMutationCases)(
     if (deferred) {
       using setup = new DatabaseSync(options.path);
       setup.exec(`
-          PRAGMA user_version = ${SCHEMA_VERSION - 1};
-          UPDATE schema_meta SET schema_version = ${SCHEMA_VERSION - 1}
+          PRAGMA user_version = ${STATE_SQLITE_LAYOUT_VERSION - 1};
+          UPDATE schema_meta SET schema_version = ${STATE_SQLITE_LAYOUT_VERSION - 1}
             WHERE meta_key = 'primary';
           INSERT INTO config_machine_state VALUES
-            ('state.schema.contentVersion', '${SCHEMA_VERSION}', 1);
+            ('state.schema.contentVersion', '${STATE_SQLITE_LAYOUT_VERSION}', 1);
         `);
     }
     const run = () => {

@@ -31,7 +31,6 @@ import {
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import {
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-  OPENCLAW_STATE_SCHEMA_VERSION,
   type OpenClawStateDatabaseOptions,
 } from "./openclaw-state-db-contract.js";
 import {
@@ -105,8 +104,9 @@ function assertExistingOpenClawStateSchemaMetadata(
     return version;
   }
   // Facts admitted before BEGIN can predate a peer's publication this transaction now sees.
-  if (version >= 1 && adoptPeerPublishedStateSchemaVersion(db, metadata)) {
-    return OPENCLAW_STATE_SCHEMA_VERSION;
+  const adopted = version >= 1 ? adoptPeerPublishedStateSchemaVersion(db, metadata) : undefined;
+  if (adopted !== undefined) {
+    return adopted;
   }
   throw new Error("Existing-state schema metadata is inconsistent.");
 }

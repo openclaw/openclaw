@@ -32,6 +32,7 @@ import {
 } from "../infra/state-database-maintenance.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateSchemaVersionAdmission,
   readPublishedStateSchemaVersion,
@@ -48,7 +49,6 @@ import {
 import {
   OPENCLAW_DATABASE_SCHEMA_DOCS_URL,
   OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-  OPENCLAW_STATE_SCHEMA_VERSION,
   type OpenClawStateDatabase,
   type OpenClawStateDatabaseOptions,
   type StateWriteTransactionOptions,
@@ -268,7 +268,7 @@ export function withOpenClawStateStartupMigrationCheckpointDatabase<T>(
   }
   if (
     database &&
-    getAdmittedSqliteSchemaFacts(database.db)?.userVersion === OPENCLAW_STATE_SCHEMA_VERSION
+    (getAdmittedSqliteSchemaFacts(database.db)?.userVersion ?? 0) >= STATE_SQLITE_LAYOUT_VERSION
   ) {
     // Lease rows use the admitted owner; legacy/native bootstrap still needs its
     // separate integrity-proven connection before the full schema can be opened.
@@ -374,7 +374,7 @@ function* openStateDatabaseSteps(
     } else if (!existingSchema && deferredStateDatabases.has(cached.db)) {
       reconcileOpenClawStateSchemaPublication(options);
       if (
-        getStateSchemaVersionAdmission(cached.db)?.userVersion === OPENCLAW_STATE_SCHEMA_VERSION
+        (getStateSchemaVersionAdmission(cached.db)?.userVersion ?? 0) >= STATE_SQLITE_LAYOUT_VERSION
       ) {
         deferredStateDatabases.delete(cached.db);
       }
@@ -458,7 +458,7 @@ function* openStateDatabaseSteps(
   try {
     if (
       !existingSchema &&
-      readPublishedStateSchemaVersion(database.db) < OPENCLAW_STATE_SCHEMA_VERSION
+      readPublishedStateSchemaVersion(database.db) < STATE_SQLITE_LAYOUT_VERSION
     ) {
       deferredStateDatabases.add(database.db);
       reconcileOpenClawStateSchemaPublication(options);
@@ -489,8 +489,8 @@ export function reconcileOpenClawStateSchemaPublication(
   }
   const pending = withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
     if (
-      readPublishedStateSchemaVersion(db) >= OPENCLAW_STATE_SCHEMA_VERSION ||
-      readStateSchemaContentVersion(db) < OPENCLAW_STATE_SCHEMA_VERSION
+      readPublishedStateSchemaVersion(db) >= STATE_SQLITE_LAYOUT_VERSION ||
+      readStateSchemaContentVersion(db) < STATE_SQLITE_LAYOUT_VERSION
     ) {
       return undefined;
     }

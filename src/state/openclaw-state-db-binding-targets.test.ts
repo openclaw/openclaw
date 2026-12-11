@@ -11,7 +11,7 @@ import type { EngineConnection } from "../infra/sql-connection.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
 import { VERSION } from "../version.js";
 import { stateNativeProcessEntrypoints } from "./native-process-runtime.test-support.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -37,7 +37,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 const migrationPaths = ["runtime open", "doctor repair"] as const;
 const pluginTarget = "plugin-binding:fixture:shared";
 
-function expectVersion(db: EngineConnection, version = OPENCLAW_STATE_SCHEMA_VERSION) {
+function expectVersion(db: EngineConnection, version = STATE_SQLITE_LAYOUT_VERSION) {
   expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: version });
 }
 
@@ -173,10 +173,10 @@ describe("conversation binding target migration", () => {
       const initial = openOpenClawStateDatabase(options);
       const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } }, options);
       initial.db
-        .prepare(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms, min_reader)
-          VALUES ('state.schema.contentVersion', ?, ?, NULL)
-          ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, min_reader=NULL`)
-        .run(String(OPENCLAW_STATE_SCHEMA_VERSION), Date.now());
+        .prepare(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+          VALUES ('state.schema.contentVersion', ?, ?)
+          ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json`)
+        .run(String(STATE_SQLITE_LAYOUT_VERSION), Date.now());
       initial.db.exec(`PRAGMA user_version = 15;
           UPDATE schema_meta SET schema_version = 15 WHERE meta_key = 'primary';`);
       initial.db
@@ -248,7 +248,7 @@ describe("conversation binding target migration", () => {
         );
         expectVersion(migrated.db);
         expect(after.metadata).toMatchObject({
-          schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
+          schema_version: STATE_SQLITE_LAYOUT_VERSION,
           app_version: migrationPath === "runtime open" ? VERSION : null,
         });
         expect(

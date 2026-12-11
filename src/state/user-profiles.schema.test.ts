@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -325,7 +325,7 @@ it("upgrades deferred channel links without granting legacy recovery custody", a
   closeOpenClawStateDatabaseForTest();
   db = openOpenClawStateDatabase(options).db;
   expect(db.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    user_version: STATE_SQLITE_LAYOUT_VERSION,
   });
   const reference = mint();
   expect(reference).toEqual({ version: 1, id: expect.any(String) });

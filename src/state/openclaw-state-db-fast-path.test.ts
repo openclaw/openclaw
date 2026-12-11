@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { needsOpenClawStateDatabaseSchemaRepair } from "./openclaw-state-db-fast-path.js";
 import {
   ensureGitHubPublicationSchema,
@@ -190,7 +190,7 @@ it.each([
     const repaired = state.openOpenClawStateDatabase({ env });
     expect(repaired.db.prepare("SELECT " + column + " FROM " + table).all()).toEqual([]);
     expect(repaired.db.prepare("PRAGMA user_version").get()?.user_version).toBe(
-      OPENCLAW_STATE_SCHEMA_VERSION,
+      STATE_SQLITE_LAYOUT_VERSION,
     );
     expect(
       repaired.db

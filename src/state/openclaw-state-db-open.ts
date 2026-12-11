@@ -52,6 +52,7 @@ import {
 } from "../infra/update-doctor-migration-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { getStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import {
@@ -96,12 +97,12 @@ function assertStateDatabaseIntegrityBeforeMutation(
     return;
   }
   const contentVersion = readStateSchemaContentVersion(database);
-  if (contentVersion === OPENCLAW_STATE_SCHEMA_VERSION) {
+  if (contentVersion >= STATE_SQLITE_LAYOUT_VERSION) {
     return;
   }
   const migrationPending =
     (contentVersion === 0 && inspectStateSqlite(database).hasExistingData) ||
-    (contentVersion > 0 && contentVersion < OPENCLAW_STATE_SCHEMA_VERSION);
+    (contentVersion > 0 && contentVersion < STATE_SQLITE_LAYOUT_VERSION);
   if (migrationPending) {
     stateDbLog.info("state database schema migration pending; verifying integrity first", {
       fromVersion: contentVersion,

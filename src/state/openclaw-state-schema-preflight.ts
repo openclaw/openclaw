@@ -19,6 +19,7 @@ import type {
   AgentDatabasePreflightStats,
   OpenClawDatabaseSchemaPreflight,
 } from "./openclaw-database-preflight.types.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   getStateSchemaVersionAdmission,
@@ -128,7 +129,11 @@ export function inspectStateDatabaseSchema(
       stateVersion > supportedVersion
         ? readStateSchemaContentVersion(database, stateVersion)
         : contentVersion;
-    if (migrationVersion < supportedVersion) {
+    const migrationTarget =
+      supportedVersion === OPENCLAW_STATE_SCHEMA_VERSION
+        ? STATE_SQLITE_LAYOUT_VERSION
+        : supportedVersion;
+    if (migrationVersion < migrationTarget) {
       schemas.pendingMigrations = [
         { kind: "state", path: pathname, foundVersion: stateVersion, supportedVersion },
       ];
@@ -159,7 +164,7 @@ export function inspectStateDatabaseSchema(
       assertSqliteIntegrity(
         database,
         pathname,
-        contentVersion < supportedVersion
+        contentVersion < migrationTarget
           ? resolveSchemaMigrationIntegrityCheck({
               kind: "state",
               foundVersion: contentVersion,
@@ -173,7 +178,7 @@ export function inspectStateDatabaseSchema(
       assertCanonicalStateSchemaShape(database, pathname);
       // Readiness must reject malformed ownership even when startup has no pending writes.
       inspectOpenClawStateOwnershipFromDatabase(database, pathname);
-      if (migrationVersion >= OPENCLAW_STATE_SCHEMA_VERSION) {
+      if (migrationVersion >= STATE_SQLITE_LAYOUT_VERSION) {
         const { blockingIssues } = inspectCurrentStateStartupSchema(
           database,
           pathname,
@@ -190,7 +195,7 @@ export function inspectStateDatabaseSchema(
     } else if (
       !cleanClose &&
       input.verifyCurrentSchemaShape &&
-      migrationVersion >= OPENCLAW_STATE_SCHEMA_VERSION
+      migrationVersion >= STATE_SQLITE_LAYOUT_VERSION
     ) {
       try {
         assertOpenClawStateDatabaseForMaintenance(database, {

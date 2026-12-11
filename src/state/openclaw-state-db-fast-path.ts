@@ -17,12 +17,12 @@ import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js
 import { hasLegacyCronRunLogs } from "../infra/state-legacy-cron-presence.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
 import { readAgentDatabaseLeaseProvenance } from "./openclaw-agent-db-lease-provenance.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   publishStateRuntimeSchemaAdmission,
 } from "./openclaw-state-db-admission.js";
 import type { OpenClawStateIntegrityAdmission } from "./openclaw-state-db-async-lifecycle.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { hasHistoricalImageReserveSnapshots } from "./openclaw-state-db-image-snapshot-migration.js";
 import { assertOpenClawStateRuntimeIntegrity } from "./openclaw-state-db-integrity-admission.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "./openclaw-state-db-maintenance.js";
@@ -86,7 +86,7 @@ function inspectStateSchemaRepair(
     admitStateSchemaFacts(database, pathname);
     assertSupportedStateSchemaVersion(database, pathname);
     const needsRepair =
-      readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION ||
+      readStateSchemaContentVersion(database) < STATE_SQLITE_LAYOUT_VERSION ||
       hasLegacyCronRunLogs(database) ||
       (scope === "doctor" && hasHistoricalImageReserveSnapshots(database));
     if (!needsRepair) {
@@ -148,7 +148,7 @@ export function isOpenClawStateSchemaFastPathEligible(
       database,
       () => {
         const userVersion = assertSupportedStateSchemaVersion(database, pathname);
-        if (readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION) {
+        if (readStateSchemaContentVersion(database) < STATE_SQLITE_LAYOUT_VERSION) {
           return false;
         }
         const schemaVersion = readSqliteSchemaCookie(database);

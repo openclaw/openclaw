@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   CRON_DEFAULT_STORE_IDENTITY_SCHEMA_VERSION,
   migrateCronDefaultStoreIdentity,
@@ -143,7 +143,7 @@ it("preserves an upgraded partition and receipt bytes across a stopped state-dir
     { content: null, revision: 7 },
   );
   expect(reopened.db.prepare("PRAGMA user_version").get()).toMatchObject({
-    user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    user_version: STATE_SQLITE_LAYOUT_VERSION,
   });
 });
 
@@ -161,7 +161,7 @@ it.each([32, 33])(
       { storeKey: fixture.storeKey, jobs: 1 },
     ]);
     expect(migrated.db.prepare("PRAGMA user_version").get()).toMatchObject({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+      user_version: STATE_SQLITE_LAYOUT_VERSION,
     });
   },
 );

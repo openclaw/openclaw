@@ -440,7 +440,9 @@ it.for([
       );
       if (scenario === "schema-newer") {
         const db = new DatabaseSync(resolveOpenClawStateSqlitePath(state.env));
-        db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        db.exec(
+          `ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER; PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`,
+        );
         db.prepare(
           "UPDATE config_machine_state SET min_reader = ? WHERE state_key = 'state.schema.contentVersion'",
         ).run(OPENCLAW_STATE_SCHEMA_VERSION + 1);
@@ -658,7 +660,9 @@ it("refuses B ledger admission independently from compatible service A state", a
     const original = await observeOriginalManagedServiceRuntime({ root: rootB, opts }, before);
     expect(original?.verified).toBe(true);
     const db = new DatabaseSync(resolveOpenClawStateSqlitePath(parentEnv));
-    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+    db.exec(
+      `ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER; PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`,
+    );
     db.prepare(
       "UPDATE config_machine_state SET min_reader = ? WHERE state_key = 'state.schema.contentVersion'",
     ).run(OPENCLAW_STATE_SCHEMA_VERSION + 1);

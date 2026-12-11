@@ -135,7 +135,9 @@ it.each(["terminal", "captured"] as const)(
     closeOpenClawStateDatabaseForTest();
     {
       using database = new DatabaseSync(resolveOpenClawStateSqlitePath(options.env));
-      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      database.exec(
+        `ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER; PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`,
+      );
       database
         .prepare(
           "UPDATE config_machine_state SET min_reader = ? WHERE state_key = 'state.schema.contentVersion'",

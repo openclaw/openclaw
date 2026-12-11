@@ -17,7 +17,7 @@ import * as pluginLease from "../plugins/plugin-lifecycle-lease.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import * as processExec from "../process/exec.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -44,8 +44,8 @@ it.each(["DELETE", "WAL"])(
       await closeOpenClawStateDatabaseAsync();
       const old = openNodeSqliteDatabase(file);
       old.exec(`PRAGMA journal_mode = ${journalMode};
-        PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
-        UPDATE config_machine_state SET value_json = '${OPENCLAW_STATE_SCHEMA_VERSION - 1}'
+        PRAGMA user_version = ${STATE_SQLITE_LAYOUT_VERSION - 1};
+        UPDATE config_machine_state SET value_json = '${STATE_SQLITE_LAYOUT_VERSION - 1}'
           WHERE state_key = 'state.schema.contentVersion';`);
       // Keep WAL/SHM live too: inspection must not checkpoint or remove serving artifacts.
       const snapshot = async () => {
@@ -115,8 +115,8 @@ it.each(["missing", "current", "trial"] as const)(
           await closeOpenClawStateDatabaseAsync();
           if (kind === "trial") {
             const old = openNodeSqliteDatabase(file);
-            old.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
-              UPDATE config_machine_state SET value_json = '${OPENCLAW_STATE_SCHEMA_VERSION - 1}'
+            old.exec(`PRAGMA user_version = ${STATE_SQLITE_LAYOUT_VERSION - 1};
+              UPDATE config_machine_state SET value_json = '${STATE_SQLITE_LAYOUT_VERSION - 1}'
                 WHERE state_key = 'state.schema.contentVersion';`);
             old.close();
             await writeTrial({
@@ -140,7 +140,7 @@ it.each(["missing", "current", "trial"] as const)(
         });
         try {
           expect(inspected.prepare("PRAGMA user_version").get()).toEqual({
-            user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+            user_version: STATE_SQLITE_LAYOUT_VERSION,
           });
         } finally {
           inspected.close();
@@ -167,8 +167,8 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
       const file = openOpenClawStateDatabase().path;
       await closeOpenClawStateDatabaseAsync();
       const old = openNodeSqliteDatabase(file);
-      old.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
-        UPDATE config_machine_state SET value_json = '${OPENCLAW_STATE_SCHEMA_VERSION - 1}'
+      old.exec(`PRAGMA user_version = ${STATE_SQLITE_LAYOUT_VERSION - 1};
+        UPDATE config_machine_state SET value_json = '${STATE_SQLITE_LAYOUT_VERSION - 1}'
           WHERE state_key = 'state.schema.contentVersion';`);
       old.close();
       expect(await maintainPlugins(maintenanceOptions)).toMatchObject({

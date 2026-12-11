@@ -46,6 +46,7 @@ import {
   snapshotPreflightSourceManifest,
 } from "./openclaw-database-preflight.test-support.js";
 import { seedOpenClawDatabaseQuarantine } from "./openclaw-quarantine-store.test-support.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { recordOpenClawStateDatabaseOpenFailure } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
@@ -238,9 +239,9 @@ function expectIntegrity(database: SqlConnection) {
 }
 
 function expectCurrentStateVersion(database: DatabaseSync) {
-  expect(readSqliteNumberPragma(database, "user_version")).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
+  expect(readSqliteNumberPragma(database, "user_version")).toBe(STATE_SQLITE_LAYOUT_VERSION);
   expectRecord(database, "schema_meta WHERE meta_key = 'primary'", {
-    schema_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    schema_version: STATE_SQLITE_LAYOUT_VERSION,
   });
 }
 
@@ -2143,9 +2144,7 @@ describe("openclaw state database", () => {
 
     const futureVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
     const source = openNativeDatabase(databasePath);
-    source.exec(
-      `PRAGMA user_version = ${futureVersion}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
-    );
+    source.exec(`PRAGMA user_version = ${futureVersion};`);
     source.close();
     const readers = new Set<DatabaseSync>();
     let privateDirectory: string | undefined;
@@ -2937,9 +2936,7 @@ describe("openclaw state database", () => {
     const { options, databasePath } = createStateFixture();
     createUnsafeIndexDrift(databasePath);
     const db = openNativeDatabase(databasePath);
-    db.exec(
-      `PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
-    );
+    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`);
     db.close();
 
     const firstFailure = captureFailure(() => openOpenClawStateDatabase(options));

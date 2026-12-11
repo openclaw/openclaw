@@ -3,8 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
-import { STATE_DEFAULT_READER_FLOOR } from "./openclaw-schema-versions.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -110,7 +109,7 @@ describe("shared state schema publication", () => {
             "SELECT value_json FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
           )
           .get(),
-      ).toEqual({ value_json: String(OPENCLAW_STATE_SCHEMA_VERSION) });
+      ).toEqual({ value_json: String(STATE_SQLITE_LAYOUT_VERSION) });
     },
   );
 
@@ -143,7 +142,7 @@ describe("shared state schema publication", () => {
       vi.setSystemTime(now + duration - 1);
       expectVersion(reopen(options), 15);
       vi.setSystemTime(now + duration);
-      expectVersion(openOpenClawStateDatabase(options).db, OPENCLAW_STATE_SCHEMA_VERSION);
+      expectVersion(openOpenClawStateDatabase(options).db, STATE_SQLITE_LAYOUT_VERSION);
     },
   );
 
@@ -151,14 +150,14 @@ describe("shared state schema publication", () => {
     const { options } = createV15Database();
     await withStateMigrationBackupForTest(options, () => openOpenClawStateDatabase(options));
     finishRun(openOpenClawStateDatabase(options).db, now - graceMs);
-    expectVersion(reopen(options), OPENCLAW_STATE_SCHEMA_VERSION);
+    expectVersion(reopen(options), STATE_SQLITE_LAYOUT_VERSION);
   });
 
   it("publishes deferred content when its legacy ledger row is absent", async () => {
     const { options } = createV15Database();
     await withStateMigrationBackupForTest(options, () => openOpenClawStateDatabase(options));
     openOpenClawStateDatabase(options).db.exec("DELETE FROM update_runs");
-    expectVersion(reopen(options), OPENCLAW_STATE_SCHEMA_VERSION);
+    expectVersion(reopen(options), STATE_SQLITE_LAYOUT_VERSION);
   });
 
   it("requires every legacy row to clear its own deadline, including a new running update", async () => {
@@ -172,7 +171,7 @@ describe("shared state schema publication", () => {
     vi.setSystemTime(now + graceMs - 1);
     expectVersion(reopen(options), 15);
     vi.setSystemTime(now + graceMs);
-    expectVersion(reopen(options), OPENCLAW_STATE_SCHEMA_VERSION);
+    expectVersion(reopen(options), STATE_SQLITE_LAYOUT_VERSION);
   });
 
   it.each(["2026.9.1", "2026.9.3", "2026.9.4", null])(
@@ -181,16 +180,15 @@ describe("shared state schema publication", () => {
       const { options } = createV15Database(version);
       await withStateMigrationBackupForTest(options, () => openOpenClawStateDatabase(options));
       const db = openOpenClawStateDatabase(options).db;
-      expectVersion(db, OPENCLAW_STATE_SCHEMA_VERSION);
+      expectVersion(db, STATE_SQLITE_LAYOUT_VERSION);
       expect(
         db
           .prepare(
-            "SELECT value_json, min_reader FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
+            "SELECT value_json FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
           )
           .get(),
       ).toEqual({
-        value_json: String(OPENCLAW_STATE_SCHEMA_VERSION),
-        min_reader: STATE_DEFAULT_READER_FLOOR,
+        value_json: String(STATE_SQLITE_LAYOUT_VERSION),
       });
     },
   );

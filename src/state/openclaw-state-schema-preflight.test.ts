@@ -39,7 +39,7 @@ it("reuses admitted headers while observing writes and retaining explicit verifi
     expect(probes.counts.header).toBe(1);
 
     database.exec(
-      `PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
+      `ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER; PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}; UPDATE config_machine_state SET min_reader = NULL WHERE state_key = 'state.schema.contentVersion';`,
     );
     expect(inspect()).toMatchObject({
       incompatible: [

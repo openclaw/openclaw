@@ -23,6 +23,7 @@ import {
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { runUpdateSqliteMigration } from "../infra/update-doctor-migration-context.js";
 import { VERSION } from "../version.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateRuntimeSchemaAdmission,
   getStateSchemaVersionAdmission,
@@ -240,7 +241,7 @@ export function assertOpenClawStateDatabaseForMaintenance(
   );
   const contentVersion =
     options.schemaVersions?.contentVersion ?? readStateSchemaContentVersion(database);
-  if (contentVersion < OPENCLAW_STATE_SCHEMA_VERSION) {
+  if (contentVersion < STATE_SQLITE_LAYOUT_VERSION) {
     throw new SqliteSchemaMismatchError(
       `OpenClaw state database ${options.pathname} uses schema version ${userVersion}; run openclaw doctor --fix before compacting it.`,
     );
@@ -501,16 +502,6 @@ const stateAutomationPolicyMigration = {
   applied: "Fenced ordinary automation timing and delivery policies from older schedulers (v30)",
 };
 
-const stateHybridIdentityReaderFloorMigration = {
-  version: 43,
-  tables: ["config_machine_state"],
-  columns: [],
-  // The existing publication owner records the ordinary floor atomically with metadata.
-  // Opt-in identity commits raise that same physical floor through their owning transaction.
-  migrate: () => false,
-  applied: "Recorded the per-store hybrid identity reader floor (v43)",
-};
-
 /** Version-gated column and row migrations, oldest first; each runs inside the caller's schema transaction. */
 export const versionedStateMigrations = [
   statePortableIdentityMigration,
@@ -549,7 +540,6 @@ export const versionedStateMigrations = [
   stateWorkerProvisionSourceMigration,
   stateApprovalProfileMigration,
   stateWorkerLossRecoveryMigration,
-  stateHybridIdentityReaderFloorMigration,
 ] as const;
 
 /** Recent version migrations own only their tables; Doctor owns unrelated historical repair. */
@@ -579,13 +569,12 @@ export function migrateBoundedStateSchema(
     stateWorkerProvisionSourceMigration,
     stateApprovalProfileMigration,
     stateWorkerLossRecoveryMigration,
-    stateHybridIdentityReaderFloorMigration,
   ];
   const pending = migrations.filter(({ version }) => version > previousVersion);
   // An undeclared destination keeps the legacy full runner and full-backup requirement.
   if (
-    previousVersion >= OPENCLAW_STATE_SCHEMA_VERSION ||
-    pending.length !== OPENCLAW_STATE_SCHEMA_VERSION - previousVersion
+    previousVersion >= STATE_SQLITE_LAYOUT_VERSION ||
+    pending.length !== STATE_SQLITE_LAYOUT_VERSION - previousVersion
   ) {
     return undefined;
   }

@@ -9,8 +9,8 @@ title: "Versioning contract"
 
 ## Versioning contract
 
-An admitted empty shared-state database is created directly at the current
-version in the migration owner's transaction. It does not replay historical
+An admitted empty shared-state SQLite database is created directly at its ordinary
+layout version in the migration owner's transaction. It does not replay historical
 row transforms or validate and repair the canonical schema it just installed.
 Database-open admission still applies. Existing and native-bootstrap databases
 retain the versioned migration and validation path; creation preserves the same
@@ -22,6 +22,12 @@ primary `schema_meta.schema_version` row. The ownership row also records `role`,
 
 Shared state, per-agent SQLite, and PostgreSQL also record a **reader floor**:
 the oldest schema reader that can safely use the installed content.
+
+The ordinary shared-state SQLite layout remains version 42, including the released
+three-column `config_machine_state` contract. The first durable hybrid identity
+publication raises the physical reader floor and writer version to at least 43
+in the same transaction as the identity change. A refused transaction changes
+neither. A compatible newer store retains its writer metadata and any higher floor.
 
 | Store               | Reader-floor owner                                                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------- |

@@ -23,9 +23,7 @@ function physicalFloor() {
   const { db } = openOpenClawStateDatabase();
   return withEngineStoreAdmission(() =>
     db
-      .prepare(
-        "SELECT value_json, min_reader FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
-      )
+      .prepare("SELECT * FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'")
       .get(),
   );
 }
@@ -65,7 +63,7 @@ it("atomically rolls back its fence, persists once, reopens and observes current
     ml: ml.privateKey,
     mlPublicKey: ml.publicKey,
   });
-  expect(physicalFloor()).toMatchObject({ value_json: "43", min_reader: 42 });
+  expect(physicalFloor()).toMatchObject({ value_json: "42" });
   const { db } = openOpenClawStateDatabase();
   withEngineStoreAdmission(() =>
     db.exec(
@@ -78,7 +76,7 @@ it("atomically rolls back its fence, persists once, reopens and observes current
     withEngineStoreAdmission(() => db.exec("DROP TRIGGER refuse_hybrid_identity_partition"));
   }
   expect((await readStoredClaw())?.authority?.identity_key_sets).toBeUndefined();
-  expect(physicalFloor()).toMatchObject({ value_json: "43", min_reader: 42 });
+  expect(physicalFloor()).toMatchObject({ value_json: "42" });
   expect(await claw.authority.submit(wire, "local_operator", admission)).toMatchObject({
     ok: true,
   });
@@ -93,7 +91,7 @@ it("atomically rolls back its fence, persists once, reopens and observes current
   expect(bound?.authority?.owner_devices).toEqual(
     claw.authority.current()?.authority?.owner_devices,
   );
-  expect(physicalFloor()).toMatchObject({ value_json: "43", min_reader: null });
+  expect(physicalFloor()).toMatchObject({ value_json: "43" });
   await closeOpenClawStateDatabaseAsync();
   const reopened = createOpenClawIdAuthority(store);
   await reopened.load();
@@ -154,7 +152,7 @@ it("atomically rolls back its fence, persists once, reopens and observes current
     events: [],
   });
   expect(current.current()?.binding).toEqual(bound?.binding);
-  expect(physicalFloor()).toMatchObject({ value_json: "43", min_reader: null });
+  expect(physicalFloor()).toMatchObject({ value_json: "43" });
 });
 
 it("serializes competing owner writes and requires a reopened binding for recovery", async ({
@@ -196,7 +194,7 @@ it("serializes competing owner writes and requires a reopened binding for recove
   );
   expect((await readStoredClaw())?.authority?.seq).toBe(1);
   expect((await readStoredClaw())?.authority?.identity_key_sets).toBeUndefined();
-  expect(physicalFloor()).toMatchObject({ value_json: "43", min_reader: 42 });
+  expect(physicalFloor()).toMatchObject({ value_json: "42" });
   currentAdmission = true;
 
   const root = await deriveRootSigner(await decodeKit(claw.kit));

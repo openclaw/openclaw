@@ -19,6 +19,7 @@ import {
 } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 import { preflightOpenClawDatabaseSchemas } from "./openclaw-database-preflight.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { withOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
 import {
@@ -185,7 +186,7 @@ describe.runIf(process.platform === "win32")("OpenClaw database paths on Windows
 
     expect(withOpenClawStateDatabaseReadOnly(versionedPath, { env })).toEqual([
       statePath,
-      { user_version: OPENCLAW_STATE_SCHEMA_VERSION },
+      { user_version: STATE_SQLITE_LAYOUT_VERSION },
     ]);
     expect(withOpenClawAgentDatabaseReadOnly(versionedPath, { agentId: AGENT_ID, env })).toEqual({
       found: true,

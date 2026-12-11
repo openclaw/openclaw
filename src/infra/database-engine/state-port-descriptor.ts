@@ -1,3 +1,4 @@
+import { STATE_SQLITE_LAYOUT_VERSION } from "../../state/openclaw-schema-versions.js";
 import { CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS } from "../../state/openclaw-state-db-additive-columns.js";
 import {
   DOCTOR_OWNED_STATE_TABLES,
@@ -275,7 +276,7 @@ function createStatePortDescriptor(
     inspectSqliteSource(db) {
       admitSqliteSchema(db);
       const version = getAdmittedSqliteSchemaFacts(db)!.userVersion;
-      if (version !== OPENCLAW_STATE_SCHEMA_VERSION) {
+      if (version < STATE_SQLITE_LAYOUT_VERSION || version > OPENCLAW_STATE_SCHEMA_VERSION) {
         throw new DatabasePortDataError(
           "Shared-state port requires the current schema; run openclaw doctor --fix with the matching version first.",
         );

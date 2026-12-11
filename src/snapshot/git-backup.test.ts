@@ -20,10 +20,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
-import {
-  OPENCLAW_STATE_SCHEMA_VERSION,
-  STATE_DEFAULT_READER_FLOOR,
-} from "../state/openclaw-schema-versions.js";
+import { STATE_SQLITE_LAYOUT_VERSION } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseForTest,
   closeOpenClawStateDatabaseAsync,
@@ -719,11 +716,13 @@ it("redacts secret machine-state keys while retaining ordinary machine state", a
       { state_key: "sidebar.sectionOrder", value_json: JSON.stringify(["first", "second"]) },
       {
         state_key: "state.schema.contentVersion",
-        value_json: String(OPENCLAW_STATE_SCHEMA_VERSION),
+        value_json: String(STATE_SQLITE_LAYOUT_VERSION),
       },
     ],
-    "SELECT min_reader FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'": [
-      { min_reader: STATE_DEFAULT_READER_FLOOR },
+    "SELECT name FROM pragma_table_info('config_machine_state') ORDER BY cid": [
+      { name: "state_key" },
+      { name: "value_json" },
+      { name: "updated_at_ms" },
     ],
   });
 });

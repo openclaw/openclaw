@@ -14,7 +14,7 @@ import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.j
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { ensureMeetingTranscriptsSchema } from "../transcripts/sqlite-schema.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { STATE_SQLITE_LAYOUT_VERSION as SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { expectRow, readRow, readRows } from "./openclaw-state-db-fixtures.test-support.js";
 import {
   assertAgentDeletionJournalAvailable,
