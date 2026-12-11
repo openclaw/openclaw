@@ -46,7 +46,15 @@ type ToolLoopback = NonNullable<
   >
 >;
 const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
-const CONTAINED_HOST_OWNED_TOOLS = ["read", "write", "edit", "apply_patch", "exec", "process"];
+const CONTAINED_HOST_OWNED_TOOLS = [
+  "ls",
+  "read",
+  "write",
+  "edit",
+  "apply_patch",
+  "exec",
+  "process",
+];
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;

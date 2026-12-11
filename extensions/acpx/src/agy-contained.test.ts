@@ -116,6 +116,14 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     ).resolves.toMatchObject({ cwd: expect.any(String) });
   });
 
+  it("builds one contained dir for concurrent first turns", async () => {
+    const stateDir = path.join(root, "state");
+    const launches = await Promise.all(
+      [1, 2, 3].map(() => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] })),
+    );
+    expect(new Set(launches.map((launch) => JSON.stringify(launch))).size).toBe(1);
+  });
+
   it("refuses a contained cwd inside a git repository", async () => {
     await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
     await expect(

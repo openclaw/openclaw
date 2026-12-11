@@ -142,6 +142,31 @@ function isAuditedVersion(version: string): boolean {
   return true;
 }
 
+const rootBuilds = new Map<string, Promise<void>>();
+
+async function buildContainedRoot(root: string): Promise<void> {
+  const geminiDir = path.join(root, "gemini");
+  const cliDir = path.join(geminiDir, "antigravity-cli");
+  const cwd = path.join(root, "cwd");
+  const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
+  if (!(await exists(token))) {
+    throw containmentError(`${token} is missing. Sign in with \`agy --login\`, then retry.`);
+  }
+  await Promise.all([
+    fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
+    fs.mkdir(cliDir, { recursive: true }),
+    fs.mkdir(cwd, { recursive: true }),
+  ]);
+  const denyScript = path.join(root, "deny.mjs");
+  await Promise.all([
+    linkExact(token, path.join(cliDir, AGY_TOKEN_FILE)),
+    writeExact(path.join(cliDir, "settings.json"), AGY_CONTAINED_SETTINGS),
+    writeExact(denyScript, AGY_DENY_SCRIPT),
+    writeExact(path.join(geminiDir, "config", "hooks.json"), buildAgyContainedHooks(denyScript)),
+  ]);
+  await assertOutsideWorkspace(cwd);
+}
+
 export async function prepareAgyContainedLaunch(params: {
   stateDir: string;
   command: readonly string[];
@@ -173,25 +198,13 @@ export async function prepareAgyContainedLaunch(params: {
   }
   const root = path.join(params.stateDir, "acpx", "agy-contained");
   const geminiDir = path.join(root, "gemini");
-  const cliDir = path.join(geminiDir, "antigravity-cli");
   const cwd = path.join(root, "cwd");
-  const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
-  if (!(await exists(token))) {
-    throw containmentError(`${token} is missing. Sign in with \`agy --login\`, then retry.`);
+  let building = rootBuilds.get(root);
+  if (!building) {
+    building = buildContainedRoot(root).finally(() => rootBuilds.delete(root));
+    rootBuilds.set(root, building);
   }
-  await Promise.all([
-    fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
-    fs.mkdir(cliDir, { recursive: true }),
-    fs.mkdir(cwd, { recursive: true }),
-  ]);
-  const denyScript = path.join(root, "deny.mjs");
-  await Promise.all([
-    linkExact(token, path.join(cliDir, AGY_TOKEN_FILE)),
-    writeExact(path.join(cliDir, "settings.json"), AGY_CONTAINED_SETTINGS),
-    writeExact(denyScript, AGY_DENY_SCRIPT),
-    writeExact(path.join(geminiDir, "config", "hooks.json"), buildAgyContainedHooks(denyScript)),
-  ]);
-  await assertOutsideWorkspace(cwd);
+  await building;
   const command = [
     ...params.command,
     "--gemini-dir",

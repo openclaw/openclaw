@@ -925,7 +925,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
       cwd: "/contained/cwd",
     });
     expect(toolsMock.open).toHaveBeenCalledWith({
-      hostOwnedTools: ["read", "write", "edit", "apply_patch", "exec", "process"],
+      hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"],
       excludedTools: ["sessions_yield"],
     });
     expect(decisions).toEqual([{ outcome: "reject_once" }, { outcome: "allow_once" }]);
