@@ -80,8 +80,6 @@ export async function prepareModelChoice(params: {
   const { resolveModelCandidateChain } = await loadModelFallbackCandidates();
   const { resolveProviderIdForAuth } = await loadProviderAuthAliases();
   const { withPluginRuntimeGenerationScope } = await loadPluginGenerationScope();
-  // Verify against the owner the admitted run will use; a captured or republished caller config
-  // must not reject a published owner whose config generation has not advanced yet.
   return await withPublishedPreparedModelCatalogOwner(
     {
       config: params.cfg,

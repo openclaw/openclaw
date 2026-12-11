@@ -692,10 +692,6 @@ export async function withPreparedModelCatalogOwner<T>(
   );
 }
 
-/**
- * Retains the currently published owner through an asynchronous turn-path read, even when its
- * config generation differs from the caller's config, as agent-run admission does.
- */
 export async function withPublishedPreparedModelCatalogOwner<T>(
   params: LoadPreparedModelCatalogParams,
   read: (snapshot: PreparedModelRuntimeSnapshot) => T | Promise<T>,
