@@ -565,7 +565,7 @@ export function createKnowledgeService(
                 const nextOffset = state.nextOffset;
                 state.page = undefined;
                 state.nextAction = nextMemoryImportRead(file, nextOffset);
-                const next = await readMemoryImportPage(
+                return readMemoryImportPage(
                   tool,
                   file,
                   nextOffset,
@@ -573,7 +573,6 @@ export function createKnowledgeService(
                   sourceKey,
                   context.signal,
                 );
-                return { ...next, saved, alreadyKnown };
               }
               if (finishing) {
                 const { path, sha256 } = finishing.file;
