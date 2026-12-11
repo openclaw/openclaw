@@ -157,7 +157,6 @@ export type CompactionCutEntryFact = {
   hasMessage: boolean;
   isCutPoint: boolean;
   isTurnStart: boolean;
-  /** Runtime custom entries (system prompt updates, notes) also start turns; only this is the user's input. */
   isUserMessage?: boolean;
   pairing?: ToolPairingMessageFact;
 };
