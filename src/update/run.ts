@@ -250,7 +250,7 @@ export async function prepareUpdate(params: {
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
         prefix,
-        trial: superseded ? null : trial,
+        trial,
         env,
       });
       const servingVersion = owner ? owner.version : serving.version;
@@ -433,6 +433,7 @@ export async function prepareUpdate(params: {
       if (
         !firstSwitch &&
         target.kind === "git" &&
+        !(params.sha && (superseded || serving.selection?.sourceRollback)) &&
         (await gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);

@@ -28,7 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
-import type { DevUpdateTarget } from "../infra/update-dev-target.js";
+import { isFullGitObjectId, type DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
@@ -392,10 +392,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     }
   }
   // The protocol names the tracked upstream with the commit; the install status already reads it.
-  const upstreamRef = opts.sha
+  const needsUpstream =
+    opts.sha && (opts.restart || channel !== undefined || !isFullGitObjectId(opts.sha));
+  const upstreamRef = needsUpstream
     ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
     : undefined;
-  if (opts.sha && !upstreamRef) {
+  if (needsUpstream && !upstreamRef) {
     throw new Error(
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
     );

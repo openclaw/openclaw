@@ -532,11 +532,12 @@ classify_git_install_checkout() {
 }
 
 activate_git_checkout_cli() {
-    local node_bin="$1" repo_dir="$2"
+    local node_bin="$1" repo_dir="$2" before_activation="${3:-}"
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 "$node_bin" "$repo_dir/dist/entry.js" --version >/dev/null 2>&1; then
         installer_error "Git replacement failed CLI verification"
         return 1
     fi
+    if [[ -n "$before_activation" ]]; then "$before_activation" "$node_bin" "$repo_dir" || return $?; fi
     rm -f "$repo_dir/.openclaw-launcher" || return $?
     if [[ -d "$repo_dir/.git" ]]; then
         rm -f "$repo_dir/.git/openclaw-launcher" || return $?
