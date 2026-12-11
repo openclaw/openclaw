@@ -158,7 +158,7 @@ export async function startGatewayTailscaleExposure(params: {
               httpsPort,
               () => {
                 if (!claim?.isActive()) {
-                  throw new Error("The managed Gateway Serve claim is no longer active");
+                  throw new Error("The managed Gateway Serve claim has exited");
                 }
               },
               claimSignal,

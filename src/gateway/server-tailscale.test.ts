@@ -20,6 +20,7 @@ const { mocks, makeClaim } = vi.hoisted(() => {
   return { mocks: tailscaleMocks, makeClaim: claimFixture };
 });
 
+// mock-isolation: Route claims must never reach a real Tailscale CLI or daemon.
 vi.mock("../infra/tailscale.js", () => ({
   claimTailscaleRoute: mocks.claimTailscaleRoute,
   claimTailscaleServePort: mocks.claimTailscaleServePort,
