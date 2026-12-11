@@ -41,7 +41,6 @@ import { resolveEnvelopeFormatOptions } from "../envelope.js";
 import { buildInboundMediaNoteProjection } from "../media-note.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import { normalizeThinkLevel } from "../thinking.js";
-import { setAbortMemory } from "./abort-primitives.js";
 import { appendChannelPromptContext } from "./channel-prompt-context.js";
 import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
 import {
@@ -705,9 +704,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   };
 
   const promptEnvelopeBase = buildReplyPromptEnvelopeBase();
-  if (abortedLastRun && command.abortKey) {
-    setAbortMemory(command.abortKey, false);
-  }
   const isGroupSession = sessionEntry?.chatType === "group" || sessionEntry?.chatType === "channel";
   const isMainSession = !isGroupSession && sessionKey === normalizeMainKey(sessionCfg?.mainKey);
 

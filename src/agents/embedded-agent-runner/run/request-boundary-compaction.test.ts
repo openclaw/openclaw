@@ -757,18 +757,32 @@ describe("warm text compaction at the request boundary", () => {
 
   it("continues without compacting when warm and cold both fail", async () => {
     replies = ["length", "done", "done"];
-    const f = await fixture();
-    const before = f.sessionManager.getEntries().length;
-    await f.submit();
+    const { scope, manager } = await storedManager();
+    await manager.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    await manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Old detail. ".repeat(3_500) }], "stop", 7_000),
+    );
+    const f = await fixture({ history: manager });
+    const before = manager.getEntries().length;
+    const request = "Write a letter after the checkpoint.";
+    const atCheckpoint: unknown[] = [];
+    f.session.subscribe((event) => {
+      if (event.type === "compaction_start") {
+        atCheckpoint.push(manager.getBranch().slice(before));
+      }
+    });
+    await f.submit(request);
+    expect(atCheckpoint).toMatchObject([
+      [{ type: "message", message: { role: "user", content: [{ type: "text", text: request }] } }],
+    ]);
     expect(requests.map(isSummaryRequest)).toEqual([true, true, true, false]);
     expect(f.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
-    expect(
-      f.sessionManager
-        .getEntries()
-        .slice(before)
-        .map((entry) => (entry.type === "message" ? entry.message.role : entry.type)),
-    ).toEqual(["user", "assistant"]);
-    expect(JSON.stringify(requests.at(-1)?.messages).split("current request")).toHaveLength(2);
+    const reopened = await SessionManager.openAsync(scope);
+    expect(reopened.getEntries().slice(before)).toMatchObject([
+      { type: "message", message: { role: "user", content: [{ type: "text", text: request }] } },
+      { type: "message", message: { role: "assistant", stopReason: "stop" } },
+    ]);
+    expect(JSON.stringify(requests.at(-1)?.messages).split(request)).toHaveLength(2);
     expect(hookCalls).toEqual(["hooks:before"]);
   });
 

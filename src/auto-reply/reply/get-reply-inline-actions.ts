@@ -37,7 +37,7 @@ import {
   resolveAbortCutoffFromContext,
   shouldSkipMessageByAbortCutoff,
 } from "./abort-cutoff.js";
-import { getAbortMemory, isAbortRequestText } from "./abort-primitives.js";
+import { isAbortRequestText } from "./abort-primitives.js";
 import { isBangCommandInput } from "./bash-command-input.js";
 import { takeCommandSessionMetadataChangesFromTargets } from "./command-session-metadata.js";
 import { matchSlashCommandToken, resolveSlashCommandName } from "./commands-slash-parse.js";
@@ -92,7 +92,6 @@ type InlineActionResult =
   | {
       kind: "continue";
       directives: InlineDirectives;
-      abortedLastRun: boolean;
       queueModeOverride?: QueueMode;
       explicitSkillSelections?: ExplicitSkillSelection[];
     };
@@ -129,7 +128,6 @@ export async function handleInlineActions(
     resolvedElevatedLevel: ElevatedLevel;
     execOverrides?: ExecPolicyOverrides;
     directiveAck?: ReplyPayload;
-    abortedLastRun: boolean;
     skillFilter?: string[];
   },
 ): Promise<InlineActionResult> {
@@ -162,7 +160,6 @@ export async function handleInlineActions(
     model,
     execOverrides,
     directiveAck,
-    abortedLastRun: initialAbortedLastRun,
     skillFilter,
   } = params;
   const finishCommand = (reply?: ReplyPayload | ReplyPayload[]): InlineActionResult => {
@@ -556,11 +553,6 @@ export async function handleInlineActions(
     await sendInlineReply(directiveAck);
   }
 
-  let abortedLastRun = initialAbortedLastRun;
-  if (!sessionEntry && command.abortKey) {
-    abortedLastRun = getAbortMemory(command.abortKey) ?? false;
-  }
-
   const shouldRunCommandHandlers =
     !hasExplicitSkillReferences &&
     (inlineCommand !== undefined ||
@@ -590,7 +582,6 @@ export async function handleInlineActions(
   return {
     kind: "continue",
     directives,
-    abortedLastRun,
     ...(queueModeOverride ? { queueModeOverride } : {}),
     ...(skillSelections ? { explicitSkillSelections: skillSelections } : {}),
   };

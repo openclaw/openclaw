@@ -49,7 +49,6 @@ import { notifySessionRunStopped } from "../../sessions/session-run-stopped.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { resolveAbortCutoffFromContext, shouldPersistAbortCutoff } from "./abort-cutoff.js";
-import { setAbortMemory } from "./abort-primitives.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
 import { resolveAbortReplyOutcome, type PreparedFastAbortRequest } from "./abort.js";
 import type { FastAbortRequestParams, FastAbortResult } from "./abort.types.js";
@@ -691,12 +690,8 @@ export async function executeFastAbortRequest(
   if (!auth.isAuthorizedSender) {
     return { handled: false, aborted: false };
   }
-  const abortKey = auth.from ?? auth.to;
-  const requesterSessionKey = ctx.SessionKey ?? abortKey;
-  if (abortKey) {
-    assertCurrent();
-    setAbortMemory(abortKey, true);
-  }
+  const requesterSessionKey = ctx.SessionKey ?? auth.from ?? auth.to;
+  assertCurrent();
   const { stopped, failed, execAborted } = await stopSubagentsForRequester({
     cfg,
     requesterSessionKey,

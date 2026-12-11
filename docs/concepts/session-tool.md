@@ -174,20 +174,21 @@ byte caps still apply.
 
 Inputs accepted for a session but not committed to its transcript (including
 channel messages, `sessions_send`, and the Gateway `agent` method) can appear separately
-in `pendingInputs`, not in transcript `messages`. Each row records `queued`, `cancelled`, or `interrupted`.
+in `pendingInputs`, not in transcript `messages`. The current page selects unconsumed queued and cancelled inputs.
 Cancelled inputs never run automatically. For a cancelled input, `sessions_history`
 returns `id`, `state`, `acceptedAt`, and `endCause` when available. Its `message`
 is `null` instead of the original text or attachments. Visible cancelled inputs
 still show their content in the Control UI.
 
-Interrupted inputs are retained for inspection; the Gateway can re-admit an
-unconsumed ordinary peer send that has durable delivery ownership, as described
-below. Other interrupted inputs do not run automatically. Pending inputs are not
-injected into later turns as historical previews.
+Built-in and CLI agents can inspect the page by calling `sessions_history`
+when that tool is available. Neither automatically adds pending-input previews
+to later model prompts. After a restart the Gateway can re-admit an eligible
+queued peer send with durable delivery ownership, as described below. That is
+delivery of the original input, not a historical preview.
 
-For an ordinary channel turn, OpenClaw commits the user message to the transcript
-before the embedded runner compacts for its next model request. Stopping during
-that compaction leaves the request in conversation history, not in the queue.
+For an ordinary channel message handled by the embedded runner, stopping during
+request-boundary compaction leaves the admitted user message in the transcript,
+not in the queue. A failed checkpoint does not remove or duplicate that message.
 The next turn can refer to it or continue it if the user asks.
 
 Use `pendingBefore` with the page's
@@ -499,9 +500,7 @@ operator restrictions and revocation remain with the operator authority owner.
 Inputs saved by older versions without delivery ownership or a captured requester
 basis remain available for inspection, not automatic retry. Missing or revoked
 requester authority produces a notice asking for a new request. In history,
-`queued` means an input has current
-custody, not that the model is executing it; an input that remains `interrupted`
-is saved but is not being retried. A display-only notice distinguishes changed
+`queued` does not mean the model is executing the request. A display-only notice distinguishes changed
 sessions, denied communication, and unavailable admission without feeding those
 diagnostics back to the model. Task continuations and steering retain their
 separate lifecycle owners.

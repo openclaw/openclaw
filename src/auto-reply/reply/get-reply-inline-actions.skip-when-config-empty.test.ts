@@ -312,7 +312,6 @@ describe("handleInlineActions", () => {
     expect(result).toEqual({
       kind: "continue",
       directives: clearInlineDirectives("<@123> what's next?"),
-      abortedLastRun: false,
     });
     expect(buildStatusReplyMock).toHaveBeenCalledTimes(1);
     expect(handleCommandsMock).toHaveBeenCalledTimes(1);
@@ -385,7 +384,6 @@ describe("handleInlineActions", () => {
     expect(result).toEqual({
       kind: "continue",
       directives: clearInlineDirectives("new message"),
-      abortedLastRun: false,
     });
     expect(sessionStore["s:main"].abortCutoffMessageSid).toBeUndefined();
     expect(sessionStore["s:main"].abortCutoffTimestamp).toBeUndefined();

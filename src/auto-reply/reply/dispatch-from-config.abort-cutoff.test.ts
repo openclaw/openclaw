@@ -89,7 +89,6 @@ it.each([
         provider: "openai",
         model: "test-model",
         contextTokens: 0,
-        abortedLastRun: true,
         sessionScope: "per-sender",
       });
       return inline.kind === "reply" ? inline.reply : continueTurn();

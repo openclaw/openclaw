@@ -1,11 +1,9 @@
 import { expect, it } from "vitest";
 import { shouldSkipMessageByAbortCutoff } from "./abort-cutoff.js";
-import { getAbortMemory, isAbortRequestText } from "./abort-primitives.js";
+import { isAbortRequestText } from "./abort-primitives.js";
 import { isAbortTrigger } from "./abort-trigger-text.js";
 
-export function registerAbortDetectionCases(
-  setTrackedAbortMemory: (key: string, value: boolean) => void,
-) {
+export function registerAbortDetectionCases() {
   it("isAbortTrigger matches standalone abort trigger phrases", () => {
     const positives = [
       "stop",
@@ -114,22 +112,6 @@ export function registerAbortDetectionCases(
     expect(isAbortRequestText("please do not do that")).toBe(false);
     expect(isAbortRequestText("/abort")).toBe(false);
     expect(performance.now() - started).toBeLessThan(500);
-  });
-
-  it("removes abort memory entry when flag is reset", () => {
-    setTrackedAbortMemory("session-1", true);
-    expect(getAbortMemory("session-1")).toBe(true);
-
-    setTrackedAbortMemory("session-1", false);
-    expect(getAbortMemory("session-1")).toBeUndefined();
-  });
-
-  it("caps abort memory tracking to a bounded max size", () => {
-    for (let i = 0; i < 2105; i += 1) {
-      setTrackedAbortMemory(`bounded-memory-session-${i}`, true);
-    }
-    expect(getAbortMemory("bounded-memory-session-0")).toBeUndefined();
-    expect(getAbortMemory("bounded-memory-session-2104")).toBe(true);
   });
 
   it("treats numeric message IDs at or before cutoff as stale", () => {

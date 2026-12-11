@@ -569,7 +569,6 @@ async function resolveReplyFromConfig(
       opts: optsWithSessionSkillOverrides,
       disabled: sessionModelSelectionLocked,
     });
-    let { abortedLastRun } = sessionState;
     resolverTimingSessionKey = sessionKey ?? resolverTimingSessionKey;
     resolvedOpts?.onSessionPrepared?.({
       sessionKey,
@@ -801,7 +800,6 @@ async function resolveReplyFromConfig(
         model,
         // Inline commands do not inherit the full turn's exec overrides.
         execOverrides: undefined,
-        abortedLastRun,
         skillFilter: mergedSkillFilter,
       }),
     );
@@ -814,7 +812,6 @@ async function resolveReplyFromConfig(
     const explicitSkillSelections = inlineActionResult.explicitSkillSelections;
     const queueModeOverride = inlineActionResult.queueModeOverride;
     const preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
-    abortedLastRun = inlineActionResult.abortedLastRun ?? abortedLastRun;
     // Commands and directives ran above without a model; an agent turn is the first step that needs one.
     if (!model) {
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
@@ -1001,7 +998,7 @@ async function resolveReplyFromConfig(
         resetTriggered,
         systemSent,
         sessionId,
-        abortedLastRun,
+        abortedLastRun: sessionState.abortedLastRun,
         explicitSkillSelections,
         autoFallbackPrimaryProbe: runAutoFallbackPrimaryProbe,
       }),

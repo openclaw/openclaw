@@ -55,7 +55,6 @@ import { testing as controllerTesting } from "../../sessions/session-controller.
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { hasControlCommand } from "../command-detection.js";
-import { getAbortMemory, setAbortMemory } from "./abort-primitives.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import {
   loadAgentRunnerRuntime,
@@ -988,16 +987,12 @@ describe("runPreparedReply media-only handling", () => {
 
   it("keeps the stopped request historical when preparing the next user turn", async () => {
     const question = "What is two plus two?";
-    const abortKey = "stopped-before-user-prompt";
-    setAbortMemory(abortKey, true);
     await runPrepared({
       ...turn(question, { Provider: "telegram", ChatType: "direct" }),
-      command: { ...baseParams().command, abortKey },
       abortedLastRun: true,
     });
     const call = requireRunReplyAgentCall(-1);
     expectTurnText(call, question);
-    expect(getAbortMemory(abortKey)).toBeUndefined();
     expect(call.followupRun.currentInboundContext?.fragments).toContainEqual({
       kind: "runtime-instruction",
       text: expect.stringContaining("historical context, not queued work"),
