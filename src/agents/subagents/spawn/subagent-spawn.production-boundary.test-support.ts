@@ -109,7 +109,6 @@ export function createSpawnOperatorSource(
     gatewayAccessGrant: null,
     source: {},
     signal: revocation.signal,
-    assertCurrent,
     retain: () => {
       assertCurrent();
       holds += 1;
@@ -251,7 +250,7 @@ export async function createBoundWorker(
 }
 
 export function createBoundSpawnInvocation(
-  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>>,
+  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>> & { workspaceDir?: string },
   request?: {
     task?: string;
     runTimeoutSeconds?: number;
@@ -282,6 +281,7 @@ export function createBoundSpawnInvocation(
     requesterRunId: parentRunId,
     requesterTurnRunId: parentRunId,
     requesterModel,
+    workspaceDir: bound.workspaceDir,
   });
   let tool = source;
   if (request?.collect) {
@@ -340,7 +340,7 @@ type GatewayRuntime = ReturnType<typeof createGatewayInstanceRuntime>;
 export type NativePluginSpawnTestOptions = {
   createBoundParent: (
     authority?: AdmittedRunOperatorAuthority,
-    settings?: { guestProfileId?: string },
+    settings?: { guestProfileId?: string; maxChildrenPerAgent?: number },
   ) => Promise<BoundParent>;
   createBoundGateway: (
     bound: BoundParent,
@@ -464,7 +464,7 @@ export async function prepareIsolatedChildAdmissionProof(bound: BoundParent) {
 
 export type RequestCustodySpawnCaseOptions = Pick<
   NativePluginSpawnTestOptions,
-  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent"
+  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent" | "settleRootWork"
 > & {
   createBoundParent: () => Promise<BoundParent>;
   createBoundGateway: (bound: BoundParent) => Promise<{ runtime: GatewayRuntime }>;

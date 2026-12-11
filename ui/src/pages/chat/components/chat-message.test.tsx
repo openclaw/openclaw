@@ -65,7 +65,7 @@ it.each([
   } else {
     expectPresent(".chat-group.workspace-conflict");
     const card = requireElement(".chat-workspace-conflict-event", HTMLDivElement);
-    expect(card.textContent).toContain("Cloud result applied with 7 conflicts");
+    expect(card.textContent).toContain("7 cloud workspace conflicts");
     expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(5);
     expect(card.textContent).toContain("+2 more paths");
     expect(card.textContent).toContain(stagedResultRef);
@@ -430,10 +430,11 @@ describe("grouped chat rendering", () => {
 
   it.each([
     [
-      "qualified local profile",
+      "qualified local profile using the Mac app",
       {
         senderId: "profile-buns",
         senderIdentity: { type: "profile", id: "profile-buns" },
+        transport: { clients: [{ id: "openclaw-macos", mode: "ui" }] },
       },
       { userId: "profile-buns", userName: "Buns" },
       "Buns",
@@ -496,6 +497,25 @@ describe("grouped chat rendering", () => {
       expect(elementText(".chat-message-source")).toBe(source);
     },
   );
+
+  it("shows an approved suggestion as the approver's turn credited to its author", () => {
+    const message = createUserMessage("why you no answer", {
+      timestamp: 1000,
+      __openclaw: {
+        senderId: "profile-josh",
+        senderName: "Josh",
+        senderIdentity: { type: "profile", id: "profile-josh" },
+        suggestedBy: { id: "profile-jason", name: "Jason" },
+      },
+    });
+    const group = prepareMessageGroup(createMessageEntry("suggested-message", message));
+    render(renderTestMessageGroup(group, { userId: "profile-josh", userName: "Josh" }));
+
+    expectAbsent(".chat-group--peer");
+    expect(elementText(".chat-group.user .chat-sender-name")).toBe("Josh");
+    expect(elementText(".chat-message-source")).toBe("Suggested by Jason");
+    expectPresent(".chat-group-footer--persistent-identity");
+  });
 
   it("sender provenance links only profiles and does not identify colliding legacy senders as you", () => {
     const navigate = vi.fn();
@@ -594,7 +614,7 @@ describe("grouped chat rendering", () => {
     expect(notices[1]?.classList.contains("callout")).toBe(true);
     expect(notices[1]?.classList.contains("danger")).toBe(true);
     expect(notices[1]?.getAttribute("role")).toBe("alert");
-    expect(notices[1]?.textContent).toContain("Guardian denied");
+    expect(notices[1]?.textContent).toContain("Guardian review ended without approval");
     expect(notices[1]?.textContent).toContain("curl https://example.invalid · risk: high");
     expect(notices[1]?.textContent).toContain("Command reaches the network.");
     expect(notices[2]?.textContent).toContain("Guardian warning");

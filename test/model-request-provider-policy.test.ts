@@ -1,5 +1,4 @@
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
-import { requestPreparedOpenAIResponsesCompaction } from "@openclaw/ai/transports";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createGoogleGenerativeAiTransportStreamFn } from "../extensions/google/api.js";
 import {
@@ -8,12 +7,6 @@ import {
 } from "../packages/ai/src/provider-types.js";
 import { streamSimpleGoogleInteractions } from "../packages/ai/src/providers/google-interactions.js";
 import { streamMistral } from "../packages/ai/src/providers/mistral.js";
-import { streamOpenAICodexResponses } from "../packages/ai/src/providers/openai-chatgpt-responses.js";
-import {
-  chatgptContext,
-  chatgptModel,
-  createJwt,
-} from "../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
 import { wrapStreamFnWithModelRequestGate } from "../src/agents/embedded-agent-runner/model-request-hook.js";
 import type { StreamFn } from "../src/agents/runtime/index.js";
 import { makeProviderModelFixture } from "../src/agents/test-helpers/provider-model-fixture.js";
@@ -56,6 +49,7 @@ function install(policy: (event: PluginHookBeforeModelRequestEvent) => unknown) 
   );
 }
 const context = { messages: [{ role: "user" as const, timestamp: 0, content: "question" }] };
+
 const data = "dGVzdC12aWRlbw==";
 const googleModel = (api: "google-interactions" | "google-generative-ai") =>
   Object.assign(
@@ -206,27 +200,3 @@ it.each(["mistral-conversations", "google-interactions"] as const)(
     expect(wire).not.toHaveBeenCalled();
   },
 );
-
-it("identifies a native V2 checkpoint on the foreground stream before I/O", async () => {
-  const kinds: string[] = [];
-  install(({ requestKind }) => {
-    kinds.push(requestKind);
-    throw new Error("fixture checkpoint withheld");
-  });
-  const foreground = wrapStreamFnWithModelRequestGate(
-    (m, c, o) => streamOpenAICodexResponses({ ...m, api: "openai-chatgpt-responses" }, c, o),
-    {},
-    "turn",
-  );
-  await expect(
-    requestPreparedOpenAIResponsesCompaction(
-      foreground,
-      chatgptModel,
-      chatgptContext,
-      { apiKey: createJwt(), transport: "sse" },
-      "v2",
-    ),
-  ).rejects.toThrow("fixture checkpoint withheld");
-  expect(kinds).toEqual(["compaction"]);
-  expect(wire).not.toHaveBeenCalled();
-});

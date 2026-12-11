@@ -372,7 +372,8 @@ export function createRuntimeConfigCapability(
     removeFormValue: (path) => requireEditor().removeFormValue(path),
     setRaw: (value) => requireEditor().setRaw(value),
     discardDraft: (options) => invoke((loaded) => loaded.discardDraft(options), undefined),
-    discardFormValue: (path) => invoke((loaded) => loaded.discardFormValue(path), false),
+    discardFormValue: (path, reportFailure) =>
+      invoke((loaded) => loaded.discardFormValue(path, reportFailure), false),
     setWritesSuspended: (...args) => {
       if (editor) {
         editor.setWritesSuspended(...args);
@@ -381,9 +382,13 @@ export function createRuntimeConfigCapability(
       }
     },
     waitForPendingWrites: () => editor?.waitForPendingWrites() ?? Promise.resolve(),
-    flushFormChanges: () => editor?.flushFormChanges() ?? Promise.resolve(false),
+    flushFormChanges: (reportFailure) =>
+      editor?.flushFormChanges(reportFailure) ?? Promise.resolve(false),
     save: (options) =>
       invokeWrite("config.set", (loaded) => loaded.save(options), options?.canDispatch),
+    get retryBlockedByGateway() {
+      return editor?.retryBlockedByGateway ?? false;
+    },
     retry: () => invoke((loaded) => loaded.retry(), false),
     apply: () => invokeWrite("config.apply", (loaded) => loaded.apply()),
     openFile: () =>
@@ -392,8 +397,12 @@ export function createRuntimeConfigCapability(
         : Promise.resolve(),
     agentEntry: (agentId, options) => agentConfigEntry(state, agentId, options),
     stageDefaultAgent: (agentId) => editor?.stageDefaultAgent(agentId) ?? false,
-    patch: (options) =>
-      invokeWrite("config.patch", (loaded) => loaded.patch(options), options.canDispatch),
+    patch: (options, onFailureReported) =>
+      invokeWrite(
+        "config.patch",
+        (loaded) => loaded.patch(options, onFailureReported),
+        options.canDispatch,
+      ),
     patchFromSnapshot: (build) =>
       invokeWrite("config.patch", (loaded) => loaded.patchFromSnapshot(build)),
     runExternalMutation: (task, options) =>

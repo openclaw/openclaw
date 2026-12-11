@@ -7,6 +7,8 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
+import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -30,6 +32,7 @@ import {
 import { parseConfiguredProjectGitUrl } from "../../projects/project-git-url.runtime.js";
 import {
   resolveProjectDirectory,
+  resolveProjectRegistry,
   resolveRecordedProjectByRoot,
 } from "../../projects/project-registry.js";
 import {
@@ -43,11 +46,7 @@ import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.
 import { createDeferredCore } from "../../shared/deferred.js";
 import { githubApiToken } from "../github-public-api.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
-import {
-  canRequesterUseProject,
-  projectRequesterForClient,
-  resolveRequesterProject,
-} from "../project-access.js";
+import { projectRequesterForClient, resolveProjectAccess } from "../project-access.js";
 import { prepareGatewayProjectGitHubIdentity } from "../project-github-identity.js";
 import { commitPreparedSessionWorkspace } from "../session-lifecycle-preparation.js";
 import { resolveSessionProjectRootForRecord } from "../session-project-source.js";
@@ -83,7 +82,7 @@ export async function resolveRequestedSessionProject(
   } = {},
 ): Promise<Result<{ projectId?: string; root?: string; worktree: boolean }, ErrorShape>> {
   const projectId = normalizeOptionalString(params.projectId);
-  const requester = projectRequesterForClient(client);
+  const requester = projectRequesterForClient(client, cfg);
   // A saved folder selection can still name the shared clone's root. Reuse its project binding.
   // Do not reinterpret the source of a previously accepted direct checkout.
   const clone =
@@ -92,19 +91,22 @@ export async function resolveRequestedSessionProject(
     (!existingTargetEntry || existingTargetEntry.projectId || params.worktree === true)
       ? await resolveRecordedProjectByRoot(cwd, { source: "cloned" })
       : undefined;
-  const project = projectId
-    ? await resolveRequesterProject(cfg, projectId, requester, { fresh: true })
-    : clone;
-  if (!project) {
-    return projectId
-      ? invalidSessionRequest(`unknown project id: ${projectId}`)
-      : ok({ worktree: params.worktree === true });
+  const project = projectId ? await resolveProjectRegistry(cfg, projectId) : clone;
+  const access = project
+    ? await resolveProjectAccess(cfg, project, requester, { fresh: true })
+    : undefined;
+  if (projectId && !access) {
+    return invalidSessionRequest(`unknown project id: ${projectId}`);
   }
-  if (clone && !(await canRequesterUseProject(cfg, clone, requester, { fresh: true }))) {
+  if (!project) {
+    return ok({ worktree: params.worktree === true });
+  }
+  if (!access) {
     return invalidSessionRequest("requested working directory is unavailable");
   }
-  // Product-owned clones are maintenance sources, never session checkouts.
-  const worktree = project.source === "cloned" || params.worktree === true;
+  // Product-owned clones are maintenance sources, never session checkouts. A role
+  // grant alone admits a private project only as an isolated checkout.
+  const worktree = project.source === "cloned" || access === "granted" || params.worktree === true;
   const root = await resolveSessionProjectRootForRecord(project, worktree);
   return root.ok ? ok({ projectId: project.id, root: root.value, worktree }) : root;
 }
@@ -426,7 +428,10 @@ export async function prepareSessionWorkspaceForRun(params: {
         startRun: projectIdentity?.start,
       };
       const project = gitUrl
-        ? await materializeProjectClone({ cfg, gitUrl }, cloneOptions)
+        ? await materializeProjectClone(
+            { cfg, gitUrl },
+            { ...cloneOptions, leaseWaitMs: WORKTREE_CREATE_LEASE_WAIT_MS },
+          )
         : undefined;
       projectIdentity?.assertSelected();
       assertRunOwnership();
@@ -445,10 +450,28 @@ export async function prepareSessionWorkspaceForRun(params: {
       // saved before project sessions stopped binding directly to the shared clone.
       pending ??= { titleSource: "" };
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
-      if (!pending.baseCommit && !pending.baseRef && project?.source === "cloned") {
-        acceptedBase = await prepareProjectCloneDefaultBase(project, cloneOptions);
+      if (!pending.baseCommit && project?.source === "cloned") {
+        // A base naming origin's default branch takes the same credentialed refresh as no base.
+        const prepareDefault = async () => {
+          const base = await prepareProjectCloneDefaultBase(project, cloneOptions);
+          return { commit: base.baseCommit, gitOperand: base.baseRef, recordRef: base.baseRef };
+        };
+        const base = pending.baseRef
+          ? await resolveDefaultBranchBase(
+              directory,
+              pending.baseRef,
+              prepareDefault,
+              signal,
+              assertProjectCurrent,
+            )
+          : await prepareDefault();
+        acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
       }
-      if (pending.baseRef && !pending.baseCommit) {
+      if (pending.baseRef && !pending.baseCommit && !acceptedBase) {
+        // A base naming origin's default branch fetches here, under the same phase as an empty base.
+        if (await namesRemoteDefault(directory, pending.baseRef, signal)) {
+          status("preparing_worktree_base");
+        }
         let resolved = await resolveSessionWorktreeBase(directory, pending.baseRef, signal);
         if (
           !resolved.ok &&

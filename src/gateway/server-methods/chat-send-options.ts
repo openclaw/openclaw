@@ -14,6 +14,8 @@ export type ChatSendInternalOptions = {
   transcript?: Parameters<typeof createGatewayChatUserTurnController>[0]["transcript"];
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   toolsAllow?: string[];
+  /** A trusted caller can require a saved artifact before reporting a completed run. */
+  readCompletionError?: () => Promise<string | undefined>;
   deferWorkspaceBootstrap?: true;
   /** Only the Control UI Add owner may admit this tool-enabled setup continuation. */
   templateSetup?: true;

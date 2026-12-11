@@ -16,8 +16,10 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
-import { resolveComparableIdentity } from "../identity.js";
+import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
+import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
+import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
 import { formatError } from "../session.js";
 import {
@@ -72,6 +74,7 @@ type WhatsAppMessageDeliveryOptions = {
   loadConfig?: () => OpenClawConfig;
   verbose: boolean;
   accountId: string;
+  authDir: string;
   sock: WASocket;
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
@@ -222,6 +225,35 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       logVerboseMessage: (message) => logWhatsAppVerbose(options.verbose, message),
     });
 
+  const isExcludedByGroupRegistry = (inbound: WhatsAppNormalizedInboundMessage): boolean => {
+    // Fresh config and the normalizer's account id keep this check identical to group
+    // gating across config reloads and multi-account groups inheritance.
+    const cfg = options.loadConfig?.() ?? options.cfg;
+    const policy = resolveWhatsAppInboundPolicy({
+      cfg,
+      accountId: options.accountId,
+      selfE164: self.e164 ?? null,
+    });
+    const conversationId = inbound.access.admission.conversation.id;
+    const groupPolicy = policy.resolveConversationGroupPolicy(conversationId);
+    if (!groupPolicy.allowlistEnabled || groupPolicy.allowed) {
+      return false;
+    }
+    // Rejecting here skips the downstream gating that used to explain this drop, so keep
+    // the same deduplicated, account-aware normal-mode warning at this boundary.
+    warnWhatsAppGroupNotRegistered({
+      cfg,
+      accountId: policy.account.accountId,
+      conversationId,
+      warn: inboundLogger.warn.bind(inboundLogger),
+    });
+    logWhatsAppVerbose(
+      options.verbose,
+      `Skipping media download for message from unregistered WhatsApp group ${inbound.remoteJid}.`,
+    );
+    return true;
+  };
+
   const processDurableInboundMessage = async (
     admission: WhatsAppIngressAdmission,
     lifecycle: WhatsAppIngressLifecycle,
@@ -259,8 +291,16 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       return "completed";
     }
 
+    // The groups map is the conversation allowlist. Apply it before enrichment so an
+    // allowed sender in an excluded group never causes an attachment download or save.
+    // Agent dispatch drops these messages anyway (on-message.ts applyGroupGating).
+    if (inbound.group && isExcludedByGroupRegistry(inbound)) {
+      await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
+      return "completed";
+    }
+
     const enriched = await enrichWhatsAppInboundMessage({
-      msg,
+      msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
       mediaMaxMb: options.mediaMaxMb,
     });
@@ -349,7 +389,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const inboundMessage: WhatsAppQueuedInboundMessage = {
       admission: inbound.access.admission,
       event: {
-        id: inbound.id,
+        id: inbound.groupEdit?.id ?? inbound.id,
+        ...(inbound.groupEdit ? { isEdit: true } : {}),
         timestamp,
       },
       payload: {
@@ -399,12 +440,15 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
     };
-    if (inboundMessage.event.id) {
+    if (inbound.groupEdit) {
+      inboundMessage.wasMentioned =
+        mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
+    } else if (inbound.id) {
       const messageAdmission = inboundMessage.admission;
       cacheInboundMessageMeta(
         messageAdmission.accountId,
         inboundMessage.platform.chatJid,
-        inboundMessage.event.id,
+        inbound.id,
         {
           participant: inboundMessage.platform.senderJid,
           participantE164:
@@ -449,9 +493,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
 
       const receiveOrder = nextReceiveOrder++;
+      // A reaction sent by this Gateway is not the account holder's approval.
+      const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
       let approvalReactionResolved = false;
       try {
-        approvalReactionResolved = await resolveApprovalReaction(msg);
+        approvalReactionResolved = !skipRecentOutboundEcho && (await resolveApprovalReaction(msg));
       } catch (error) {
         // Admit this reaction for durable replay without aborting its batch siblings.
         inboundLogger.warn(
@@ -465,7 +511,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
 
       const receivedAt = Date.now();
       const skipStaleAppend = shouldSkipStaleAppend(msg, upsert.type);
-      const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);
       const remoteJid = msg.key?.remoteJid;
       const id = msg.key?.id;
       const durableId =

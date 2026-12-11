@@ -214,7 +214,7 @@ it("carries original tool results into Anthropic and OpenAI-compatible payloads"
 });
 
 it.each(
-  ["EAI_AGAIN", "CERT_REVOKED"].flatMap((code) =>
+  ["EAI_AGAIN", "CERT_REVOKED", "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"].flatMap((code) =>
     [false, true].map((registered) => ({ code, registered })),
   ),
 )("redacts nested fetch $code only when registered ($registered)", ({ code, registered }) => {

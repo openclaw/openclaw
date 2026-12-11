@@ -100,7 +100,7 @@ export async function runAutoUpdateCommand(
     if (outcome.status === "current") {
       // Changed plugins load in a new process, as after a core update.
       if (outcome.pluginsChanged) {
-        scheduleGatewayRestart({ reason: "update.auto" });
+        scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
       }
       return failure(
         "already-current",
@@ -112,7 +112,7 @@ export async function runAutoUpdateCommand(
       return failure(outcome.reason, outcome.message);
     }
     await recordUpdateRunPhase(params.runId, "restarting");
-    scheduleGatewayRestart({ reason: "update.auto" });
+    scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
     return { status: "handoff" };
   }
 }
@@ -141,10 +141,13 @@ function activationFailureSignature(run: UpdateRunRecord): string | undefined {
   if (!failed.length) {
     return undefined;
   }
-  // Elapsed time changes between identical failures.
-  const stable = (detail: string | undefined) => detail?.replace(/\(\d+ms\)/gu, "(elapsed)");
+  // Elapsed time and the launcher's per-attempt process facts change between identical failures.
+  const stable = (detail: string | undefined) =>
+    detail
+      ?.replace(/\(\d+ms\)/gu, "(elapsed)")
+      .replace(/; attempt \d+, last startup phase: [^;]*/gu, "");
   return JSON.stringify([
-    run.reason,
+    stable(run.reason),
     failed
       .toSorted((a, b) => a.step.localeCompare(b.step))
       .map((step) => [

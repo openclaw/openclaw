@@ -810,6 +810,46 @@ test.each<[string, string | undefined, boolean]>([
   });
 });
 
+test("keeps the verified Tailscale person on a native device-token reconnect under named roles", async () => {
+  const login = "native-person@example.com";
+  testTailscaleWhois.value = { login, name: "Native Person" };
+  const options = {
+    client: {
+      id: "openclaw-ios",
+      version: "2026.11.120",
+      platform: "iOS 27.2.0",
+      mode: "ui",
+      deviceFamily: "iPhone",
+    },
+    skipDefaultAuth: true,
+    scopes: READ_WRITE,
+    deviceIdentityPath: deviceIdentityPath("identity-tailscale-native"),
+  } satisfies ConnectOptions;
+  const connectNative = async (server: GatewayServer, extra: ConnectOptions) => {
+    const ws = await openTailscaleWs(tailscaleEndpoint(server), { "tailscale-user-login": login });
+    return { ws, connected: await connectReq(ws, { ...options, ...extra }) };
+  };
+
+  await configureTailscale();
+  let deviceToken: string | undefined;
+  let profileId: string | undefined;
+  await withIdentityServer(async ({ server }) => {
+    const { ws, connected } = await connectNative(server, { prePairDevice: true });
+    profileId = await verifiedProfile(ws, connected);
+    deviceToken = responseAuth(connected)?.deviceToken;
+  });
+  if (!deviceToken) {
+    throw new Error("expected a Gateway-issued device token");
+  }
+
+  await configureTailscale({}, { default: "member", definitions: { member: role(READ_WRITE) } });
+  await withIdentityServer(async ({ server }) => {
+    // Native Apple clients present their stored device token as `auth.token`.
+    const { ws, connected } = await connectNative(server, { token: deviceToken });
+    expect(await verifiedProfile(ws, connected)).toBe(profileId);
+  });
+});
+
 test("keeps a verified GitHub person signed in while anonymous GitHub quota is exhausted", async () => {
   await configureTailscale();
   const github = stubGitHubUserLookups({ ada: { id: 583231, login: "ada" } });

@@ -25,7 +25,6 @@ import { StdioServerTransport } from ${JSON.stringify(sdkStdioServerPath)};
 
 process.title = "openclaw-cron-mcp-cleanup-probe";
 await fsp.mkdir(${JSON.stringify(path.dirname(params.pidPath))}, { recursive: true });
-await fsp.writeFile(${JSON.stringify(params.pidPath)}, String(process.pid), "utf8");
 await fsp.appendFile(${JSON.stringify(params.pidsPath)}, String(process.pid) + "\\n", "utf8");
 process.once("exit", () => {
   try {
@@ -41,9 +40,10 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 setInterval(() => {}, 1000);
 
 const server = new McpServer({ name: "cron-mcp-cleanup-probe", version: "1.0.0" });
-server.registerTool("cleanup_probe", { description: "Cron MCP cleanup probe" }, async () => ({
-  content: [{ type: "text", text: "cron-mcp-cleanup-ok" }],
-}));
+server.registerTool("cleanup_probe", { description: "Cron MCP cleanup probe" }, async () => {
+  await fsp.writeFile(${JSON.stringify(params.pidPath)}, String(process.pid), "utf8");
+  return { content: [{ type: "text", text: "cron-mcp-cleanup-ok" }] };
+});
 
 await server.connect(new StdioServerTransport());
 `,

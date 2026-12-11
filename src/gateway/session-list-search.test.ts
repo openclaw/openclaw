@@ -116,7 +116,7 @@ test("unchanged goal searches normalize only the query and refresh with the entr
     lower.mockClear();
     params.now += 1000;
     expect(searchKeys(params)).toEqual(rows.map(([key]) => key));
-    expect(lower.mock.calls).toEqual([[search], [search.toLowerCase()]]);
+    expect(lower.mock.calls).toEqual([[search]]);
   }
   const [key, previous] = rows[0]!;
   rows[0] = [key, { ...previous, totalTokens: 2500 }];
@@ -155,7 +155,7 @@ test("non-status vocabulary misses skip per-row run state and model facts", () =
     projectActiveRun,
   });
   using getModelFacts = vi.spyOn(params, "getModelFacts");
-  const display = vi.spyOn(rowContext.subagentRuns, "getDisplaySubagentRun");
+  const display = vi.spyOn(rowContext.subagentRuns, "getSessionDisplayFacts");
   withPluginRuntimeRegistryScope(registry, () => {
     using probe = vi.spyOn(String.prototype, "includes");
     expect(filterSessionEntries(params).entries).toEqual([]);
@@ -386,7 +386,7 @@ function eagerSearchFields(params: SessionListFilterParams, key: string, entry: 
         params.cfg,
         entry,
         target.agentId,
-        rowContext.subagentRuns.getDisplaySubagentRun(storeKey)?.model,
+        rowContext.subagentRuns.getSessionDisplayFacts(storeKey)?.model,
         {
           allowPluginNormalization: false,
           configuredDefaultModelByAgent: rowContext.configuredDefaultModelByAgent,
@@ -606,4 +606,41 @@ test("title-only search finds an archived title beyond metadata matches without 
   expect(result.totalCount).toBe(1);
   params.opts = { search: "gpt", archived: true };
   expect(searchKeys(params)).toHaveLength(11);
+  params.opts = { search: "gpt", archived: true, searchTitlesOnly: true };
+  using lower = vi.spyOn(searchCase, "foldSearchCase");
+  expect(searchKeys(params)).toEqual(["agent:main:target"]);
+  expect(lower.mock.calls).toEqual([["gpt"]]);
+});
+
+test("matches Unicode within a field without matching across field boundaries", () => {
+  const key = "agent:main:joined-fields";
+  const { params } = searchFixture(
+    [
+      [
+        key,
+        {
+          sessionId: "fields",
+          updatedAt: now,
+          label: "alpha",
+          subject: "beta",
+          category: "Group category",
+          displayName: "Cafe\u0301—Σ A\0B",
+        },
+      ],
+    ],
+    { modelSearchMayMatch: () => false },
+  );
+  for (const searchTitlesOnly of [false, true]) {
+    for (const [search, matched] of [
+      ["alpha beta", false],
+      ["alpha\nbeta", false],
+      ["alphaAbeta", false],
+      ["CAFÉ σ", true],
+      ["A\0B", true],
+      ["group category", !searchTitlesOnly],
+    ] as const) {
+      params.opts = { search, searchTitlesOnly };
+      expect(searchKeys(params), search).toEqual(matched ? [key] : []);
+    }
+  }
 });

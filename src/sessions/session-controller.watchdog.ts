@@ -17,13 +17,13 @@ import {
   type SessionWatchdogSnapshot,
 } from "./session-controller.watchdog-state.js";
 import type {
-  DiagnosticToolAwaiting,
   SessionControllerWatchdog,
   SessionControllerWatchdogAttempt,
   SessionWatchdogEffect,
   SessionWatchdogEffectResult,
   SessionWatchdogProgress,
   SessionWatchdogWait,
+  TrackedWatchdogTool,
 } from "./session-controller.watchdog.types.js";
 
 export type {
@@ -58,7 +58,8 @@ export function createSessionControllerWatchdog(params: {
   expireCleanup: (
     effect: SessionWatchdogEffect,
   ) => SessionWatchdogEffectResult | Promise<SessionWatchdogEffectResult>;
-  onBlocked?: (decision: SessionWatchdogDecision) => void;
+  /** Reports each stop or cleanup expiry it requests, and a hung one once as blocked. */
+  onRecovery?: (decision: SessionWatchdogDecision) => void;
 }): SessionControllerWatchdog {
   const now = Date.now;
   const abortMs = Math.max(SESSION_WATCHDOG_ABORT_FLOOR_MS, 3 * SESSION_WATCHDOG_WARNING_MS);
@@ -92,16 +93,17 @@ export function createSessionControllerWatchdog(params: {
     | undefined;
   const requests = new Set<{ requestTimeoutMs?: number; deadlineAtMs?: number }>();
   const waits = new Set<OwnedWait>();
-  const tools = new Set<
-    SessionWatchdogSnapshot["tools"][number] & {
-      touch(): void;
-      awaiting?: readonly DiagnosticToolAwaiting[];
-    }
-  >();
+  const tools = new Set<TrackedWatchdogTool>();
   const executions = new Set<OwnedExecution>();
   const maintenance = new Set<OwnedExecution>();
   const finalizationWork = new Set<{ deadlineAtMs: number }>();
   const current = () => !closed && live(params.isCurrent);
+  const releaseMaintenance = (work: OwnedExecution) => {
+    // Releasing live maintenance starts the semantic horizon, never retroactively.
+    if (maintenance.delete(work) && work.deadlineAtMs !== undefined && current() && !recovery) {
+      runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? 0, now());
+    }
+  };
   const semanticDeadline = () =>
     Math.max(
       progressOrigin() + abortMs,
@@ -274,7 +276,7 @@ export function createSessionControllerWatchdog(params: {
         recovery.status = "blocked";
         pendingTick?.resolve(decision);
         pendingTick = undefined;
-        params.onBlocked?.(decision);
+        params.onRecovery?.(decision);
       }
       return decision;
     }
@@ -352,6 +354,7 @@ export function createSessionControllerWatchdog(params: {
     // Recovery can abort and drain tools before abortForStall describes this stop.
     recoveryPendingTools = readPendingTools();
     recoveryAction = decision.action;
+    params.onRecovery?.(decision);
     let ownedPendingTick: typeof pendingTick;
     const deadlineResult = new Promise<SessionWatchdogDecision>((resolve) => {
       ownedPendingTick = { decision, resolve };
@@ -565,15 +568,7 @@ export function createSessionControllerWatchdog(params: {
         parentReleases?.delete(closeAttempt);
         if (maintenanceExecution) {
           executions.delete(maintenanceExecution);
-          // Releasing live maintenance starts the semantic horizon, never retroactively.
-          if (
-            maintenance.delete(maintenanceExecution) &&
-            maintenanceExecution.deadlineAtMs !== undefined &&
-            current() &&
-            !recovery
-          ) {
-            runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? 0, now());
-          }
+          releaseMaintenance(maintenanceExecution);
         }
         for (const release of ownedReleases) {
           release();
