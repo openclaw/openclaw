@@ -58,15 +58,13 @@ export type SsrFPolicy = {
    */
   allowIpv6UniqueLocalRange?: boolean;
   allowedHostnames?: string[];
-  /**
-   * Exact HTTP origins that may promote only the current request hostname into
-   * `allowedHostnames`. Evaluated per URL inside the redirect loop.
-   */
   allowedOrigins?: string[];
   hostnameAllowlist?: string[];
   /** Deny exact hosts or wildcard subdomains; "*.example.com" excludes the apex. */
   blockedHostnames?: string[];
 };
+
+const trustedOriginHostnames = new WeakMap<SsrFPolicy, string>();
 
 function normalizePolicyHostnames(values?: string[]): string[] {
   return normalizeUniqueStringEntries(values?.map((value) => normalizeHostname(value)));
@@ -85,6 +83,7 @@ function normalizeSsrFPolicyForComparison(policy?: SsrFPolicy) {
     allowIpv6UniqueLocalRange: policy.allowIpv6UniqueLocalRange === true,
     allowedHostnames: normalizePolicyHostnames(policy.allowedHostnames).toSorted(),
     allowedOrigins: normalizeSsrFPolicyOrigins(policy.allowedOrigins),
+    trustedOriginHostname: trustedOriginHostnames.get(policy),
     hostnameAllowlist: normalizeHostnameAllowlist(policy.hostnameAllowlist).toSorted(),
     blockedHostnames: normalizeHostnameAllowlist(policy.blockedHostnames).toSorted(),
   };
@@ -204,13 +203,13 @@ export function isPrivateNetworkAllowedByPolicy(policy?: SsrFPolicy): boolean {
 function shouldSkipPrivateNetworkChecks(hostname: string, policy?: SsrFPolicy): boolean {
   return (
     isPrivateNetworkAllowedByPolicy(policy) ||
-    normalizePolicyHostnames(policy?.allowedHostnames).includes(hostname)
+    (policy !== undefined && trustedOriginHostnames.get(policy) === hostname) ||
+    (isBlockedHostnameOrIp(hostname) &&
+      normalizePolicyHostnames(policy?.allowedHostnames).includes(hostname))
   );
 }
 
 export function resolveSsrFPolicyForUrl(url: URL, policy?: SsrFPolicy): SsrFPolicy | undefined {
-  // allowedOrigins trust only the current request hostname for the matching
-  // origin; redirects must re-evaluate against their own URL.
   if (!policy?.allowedOrigins?.length) {
     return policy;
   }
@@ -221,12 +220,13 @@ export function resolveSsrFPolicyForUrl(url: URL, policy?: SsrFPolicy): SsrFPoli
   ) {
     return policy;
   }
-  return {
+  const hostname = normalizeHostname(url.hostname);
+  const resolvedPolicy = {
     ...policy,
-    allowedHostnames: Array.from(
-      new Set([...(policy.allowedHostnames ?? []), normalizeHostname(url.hostname)]),
-    ),
+    allowedHostnames: Array.from(new Set([...(policy.allowedHostnames ?? []), hostname])),
   };
+  trustedOriginHostnames.set(resolvedPolicy, hostname);
+  return resolvedPolicy;
 }
 
 function isHostnameAllowedByPattern(hostname: string, pattern: string): boolean {

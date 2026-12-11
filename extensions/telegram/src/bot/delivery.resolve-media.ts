@@ -7,7 +7,10 @@ import {
   saveRemoteMedia,
 } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
-import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  formatErrorMessage,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { TelegramBotApiFileTooLargeError } from "../bot-handlers.media.js";
 import {
   resolveTelegramApiBase,
@@ -29,7 +32,7 @@ type TelegramMediaContext = Pick<TelegramContext, "getFile" | "me"> & {
 
 function buildTelegramMediaSsrfPolicy(apiRoot?: string, dangerouslyAllowPrivateNetwork?: boolean) {
   const hostnames = ["api.telegram.org"];
-  let allowedHostnames: string[] | undefined;
+  let allowedOrigins: string[] | undefined;
   if (apiRoot) {
     try {
       const customHost = new URL(apiRoot).hostname;
@@ -39,7 +42,7 @@ function buildTelegramMediaSsrfPolicy(apiRoot?: string, dangerouslyAllowPrivateN
         // may legitimately live on a private network (for example, self-hosted
         // Bot API or an internal reverse proxy). Keep that host reachable while
         // still enforcing resolved-IP checks for the default public host.
-        allowedHostnames = [customHost];
+        allowedOrigins = ssrfPolicyFromHttpBaseUrlAllowedOrigin(apiRoot)?.allowedOrigins;
       }
     } catch (err) {
       logVerbose(`telegram: invalid apiRoot URL "${apiRoot}": ${String(err)}`);
@@ -49,7 +52,7 @@ function buildTelegramMediaSsrfPolicy(apiRoot?: string, dangerouslyAllowPrivateN
     // Restrict media downloads to the configured Telegram API hosts while still
     // enforcing SSRF checks on the resolved and redirected targets.
     hostnameAllowlist: hostnames,
-    ...(allowedHostnames ? { allowedHostnames } : {}),
+    ...(allowedOrigins ? { allowedOrigins } : {}),
     ...(dangerouslyAllowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
     allowRfc2544BenchmarkRange: true,
   };

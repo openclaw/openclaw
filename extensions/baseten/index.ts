@@ -14,6 +14,7 @@ import {
   normalizeOpenAICompatibleReasoningReplay,
   streamWithPayloadPatch,
 } from "openclaw/plugin-sdk/provider-stream-shared";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildBasetenDecisionProvider } from "./decision-provider.js";
 import {
@@ -157,6 +158,9 @@ export default defineSingleProviderPluginEntry({
         }
         return await buildOpenAICompatibleLiveProviderCatalog({
           discoveryMode: "strict",
+          policy: configuredBaseUrl
+            ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(configuredBaseUrl)
+            : undefined,
           providerId: PROVIDER_ID,
           providerConfig,
           apiKey,

@@ -7,6 +7,7 @@ import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtim
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asFiniteNumberInRange, asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeClawRouterRootUrl } from "./base-url.js";
@@ -103,7 +104,9 @@ export async function fetchClawRouterUsage(params: {
       },
       timeoutMs: params.timeoutMs,
       signal: params.signal,
-      policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(rootUrl),
+      policy: params.baseUrl?.trim()
+        ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(rootUrl)
+        : ssrfPolicyFromHttpBaseUrlAllowedHostname(rootUrl),
       auditContext: "clawrouter.usage",
     }),
   );

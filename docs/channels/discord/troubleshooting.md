@@ -13,9 +13,12 @@ Symptom-first checks for a Discord account that is not behaving.
 
 Discord attachment and sticker downloads do not inherit
 `browser.ssrfPolicy.allowPrivateNetwork` or `dangerouslyAllowPrivateNetwork`.
-CDN names resolving to private addresses need an explicit trusted hostname in
-`browser.ssrfPolicy.allowedHostnames`. RFC2544 proxy addresses remain supported;
-IPv6 fake-IP proxies can use `browser.ssrfPolicy.allowIpv6UniqueLocalRange`.
+Private CDN endpoints need an exact private/special-use hostname or IP literal in
+`browser.ssrfPolicy.allowedHostnames`; a public hostname entry does not exempt
+its DNS answers from private-network checks. See the
+[recognized private-host forms](/tools/browser/configuration#ssrf-policy).
+RFC2544 proxy addresses remain supported; IPv6 fake-IP proxies can use
+`browser.ssrfPolicy.allowIpv6UniqueLocalRange`.
 
 Each account start logs `[account] starting account (reason: ...)` at info level.
 The reason distinguishes startup, manual starts, automatic retries, health recovery,

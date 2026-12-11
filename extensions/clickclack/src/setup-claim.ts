@@ -9,7 +9,7 @@ import {
 import {
   fetchWithSsrFGuard,
   resolvePinnedHostnameWithPolicy,
-  ssrfPolicyFromHttpBaseUrlAllowedHostname,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
   type LookupFn,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -163,7 +163,7 @@ export async function claimClickClackSetupCode(params: {
       defaultTimeoutMs: CLICKCLACK_SETUP_CODE_CLAIM_TIMEOUT_MS,
     }),
     requireHttps: parsedClaimUrl.protocol === "https:",
-    policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(params.claimUrl),
+    policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.claimUrl),
     lookupFn: params.lookupFn,
     ...(pinnedHttpTarget
       ? { dispatcherPolicy: { mode: "direct", pinnedHostname: pinnedHttpTarget } }

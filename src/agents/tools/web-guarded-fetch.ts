@@ -9,7 +9,7 @@ import {
 import {
   isCloudMetadataHostnameOrIp,
   mergeSsrFPolicies,
-  ssrfPolicyFromHttpBaseUrlAllowedHostname,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
   ssrfPolicyFromHttpBaseUrlFakeIpHostnameAllowlist,
   type SsrFPolicy,
 } from "../../infra/net/ssrf.js";
@@ -117,7 +117,7 @@ export async function withPinnedTrustedHostWebToolsEndpoint<T>(
   return await withWebToolsNetworkGuard(
     {
       ...params,
-      policy: mergeSsrFPolicies(pinnedPolicy, ssrfPolicyFromHttpBaseUrlAllowedHostname(params.url)),
+      policy: mergeSsrFPolicies(pinnedPolicy, ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.url)),
       useEnvProxy: true,
     },
     run,

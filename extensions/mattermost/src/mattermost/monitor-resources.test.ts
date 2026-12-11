@@ -1,4 +1,7 @@
+import { readFile } from "node:fs/promises";
+import { saveRemoteMedia as saveRemoteMediaWithGuard } from "openclaw/plugin-sdk/media-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMattermostClient } from "./client.js";
 import {
@@ -123,11 +126,48 @@ it("downloads media, preserves auth headers, and infers media kind", async () =>
     requestInit: { headers: { Authorization: "Bearer bot-token" } },
     filePathHint: "file-1",
     maxBytes: 1024,
-    ssrfPolicy: { allowedHostnames: ["chat.example.com"] },
+    ssrfPolicy: { allowedOrigins: ["https://chat.example.com"] },
     responseHeaderTimeoutMs: 120_000,
     readIdleTimeoutMs: 30_000,
   });
 });
+
+it.each([
+  { address: "10.0.0.8", redirect: undefined, allowed: true },
+  { address: "169.254.169.254", redirect: undefined, allowed: false },
+  { address: "10.0.0.8", redirect: "https://chat.example.com:8443/file", allowed: false },
+  { address: "10.0.0.8", redirect: "https://other.example.com/file", allowed: false },
+])(
+  "guards configured Mattermost media: $address, redirect $redirect",
+  async ({ address, redirect, allowed }) => {
+    await withOpenClawTestState({ label: "mattermost-media-ssrf" }, async () => {
+      const fetchImpl = vi.fn(async () =>
+        redirect
+          ? new Response(null, { status: 302, headers: { location: redirect } })
+          : new Response("media bytes", { headers: { "content-type": "text/plain" } }),
+      );
+      const request = vi.fn().mockResolvedValue({});
+      const resources = createResources({
+        client: { ...mediaClient, request },
+        saveRemoteMedia: (params) =>
+          saveRemoteMediaWithGuard({
+            ...params,
+            lookupFn: async () => [{ address, family: 4 }],
+            fetchImpl,
+          }),
+      });
+      const [media] = await resources.resolveMattermostMedia(["file-1"]);
+      if (allowed) {
+        expect(await readFile(media!.path!, "utf8")).toBe("media bytes");
+        expect(request).not.toHaveBeenCalled();
+      } else {
+        expect(media?.path).toBeUndefined();
+        expect(request).toHaveBeenCalledOnce();
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(allowed || redirect ? 1 : 0);
+    });
+  },
+);
 
 it("keeps partial download failures aligned with native media metadata", async () => {
   const saveRemoteMedia = vi

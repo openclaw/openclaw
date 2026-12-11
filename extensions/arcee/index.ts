@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   applyArceeOnboardConfig,
   applyArceeOpenRouterOnboardConfig,
@@ -89,6 +90,7 @@ export default defineSingleProviderPluginEntry({
             const baseUrl = configuredBaseUrl?.trim();
             return await buildOpenAICompatibleLiveProviderCatalog({
               discoveryMode: "strict",
+              policy: baseUrl ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl) : undefined,
               providerId: PROVIDER_ID,
               providerConfig: {
                 ...buildArceeProvider(),

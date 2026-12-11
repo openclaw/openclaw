@@ -103,7 +103,7 @@ async function requestElevenLabsTts(params: ElevenLabsTtsRequestParams, stream: 
     },
   });
   const { assertOkOrThrowProviderError } = await import("openclaw/plugin-sdk/provider-http");
-  const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
+  const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
     await import("openclaw/plugin-sdk/ssrf-runtime");
   const result = await fetchWithSsrFGuard({
     url: url.toString(),
@@ -117,7 +117,7 @@ async function requestElevenLabsTts(params: ElevenLabsTtsRequestParams, stream: 
       body,
     },
     timeoutMs: params.timeoutMs,
-    policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(baseUrl),
+    policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
     auditContext: stream ? "elevenlabs.tts.stream" : "elevenlabs.tts",
   });
   try {
@@ -435,7 +435,7 @@ export function buildElevenLabsSpeechProvider({
       const normalizedBaseUrl = normalizeElevenLabsBaseUrl(req.baseUrl ?? config?.baseUrl);
       const { assertOkOrThrowProviderError, readProviderJsonResponse } =
         await import("openclaw/plugin-sdk/provider-http");
-      const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
+      const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
         await import("openclaw/plugin-sdk/ssrf-runtime");
       const voices: SpeechVoiceOption[] = [];
       const url = new URL(`${normalizedBaseUrl}/v2/voices`);
@@ -450,7 +450,7 @@ export function buildElevenLabsSpeechProvider({
             },
           },
           timeoutMs: req.timeoutMs,
-          policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(normalizedBaseUrl),
+          policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(normalizedBaseUrl),
           auditContext: "elevenlabs.voices",
         });
         try {

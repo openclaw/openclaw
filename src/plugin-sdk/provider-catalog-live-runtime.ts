@@ -1,7 +1,9 @@
+import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "../infra/net/ssrf.js";
 import type {
   ProviderCatalogContext,
   ProviderCatalogOutcome,
@@ -415,6 +417,7 @@ type OpenAICompatibleLiveModelProviderParams = {
   discoveryApiKey?: string;
   profileId?: string;
   modelDiscovery?: OpenAICompatibleModelDiscoveryOptions;
+  policy?: FetchLiveProviderModelRowsParams["policy"];
   fetchGuard?: LiveModelCatalogFetchGuard;
   signal?: AbortSignal;
   discoveryMode?: "strict";
@@ -456,6 +459,7 @@ function prepareOpenAICompatibleLiveModelDiscovery(
     apiKey: auth.apiKey,
     discoveryApiKey: auth.discoveryApiKey,
     fetchGuard: params.fetchGuard,
+    policy: params.modelDiscovery?.endpointUrl ? undefined : params.policy,
     signal: params.signal,
     timeoutMs: params.modelDiscovery?.timeoutMs,
     ttlMs: params.modelDiscovery?.ttlMs ?? 60_000,
@@ -598,9 +602,16 @@ export async function buildOpenAICompatibleProviderCatalog(
   if (!result || !("provider" in result)) {
     return result;
   }
+  const explicitBaseUrl = params.allowExplicitBaseUrl
+    ? findNormalizedProviderValue(
+        params.ctx.config.models?.providers,
+        normalizeProviderId(params.providerId),
+      )?.baseUrl
+    : undefined;
   return await buildOpenAICompatibleLiveProviderCatalog({
     providerId: params.providerId,
     providerConfig: result.provider,
+    policy: explicitBaseUrl ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(explicitBaseUrl) : undefined,
     apiKey: auth.apiKey,
     discoveryApiKey: auth.discoveryApiKey,
     modelDiscovery: params.modelDiscovery,

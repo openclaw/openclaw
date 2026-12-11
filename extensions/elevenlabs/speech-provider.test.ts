@@ -78,6 +78,29 @@ describe("elevenlabs speech provider", () => {
     },
   );
 
+  it("synthesizes through a configured private-DNS endpoint with the real SSRF guard", async () => {
+    const { fetchWithSsrFGuard } = await vi.importActual<
+      typeof import("openclaw/plugin-sdk/ssrf-runtime")
+    >("openclaw/plugin-sdk/ssrf-runtime");
+    const transport = vi.fn(async () => new Response(new Uint8Array([1, 2, 3])));
+    fetchMock.mockImplementation((params) =>
+      fetchWithSsrFGuard({
+        ...params,
+        lookupFn: async () => [{ address: "10.0.0.5", family: 4 }],
+        fetchImpl: transport,
+      }),
+    );
+    const result = await provider.synthesize({
+      ...request,
+      providerConfig: { apiKey: "xi-test", baseUrl: "http://speech.lan:8880" },
+    });
+    expect(result.audioBuffer).toEqual(Buffer.from([1, 2, 3]));
+    expect(transport).toHaveBeenCalledWith(
+      expect.stringContaining("http://speech.lan:8880/v1/text-to-speech/"),
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
   it("keeps the configured output format in the resolved Talk config", () => {
     const config = provider.resolveTalkConfig?.({
       cfg: {},

@@ -1,7 +1,11 @@
 import type { Client } from "@larksuiteoapi/node-sdk";
 import { resolveExpiresAtMsFromDurationSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  fetchWithSsrFGuard,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+  type SsrFPolicy,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { FEISHU_HTTP_TIMEOUT_MS } from "./client-timeout.js";
 import { getFeishuUserAgent } from "./client.js";
@@ -69,18 +73,11 @@ function resolveApiBase(domain?: FeishuDomain): string {
   return "https://open.feishu.cn/open-apis";
 }
 
-function resolveAllowedHostnames(domain?: FeishuDomain): string[] {
-  if (domain === "lark") {
-    return ["open.larksuite.com"];
+function resolveStreamingSsrfPolicy(domain?: FeishuDomain): SsrFPolicy | undefined {
+  if (domain?.startsWith("http")) {
+    return ssrfPolicyFromHttpBaseUrlAllowedOrigin(domain);
   }
-  if (domain && domain !== "feishu" && domain.startsWith("http")) {
-    try {
-      return [new URL(domain).hostname];
-    } catch {
-      return [];
-    }
-  }
-  return ["open.feishu.cn"];
+  return { allowedHostnames: [domain === "lark" ? "open.larksuite.com" : "open.feishu.cn"] };
 }
 
 function cancelUnreadResponseBody(response: Response): void {
@@ -123,7 +120,7 @@ async function getToken(creds: Credentials): Promise<string> {
       headers: { "Content-Type": "application/json", "User-Agent": getFeishuUserAgent() },
       body: JSON.stringify({ app_id: creds.appId, app_secret: creds.appSecret }),
     },
-    policy: { allowedHostnames: resolveAllowedHostnames(creds.domain) },
+    policy: resolveStreamingSsrfPolicy(creds.domain),
     auditContext: "feishu.streaming-card.token",
     timeoutMs: creds.httpTimeoutMs ?? FEISHU_HTTP_TIMEOUT_MS,
   });
@@ -206,7 +203,7 @@ export class FeishuStreamingSession {
         // Token renewal can await; read the current sequence only at dispatch.
         body: JSON.stringify(body()),
       },
-      policy: { allowedHostnames: resolveAllowedHostnames(this.creds.domain) },
+      policy: resolveStreamingSsrfPolicy(this.creds.domain),
       auditContext,
       timeoutMs: this.creds.httpTimeoutMs ?? FEISHU_HTTP_TIMEOUT_MS,
     });

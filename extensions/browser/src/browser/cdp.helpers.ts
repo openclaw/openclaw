@@ -7,7 +7,11 @@ import {
   type SsrFPolicy,
   resolvePinnedHostnameWithPolicy,
 } from "openclaw/plugin-sdk/security-runtime";
-import { fetchWithSsrFGuard, isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  fetchWithSsrFGuard,
+  isLoopbackHost,
+  resolveSsrFPolicyForUrl,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { getHeadersWithAuth, stripCdpUrlCredentials } from "./cdp-auth.js";
 import { withManagedProxyForCdpUrl, withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
 import { CDP_HTTP_REQUEST_TIMEOUT_MS } from "./cdp-timeouts.js";
@@ -19,6 +23,7 @@ import {
   allowsDiscoveredCdpAuthorityChange,
   isCdpHostnameTrustedByPolicy,
   withExactHostnamePolicy,
+  withExactCdpEndpointPolicy,
 } from "./ssrf-policy-helpers.js";
 import { normalizeBrowserTimerDelayMs } from "./timer-delay.js";
 
@@ -83,7 +88,7 @@ export function scopeCdpPolicyToConfiguredEndpoint(
   if (!isLoopbackHost(hostname) && !isCdpHostnameTrustedByPolicy(ssrfPolicy, hostname)) {
     return ssrfPolicy;
   }
-  return withExactHostnamePolicy(ssrfPolicy, hostname);
+  return withExactCdpEndpointPolicy(ssrfPolicy, cdpUrl);
 }
 
 type CdpEndpointSource =
@@ -136,7 +141,10 @@ export async function assertCdpEndpointAllowed(
         ? withExactHostnamePolicy(ssrfPolicy, parsed.hostname)
         : ssrfPolicy;
     return await resolvePinnedHostnameWithPolicy(parsed.hostname, {
-      policy,
+      policy: resolveSsrFPolicyForUrl(
+        new URL(normalizeCdpHttpBaseForJsonEndpoints(cdpUrl)),
+        policy,
+      ),
     });
   } catch (error) {
     throw new BrowserCdpEndpointBlockedError({ cause: error });

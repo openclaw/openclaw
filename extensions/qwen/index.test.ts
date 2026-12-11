@@ -7,6 +7,8 @@ import {
   requireRegisteredProvider,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { applyProviderAuthConfigPatch } from "openclaw/plugin-sdk/provider-auth";
+import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import * as ssrf from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSingleProviderCatalog } from "../test-support/provider-model-test-helpers.js";
 import {
@@ -43,7 +45,51 @@ describe("qwen provider plugin", () => {
       name: "Qwen Provider",
     }));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    clearLiveCatalogCacheForTests();
+  });
+
+  it.each(["qwen", TOKEN_PLAN])(
+    "trusts private DNS only for an explicit %s catalog endpoint",
+    async (providerId) => {
+      const actualGuard = ssrf.fetchWithSsrFGuard;
+      vi.spyOn(ssrf, "fetchWithSsrFGuard").mockImplementation((params) =>
+        actualGuard({
+          ...params,
+          fetchImpl: fetch,
+          lookupFn: async () => [{ address: "10.0.0.5", family: 4 }],
+        }),
+      );
+      const run = (baseUrl?: string) =>
+        getProvider(providerId).catalog?.run({
+          config: baseUrl
+            ? { models: { providers: { [providerId]: { baseUrl, models: [] } } } }
+            : {},
+          env: {},
+          resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
+          resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+        });
+      await expect(run()).resolves.toMatchObject({
+        outcomes: [expect.objectContaining({ status: "unavailable" })],
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      await expect(run("https://catalog.lan/v1")).resolves.toMatchObject({
+        provider: {
+          models: expect.arrayContaining([expect.objectContaining({ id: "qwen3.8-max" })]),
+        },
+        outcomes: [expect.objectContaining({ status: "ready" })],
+      });
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(
+        "https://catalog.lan/v1/models",
+        expect.objectContaining({ headers: expect.any(Headers) }),
+      );
+      expect(new Headers(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).get("authorization")).toBe(
+        "Bearer synthetic-key",
+      );
+    },
+  );
 
   function authenticate(config: OpenClawConfig, providerId: string, methodId: string) {
     const method = getProvider(providerId).auth.find((entry) => entry.id === methodId);

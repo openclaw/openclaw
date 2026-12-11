@@ -18,6 +18,9 @@ const CONFIGURED_HOST = "tavily.gateway.internal";
 const CONFIGURED_URL = `https://${CONFIGURED_HOST}/search`;
 const PRIVATE_NAMES = [
   "proxy.example.internal",
+  "tavily.lan",
+  "tavily",
+  "tavily.example.com",
   "tavily.corp.local",
   "tavily.localhost",
   "10.0.0.5",

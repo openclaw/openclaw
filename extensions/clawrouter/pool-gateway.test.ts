@@ -11,6 +11,7 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => ({
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
   fetchWithSsrFGuard: mocks.fetch,
   ssrfPolicyFromHttpBaseUrlAllowedHostname: () => ({}),
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin: () => ({}),
 }));
 import plugin from "./index.js";
 

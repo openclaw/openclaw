@@ -46,6 +46,70 @@ afterEach(() => {
 });
 
 describe("strict catalog acquisition", () => {
+  it.each(["catalog.lan", "catalog", "catalog.example.com"])(
+    "trusts private DNS only for an explicit catalog override: %s",
+    async (hostname) => {
+      const baseUrl = `https://${hostname}/v1`;
+      const fetchImpl = vi.fn(async () => Response.json({ data: [{ id: "discovered" }] }));
+      fetchGuard.mockImplementation((params) =>
+        fetchWithSsrFGuard({
+          ...params,
+          fetchImpl,
+          lookupFn: async () => [{ address: "10.0.0.5", family: 4 }],
+          mode: "strict",
+        }),
+      );
+      const acquire = (allowExplicitBaseUrl: boolean, fixedEndpoint = false) =>
+        buildOpenAICompatibleProviderCatalog({
+          providerId: "demo",
+          buildProvider: () => ({ ...seed, baseUrl }),
+          allowExplicitBaseUrl,
+          modelDiscovery: fixedEndpoint
+            ? { endpointUrl: { url: `${baseUrl}/models`, requireBaseUrl: baseUrl } }
+            : undefined,
+          discoveryMode: "strict",
+          ctx: {
+            config: { models: { providers: { demo: { baseUrl, models: [] } } } },
+            env: {},
+            resolveProviderApiKey: () => ({ apiKey: "fixture-key" }),
+            resolveProviderAuth: () => {
+              throw new Error("Do not reselect auth");
+            },
+          },
+        });
+      await expect(acquire(true)).resolves.toMatchObject({
+        provider: { models: [expect.objectContaining({ id: "discovered" })] },
+        outcomes: [expect.objectContaining({ status: "ready" })],
+      });
+      await expect(acquire(false)).resolves.toMatchObject({
+        outcomes: [expect.objectContaining({ status: "unavailable" })],
+      });
+      await expect(acquire(true, true)).resolves.toMatchObject({
+        outcomes: [expect.objectContaining({ status: "unavailable" })],
+      });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the fixed upstream catalog strict when its public name resolves privately", async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ demo: { id: "demo", models: {} } }));
+    fetchGuard.mockImplementation((params) =>
+      fetchWithSsrFGuard({
+        ...params,
+        fetchImpl,
+        lookupFn: async () => [{ address: "10.0.0.5", family: 4 }],
+        mode: "strict",
+      }),
+    );
+    await expect(
+      getCachedUpstreamProviderCatalog({
+        endpoint: "https://models.opencode.ai/api.json",
+        providerId: "demo",
+      }),
+    ).rejects.toThrow(/private|blocked/i);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("keeps a shared upstream acquisition alive after one consumer cancels", async () => {
     const started = createDeferredCore();
     const responseReady = createDeferredCore();

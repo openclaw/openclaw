@@ -7,6 +7,7 @@ import {
   type SingleProviderPluginApiKeyAuthOptions,
 } from "openclaw/plugin-sdk/provider-entry";
 import { createProviderConnectionPresetAppliers } from "openclaw/plugin-sdk/provider-onboard";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { classifyQwenFailoverReason } from "./failover.js";
 import {
@@ -114,6 +115,7 @@ async function resolveQwenCatalog(
   const buildProvider = providerId === PROVIDER_ID ? buildQwenProvider : buildQwenTokenPlanProvider;
   return await buildOpenAICompatibleLiveProviderCatalog({
     discoveryMode: "strict",
+    policy: baseUrl ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl) : undefined,
     providerId,
     providerConfig: buildProvider({ baseUrl }),
     apiKey: auth.apiKey,

@@ -106,12 +106,30 @@ describe("browser navigation guard", () => {
   });
 
   it.each([
-    ["agent.internal", "agent.internal", "10.0.0.1"],
+    ["intranet.corp.internal", "intranet.corp.internal", "10.0.0.5"],
+    ["example.com", "example.com", "93.184.216.34"],
     ["sub.example.com", "*.example.com", "93.184.216.34"],
   ])("allows strict-mode hostname %s through %s", async (hostname, pattern, address) => {
     const lookupFn = createLookupFn(address);
     await expect(checkHostname(hostname, pattern, lookupFn)).resolves.toBeUndefined();
   });
+
+  it.each([
+    ["strict exact", "example.com", strictPolicy(["example.com"])],
+    ["strict wildcard", "www.example.com", strictPolicy(["*.example.com"])],
+    ["default", "example.com", {}],
+  ] as const)(
+    "blocks private DNS answers for public hosts in %s mode",
+    async (_, hostname, ssrfPolicy) => {
+      await expect(
+        assertBrowserNavigationAllowed({
+          url: `https://${hostname}`,
+          lookupFn: createLookupFn("10.0.0.5"),
+          ssrfPolicy,
+        }),
+      ).rejects.toThrow("resolves to private/internal/special-use IP address");
+    },
+  );
 
   it.each(["example.com", "evil-example.com"])(
     "does not match %s against a wildcard allowlist entry",

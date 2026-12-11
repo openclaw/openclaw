@@ -246,7 +246,7 @@ export function buildMinimaxSpeechProvider({
       const safeTimeoutMs = resolveTimerTimeoutMs(req.timeoutMs, 1);
       const { assertOkOrThrowProviderError, readProviderJsonObjectResponse } =
         await import("openclaw/plugin-sdk/provider-http");
-      const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedHostname } =
+      const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
         await import("openclaw/plugin-sdk/ssrf-runtime");
       const { assertMinimaxBaseResp, normalizeMinimaxHexAudio } =
         await import("./media-provider-runtime.js");
@@ -274,7 +274,7 @@ export function buildMinimaxSpeechProvider({
           }),
         },
         timeoutMs: safeTimeoutMs,
-        policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
+        policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(config.baseUrl),
         auditContext: "minimax.tts",
       });
       try {
