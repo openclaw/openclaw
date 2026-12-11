@@ -21,11 +21,18 @@ describe("browser hello feature catalog", () => {
     expect(next.snapshot).toEqual({ authMode: "token" });
   });
 
-  it("rejects unsolicited or unknown compact hellos, then offers no revision", () => {
+  it("rejects unsolicited or unknown compact hellos, then disables catalog negotiation", () => {
     const cache = new GatewayHelloFeatureCatalog();
     cache.accept({ ...compact(), features: full }, cache.offer([]));
     expect(() => cache.accept(compact(), [])).toThrow("unknown hello feature catalog");
-    expect(cache.offer([])).toHaveLength(1);
+    expect(cache.offer(["other", ...cache.offer(undefined)])).toEqual(["other"]);
+  });
+
+  it("does not duplicate negotiation tokens", () => {
+    const cache = new GatewayHelloFeatureCatalog();
+    cache.accept({ ...compact(), features: full }, cache.offer([]));
+    const caps = cache.offer(["other"]);
+    expect(cache.offer(caps)).toEqual(caps);
   });
 
   it("clears the cache on receiving a legacy hello", () => {

@@ -66,6 +66,8 @@ const UNANSWERED_REQUEST_SILENCE_MS = 5_000;
 const INBOUND_SILENCE_PROBE_TIMEOUT_MS = 10_000;
 const STALE_OPENING_MS = 8_000;
 
+class UnexpectedCompactHelloError extends GatewayProtocolRequestError {}
+
 export class GatewayBrowserClient {
   private readonly client: GatewayProtocolClient<ConnectPlan>;
   private pendingOwner: ReturnType<typeof Promise.withResolvers<void>> | undefined;
@@ -164,12 +166,14 @@ export class GatewayBrowserClient {
       onHello: (hello) => this.opts.onHello?.(hello),
       onConnectFailure: (error, context) => this.handleConnectFailure(error, context.plan),
       resolveClose: (context) =>
-        resolveBrowserGatewayClose(
-          context,
-          this.nativeAuthError,
-          this.pairingFailure,
-          this.pendingDeviceTokenRetry,
-        ),
+        context.connectFailure?.error instanceof UnexpectedCompactHelloError
+          ? { retry: false, notify: true }
+          : resolveBrowserGatewayClose(
+              context,
+              this.nativeAuthError,
+              this.pairingFailure,
+              this.pendingDeviceTokenRetry,
+            ),
       onClose: (context, decision) => {
         this.retireConnectDispatch();
         this.catalogRetryAbort.abort();
@@ -443,6 +447,11 @@ export class GatewayBrowserClient {
   }
 
   private handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
+    if (this.helloFeatureCatalog.disabled && hello.features?.catalogUnchanged) {
+      throw new UnexpectedCompactHelloError({
+        message: "Gateway omitted an unrequested hello catalog",
+      });
+    }
     this.helloFeatureCatalog.accept(hello, plan.params.caps);
     this.connectionHello = hello;
     // Publish this connection's identity before listeners can capture recovery intent.
@@ -605,6 +614,9 @@ export class GatewayBrowserClient {
   }
 
   private handleConnectFailure(err: GatewayProtocolRequestError, plan: ConnectPlan) {
+    if (err instanceof UnexpectedCompactHelloError) {
+      return { closeCode: CONNECT_FAILED_CLOSE_CODE, closeReason: err.message, stop: true };
+    }
     const pairing = readPairingConnectErrorDetails(err.details);
     if (
       err instanceof GatewayRequestError &&
