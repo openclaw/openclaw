@@ -177,8 +177,8 @@ function PluginPageContent(props: PluginPageProps, host: HTMLElement) {
       </Match>
       <Match when={view().mode === "remote"}>
         <section class="card lazy-view-state" role="status">
-          <div class="card-title">{t("pluginTabs.remoteFrameTitle")}</div>
-          <div class="card-sub">{t("pluginTabs.remoteFrameSubtitle")}</div>
+          <div class="card-title">{t("login.failure.remotePluginFrame.title")}</div>
+          <div class="card-sub">{t("login.failure.remotePluginFrame.summary")}</div>
         </section>
       </Match>
       <Match when={view().mode === "frame"}>

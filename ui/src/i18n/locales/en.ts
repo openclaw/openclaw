@@ -1265,9 +1265,6 @@ const startupEnglish = {
     unavailableTitle: "Plugin panel unavailable",
     unavailableSubtitle:
       "The plugin that owns this tab is not active on the connected gateway, or it did not provide a panel.",
-    remoteFrameTitle: "Not available over remote access",
-    remoteFrameSubtitle:
-      "This plugin page opens in an isolated frame that OpenClaw ID remote access can’t carry. Open it from the Gateway’s own address instead.",
   },
   logbook: {},
   board: {
