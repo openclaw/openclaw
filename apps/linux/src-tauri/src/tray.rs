@@ -127,7 +127,7 @@ impl TrayHandles {
             let _ = self._tray.app_handle().run_on_main_thread(move || {
                 if item.is_enabled().ok() != Some(enabled) {
                     let _ = item.set_enabled(enabled);
-                    crate::gateway_windows::refresh_settings(&app);
+                    crate::gateway_windows::publish_profile_catalog(&app, "", None, None);
                 }
             });
         }

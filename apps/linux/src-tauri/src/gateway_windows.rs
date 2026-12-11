@@ -2329,7 +2329,7 @@ fn notify_profile_view(view: &Webview, detail: &Value) {
     let _=view.eval(format!("if(window===window.top && location.href==={expected}) window.dispatchEvent(new CustomEvent('openclaw:gateway-profiles-changed',{{detail:{detail}}}));"));
 }
 
-fn publish_profile_catalog(
+pub(crate) fn publish_profile_catalog(
     app: &AppHandle,
     source: &str,
     previous_id: Option<&str>,
@@ -2875,12 +2875,6 @@ fn local_settings_url(url: &Url) -> bool {
         && url.path() == "/gateways.html"
 }
 
-pub(crate) fn refresh_settings(app: &AppHandle) {
-    if let Some(view) = app.get_webview(SETTINGS) {
-        notify_profile_view(&view, &json!({}));
-    }
-}
-
 pub(crate) fn open_settings(app: &AppHandle) -> Result<(), String> {
     app.state::<GatewayWindows>()
         .routing
@@ -2889,7 +2883,9 @@ pub(crate) fn open_settings(app: &AppHandle) -> Result<(), String> {
         .explicit_selection();
     schedule_primary_refresh(app, "main");
     if let Some(window) = app.get_window(SETTINGS) {
-        refresh_settings(app);
+        if let Some(view) = app.get_webview(SETTINGS) {
+            notify_profile_view(&view, &json!({}));
+        }
         window
             .show()
             .map_err(|_| "Could not show Gateway settings.")?;
