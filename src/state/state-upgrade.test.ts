@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,10 +16,24 @@ import * as legacyConfig from "../commands/doctor/shared/legacy-config-compat.js
 import { createTestModelDefinition } from "../commands/test-runtime-config-helpers.js";
 import { createConfigIO } from "../config/io.factory.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  resolveSqliteScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { readCronJobScratchState } from "../cron/scratch-store.js";
 import { createJob } from "../cron/service/jobs.js";
-import { loadCronJobsStore, saveCronJobsStore, saveCronQuarantinedJobs } from "../cron/store.js";
+import {
+  loadCronJobsStore,
+  resolveCronJobsStorePathFromConfig,
+  saveCronJobsStore,
+  saveCronQuarantinedJobs,
+} from "../cron/store.js";
+import { resolveCronStoreKeyInDatabase } from "../cron/store/paths.js";
+import { upsertCronJobRow } from "../cron/store/row-codec.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import { acquireGatewayLock, type GatewayLockHandle } from "../infra/gateway-lock.js";
@@ -33,13 +48,18 @@ import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
 import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.messages.js";
-import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
+import { MANIFEST_RESTORE_SOURCE } from "../update/rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
 import { readConfigMachineState as readMachineState } from "./config-machine-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabase, resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
@@ -1072,3 +1092,329 @@ it("admits the convergence receipt off the host thread without repeating the mai
     ).toEqual(expect.any(String));
   });
 });
+
+it.each([
+  "state",
+  "external",
+  "unregistered custom-store agent",
+  ...(process.platform === "win32" ? [] : ["symlink"]),
+])(
+  "keeps the active %s heartbeat prompt through trial migration and rollback",
+  async (sourceKind) => {
+    await withOpenClawTestState({ label: "heartbeat-restore" }, async (state) => {
+      openOpenClawStateDatabase({ env: state.env });
+      await closeOpenClawStateDatabaseAsync();
+      const workspace =
+        sourceKind === "external" ? state.path("external-workspace") : state.statePath("workspace");
+      fs.mkdirSync(workspace, { recursive: true });
+      const sourcePath = path.join(workspace, "HEARTBEAT.md");
+      const prompt = "# Heartbeat\n\n- Review the synthetic rollback fixture.\n";
+      if (sourceKind === "symlink") {
+        fs.writeFileSync(path.join(workspace, "prompt.md"), prompt);
+        fs.symlinkSync("prompt.md", sourcePath);
+      } else {
+        fs.writeFileSync(sourcePath, prompt);
+      }
+      const sessionStore =
+        sourceKind === "unregistered custom-store agent"
+          ? "archive/agents/{agentId}/sessions/sessions.json"
+          : undefined;
+      const authored = JSON.stringify({
+        agents: {
+          defaults: { heartbeat: { every: "0m" } },
+          entries: { main: { workspace, heartbeat: { every: "30m" } } },
+        },
+        skills: { workshop: { autonomous: { mode: "auto" } } },
+        ...(sessionStore ? { session: { store: sessionStore } } : {}),
+      });
+      fs.writeFileSync(state.configPath, authored);
+      const readLegacyState =
+        sourceKind === "state" || sessionStore
+          ? await seedLegacyHeartbeatState(state, sessionStore)
+          : null;
+      const originalState = readLegacyState?.();
+      if (originalState) {
+        expect(originalState).toMatchObject({
+          job: { payload_kind: "heartbeat", content: null },
+          outcome: { summary: "The synthetic backup finished." },
+        });
+      }
+      const prefix = resolvePrefix(state.env);
+      const target = path.join(prefix, "releases", "candidate", "openclaw");
+      fs.mkdirSync(target, { recursive: true });
+      const pending = await createTrialPending(
+        { runId: "heartbeat-restore", target, previous: state.stateDir, version: VERSION },
+        prefix,
+      );
+      const trial = { ...pending, phase: "trial" as const };
+      await writeTrial(trial, prefix);
+      const lock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        const result = await lock?.run(() =>
+          upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
+        );
+        expect(result, JSON.stringify(result)).toEqual({ status: "upgraded" });
+        if (sourceKind === "state") {
+          const manifestPath = path.join(path.dirname(target), ".restore");
+          const manifest = fs.readFileSync(manifestPath, "utf8");
+          const retry = await lock?.run(() =>
+            upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
+          );
+          expect(retry).toEqual({ status: "current" });
+          expect(fs.readFileSync(manifestPath, "utf8")).toBe(manifest);
+        }
+      } finally {
+        await lock?.release();
+      }
+      const { jobs } = await loadCronJobsStore();
+      expect(jobs).toHaveLength(1);
+      const [job] = jobs;
+      assert(job);
+      expect(job).toMatchObject({
+        agentId: "main",
+        enabled: true,
+        schedule: { kind: "every", everyMs: 1_800_000 },
+        payload: { kind: "agentTurn" },
+      });
+      const cronStore = resolveCronJobsStorePathFromConfig({}, state.env);
+      expect(readCronJobScratchState(cronStore, job.id, { env: state.env }).scratch).toMatchObject({
+        content: prompt,
+      });
+      await closeOpenClawStateDatabaseAsync();
+      await closeOpenClawAgentDatabasesAsync();
+      if (readLegacyState) {
+        expect(job.id).toBe("legacy-heartbeat-main");
+        expect(readLegacyState().outcome).toBeUndefined();
+      }
+      const originalSource = fs.existsSync(sourcePath)
+        ? fs.readFileSync(sourcePath, "utf8")
+        : undefined;
+      let activePrompt = prompt;
+      if (sourceKind === "state") {
+        activePrompt = "# Heartbeat\n\n- Updated in the workspace while the trial was running.\n";
+        const editorTemp = path.join(workspace, ".heartbeat-editor-tmp");
+        fs.writeFileSync(editorTemp, activePrompt);
+        fs.renameSync(editorTemp, sourcePath);
+      }
+      runInNewContext(
+        `${MANIFEST_RESTORE_SOURCE}\nrestoreManifestFiles(readRestoreManifest(trial, false));`,
+        { fs, path, trial, linked: (location: string) => path.resolve(prefix, location) },
+      );
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      expect(fs.readFileSync(sourcePath, "utf8")).toBe(activePrompt);
+      expect.soft(originalSource).toBe(prompt);
+      if (readLegacyState) {
+        expect(readLegacyState()).toEqual(originalState);
+      }
+      if (sourceKind === "symlink") {
+        expect(fs.readlinkSync(sourcePath)).toBe("prompt.md");
+      }
+    });
+  },
+);
+
+it.each([undefined, "9999.1.1"])(
+  "refuses a core-valid heartbeat trial if the prompt is edited just before config publication (writer %s)",
+  async (lastTouchedVersion) => {
+    await withOpenClawTestState({ label: "heartbeat-cutover-edit" }, async (state) => {
+      openOpenClawStateDatabase({ env: state.env });
+      await closeOpenClawStateDatabaseAsync();
+      const workspace = state.statePath("workspace");
+      fs.mkdirSync(workspace, { recursive: true });
+      const sourcePath = path.join(workspace, "HEARTBEAT.md");
+      fs.writeFileSync(sourcePath, "# Heartbeat\n\n- Review the synthetic status.\n");
+      const edited = "# Heartbeat\n\n- Review the edited synthetic status.\n";
+      const authored = JSON.stringify({
+        ...(lastTouchedVersion ? { meta: { lastTouchedVersion } } : {}),
+        agents: { entries: { main: { workspace } } },
+        channels: { telegram: { heartbeat: { showOk: true } } },
+      });
+      fs.writeFileSync(state.configPath, authored);
+      const original = await createConfigIO({
+        env: state.env,
+        configPath: state.configPath,
+        observe: false,
+        pluginValidation: "core-only",
+      }).readConfigFileSnapshot();
+      expect(original.valid).toBe(true);
+      expect(original.sourceConfig.meta?.lastTouchedVersion).toBe(lastTouchedVersion);
+      const readLegacyState = await seedLegacyHeartbeatState(state);
+      const originalState = readLegacyState();
+      expect(originalState).toMatchObject({
+        job: { payload_kind: "heartbeat", content: null },
+        outcome: { summary: "The synthetic backup finished." },
+      });
+      const upgrade = () =>
+        upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } });
+      const prefix = resolvePrefix(state.env);
+      const target = path.join(prefix, "releases", "candidate", "openclaw");
+      fs.mkdirSync(target, { recursive: true });
+      const pending = await createTrialPending(
+        { runId: "heartbeat-cutover-edit", target, previous: state.stateDir, version: VERSION },
+        prefix,
+      );
+      const trial = { ...pending, phase: "trial" as const };
+      await writeTrial(trial, prefix);
+      const commit = automaticConfigRepair.commitAutomaticConfigRepair;
+      const edit = vi
+        .spyOn(automaticConfigRepair, "commitAutomaticConfigRepair")
+        .mockImplementationOnce((plan, snapshot, beforeWrite, assertBeforePublish) =>
+          commit(plan, snapshot, beforeWrite, () => {
+            fs.writeFileSync(sourcePath, edited);
+            assertBeforePublish?.();
+          }),
+        );
+      const lock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        const result = await lock?.run(upgrade);
+        expect(result).toMatchObject({
+          status: "refused",
+          reason: expect.stringContaining("HEARTBEAT.md changed"),
+        });
+        expect(edit).toHaveBeenCalledOnce();
+        expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      } finally {
+        edit.mockRestore();
+        await lock?.release();
+        await closeOpenClawStateDatabaseAsync();
+        await closeOpenClawAgentDatabasesAsync();
+      }
+      runInNewContext(
+        `${MANIFEST_RESTORE_SOURCE}\nrestoreManifestFiles(readRestoreManifest(trial, false));`,
+        { fs, path, trial, linked: (location: string) => path.resolve(prefix, location) },
+      );
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      expect(fs.readFileSync(sourcePath, "utf8")).toBe(edited);
+      expect(readLegacyState()).toEqual(originalState);
+      if (!lastTouchedVersion) {
+        return;
+      }
+
+      await writeTrial({ ...pending, phase: "rolled-back" }, prefix);
+      const retryTarget = path.join(prefix, "releases", "candidate-retry", "openclaw");
+      fs.mkdirSync(retryTarget, { recursive: true });
+      const retry = await createTrialPending(
+        {
+          runId: "heartbeat-cutover-retry",
+          target: retryTarget,
+          previous: state.stateDir,
+          version: VERSION,
+        },
+        prefix,
+      );
+      await writeTrial({ ...retry, phase: "trial" }, prefix);
+      const retryLock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        expect(await retryLock?.run(upgrade)).toEqual({ status: "upgraded" });
+        const migrated = fs.readFileSync(state.configPath, "utf8");
+        const saved = JSON.parse(migrated);
+        expect(saved).toHaveProperty("meta.lastTouchedVersion", VERSION);
+        expect(saved).not.toHaveProperty("channels.telegram.heartbeat");
+        const { job, outcome } = readLegacyState();
+        expect(job).toMatchObject({ payload_kind: "agentTurn", content: edited });
+        assert(typeof job?.job_json === "string");
+        expect(JSON.parse(job.job_json)).toMatchObject({
+          id: "legacy-heartbeat-main",
+          enabled: true,
+          schedule: { kind: "every", everyMs: 1_800_000 },
+          payload: { kind: "agentTurn" },
+        });
+        expect(outcome).toBeUndefined();
+        expect(fs.readFileSync(sourcePath, "utf8")).toBe(edited);
+        expect(await retryLock?.run(upgrade)).toEqual({ status: "current" });
+        expect(fs.readFileSync(state.configPath, "utf8")).toBe(migrated);
+      } finally {
+        await retryLock?.release();
+      }
+    });
+  },
+);
+
+async function seedLegacyHeartbeatState(state: OpenClawTestState, unregisteredStore?: string) {
+  const { env } = state;
+  const job = makeCronJob({
+    id: "legacy-heartbeat-main",
+    name: "heartbeat-main",
+    declarationKey: "heartbeat:main",
+    agentId: "main",
+    schedule: { kind: "every", everyMs: 1_800_000 },
+    sessionTarget: "main",
+    payload: { kind: "systemEvent", text: "Legacy monitor" },
+  });
+  const cronStore = resolveCronJobsStorePathFromConfig({}, env);
+  const { db: shared } = openOpenClawStateDatabase({ env });
+  const storeKey = resolveCronStoreKeyInDatabase(shared, cronStore, env);
+  upsertCronJobRow(shared, storeKey, job, 0);
+  // The retired discriminator can only be seeded as it appeared on disk.
+  shared
+    .prepare("UPDATE cron_jobs SET payload_kind = 'heartbeat', job_json = ? WHERE job_id = ?")
+    .run(JSON.stringify({ ...job, payload: { kind: "heartbeat" } }), job.id);
+  await closeOpenClawStateDatabaseAsync();
+
+  const agentId = unregisteredStore ? "retired" : "main";
+  const scope = {
+    agentId,
+    storePath: resolveSessionStorePathCore(unregisteredStore, { agentId, env }),
+    sessionKey: `agent:${agentId}:main`,
+    env,
+  };
+  const now = Date.now();
+  await replaceSessionEntry(scope, {
+    sessionId: "legacy-heartbeat-session",
+    lifecycleRevision: "generation-1",
+    updatedAt: now,
+  });
+  const options = toDatabaseOptions(resolveSqliteScope(scope));
+  const agentPath = resolveOpenClawAgentSqlitePath(options);
+  const { db: agent } = openOpenClawAgentDatabase(options);
+  agent
+    .prepare(
+      `INSERT INTO heartbeat_outcomes
+       (session_key, run_session_key, outcome, summary, occurred_at, updated_at)
+       VALUES (?, ?, 'progress', 'The synthetic backup finished.', ?, ?)`,
+    )
+    .run(scope.sessionKey, scope.sessionKey, now, now);
+  await closeOpenClawAgentDatabasesAsync();
+
+  if (unregisteredStore) {
+    const { db: registry } = openOpenClawStateDatabase({ env });
+    registry.prepare("DELETE FROM agent_databases WHERE agent_id = ?").run(agentId);
+    expect(
+      registry.prepare("SELECT path FROM agent_databases WHERE agent_id = ?").get(agentId),
+    ).toBeUndefined();
+    await closeOpenClawStateDatabaseAsync();
+  }
+
+  return () => {
+    using stateDb = new DatabaseSync(state.statePath("state", "openclaw.sqlite"), {
+      readOnly: true,
+    });
+    using agentDb = new DatabaseSync(agentPath, { readOnly: true });
+    return {
+      job: stateDb
+        .prepare(
+          `SELECT j.job_id, j.payload_kind, j.job_json, s.content
+           FROM cron_jobs AS j
+           LEFT JOIN cron_job_scratch AS s
+             ON s.store_key = j.store_key AND s.job_id = j.job_id
+           WHERE j.store_key = ? AND j.job_id = ?`,
+        )
+        .get(storeKey, job.id),
+      outcome: agentDb
+        .prepare("SELECT * FROM heartbeat_outcomes WHERE session_key = ?")
+        .get(scope.sessionKey),
+    };
+  };
+}

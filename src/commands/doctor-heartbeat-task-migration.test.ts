@@ -186,6 +186,28 @@ async function taskState(fixture: Fixture, agentId = "main") {
 }
 
 describe("heartbeat scratch task cron migration", () => {
+  it("does not create a fixed-store database to clear timestamps for a missing session", async () => {
+    const fixture = await createFixture(2_000_000_000_000, undefined, "ops");
+    fixture.cfg.agents!.defaults!.sessionStore = { agentId: "ops" };
+    fixture.cfg.session = { store: "sessions/custom.json" };
+    const databasePath = path.join(fixture.env.OPENCLAW_STATE_DIR, "sessions", "custom.ops.sqlite");
+    const session = await resolveLegacyHeartbeatSession(
+      fixture.cfg,
+      "ops",
+      undefined,
+      undefined,
+      fixture.env,
+    );
+    expect(session.entry).toBeUndefined();
+    await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    expect((await migrate(fixture)).warnings).toEqual([]);
+    expect(await readTasks(fixture)).toContainEqual(
+      expect.objectContaining({ agentId: "ops", name: "inbox" }),
+    );
+    await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it.each(["pending", "complete"])(
     "repairs %s task definitions after runs without changing edits",
     async (phase) => {

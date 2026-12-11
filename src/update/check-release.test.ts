@@ -9,6 +9,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
 import { checkRelease } from "./check-release.js";
 
 let root: string;
@@ -84,6 +85,53 @@ it.each([
     }
   },
 );
+
+const legacyHeartbeatAndWorkshop = JSON.stringify({
+  agents: {
+    defaults: { heartbeat: { every: "0m" } },
+    entries: { main: { heartbeat: { every: "30m" } } },
+  },
+  skills: { workshop: { autonomous: { mode: "auto" } } },
+});
+
+it("admits the legacy heartbeat and Workshop combination without writing config", async () => {
+  const authored = legacyHeartbeatAndWorkshop;
+  await fs.writeFile(configPath, authored);
+  expect(await checkRelease({ env, configPath })).toMatchObject({ ok: true });
+  expect(await fs.readFile(configPath, "utf8")).toBe(authored);
+});
+
+it.each([
+  ["legacy heartbeat cadence", legacyHeartbeatAndWorkshop],
+  [
+    "core-valid channel heartbeat visibility",
+    JSON.stringify({ channels: { telegram: { heartbeat: { showOk: true } } } }),
+  ],
+])("refuses %s when a current-schema agent database cannot be restored", async (_, authored) => {
+  const agentPath = path.join(root, "logs", "openclaw-agent.sqlite");
+  await fs.mkdir(path.dirname(agentPath));
+  const agent = openNodeSqliteDatabase(agentPath);
+  agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
+  agent.close();
+  const shared = openNodeSqliteDatabase(path.join(root, "state", "openclaw.sqlite"));
+  shared.exec(OPENCLAW_STATE_SCHEMA_SQL);
+  shared.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  shared
+    .prepare("INSERT INTO agent_databases VALUES (?, ?, ?, 1, 0)")
+    .run("main", agentPath, OPENCLAW_AGENT_SCHEMA_VERSION);
+  shared.close();
+  expect(await checkRelease({ env, configPath })).toMatchObject({ ok: true });
+  const filesBefore = listDirectoryTreeStrictSync(root);
+  const agentBefore = await fs.readFile(agentPath);
+  await fs.writeFile(configPath, authored);
+  expect(await checkRelease({ env, configPath })).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("after retiring legacy heartbeat state"),
+  });
+  expect(await fs.readFile(agentPath)).toEqual(agentBefore);
+  expect(await fs.readFile(configPath, "utf8")).toBe(authored);
+  expect(listDirectoryTreeStrictSync(root)).toEqual(filesBefore);
+});
 
 it.runIf(process.platform === "linux")(
   "refuses a repair that would replace a mounted config",

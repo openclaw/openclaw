@@ -250,6 +250,11 @@ describe("Doctor pending heartbeat context", () => {
     const roomRow = { ...f.row, session_key: legacyKey, run_session_key: legacyKey };
     f.insert(roomRow);
 
+    await expect(migrateHeartbeatOutcomes(f.cfg, f.env, { releaseTrial: true })).rejects.toThrow(
+      "Heartbeat outcomes require session-key repair outside this release trial",
+    );
+    expect(f.pending()).toContainEqual(roomRow);
+
     await migrateHeartbeatOutcomes(f.cfg, f.env);
 
     expect(f.pending()).toEqual([]);

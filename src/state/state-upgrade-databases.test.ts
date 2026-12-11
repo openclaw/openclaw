@@ -6,6 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import { normalizeHeartbeatRepairSource } from "../commands/doctor-automatic-heartbeat-repair.js";
+import { createConfigIO } from "../config/io.factory.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
@@ -16,10 +18,121 @@ import {
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
-import { discoverDatabases, preflightStateUpgrade } from "./state-upgrade-databases.js";
+import {
+  discoverDatabases,
+  isUpgradeRestorePath,
+  planStateUpgradeRecovery,
+  preflightStateUpgrade,
+} from "./state-upgrade-databases.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
+
+it("allows rollback of a new store within a mounted state root", () => {
+  const root = fs.realpathSync(dirs.make("state-boundary-mount-"));
+  const mountedSubdir = path.join(root, "state");
+  const nested = path.join(mountedSubdir, "existing");
+  fs.mkdirSync(nested, { recursive: true });
+  const containedAddition = path.join(root, "agents", "new", "agent", "openclaw-agent.sqlite");
+  const separateAddition = path.join(mountedSubdir, "openclaw.sqlite");
+  const read = fs.readFileSync;
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "linux" });
+  try {
+    vi.spyOn(fs, "readFileSync").mockImplementation((file, options) =>
+      file === "/proc/self/mountinfo"
+        ? [
+            `1 0 0:1 / ${root} rw - ext4 /dev/synthetic rw`,
+            `2 1 0:1 / ${mountedSubdir} rw - ext4 /dev/synthetic rw`,
+          ].join("\n")
+        : read(file, options),
+    );
+    const options = { requireContainedAddition: true };
+    expect(isUpgradeRestorePath(root, containedAddition, options)).toBe(true);
+    expect(isUpgradeRestorePath(root, separateAddition, options)).toBe(false);
+    expect(isUpgradeRestorePath(root, path.join(nested, "openclaw.sqlite"), options)).toBe(false);
+  } finally {
+    Object.defineProperty(process, "platform", { value: platform });
+  }
+});
+
+it("ignores an empty unconfigured agent directory when planning heartbeat recovery", async () => {
+  const root = dirs.make("state-heartbeat-unconfigured-");
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  const main = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+  const removed = path.join(root, "agents", "removed", "agent", "openclaw-agent.sqlite");
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  fs.mkdirSync(path.dirname(main), { recursive: true });
+  fs.mkdirSync(path.dirname(removed), { recursive: true });
+  {
+    using db = new DatabaseSync(shared);
+    db.exec(OPENCLAW_STATE_SCHEMA_SQL);
+    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  }
+  {
+    using db = new DatabaseSync(main);
+    db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
+  }
+  await expect(
+    preflightStateUpgrade(
+      { OPENCLAW_STATE_DIR: root },
+      {
+        agents: { entries: { main: {} } },
+        database: { families: { agent: { engine: "postgres" } } },
+      },
+      { retireLegacyHeartbeat: true },
+    ),
+  ).resolves.toMatchObject({
+    targets: expect.arrayContaining([expect.objectContaining({ path: main })]),
+  });
+  expect(fs.existsSync(removed)).toBe(false);
+});
+
+it("protects the custom store of an agent whose legacy ID Doctor disambiguates", async () => {
+  const root = dirs.make("state-heartbeat-normalized-roster-");
+  const configPath = path.join(root, "openclaw.json");
+  const env = { HOME: root, OPENCLAW_STATE_DIR: root, OPENCLAW_CONFIG_PATH: configPath };
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({
+      agents: {
+        defaults: { heartbeat: { every: "0m" } },
+        list: [{ id: "main" }, { id: "Main", heartbeat: { every: "30m" } }],
+      },
+      session: { store: "custom/{agentId}/store.sqlite" },
+    }),
+  );
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  const originalAgent = path.join(root, "custom", "main", "store.sqlite");
+  const normalizedAgent = path.join(root, "custom", "main-2", "store.sqlite");
+  for (const file of [shared, originalAgent, normalizedAgent]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    using db = new DatabaseSync(file);
+    if (file === shared) {
+      db.exec(OPENCLAW_STATE_SCHEMA_SQL);
+      db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+    } else {
+      db.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
+    }
+  }
+  const { snapshot } = await createConfigIO({
+    env,
+    configPath,
+    observe: false,
+    pluginValidation: "core-only",
+  }).readConfigFileSnapshotForWrite();
+  const heartbeatSourceConfig = normalizeHeartbeatRepairSource(snapshot).sourceConfig;
+  expect(heartbeatSourceConfig.agents?.entries?.["main-2"]).toMatchObject({
+    heartbeat: { every: "30m" },
+  });
+  const options = { retireLegacyHeartbeat: true, heartbeatSourceConfig };
+  const inventory = await discoverDatabases(root, snapshot.config, env, options);
+  const recovery = planStateUpgradeRecovery(inventory, root, heartbeatSourceConfig, options);
+  expect(recovery.refusal).toBeUndefined();
+  expect(recovery.protectedTargets.map((target) => target.path)).toEqual(
+    expect.arrayContaining([originalAgent, normalizedAgent, shared]),
+  );
+});
 
 it.each(["external", "logs", "tmp", "npm", "node_modules", "git-install", "deep", "symlink"])(
   "refuses an uncovered %s store only when its reader floor rises",

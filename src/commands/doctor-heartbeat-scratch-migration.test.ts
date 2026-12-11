@@ -21,6 +21,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
 import { ensureHeartbeatMonitorJobs } from "./doctor-heartbeat-cadence-migration.js";
+import * as heartbeatOutcomes from "./doctor-heartbeat-outcome-migration.js";
 import {
   maybeMigrateHeartbeatCadenceToCron,
   retireHeartbeatWithDoctor,
@@ -106,6 +107,42 @@ function sharedHeartbeatConfig(workspace: string, ollamaEvery = "0m") {
 }
 
 describe("HEARTBEAT.md cron scratch migration", () => {
+  it.each(["first import", "retry"])(
+    "refuses an edited workspace source before the release trial cutover (%s)",
+    async (attempt) => {
+      const original = "# Checklist\n\n- Review the synthetic backup.\n";
+      const edited = "# Checklist\n\n- Check the edited synthetic instructions.\n";
+      const fixture = await createFixture(original);
+      if (attempt === "retry") {
+        expect(
+          await maybeMigrateHeartbeatFilesToScratch({
+            cfg: fixture.cfg,
+            shouldRepair: true,
+            preserveScratchSource: true,
+          }),
+        ).toMatchObject({ warnings: [] });
+      }
+
+      const migrateOutcomes = heartbeatOutcomes.migrateHeartbeatOutcomes;
+      vi.spyOn(heartbeatOutcomes, "migrateHeartbeatOutcomes").mockImplementationOnce(
+        async (...args) => {
+          await migrateOutcomes(...args);
+          const replacement = path.join(fixture.workspace, "heartbeat-edit.tmp");
+          await fs.writeFile(replacement, edited);
+          await fs.rename(replacement, fixture.heartbeatPath);
+        },
+      );
+
+      await expect(
+        retireHeartbeatWithDoctor(fixture.cfg, process.env, undefined, { releaseTrial: true }),
+      ).rejects.toThrow("HEARTBEAT.md changed during migration");
+      await expectFile(fixture.heartbeatPath, edited);
+      const { monitor, storePath } = await loadMonitor();
+      expect(readCronJobScratchState(storePath, monitor.id).scratch?.content).toBe(original);
+      expect(receipt(storePath)).toMatchObject({ jobId: monitor.id, phase: "pending" });
+    },
+  );
+
   it.each(
     ["file", "imported scratch"].flatMap((source) =>
       Object.entries({ LF: "\n", CRLF: "\r\n", CR: "\r" }).flatMap(([ending, newline]) =>

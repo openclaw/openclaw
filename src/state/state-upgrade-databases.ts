@@ -15,6 +15,7 @@ import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-di
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import {
+  resolveAllAgentSessionStoreCandidateTargetsSync,
   resolveConfiguredAgentDatabaseTargets,
   resolveConfiguredSessionStoreTargets,
 } from "../config/sessions/targets.js";
@@ -22,9 +23,11 @@ import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
+import { isPathInside, isPathStrictlyInside } from "../infra/path-guards.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
@@ -93,6 +96,7 @@ export type DatabaseTarget = {
 
 export type StateUpgradeInventory = {
   targets: DatabaseTarget[];
+  prospectiveTargets?: DatabaseTarget[];
   metadataRows: PluginMetadataStateRow[];
   registeredAgents: { agentId: string; path: string }[];
   legacySources?: boolean;
@@ -127,6 +131,7 @@ export async function discoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
+  options?: StateUpgradeRecoveryOptions,
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
@@ -248,8 +253,27 @@ export async function discoverDatabases(
       await add("agent", target.path, target.agentId);
     }
   }
+  if (options?.retireLegacyHeartbeat) {
+    // Retirement can see agents and custom stores only the normalized roster selects.
+    const { resolveTargetSqlitePath } =
+      await import("../infra/session-sqlite-migration-readers.js");
+    const retirementTargets = resolveAllAgentSessionStoreCandidateTargetsSync(
+      options.heartbeatSourceConfig ?? config,
+      { env, registeredDatabases: registeredAgents },
+    );
+    for (const target of retirementTargets) {
+      if (retainedAgentIds.has(target.agentId)) {
+        continue;
+      }
+      const pathname = resolveTargetSqlitePath(target, env);
+      if (fs.existsSync(pathname)) {
+        await add("agent", pathname, target.agentId);
+      }
+    }
+  }
   const inventory = { targets, metadataRows, stateAppVersion, registeredAgents };
-  if (!targets.some((target) => target.version === 0)) {
+  const prospectiveTargets = targets.filter((target) => target.version === 0);
+  if (prospectiveTargets.length === 0) {
     return inventory;
   }
 
@@ -260,6 +284,12 @@ export async function discoverDatabases(
   return {
     ...inventory,
     targets: legacySources ? targets : targets.filter((target) => target.version !== 0),
+    // Outside legacy imports, heartbeat can create shared state but only edits existing sessions.
+    prospectiveTargets: legacySources
+      ? prospectiveTargets
+      : prospectiveTargets.filter(
+          (target) => target.kind === "state" || fs.existsSync(target.path),
+        ),
     legacySources,
   };
 }
@@ -423,7 +453,7 @@ export function outdatedDatabases(targets: readonly DatabaseTarget[]): DatabaseT
   return targets.filter((target) => target.version > 0 && target.version < expectedVersion(target));
 }
 
-/** Only a raised reader floor needs a rollback image. Keep classification with inventory. */
+/** A raised reader floor needs a rollback image even when startup has no config repair. */
 export function floorRaisingDatabases(targets: readonly DatabaseTarget[]): DatabaseTarget[] {
   return targets.filter((target) => {
     const supported = expectedVersion(target);
@@ -435,31 +465,65 @@ export function floorRaisingDatabases(targets: readonly DatabaseTarget[]): Datab
   });
 }
 
-/** The resident launcher still restores build-named images through its frozen scan. */
-export function stateUpgradeRefusal(
-  { targets }: StateUpgradeInventory,
+export type StateUpgradeRecoveryOptions = {
+  retireLegacyHeartbeat?: boolean;
+  heartbeatSourceConfig?: OpenClawConfig;
+};
+
+/** Use the same recovery plan while the old Gateway serves and after exclusive handoff. */
+export function planStateUpgradeRecovery(
+  inventory: StateUpgradeInventory,
   stateDir: string,
-): string | undefined {
-  const protectedTargets = floorRaisingDatabases(targets);
-  if (protectedTargets.length === 0) {
-    return undefined;
-  }
-  for (const target of protectedTargets) {
+  config: OpenClawConfig,
+  options: StateUpgradeRecoveryOptions = {},
+): { protectedTargets: DatabaseTarget[]; refusal?: string } {
+  const floorTargets = floorRaisingDatabases(inventory.targets);
+  for (const target of floorTargets) {
     if (!isUpgradeRestorePath(stateDir, target.path)) {
-      return `The release trial cannot restore database ${target.path} after raising its reader floor. Move it to a real directory inside ${stateDir}, at most four directories deep and outside git-install, npm, node_modules, tmp and logs. For an agent use agents/<agent-id>/agent/openclaw-agent.sqlite, without backup or companion suffixes, and update its registration/configuration. Replace symlinked or separately mounted directories with local directories before retrying openclaw update.`;
+      return {
+        protectedTargets: floorTargets,
+        refusal: `The release trial cannot restore database ${target.path} after raising its reader floor. Move it to a real directory inside ${stateDir}, at most four directories deep and outside git-install, npm, node_modules, tmp and logs. For an agent use agents/<agent-id>/agent/openclaw-agent.sqlite, without backup or companion suffixes, and update its registration/configuration. Replace symlinked or separately mounted directories with local directories before retrying openclaw update.`,
+      };
     }
   }
-  return undefined;
+  if (!options.retireLegacyHeartbeat) {
+    return { protectedTargets: floorTargets };
+  }
+
+  // Restoring legacy config also requires the shared automation state and agent
+  // session state that Doctor can retire, even with no physical schema change.
+  const protectedTargets = [
+    ...new Map(
+      [...inventory.targets, ...(inventory.prospectiveTargets ?? [])].map((target) => [
+        target.path,
+        target,
+      ]),
+    ).values(),
+  ];
+  const engines = resolveDatabaseFamilyEngines(config);
+  for (const target of protectedTargets) {
+    if (
+      (target.version === 0 && engines[target.kind] === "postgres") ||
+      !isUpgradeRestorePath(stateDir, target.path, { requireContainedAddition: true })
+    ) {
+      return {
+        protectedTargets,
+        refusal: `The release trial cannot recover database ${target.path} after retiring legacy heartbeat state. Stop the Gateway and run openclaw doctor --fix with a version that supports this migration before retrying the update. Nothing live was changed.`,
+      };
+    }
+  }
+  return { protectedTargets };
 }
 
 /** Candidate preparation runs this read-only check while the previous Gateway serves. */
 export async function preflightStateUpgrade(
   env: NodeJS.ProcessEnv,
   config: OpenClawConfig,
+  options?: StateUpgradeRecoveryOptions,
 ): Promise<StateUpgradeInventory> {
   const stateDir = path.resolve(resolveStateDir(env));
   const inventory: StateUpgradeInventory = fs.existsSync(stateDir)
-    ? await discoverDatabases(stateDir, config, env)
+    ? await discoverDatabases(stateDir, config, env, options)
     : { targets: [], metadataRows: [], registeredAgents: [] };
   for (const target of inventory.targets) {
     const supported = expectedVersion(target);
@@ -469,11 +533,15 @@ export async function preflightStateUpgrade(
       );
     }
   }
-  const refusal = stateUpgradeRefusal(inventory, stateDir);
+  const { refusal, protectedTargets } = planStateUpgradeRecovery(
+    inventory,
+    stateDir,
+    config,
+    options,
+  );
   if (refusal) {
     throw new Error(refusal);
   }
-  const protectedTargets = floorRaisingDatabases(inventory.targets);
   const postgres = protectedTargets.filter((target) => target.engine === "postgres");
   if (postgres.length > 0) {
     await preflightPostgresUpgrade(
@@ -484,28 +552,68 @@ export async function preflightStateUpgrade(
   return inventory;
 }
 
+function readUpgradeLinuxMountPoints(): string[] {
+  return fs
+    .readFileSync("/proc/self/mountinfo", "utf8")
+    .split("\n")
+    .map((line) => decodeMountInfoPath(line.split(" ")[4] ?? ""))
+    .filter(Boolean);
+}
+
+function isUpgradeFileMount(file: string): boolean {
+  return (
+    process.platform === "linux" &&
+    readUpgradeLinuxMountPoints().includes(resolvePathViaExistingAncestorSync(file))
+  );
+}
+
+function crossesNestedUpgradeMount(stateDir: string, file: string): boolean {
+  // The configured state root can be a mount. A descendant mount is a separate boundary.
+  return (
+    process.platform === "linux" &&
+    readUpgradeLinuxMountPoints().some(
+      (mount) => isPathStrictlyInside(stateDir, mount) && isPathInside(mount, file),
+    )
+  );
+}
+
 /** Paths whose build-named image the frozen launcher can discover and rename. */
-export function isUpgradeRestorePath(stateDir: string, file: string): boolean {
+export function isUpgradeRestorePath(
+  stateDir: string,
+  file: string,
+  options?: { requireContainedAddition?: boolean },
+): boolean {
   // Absent stores use the launcher's existing addition-removal receipt.
-  const stat = fs.statSync(file, { throwIfNoEntry: false });
-  if (!stat) {
+  let existing = file;
+  let stat = fs.statSync(existing, { throwIfNoEntry: false });
+  if (!stat && !options?.requireContainedAddition) {
     return true;
+  }
+  while (!stat) {
+    if (fs.lstatSync(existing, { throwIfNoEntry: false })) {
+      return false;
+    }
+    const parent = path.dirname(existing);
+    if (parent === existing) {
+      return false;
+    }
+    existing = parent;
+    stat = fs.statSync(existing, { throwIfNoEntry: false });
   }
   const relative = path.relative(stateDir, file);
   const parts = relative.split(path.sep);
   const canonical = resolvePathViaExistingAncestorSync(file);
+  const canonicalStateDir = fs.realpathSync(stateDir);
   return (
     relative !== ".." &&
     !relative.startsWith(`..${path.sep}`) &&
     !path.isAbsolute(relative) &&
     parts.length <= 5 &&
-    path.relative(fs.realpathSync(stateDir), canonical) === relative &&
+    path.relative(canonicalStateDir, canonical) === relative &&
     stat.dev === fs.statSync(stateDir).dev &&
-    (process.platform !== "linux" ||
-      !fs
-        .readFileSync("/proc/self/mountinfo", "utf8")
-        .split("\n")
-        .some((line) => decodeMountInfoPath(line.split(" ")[4] ?? "") === canonical)) &&
+    !(options?.requireContainedAddition
+      ? crossesNestedUpgradeMount(canonicalStateDir, canonical)
+      : isUpgradeFileMount(existing)) &&
     !parts.some(
       (part, index) =>
         /\.pre-[^/]+$|\.pre-startup-migration-|\.scoped\.bak$|\.sqlite[^/]*\.bak$|^openclaw-media-persistence-recovery-|-(wal|shm|journal)$|\.seal$/u.test(

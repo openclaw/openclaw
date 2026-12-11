@@ -295,8 +295,13 @@ export async function commitAutomaticConfigRepair(
   plan: AutomaticConfigRepairPlan,
   snapshot: ConfigFileSnapshot,
   beforeWrite?: (snapshot: ConfigFileSnapshot) => Promise<void>,
+  assertBeforePublish?: () => void,
 ): Promise<void> {
-  if (!beforeWrite && isDeepStrictEqual(plan.config, snapshot.sourceConfig)) {
+  if (
+    !beforeWrite &&
+    !assertBeforePublish &&
+    isDeepStrictEqual(plan.config, snapshot.sourceConfig)
+  ) {
     return;
   }
   await transformConfigFile({
@@ -322,6 +327,7 @@ export async function commitAutomaticConfigRepair(
     writeOptions: {
       expectedConfigPath: snapshot.path,
       auditOrigin: "doctor",
+      assertBeforePublish,
       // Writes no longer read the migration ledger. Carry the admitted pending
       // facts so a deferred plugin's legacy settings stay preserved, not rejected.
       deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
