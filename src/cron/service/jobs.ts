@@ -49,7 +49,7 @@ import {
   assertTriggerSupport,
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
-import { mergeCronPayload } from "./payload-merge.js";
+import { applyCronToolsAllowExact, mergeCronPayload } from "./payload-merge.js";
 import { describeCronHostExecutionRestriction } from "./state.js";
 
 type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
@@ -583,8 +583,7 @@ export function applyDeclarativeJobSpec(
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
-  const previousToolsAllow = job.payload.toolsAllow;
-  const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;
+  const previousPayload = job.payload;
   // Name, session routing, owner, and retention remain outside declaration
   // convergence; changing those uses cron.update and cannot retarget an identity.
   const displayName = normalizeDeclarativeLabel(input.displayName, "displayName");
@@ -629,12 +628,13 @@ export function applyDeclarativeJobSpec(
   } else {
     delete job.trigger;
   }
+  applyCronToolsAllowExact(previousPayload, input.payload, job.payload);
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
-    if (previousToolsAllow !== undefined) {
+    if (previousPayload.toolsAllow !== undefined) {
       // Omitted declaration fields preserve explicit authority already stored
       // on the job, including the server-managed creator-default marker.
-      job.payload.toolsAllow = [...previousToolsAllow];
-      if (previousToolsAllowIsDefault === true) {
+      job.payload.toolsAllow = [...previousPayload.toolsAllow];
+      if (previousPayload.toolsAllowIsDefault === true) {
         job.payload.toolsAllowIsDefault = true;
       }
     } else if (!previouslyUsedToolRuntime) {

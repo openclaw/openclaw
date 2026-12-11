@@ -8,6 +8,7 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { toolGrantNames, isExactToolGrant } from "../../shared/tool-grant.js";
 import { resolvePreparedRunAdmission } from "../admitted-run-context.js";
 import { resolveAgentRunCwd } from "../agent-scope.js";
 import {
@@ -61,14 +62,15 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
   }
   // Only tools that may execute reach the CLI: a session fork lists every session tool but runs
   // only its own. An empty list is a tool-free run.
+  const runNames = toolGrantNames(params.toolsAllow);
   const allowed =
-    params.toolExecutionAllow?.filter(
-      (tool) => !params.toolsAllow || params.toolsAllow.includes(tool),
-    ) ?? params.toolsAllow;
+    params.toolExecutionAllow?.filter((tool) => !runNames || runNames.includes(tool)) ?? runNames;
   if (!allowed) {
     return undefined;
   }
-  const names = allowed.map(normalizeToolPolicyName);
+  const names = isExactToolGrant(params.toolsAllow)
+    ? allowed
+    : allowed.map(normalizeToolPolicyName);
   if (names.some((name) => !name || name.includes("*"))) {
     return undefined;
   }

@@ -4,6 +4,7 @@
  */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { exactToolGrant, isExactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 import { CORE_TOOL_GROUPS } from "./tool-catalog.js";
 
 export { resolveCoreToolProfilePolicy as resolveToolProfilePolicy } from "./tool-catalog.js";
@@ -43,9 +44,35 @@ export function attachToolAllowlistIntersection(
 
 /** Reads independent restrictions attached by a modifying-hook merger. */
 export function readToolAllowlistIntersection(
-  toolsAllow: readonly string[],
+  toolsAllow: ToolGrant<readonly string[]>,
 ): readonly string[][] | undefined {
+  if (isExactToolGrant(toolsAllow)) {
+    return undefined;
+  }
   return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
+}
+
+export function copyToolGrant(grant: ToolGrant<readonly string[]>): ToolGrant;
+export function copyToolGrant(
+  grant: ToolGrant<readonly string[]> | undefined,
+): ToolGrant | undefined;
+export function copyToolGrant(
+  grant: ToolGrant<readonly string[]> | undefined,
+): ToolGrant | undefined {
+  if (!grant) {
+    return undefined;
+  }
+  if (isExactToolGrant(grant)) {
+    return exactToolGrant([...grant.allow]);
+  }
+  const copy = [...grant];
+  const restrictions = readToolAllowlistIntersection(grant);
+  return restrictions
+    ? attachToolAllowlistIntersection(
+        copy,
+        restrictions.map((names) => names.slice()),
+      )
+    : copy;
 }
 
 /**

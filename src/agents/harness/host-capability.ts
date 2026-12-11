@@ -39,7 +39,7 @@ import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
-import { isToolExecutionAllowed } from "../tool-policy-shared.js";
+import { isToolExecutionAllowed, copyToolGrant } from "../tool-policy-shared.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -111,7 +111,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
   const loopbackAttempt = Object.freeze({
     ...attempt,
-    toolsAllow: attempt.toolsAllow && [...attempt.toolsAllow],
+    toolsAllow: copyToolGrant(attempt.toolsAllow),
   });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;

@@ -10,6 +10,7 @@ import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "../agent
 import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { exactToolGrant } from "../shared/tool-grant.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -596,6 +597,13 @@ it("lets a script payload prepare for its whole budget", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("prepares a condition of an exact job with only its concrete tool names", async () => {
+  const { evaluate, prepareRuntime } = createEvaluator();
+  await evaluate({ toolsAllow: ["*", "GrOuP:fs", "Probe"], toolsAllowExact: true });
+  const toolsAllow = prepareRuntime.mock.calls[0]?.[0].toolsAllow;
+  expect(toolsAllow).toEqual(exactToolGrant(["probe"]));
 });
 
 it("forwards scheduled provenance and invalidates cached authority when it changes", async () => {

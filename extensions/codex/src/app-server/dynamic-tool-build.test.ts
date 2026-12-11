@@ -566,6 +566,14 @@ it.each(["searchable", "direct"] as const)(
   },
 );
 
+it("exposes only the literal tool on an exact scheduled turn", async () => {
+  params.toolsAllow = [];
+  params.exactToolGrant = { mode: "exact", allow: ["read"] };
+  mockTools(["read", "skills_read"]);
+  const tools = await buildTools({ sandbox: null, nativeToolSurfaceEnabled: false });
+  expect(tools.map((tool) => tool.name)).toEqual(["read"]);
+});
+
 it.each(["core policy", "Codex excludes", "turn allowlist"])(
   "denies real delegation via %s",
   async (policy) => {

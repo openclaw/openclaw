@@ -11,6 +11,7 @@ import type { TelegramPostingRestriction } from "../channels/telegram-posting-re
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ScheduledRequesterCeiling } from "../gateway/scheduled-requester-ceiling.types.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
   ScheduledExecutionContextResult,
@@ -36,7 +37,7 @@ type ScheduledOccurrenceRun = {
   runId: string;
   runSessionKey: string;
   executionSessionDelivery?: DeliveryContext;
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   /** Restored operator source authority, when the occurrence carries one. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };

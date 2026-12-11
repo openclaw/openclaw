@@ -4,8 +4,10 @@
  * targets it needs. Leaf module: agent tools import it without cron's graph.
  */
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import { copyToolGrant } from "../agents/tool-policy-shared.js";
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { ScheduledMemoryParent } from "../plugins/memory-audience.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type {
   ScheduledExecutionContextResult,
   ScheduledExecutionFacts,
@@ -97,13 +99,16 @@ export function readScheduledToolTargets(
  */
 export function readScheduledToolOptions(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
-  toolsAllow: readonly string[] | undefined,
-): { scheduledToolTargets?: ScheduledToolTargets; runtimeToolAllowlist?: string[] } {
+  toolsAllow: ToolGrant<readonly string[]> | undefined,
+): { scheduledToolTargets?: ScheduledToolTargets; runtimeToolAllowlist?: ToolGrant } {
   const scheduledToolTargets = readScheduledToolTargets(owner);
   if (!scheduledToolTargets) {
     return {};
   }
-  return { scheduledToolTargets, ...(toolsAllow ? { runtimeToolAllowlist: [...toolsAllow] } : {}) };
+  return {
+    scheduledToolTargets,
+    ...(toolsAllow ? { runtimeToolAllowlist: copyToolGrant(toolsAllow) } : {}),
+  };
 }
 
 /**

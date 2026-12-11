@@ -63,14 +63,14 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
       : {}),
     // Follow the command-schedule envelope: older readers quarantine an unknown kind
     // instead of silently running an Access-constrained job with inherited Access.
-    ...(rest.cyberAccessProgram !== undefined &&
-    payload?.kind === "agentTurn" &&
+    ...(payload?.kind === "agentTurn" &&
+    (payload.toolsAllowExact === true || rest.cyberAccessProgram !== undefined) &&
     rest.pluginCommand === undefined
       ? {
           payload: {
             ...payload,
             ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
-            kind: "accessAgentTurn",
+            kind: payload.toolsAllowExact === true ? "exactAgentTurn" : "accessAgentTurn",
           },
         }
       : {}),
@@ -126,7 +126,8 @@ export function decodeStoredCronJobConfig(
     ...(schedule?.kind === "sandbox-stream" && streamSandbox
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
-    ...(payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined
+    ...((payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined) ||
+    (payload?.kind === "exactAgentTurn" && payload.toolsAllowExact === true)
       ? { payload: { ...payload, kind: "agentTurn" } }
       : {}),
     // Only the private envelope selects the reserved runner; without it the row stays invalid.

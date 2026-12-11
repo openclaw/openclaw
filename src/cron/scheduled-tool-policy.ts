@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { snapshotOwnCronRecord } from "./own-record.js";
 
 /** Closed, server-authored origin of an account-scoped scheduled tool cap. */
@@ -244,7 +245,7 @@ export function normalizeCronScheduledToolPolicy(
 
 /** Resolves trusted provenance only when it is consistent with the persisted job owner. */
 export function resolveCronScheduledToolPolicy(params: {
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   scheduledToolPolicy?: unknown;
   owner?: { sessionKey?: string; accountId?: string };
 }): CronScheduledToolPolicy | undefined {

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { expressionBuilder, type InsertObject } from "kysely";
 import {
   executeSqliteQuerySync,
@@ -65,6 +66,19 @@ export function splitSessionEntrySnapshots(
   snapshotsRemoved: boolean;
 } {
   const { sessionDiffBaseline, skillsSnapshot, systemPromptReport, ...hot } = entry;
+  const marker = hot.cronRunContinuation;
+  if (
+    isRecord(marker) &&
+    isRecord(marker.toolsAllow) &&
+    marker.toolsAllow.mode === "exact" &&
+    isStringArray(marker.toolsAllow.allow)
+  ) {
+    const { lifecycleRevision, toolsAllow, ...continuation } = marker;
+    hot.cronRunContinuation = {
+      lifecycleRevision,
+      exact: { ...continuation, toolsAllow: toolsAllow.allow },
+    };
+  }
   const values = { sessionDiffBaseline, skillsSnapshot, systemPromptReport };
   const previous = mode === "complete" ? undefined : mode;
   const snapshotsChanged =

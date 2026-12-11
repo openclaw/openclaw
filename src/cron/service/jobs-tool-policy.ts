@@ -270,7 +270,9 @@ export function reconcileCronChannelRequesterAuthority(params: {
     previousJob !== undefined &&
     isDeepStrictEqual(previousJob.payload.toolsAllow, job.payload.toolsAllow) &&
     (previousJob.payload.toolsAllowIsDefault === true) ===
-      (job.payload.toolsAllowIsDefault === true);
+      (job.payload.toolsAllowIsDefault === true) &&
+    (previousJob.payload.kind === "agentTurn" && previousJob.payload.toolsAllowExact === true) ===
+      (job.payload.kind === "agentTurn" && job.payload.toolsAllowExact === true);
   const fullSurface =
     current?.source === "final-executable-surface"
       ? current
