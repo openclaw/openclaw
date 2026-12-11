@@ -1,16 +1,21 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
   capturePackageReleaseSlot,
   switchPackageReleaseLink,
 } from "../infra/package-release-slot.js";
+import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
+import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
-export type ReleaseKind = "git" | "package";
 export type Trial = {
   v: 2;
   runId: string;
@@ -22,35 +27,51 @@ export type Trial = {
   createdAt: number;
   attempts: number;
   config?: string;
+  acceptCapabilities?: boolean;
   restoring?: Array<{ suffix: string; files: string[] }>;
   outcome?: {
     status: "succeeded" | "rolled-back";
     buildId?: string;
     reason?: string;
     stderrTail?: string;
+    /** Launcher-measured monotonic ms from the old Gateway's exit to the new one's ready. */
+    downtimeMs?: number;
     at: number;
   };
   reported?: boolean;
 };
-export type Staging = { id: string; kind: ReleaseKind; path: string; releaseRoot: string };
-export type UpdateLock = { runId: string; pid: number; startedAt: number; deadlineMs: number };
+export type Staging = { id: string; path: string; releaseRoot: string };
+export type UpdateLock = {
+  runId: string;
+  pid: number;
+  startedAt: number;
+  deadlineMs: number;
+  /** Absent for older writers; null means this writer could not observe its birth identity. */
+  starttime?: number | null;
+};
 
 export function resolvePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), "git-install");
 }
 
-function releaseRootOf(id: string, prefix = resolvePrefix()): string {
-  return path.join(prefix, "releases", id, "openclaw");
+/** A published release or trial keeps the resident owner, including before first activation. */
+export async function hasReleaseUpdateOwner(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  const prefix = resolvePrefix(env);
+  return Boolean(
+    readPackageReleaseSlotSync(servingGitReleaseSlot(prefix)) || (await readTrial(prefix))?.v === 2,
+  );
 }
 
 export async function allocateStaging(
-  { kind = "git", id = randomUUID() }: { kind?: ReleaseKind; id?: string } = {},
+  { id = randomUUID() }: { id?: string } = {},
   prefix = resolvePrefix(),
 ): Promise<Staging> {
   const staging = path.join(prefix, "releases", `.staging-${id}`);
   await fs.mkdir(path.dirname(staging), { recursive: true });
   await fs.mkdir(staging);
-  return { id, kind, path: staging, releaseRoot: releaseRootOf(`.staging-${id}`, prefix) };
+  return { id, path: staging, releaseRoot: path.join(staging, "openclaw") };
 }
 
 export async function publishStaging(staging: Staging): Promise<string> {
@@ -95,11 +116,14 @@ export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void
 }
 
 export async function createTrialPending(
-  input: Pick<Trial, "runId" | "target" | "previous" | "version" | "buildId">,
+  input: Pick<
+    Trial,
+    "runId" | "target" | "previous" | "version" | "buildId" | "acceptCapabilities"
+  >,
   prefix = resolvePrefix(),
 ): Promise<Trial> {
   const previous = await readTrial(prefix);
-  if (previous && ["pending", "trial", "restoring"].includes(previous.phase)) {
+  if (previous?.phase === "trial" || previous?.phase === "restoring") {
     throw new Error(`An update trial is already ${previous.phase} (${previous.runId}).`);
   }
   const trial: Trial = {
@@ -114,16 +138,19 @@ export async function createTrialPending(
   return trial;
 }
 
-function ownerDead(lock: UpdateLock): boolean {
-  if (Date.now() >= lock.startedAt + lock.deadlineMs) {
-    return true;
-  }
-  try {
-    process.kill(lock.pid, 0);
-    return false;
-  } catch (error) {
-    return hasErrnoCode(error, "ESRCH");
-  }
+function ownerDead(lock: Record<string, unknown>): boolean {
+  // v2026.12.1-beta.2 wrote no birth identity. Preserve those locks' existing expiry
+  // until retired; new writers include starttime even when identity is unknown.
+  return (
+    isLockOwnerDefinitelyStale({ payload: lock }) ||
+    (lock.starttime === undefined &&
+      typeof lock.pid === "number" &&
+      Number.isSafeInteger(lock.pid) &&
+      lock.pid > 0 &&
+      typeof lock.startedAt === "number" &&
+      typeof lock.deadlineMs === "number" &&
+      Date.now() - lock.startedAt > lock.deadlineMs)
+  );
 }
 
 export async function readUpdateLock(
@@ -134,52 +161,83 @@ export async function readUpdateLock(
 }
 
 export async function acquireUpdateLock(
-  input: Pick<UpdateLock, "runId" | "pid" | "deadlineMs">,
+  input: Pick<UpdateLock, "runId" | "deadlineMs">,
   prefix = resolvePrefix(),
-): Promise<
-  | { acquired: true; lock: UpdateLock; previous?: UpdateLock }
-  | { acquired: false; lock: UpdateLock }
-> {
+): Promise<UpdateLockAcquisition> {
+  return takeUpdateLock(input, prefix);
+}
+
+type UpdateLockAcquisition =
+  | { acquired: true; lock: UpdateLock; release: () => Promise<void>; reclaimedRunId?: string }
+  | { acquired: false; lock: UpdateLock };
+
+async function takeUpdateLock(
+  input: Pick<UpdateLock, "runId" | "deadlineMs">,
+  prefix: string,
+  expected?: UpdateLock,
+): Promise<UpdateLockAcquisition> {
   const file = path.join(prefix, "releases", ".update.lock");
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const lock: UpdateLock = { ...input, startedAt: Date.now() };
-  // Publish fully written bytes with an exclusive hard link: contenders never read an empty lock.
-  const temporary = `${file}.${process.pid}-${randomUUID()}`;
-  const handle = await fs.open(temporary, "wx", 0o600);
+  const lock: UpdateLock = {
+    ...input,
+    pid: process.pid,
+    startedAt: Date.now(),
+    starttime: getFileLockProcessStartTime(process.pid),
+  };
+  let reclaimedRunId: string | undefined;
+  const reclaimableLock = (payload: unknown) => {
+    const incumbent = asNullableRecord(payload);
+    return incumbent &&
+      typeof incumbent.pid === "number" &&
+      (!expected || Object.entries(expected).every(([key, value]) => incumbent[key] === value)) &&
+      ownerDead(incumbent)
+      ? incumbent
+      : null;
+  };
   try {
-    await handle.writeFile(JSON.stringify(lock));
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  let previous: UpdateLock | undefined;
-  try {
-    for (;;) {
-      try {
-        await fs.link(temporary, file);
-        return { acquired: true, lock, ...(previous ? { previous } : {}) };
-      } catch (error) {
-        if (!hasErrnoCode(error, "EEXIST")) {
-          throw error;
+    // Birth identity protects live owners; the provider serializes reclamation
+    // and binds release to this acquisition, preserving any successor.
+    const held = await acquireFileLock(file, {
+      managerKey: "openclaw.update.prepare",
+      lockPath: file,
+      payload: () => lock,
+      retry: { retries: 0 },
+      staleRecovery: "remove-if-unchanged",
+      shouldReclaim: ({ payload }) => Boolean(reclaimableLock(payload)),
+      shouldRemoveStaleLock: ({ payload }) => {
+        const incumbent = reclaimableLock(payload);
+        // Capture under the reclaim guard; an earlier snapshot can miss an exiting owner.
+        if (incumbent && typeof incumbent.runId === "string") {
+          reclaimedRunId = incumbent.runId;
         }
-        const incumbent = await readUpdateLock(prefix);
-        if (!incumbent) {
-          continue;
-        }
-        if (!incumbent.dead) {
-          return { acquired: false, lock: incumbent };
-        }
-        previous = incumbent;
-        await fs.rm(file, { force: true });
+        return Boolean(incumbent);
+      },
+      // Gateway readiness must still find an interrupted preparer's run after exit.
+      retainOnExit: true,
+    });
+    return { acquired: true, lock, release: () => held.release(), reclaimedRunId };
+  } catch (error) {
+    if (hasErrnoCode(error, "file_lock_timeout") || hasErrnoCode(error, "file_lock_stale")) {
+      const incumbent = await readUpdateLock(prefix);
+      if (incumbent) {
+        return { acquired: false, lock: incumbent };
       }
     }
-  } finally {
-    await fs.rm(temporary, { force: true });
+    throw error;
   }
 }
 
-export async function releaseUpdateLock(prefix = resolvePrefix()): Promise<void> {
-  await fs.rm(path.join(prefix, "releases", ".update.lock"), { force: true });
+/** A stale readiness observation may retire only that dead owner, never its successor. */
+export async function retireDeadUpdateLock(
+  { runId, pid, startedAt, deadlineMs, starttime }: UpdateLock,
+  prefix = resolvePrefix(),
+) {
+  // Observations also carry a derived dead flag; compare only canonical custody metadata.
+  const expected = { runId, pid, startedAt, deadlineMs, starttime };
+  const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
+  if (held.acquired) {
+    await held.release();
+  }
 }
 
 export async function switchLink(target: string, prefix = resolvePrefix()): Promise<void> {

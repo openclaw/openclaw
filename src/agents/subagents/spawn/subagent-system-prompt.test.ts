@@ -13,16 +13,16 @@ function buildEnvelope(overrides: Partial<Parameters<typeof buildSubagentSpawnEn
   });
 }
 
-it("gives child and requester the same collector contract", () => {
+it("tells the requester how to collect and keeps the child's collector contract neutral", () => {
   const { systemPrompt, message, acceptedNote } = buildEnvelope({ completionMode: "collector" });
   for (const guidance of [message, acceptedNote ?? ""]) {
     expect(guidance).toMatch(/Collector run: no completion notification/);
-    expect(guidance).toContain("collector wait capability");
-    expect(guidance).not.toMatch(
-      /auto-announce|auto-reported|sessions_yield|agents_wait|`message`|NO_REPLY/,
-    );
+    expect(guidance).not.toMatch(/auto-announce|auto-reported|sessions_yield|`message`|NO_REPLY/);
   }
-  expect(systemPrompt).toContain("Always return a meaningful result or a concrete blocker");
+  expect(message).toContain("collector wait capability");
+  expect(message).not.toContain("agents_wait");
+  expect(acceptedNote).toMatch(/agents_wait, passing this receipt's runId in ids/);
+  expect(systemPrompt).toContain("Your final reply is the task result.");
   expect(systemPrompt.length).toBeLessThan(4_000);
   expect(stripInternalRuntimeContext(message)).toBe(task);
   expect(`${systemPrompt}\n${message}`.match(/UNIQUE_TASK/g)).toHaveLength(1);

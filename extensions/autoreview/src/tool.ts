@@ -175,7 +175,11 @@ function readPreparedPass(
     typeof request.run_id !== "string" ||
     !/^[a-zA-Z0-9_-]+$/.test(request.run_id) ||
     !(request.model === null || typeof request.model === "string") ||
-    !(request.thinking === null || typeof request.thinking === "string") ||
+    // Thinking is a host CLI argument: admit a level name, never an option-shaped token.
+    !(
+      request.thinking === null ||
+      (typeof request.thinking === "string" && /^[a-z][a-z0-9 _-]*$/i.test(request.thinking))
+    ) ||
     !(
       request.engine_timeout_seconds == null ||
       (Number.isFinite(request.engine_timeout_seconds) && request.engine_timeout_seconds > 0)
@@ -252,7 +256,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
       const operation = new AbortController();
       // The caller's timeoutSeconds bounds the whole call: helper capture, pass
       // admission, reviewer passes, and delivery. Helper subprocesses cannot
-      // outlive it (issue #203402: a blocked Git read kept the call pending
+      // outlive it (a blocked Git read kept the call pending
       // past its budget with no error). An omitted timeout keeps the parent
       // lifetime plus the helper's per-pass timer exactly as before.
       const budget = new AbortController();
@@ -430,11 +434,13 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     "--cwd",
                     cwd,
                   ];
+                  // One token per value: the CLI scans every argument for root options
+                  // such as --container, so a value must never stand alone.
                   if (params.model !== undefined) {
-                    argv.push("--model", scope.model);
+                    argv.push(`--model=${scope.model}`);
                   }
                   if (first.thinking !== null) {
-                    argv.push("--thinking", first.thinking);
+                    argv.push(`--thinking=${first.thinking}`);
                   }
                   if (timeoutSeconds !== null) {
                     // Updated helpers delegate this limit to the process runner. Preserve

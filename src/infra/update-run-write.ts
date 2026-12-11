@@ -11,6 +11,7 @@ import { claimUpdateResultInTransaction } from "./update-result-claim.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
 import { encodeRun, type UpdateRunLedgerOptions } from "./update-run-codec.js";
 import type { UpdateRunPhasePatch } from "./update-run-mutation.types.js";
+import { updateOwedStepRow, updateRunOwesSteps } from "./update-run-owed-step.js";
 import { decodeRun, readUpdateRunRecord } from "./update-run-read.kernel.js";
 import {
   finishUpdateRunRecord,
@@ -90,18 +91,23 @@ export function applyUpdateRunStep(
       record.status === "failed" ||
       record.status === "rolled-back") &&
     (step.status === "completed" ||
+      (step.step === "plugins" && step.status === "failed") ||
       (step.status === "skipped" && step.step === "warning:recovery-artifact-cleanup")) &&
     [
       "recovery-artifact-cleanup",
       "warning:recovery-artifact-cleanup",
       "diagnostic:recovery-artifact-cleanup",
-      "post-activation doctor inspections",
-      "warning:post-activation doctor inspections",
-      "diagnostic:post-activation doctor inspections",
-      "finalize:doctor-lint:post-activation doctor inspections",
+      "plugins",
     ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
   ) {
     upsertStep(record, step);
+    if (step.step === "plugins" && step.status === "failed" && updateRunOwesSteps(record)) {
+      const cause = [step.detail?.trim().split("\n").at(-1), step.failureFacts?.[0]?.message];
+      upsertStep(
+        record,
+        updateOwedStepRow("plugin-convergence", cause.filter(Boolean).join(" ") || "failed"),
+      );
+    }
     return;
   }
   if (record.status === "running") {

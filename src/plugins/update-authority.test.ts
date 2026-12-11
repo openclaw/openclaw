@@ -33,6 +33,14 @@ import {
 } from "./update-authority.test-support.js";
 import { updateNpmInstalledPlugins } from "./update-installed.js";
 
+// mock-isolation: beta-channel tag selection reads ClawHub; offline keeps the @beta attempt.
+vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-packages.js")>()),
+  fetchClawHubPackageDetail: async () => {
+    throw new Error("offline");
+  },
+}));
+
 afterEach(() => {
   vi.restoreAllMocks();
   syncBuiltinESMExports();
@@ -502,7 +510,7 @@ describe("plugin update authority", () => {
         });
         const npmInstall = vi.spyOn(installer, "installPluginFromNpmSpec");
         for (const revoke of [true, false]) {
-          await withUpdater(state, true, async (fence) => {
+          await withUpdater(state, async (fence) => {
             const unlink = fs.unlink.bind(fs);
             const removal = vi.spyOn(fs, "unlink").mockImplementation(async (file) => {
               await unlink(file);

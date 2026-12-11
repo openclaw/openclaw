@@ -115,7 +115,11 @@ try {
           throw Object.assign(new Error("original worker fault", { cause: new Error("root cause") }), { code: "E_WORKER_FIXTURE" });
         }
         if (input === "exit") process.exit(77);
-        if (input === "close") return port.close();
+        if (input === "close") {
+          // Keep the worker alive so only the task channel closes.
+          parentPort.ref();
+          return port.close();
+        }
         if (input === "oom") {
           const allocations = [];
           for (;;) allocations.push(new Array(131072).fill(allocations.length));

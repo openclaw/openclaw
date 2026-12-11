@@ -39,6 +39,7 @@ import { BROWSER_STARTUP_TIMEOUT_MS } from "./constants.js";
 import { BROWSER_ERROR_REASONS, BrowserProfileUnavailableError } from "./errors.js";
 import { getExtensionRelayModule } from "./extension-relay.runtime.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
+import { noteBrowserPageAccess } from "./request-scope.js";
 import { CDP_READY_AFTER_LAUNCH_POLL_MS } from "./server-context.constants.js";
 import {
   assertProfileLifecycleContext,
@@ -48,9 +49,11 @@ import {
   isProfileOperationCurrent,
   isProfileRestartRequiredError,
   isWithinProfileOperationLease,
+  prepareAddressWarmupForStart,
   ProfileRestartRequiredError,
   registerProfileHandle,
   releaseProfileHandle,
+  scheduleAddressWarmupExpiry,
   withProfileOperationLease,
   waitForProfileOperation,
 } from "./server-context.lifecycle.js";
@@ -134,8 +137,18 @@ function assertManagedLaunchNotCoolingDown(profileName: string, profileState: Pr
 }
 
 /** Effective launch mode of the profile's browser process, when known. */
-export async function resolveProfileHeadless(state: BrowserServerState, profileName: string) {
-  const runtime = state.profiles.get(profileName);
+export async function resolveProfileHeadless(
+  state: BrowserServerState,
+  profile: ResolvedBrowserProfile,
+) {
+  // The extension relay owns no browser process to observe, and it never publishes a
+  // per-tab endpoint, so no launch-mode observation can exist for it. It attaches to the
+  // user's own Chrome, which config resolves as headed; reporting that keeps captures on
+  // the hidden-tab path instead of activating the tab and raising the user's window.
+  if (profile.driver === "extension") {
+    return profile.headless;
+  }
+  const runtime = state.profiles.get(profile.name);
   return runtime?.running?.headless ?? (await runtime?.externalBrowserMode?.headless);
 }
 
@@ -166,6 +179,15 @@ export function createProfileAvailability({
 
   const getCdpReachabilityPolicy = () =>
     resolveCdpReachabilityPolicy(profile, state().resolved.ssrfPolicy);
+  const readCdpPages = async (timeoutMs: number | undefined, signal?: AbortSignal) => {
+    const targets = await fetchJson<{ type: string; url: string }[]>(
+      appendCdpPath(normalizeCdpHttpBaseForJsonEndpoints(profile.cdpUrl), "/json/list"),
+      resolveTimeouts(timeoutMs).httpTimeoutMs,
+      { signal },
+      getCdpReachabilityPolicy(),
+    );
+    return targets.filter((target) => target.type === "page");
+  };
   const observeExternalBrowserMode = async (
     diagnostic: ChromeCdpDiagnostic,
     timeoutMs: number,
@@ -289,13 +311,8 @@ export function createProfileAvailability({
       return true;
     }
     // HTTP inventory is passive; reachability helpers may fall back to a CDP WebSocket.
-    const tabs = await fetchJson<Array<{ type?: string }>>(
-      appendCdpPath(normalizeCdpHttpBaseForJsonEndpoints(profile.cdpUrl), "/json/list"),
-      resolveTimeouts(timeoutMs).httpTimeoutMs,
-      { signal },
-      getCdpReachabilityPolicy(),
-    ).catch(() => null);
-    pageProbe?.onResult(tabs?.filter((tab) => tab.type === "page").length ?? null);
+    const tabs = await readCdpPages(timeoutMs, signal).catch(() => null);
+    pageProbe?.onResult(tabs?.length ?? null);
     return tabs !== null;
   };
 
@@ -460,6 +477,8 @@ export function createProfileAvailability({
         recordManagedLaunchFailure(runtime, err);
       }
       throw err;
+    } finally {
+      noteBrowserPageAccess("startedOrOpened");
     }
   };
 
@@ -516,6 +535,7 @@ export function createProfileAvailability({
     }
     if (!httpReachable) {
       if ((attachOnly || remoteCdp) && opts.onEnsureAttachTarget) {
+        noteBrowserPageAccess("startedOrOpened");
         await waitForProfileOperation(opts.onEnsureAttachTarget(profile), signal);
         signal.throwIfAborted();
         if (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal)) {
@@ -572,6 +592,11 @@ export function createProfileAvailability({
           );
         }
         adoptRunning(launched, signal);
+        if (actor.addressWarmupOnly) {
+          scheduleAddressWarmupExpiry(current, runtime, launched, () =>
+            readCdpPages(MANAGED_CDP_READY_HTTP_TIMEOUT_MS, signal),
+          );
+        }
         runtime.managedLaunchFailure = undefined;
       } catch (err) {
         await stopExactRunning(launched);
@@ -592,6 +617,7 @@ export function createProfileAvailability({
     // local ownership/restart handling; just run attach retries and surface attach errors.
     if (attachOnly || remoteCdp) {
       if (opts.onEnsureAttachTarget) {
+        noteBrowserPageAccess("startedOrOpened");
         await waitForProfileOperation(opts.onEnsureAttachTarget(profile), signal);
         signal.throwIfAborted();
         if (await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, { signal })) {
@@ -626,6 +652,11 @@ export function createProfileAvailability({
   };
 
   const ensureBrowserAvailable = async (options?: BrowserEnsureOptions): Promise<void> => {
+    options?.signal?.throwIfAborted();
+    if (options?.prewarm && (!managed || runtime.running || actor.starts.size > 0)) {
+      return;
+    }
+    const warmupRetirement = prepareAddressWarmupForStart(state, runtime, options);
     if (capabilities.mode === "local-extension") {
       // Gateway authentication needs a concurrent lease before it can send the
       // hello this caller-owned, abortable readiness operation is waiting for.
@@ -679,7 +710,8 @@ export function createProfileAvailability({
         // Operations queued behind this wait keep their own clock: a short concurrent
         // request can time out during a cold start and succeed on retry.
         if (managed || attachOnlyCdp) {
-          await waitForBrowserStartup(start);
+          const started = waitForBrowserStartup(start);
+          await (warmupRetirement ? Promise.all([started, warmupRetirement]) : started);
         } else {
           await start();
         }

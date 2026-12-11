@@ -229,8 +229,6 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   session?: OutboundSessionContext;
   /** Known destination conversation route; `null` when the caller proved there is none. */
   transcriptRoute?: OutboundSessionRoute | null;
-  /** @internal Another owner records this send's destination history. */
-  skipDestinationHistory?: boolean;
   /** @internal Stable delivery identity, independent of provider reconciliation markers. */
   transcriptDeliveryId?: string;
   /** @internal State root captured for this delivery; history never follows a later ambient root. */

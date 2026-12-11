@@ -2,13 +2,16 @@
 
 import type { JSX } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { SESSION_REFRESH_GUIDANCE } from "../../../../src/shared/run-failure-notice.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { createChatErrorState } from "./chat-error-state.ts";
 import { renderChatComposerNotices, renderChatTopbarNotices } from "./chat-view-notices.tsx";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
@@ -63,20 +66,23 @@ function publishHistory(
   }
 }
 
-it.each([false, true])("collapses a replacement diagnostic (mobile=%s)", async (mobile) => {
-  const { container, publish } = publishedComposer(
-    { runError: { summary: "First diagnostic" } },
-    mobile,
-  );
-  await vi.dynamicImportSettled();
-  const details = await waitForElement(container, "details", "first diagnostic");
-  details.setAttribute("open", "");
-  publish({ messages: [], runError: { summary: "Second diagnostic" } });
-  await waitForSolid(() => {
-    expect(container.querySelector("details")).not.toBe(details);
-    expect(container.querySelector("details")?.open).toBe(false);
-  });
-});
+it.each([false, true])(
+  "replaces the full reply error without disclosure (mobile=%s)",
+  async (mobile) => {
+    const { container, publish } = publishedComposer(
+      { runError: { summary: "First diagnostic\nAdditional detail" } },
+      mobile,
+    );
+    await vi.dynamicImportSettled();
+    const message = await waitForElement(container, ".app-toast__message", "first diagnostic");
+    expect(message.textContent).toBe("First diagnostic\nAdditional detail");
+    publish({ messages: [], runError: { summary: "Second diagnostic\nReplacement detail" } });
+    await waitForSolid(() => {
+      expect(message.textContent).toBe("Second diagnostic\nReplacement detail");
+      expect(container.querySelector("details, [aria-expanded]")).toBeNull();
+    });
+  },
+);
 it("preserves caller-owned recovery instructions in request notices", async () => {
   const error = "Session is busy; wait for the current run to finish.";
   const { container } = publishedNotices<TopbarProps>(renderChatTopbarNotices, { error });
@@ -84,6 +90,21 @@ it("preserves caller-owned recovery instructions in request notices", async () =
     expect(container.querySelector(".chat-error .app-toast__message")?.textContent).toBe(error);
     expect(container.querySelector("details")).toBeNull();
   });
+});
+it("keeps multiline request diagnostics behind a first-line summary", async () => {
+  const message = "Worker enrollment failed\n  at enroll (worker.ts:42:1)";
+  const state = createChatErrorState();
+  state.setRecoverableChatError(message, new GatewayRequestError({ code: "UNAVAILABLE", message }));
+  const { container } = publishedNotices<TopbarProps>(renderChatTopbarNotices, {
+    error: state.lastError,
+    errorDetail: state.lastErrorDetail,
+  });
+  await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
+  expect(container.querySelector(".app-toast__message")?.textContent).toBe(
+    "Worker enrollment failed",
+  );
+  expect(container.querySelector("details")?.open).toBe(false);
+  expect(container.querySelector(".lazy-view-error__detail")?.textContent).toBe(message);
 });
 const failedPlacement = (error: string) => ({
   sessionKey: "agent:main:failed-start",
@@ -158,7 +179,7 @@ it("offers an explicit discard action with the full warning when unsaved starts 
   const retry = vi.fn();
   const { container } = publishedComposer({
     placementStartup: {
-      ...failedPlacement("Recovery needs a reload. Unsaved starts will be lost."),
+      ...failedPlacement("Page not reloaded. Reloading would discard an unsaved session start."),
       discardAndReload,
     },
     onRetrySessionPlacementStartup: retry,
@@ -166,7 +187,13 @@ it("offers an explicit discard action with the full warning when unsaved starts 
   await waitForSolid(() => expect(container.querySelector('[role="alert"]')).not.toBeNull());
   const alert = container.querySelector('[role="alert"]');
   expect(alert?.querySelector("details")).toBeNull();
-  expect(alert?.textContent).toContain("Recovery needs a reload. Unsaved starts will be lost.");
+  expect(alert?.querySelector(".app-toast__message")?.textContent).toBe("Page not reloaded.");
+  expect(alert?.querySelector(".app-toast__description")?.textContent).toBe(
+    "Reloading would discard an unsaved session start.",
+  );
+  expect(
+    Array.from(alert?.querySelectorAll("button") ?? [], (button) => button.textContent?.trim()),
+  ).toEqual(["Discard unsaved starts and reload"]);
   const action = container.querySelector<HTMLButtonElement>(".chat-error__discard");
   expect(action?.textContent?.trim()).toBe("Discard unsaved starts and reload");
   expect(discardAndReload).not.toHaveBeenCalled();
@@ -185,7 +212,7 @@ it.each([
 ])("refreshes without retrying (contention=%s, connected=%s)", async (contention, connected) => {
   const onRefresh = vi.fn(),
     onRetrySessionPlacementStartup = vi.fn();
-  const diagnostic = contention ? `Busy\n${model}` : "The conversation changed.";
+  const diagnostic = contention ? `Busy\n${model}` : SESSION_REFRESH_GUIDANCE;
   const { container } = publishedComposer({
     connected,
     runError: {
@@ -198,16 +225,12 @@ it.each([
   await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
   const notice = container.querySelector(".chat-error");
   if (contention) {
-    expect(notice?.classList.contains("app-toast--warning")).toBe(true);
-    expect(notice?.classList.contains("chat-composer-neighbor-card--danger")).toBe(false);
-    expect(notice?.getAttribute("role")).toBe("status");
-    const details = notice?.querySelector("details");
-    expect(details).toMatchObject({ open: false });
-    expect(notice?.querySelector(".app-toast__message")?.textContent).toBe("OpenClaw is busy.");
-    expect(notice?.querySelector(".app-toast__description")?.textContent).toBe(
-      "Check status before trying again.",
-    );
-    expect(details?.querySelector(".lazy-view-error__detail")?.textContent).toBe(diagnostic);
+    expect(notice?.classList.contains("chat-error--reply")).toBe(true);
+    expect(notice?.classList.contains("app-toast")).toBe(false);
+    expect(notice?.querySelector(".app-toast__message")?.getAttribute("role")).toBe("status");
+    expect(notice?.querySelector(".app-toast__message")?.textContent).toBe(diagnostic);
+    expect(notice?.querySelector("details, [aria-expanded], .lazy-view-error__detail")).toBeNull();
+    expect(notice?.querySelector(".app-toast__description")).toBeNull();
     expect(notice?.querySelector("img")).toBeNull();
   }
   const action = notice?.querySelector<HTMLButtonElement>(".chat-error__refresh");
@@ -221,29 +244,37 @@ it.each([
 });
 
 it.each([
-  ["run", false],
-  ["run", true],
-  ["placement", false],
-] as const)("preserves expanded diagnostics and focus (%s, mobile=%s)", async (kind, mobile) => {
+  "Device setup was still in progress at the last check. Your message hasn’t been sent. Retry checks setup first.",
+  "OpenClaw couldn’t confirm whether device setup finished. Your message hasn’t been sent. Retry checks setup first.",
+])("does not present an unresolved startup as a confirmed failure: %s", async (diagnostic) => {
+  const { container } = publishedComposer({ placementStartup: failedPlacement(diagnostic) });
+  await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
+  const notice = container.querySelector(".chat-error");
+  expect(notice?.querySelector(".app-toast__message")?.textContent).toContain(
+    "Session setup needs attention.",
+  );
+  expect(notice?.querySelector(".lazy-view-error__detail")?.textContent).toBe(diagnostic);
+  expect(notice?.textContent).not.toContain("Couldn’t start this session");
+});
+
+it("preserves expanded startup diagnostics and focus", async () => {
   const diagnostic = "Synthetic failure\n  at workspace/session.ts:42";
   const initial: ComposerProps = {
     messages: [],
-    runError: kind === "run" ? { summary: diagnostic } : undefined,
-    placementStartup: kind === "placement" ? failedPlacement(diagnostic) : undefined,
+    placementStartup: failedPlacement(diagnostic),
   };
-  const { container, publish } = publishedComposer(initial, mobile);
+  const { container, publish } = publishedComposer(initial);
   await waitForSolid(() => expect(container.querySelector("details")).not.toBeNull());
   const details = container.querySelector("details")!;
-  const summary = details.querySelector("summary")!;
-  details.open = true;
+  const summary = container.querySelector("summary")!;
+  summary.click();
+  flush();
   summary.focus();
   publishHistory(publish, initial, () => {
     expect(container.querySelector("details")).toBe(details);
     expect(details.open).toBe(true);
     expect(document.activeElement).toBe(summary);
-    expect(details.querySelector(".lazy-view-error__detail")?.textContent).toBe(
-      kind === "run" ? diagnostic : t("newSession.placementStartFailed", { error: diagnostic }),
-    );
+    expect(details.querySelector(".lazy-view-error__detail")?.textContent).toBe(diagnostic);
   });
 });
 
@@ -337,66 +368,103 @@ describe("chat view notice integration", () => {
   });
 
   describe("chat run error", () => {
-    it.each(["run", "request"])(
-      "strips only the decorative prefix from a %s error display and copies the raw diagnostic",
-      async (source) => {
-        const writeText = vi.fn().mockResolvedValue(undefined);
-        vi.stubGlobal("navigator", { clipboard: { writeText } });
+    it.each([false, true])(
+      "keeps the full redacted reply error and dismiss focus (mobile=%s)",
+      async (mobile) => {
         const diagnostic =
-          "⚠️ 🛠️ Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\nFinal diagnostic line  ";
+          "⚠️ 🛠️ Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\npassword=synthetic-secret\nFinal diagnostic line  ";
         const renderedDiagnostic =
-          "  Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\nFinal diagnostic line  ";
-        const onDismissError = vi.fn();
-        const onRetrySessionPlacementStartup = vi.fn();
-        const container = renderChatView({
-          ...(source === "run" ? { runError: { summary: diagnostic } } : { error: diagnostic }),
-          onDismissError,
-          onRetrySessionPlacementStartup,
-        });
-
-        const alert = await waitForElement(container, ".chat-error", "chat run error");
-        expect(alert.getAttribute("role")).toBe("alert");
-        const details = requireElement(alert, "details", "error disclosure");
-        expect(details.hasAttribute("open")).toBe(false);
-        const fullDiagnostic = requireElement(
-          details,
-          ".lazy-view-error__detail",
-          "full diagnostic",
-        );
-        expect(fullDiagnostic.textContent).toBe(renderedDiagnostic);
-        expect(fullDiagnostic.getAttribute("aria-label")).toBe("Error details");
-        expect(alert.textContent).not.toMatch(/[⚠🛠]/u);
-        expect(alert.textContent).toContain("🧭");
-        expect(alert.querySelector("img")).toBeNull();
-        const summary = requireElement(details, "summary", "error header");
-        expect(summary.textContent).toContain("Show details");
-        expect(summary.textContent).not.toContain("Error details");
-        expect(alert.querySelectorAll(".chat-copy-btn")).toHaveLength(1);
-        const copy = details.querySelector<HTMLButtonElement>('[aria-label="Copy error"]');
-        expect(copy).not.toBeNull();
-        for (const open of [false, true]) {
-          details.toggleAttribute("open", open);
-          copy?.click();
-          await waitForFast(() => expect(copy?.disabled).toBe(false));
-          await waitForFast(() => expect(writeText).toHaveBeenCalledTimes(open ? 2 : 1));
-          expect(writeText).toHaveBeenLastCalledWith(diagnostic);
-          expect(details.hasAttribute("open")).toBe(open);
-        }
-        (summary as HTMLElement).click();
-        expect(onDismissError).not.toHaveBeenCalled();
-        expect(onRetrySessionPlacementStartup).not.toHaveBeenCalled();
+          "Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\npassword=[redacted]\nFinal diagnostic line";
+        const onRefresh = vi.fn();
+        const onDismissRunError = vi.fn();
+        const initial: ComposerProps = {
+          connected: true,
+          messages: [],
+          runError: { summary: diagnostic },
+          onRefresh,
+          onDismissRunError,
+        };
+        const { container, publish } = publishedComposer(initial, mobile);
+        const notice = await waitForElement(container, ".chat-error.chat-error--reply");
+        const message = requireElement(notice, ".app-toast__message", "reply diagnostic");
+        expect(notice.classList.contains("app-toast")).toBe(false);
+        expect(message.getAttribute("role")).toBe("alert");
+        expect(message.textContent).toBe(renderedDiagnostic);
+        expect(notice.textContent).not.toContain("synthetic-secret");
         expect(
-          alert.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]') !== null,
-        ).toBe(source === "request");
-        expect(
-          alert.closest(
-            source === "run" ? ".agent-chat__composer-notices" : ".chat-topbar-notices",
+          notice.querySelector(
+            "img, details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail",
           ),
-        ).not.toBeNull();
-        alert.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')?.click();
-        expect(onDismissError).toHaveBeenCalledTimes(source === "request" ? 1 : 0);
+        ).toBeNull();
+        expect(notice.querySelectorAll("button")).toHaveLength(1);
+        const dismiss = notice.querySelector<HTMLButtonElement>(
+          ".chat-error__dismiss.app-toast__dismiss",
+        )!;
+        expect(dismiss.getAttribute("aria-label")).toBe("Dismiss error");
+        dismiss.focus();
+        publishHistory(publish, initial, () => {
+          expect(container.querySelector(".chat-error--reply")).toBe(notice);
+          expect(message.textContent).toBe(renderedDiagnostic);
+          expect(document.activeElement).toBe(dismiss);
+        });
+        expect(onRefresh).not.toHaveBeenCalled();
+        expect(onDismissRunError).not.toHaveBeenCalled();
+        dismiss.click();
+        expect(onDismissRunError).toHaveBeenCalledOnce();
       },
     );
+
+    it("keeps diagnostic disclosure and copy in the persistent request error", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      const diagnostic =
+        "⚠️ 🛠️ Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\nFinal diagnostic line  ";
+      const renderedDiagnostic =
+        "  Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\nFinal diagnostic line  ";
+      const onDismissError = vi.fn();
+      const onRetrySessionPlacementStartup = vi.fn();
+      const container = renderChatView({
+        error: diagnostic,
+        onDismissError,
+        onRetrySessionPlacementStartup,
+      });
+      const alert = await waitForElement(container, ".chat-error.app-toast");
+      expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.classList.contains("app-toast--single-row")).toBe(false);
+      const details = requireElement(alert, "details", "request disclosure");
+      expect(details.hasAttribute("open")).toBe(false);
+      const fullDiagnostic = requireElement(
+        details,
+        ".lazy-view-error__detail",
+        "request diagnostic",
+      );
+      expect(fullDiagnostic.textContent).toBe(renderedDiagnostic);
+      expect(fullDiagnostic.getAttribute("aria-label")).toBe("Error details");
+      expect(alert.textContent).not.toMatch(/[⚠🛠]/u);
+      expect(alert.querySelector("img")).toBeNull();
+      const summary = requireElement(details, "summary", "request header");
+      assert(summary instanceof HTMLElement);
+      expect(summary.textContent).toContain("Show details");
+      expect(alert.querySelectorAll(".chat-copy-btn")).toHaveLength(1);
+      const copy = details.querySelector<HTMLButtonElement>('[aria-label="Copy error"]')!;
+      for (const open of [false, true]) {
+        if (open) {
+          summary.click();
+          flush();
+        }
+        copy.click();
+        await waitForFast(() => expect(copy.disabled).toBe(false));
+        await waitForFast(() => expect(writeText).toHaveBeenCalledTimes(open ? 2 : 1));
+        expect(writeText).toHaveBeenLastCalledWith(diagnostic);
+        expect(details.hasAttribute("open")).toBe(open);
+      }
+      summary.click();
+      expect(onDismissError).not.toHaveBeenCalled();
+      expect(onRetrySessionPlacementStartup).not.toHaveBeenCalled();
+      expect(alert.closest(".chat-topbar-notices")).not.toBeNull();
+      alert.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')!.click();
+      expect(onDismissError).toHaveBeenCalledOnce();
+    });
 
     it.each([true])("keeps startup Retry owned by retryable=%s", async (retryable) => {
       const writeText = vi.fn().mockResolvedValue(undefined);
@@ -416,9 +484,7 @@ describe("chat view notice integration", () => {
       const alert = await waitForElement(container, ".chat-error", "startup error");
       expect(
         requireElement(alert, ".lazy-view-error__detail", "startup diagnostic").textContent,
-      ).toBe(
-        "Couldn’t start this session. Retry setup.  Provisioning failed\n  Final diagnostic line  ",
-      );
+      ).toBe(" Provisioning failed\n  Final diagnostic line  ");
       expect(alert.textContent).not.toContain("⚠");
       const details = requireElement(alert, "details", "startup disclosure");
       expect(requireElement(details, "summary", "startup header").textContent).toContain(
@@ -433,9 +499,7 @@ describe("chat view notice integration", () => {
       expect(copy).not.toBeNull();
       copy?.click();
       await waitForFast(() =>
-        expect(writeText).toHaveBeenCalledWith(
-          "Couldn’t start this session. Retry setup. ⚠️ Provisioning failed\n  Final diagnostic line  ",
-        ),
+        expect(writeText).toHaveBeenCalledWith("⚠️ Provisioning failed\n  Final diagnostic line  "),
       );
       expect(details.hasAttribute("open")).toBe(false);
       alert.querySelector<HTMLElement>("summary")?.click();
@@ -530,7 +594,9 @@ describe("chat view notice integration", () => {
           ),
         );
         expect(container.querySelector(".chat-workspace-conflict-commands")).toBeNull();
-        expect(container.textContent).toContain("will not build a copyable shell command");
+        expect(container.textContent).toContain(
+          "OpenClaw can’t offer copyable commands because the filenames contain characters that can affect your terminal. Copy the staged result reference to review the cloud versions in the checkout that holds it.",
+        );
       },
     );
   });
@@ -557,7 +623,7 @@ describe("chat view notice integration", () => {
       );
       expect(notice.getAttribute("role")).toBe("alert");
       expect(notice.textContent).toContain("Cloud session disk space is critically low");
-      expect(notice.textContent).toContain("New writes may fail and stop the agent.");
+      expect(notice.textContent).toContain("The agent may stop if it can’t write files.");
       expect(notice.querySelector("svg")).not.toBeNull();
       expect(notice.querySelector("button")).toBeNull();
       expect(notice.closest(".chat-topbar-notices")).not.toBeNull();
@@ -569,29 +635,12 @@ describe("chat view notice integration", () => {
   });
 });
 
-it("offers a static issue form without including error text or diagnostics", async () => {
-  const { container, publish } = publishedNotices<TopbarProps>(renderChatTopbarNotices, {
-    error: "Synthetic private error ws://private.invalid/?token=secret session:private",
-    errorDetail: { message: "Synthetic diagnostic", credential: "never-share-this" },
+it("keeps diagnostics available without offering a public bug report", async () => {
+  const { container } = publishedNotices<TopbarProps>(renderChatTopbarNotices, {
+    error: "Could not restore the conversation.",
+    errorDetail: "The session directory is missing.",
   });
-  await waitForSolid(() => {
-    const link = container.querySelector<HTMLAnchorElement>("a.report-issue-link");
-    expect(link?.textContent).toBe("Report a bug");
-    const url = new URL(link!.href);
-    expect(url.origin + url.pathname).toBe("https://github.com/openclaw/openclaw/issues/new");
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      template: "bug_report.yml",
-      title: "[Bug]: Control UI: ",
-    });
-    expect(link?.rel).toBe("noopener noreferrer");
-    expect(link?.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(link?.target).toBe("_blank");
-  });
-  const destination = container.querySelector<HTMLAnchorElement>("a.report-issue-link")!.href;
-  publish({ error: "Another synthetic error with private user content", errorDetail: undefined });
-  await waitForSolid(() => {
-    expect(container.querySelector<HTMLAnchorElement>("a.report-issue-link")?.href).toBe(
-      destination,
-    );
-  });
+  await waitForSolid(() => expect(container.querySelector("details")).not.toBeNull());
+  expect(container.textContent).toContain("Could not restore the conversation.");
+  expect(container.textContent).not.toContain("Report a bug");
 });

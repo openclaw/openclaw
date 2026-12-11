@@ -23,13 +23,8 @@ export type PendingFinalDeliveryPayload = {
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
 
-type SubagentDeliveryDisposition =
-  | "delivered"
-  | "session_queued"
-  | "intentional_non_delivery"
-  | "retryable"
-  | "ambiguous"
-  | "permanent_failure";
+// Rows written by older builds may still carry retired values; nothing reads them.
+type SubagentDeliveryDisposition = "delivered" | "session_queued";
 
 export type SubagentCompletionDeliveryState = {
   status:
@@ -90,7 +85,7 @@ export type SubagentCompletionDeliveryState = {
     | "waiting_for_requester_turn";
 };
 
-export type SwarmCollectorStatus = "done" | "failed" | "killed" | "timeout";
+export type SwarmCollectorStatus = "done" | "failed" | "interrupted" | "killed" | "timeout";
 
 /** Persisted fields shared by compact registry reads and the full runtime record. */
 export type SubagentRunReadRecord = {

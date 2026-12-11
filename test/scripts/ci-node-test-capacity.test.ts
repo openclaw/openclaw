@@ -62,14 +62,16 @@ const qualifiedCoreSelections = [
   { family: "gateway-core", target: "src/gateway/mcp-app-extension-runtime.test.ts" },
   { family: "agents-core", target: "src/agents/cli-runner.helpers.test.ts" },
 ];
-const isolatedTarget =
-  "src/agents/embedded-agent-runner/run/attempt.llm-boundary.cache-stability.test.ts";
+const qualifiedIsolatedSelections = [
+  "src/agents/embedded-agent-runner/run/attempt.llm-boundary.cache-stability.test.ts",
+  "src/gateway/client-callsites.guard.test.ts",
+].map((target) => ({ family: "unit-fast-isolated", target }));
 
 function selectedCoreJob(selection: (typeof qualifiedCoreSelections)[number]) {
   return selectedCliJob(selection.family, [selection.target]);
 }
 
-it.each([...qualifiedCoreSelections, { family: "unit-fast-isolated", target: isolatedTarget }])(
+it.each([...qualifiedCoreSelections, ...qualifiedIsolatedSelections])(
   "retains 32-class capacity for unqualified $family siblings",
   (selection) => {
     for (const includePatterns of [
@@ -89,25 +91,14 @@ it("retains capacity when one of several groups is unqualified", () => {
   expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe(job.runner);
 });
 
-it.each(["qualified", "unqualified file", "unqualified config"])(
-  "preserves selected Gateway capacity when core and client share a group: %s",
-  (selection) => {
-    const job = selectedCliJob("gateway-core", [
-      "src/gateway/mcp-app-extension-runtime.test.ts",
-      selection === "unqualified file"
-        ? "src/gateway/unqualified.test.ts"
-        : "src/gateway/client-callsites.guard.test.ts",
-    ]);
-    job.groups[0]!.configs.push(
-      `test/vitest/vitest.${selection === "unqualified config" ? "tooling" : "gateway-client"}.config.ts`,
-    );
-    const before = structuredClone(job);
-    expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe(
-      selection === "qualified" ? "blacksmith-16vcpu-ubuntu-2404" : job.runner,
-    );
-    expect(job).toEqual(before);
-  },
-);
+it("retains capacity for mixed configs after moving the callsite guard to the fast lane", () => {
+  const job = selectedCliJob("gateway-core", [
+    "src/gateway/mcp-app-extension-runtime.test.ts",
+    "src/gateway/client-callsites.guard.test.ts",
+  ]);
+  job.groups[0]!.configs.push("test/vitest/vitest.gateway-client.config.ts");
+  expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe(job.runner);
+});
 
 it.each([
   { family: "cli", mode: undefined, targets: undefined },
@@ -118,7 +109,9 @@ it.each([
     mode: "hybrid",
     targets: [target],
   })),
-  { family: "unit-fast-isolated", mode: "pinned", targets: [isolatedTarget] },
+  ...qualifiedIsolatedSelections.flatMap(({ family, target }) =>
+    ["hybrid", "pinned", "inherited"].map((mode) => ({ family, mode, targets: [target] })),
+  ),
 ])(
   "uses 16-class capacity for qualified $family selections ($mode)",
   ({ mode, family, targets }) => {
@@ -126,11 +119,17 @@ it.each([
     if (mode === "pinned") {
       delete job.groups[0]!.fallbackMaxWorkers;
       job.groups[0]!.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
+    } else if (mode === "inherited") {
+      delete job.groups[0]!.fallbackMaxWorkers;
+      job.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
     }
     const before = structuredClone(job);
-    expect(resolveSelectedNodeTestRunner(job, mode === "pinned" ? "hybrid" : mode)).toBe(
-      "blacksmith-16vcpu-ubuntu-2404",
-    );
+    expect(
+      resolveSelectedNodeTestRunner(
+        job,
+        mode === "pinned" || mode === "inherited" ? "hybrid" : mode,
+      ),
+    ).toBe("blacksmith-16vcpu-ubuntu-2404");
     expect(job).toEqual(before);
   },
 );
@@ -142,6 +141,11 @@ it.each<[string, Partial<CompactNodeTestShard>, Partial<Group>]>([
   ["dist preparation", {}, { requiresDist: true }],
   ["memory floor", {}, { minTotalMemoryBytes: 28 * 1024 ** 3 }],
   ["explicit large anchor", {}, { runner: "blacksmith-32vcpu-ubuntu-2404" }],
+  [
+    "explicit wide group pin despite a narrow job cap",
+    { env: { OPENCLAW_VITEST_MAX_WORKERS: "2" } },
+    { env: { OPENCLAW_VITEST_MAX_WORKERS: "4" } },
+  ],
   ["wider worker allowance", {}, { includePatterns: ["first", "second", "third"] }],
   ["whole-config inventory", {}, { includePatterns: undefined }],
   [

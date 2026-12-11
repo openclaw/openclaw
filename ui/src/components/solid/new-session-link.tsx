@@ -24,6 +24,7 @@ export function renderNewSessionLink(params: {
   disabledReason?: string;
   showShortcut?: boolean;
   showTooltip?: boolean;
+  showLabel?: boolean;
   icon?: IconName;
   onOpen?: (agentId: string, target?: NewSessionTarget) => void;
 }): JSX.Element {
@@ -53,6 +54,7 @@ export function renderNewSessionLink(params: {
       }}
     >
       <Icon name={params.icon ?? "plus"} />
+      {params.showLabel ? <span>{params.label}</span> : undefined}
     </a>
   );
   return params.showTooltip === false ? (
@@ -83,6 +85,7 @@ export function ContextNewSessionAction(props: {
   agentId?: string;
   label?: string;
   showTooltip?: boolean;
+  showLabel?: boolean;
   icon?: IconName;
 }) {
   const gateway = createMemo(() => projectGateway(props.context.gateway));
@@ -96,6 +99,7 @@ export function ContextNewSessionAction(props: {
       method: "sessions.create",
       params: {},
       sessionScope: true,
+      missingScopeReasonKey: "sessionsView.createPermissionDenied",
     });
   const access = createMemo(readAccess);
   const disabledReason = () => {
@@ -115,6 +119,7 @@ export function ContextNewSessionAction(props: {
       label={props.label ?? t("agentChip.newConversation")}
       showShortcut
       showTooltip={props.showTooltip}
+      showLabel={props.showLabel}
       icon={props.icon}
       disabledReason={disabledReason()}
       onOpen={onOpen}
