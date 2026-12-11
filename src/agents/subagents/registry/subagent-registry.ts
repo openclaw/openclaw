@@ -10,6 +10,8 @@ import {
 } from "../../../process/gateway-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { executeOpenClawStateWorker } from "../../../state/openclaw-state-worker-store.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
@@ -154,10 +156,18 @@ const subagentLifecycleController = new SubagentLifecycleController({
     (await loadSubagentBrowserCleanupModule()).cleanupBrowserSessionsForLifecycleEnd(args),
   runSubagentAnnounceFlow: async (params) =>
     (await loadSubagentAnnounceModule()).runSubagentAnnounceFlow(params),
-  maybeWakeRequesterAfterAllChildrenSettled: async (args) =>
-    (
-      await import("../announce/subagent-announce.requester-settle-wake.js")
-    ).maybeWakeRequesterAfterAllChildrenSettled(args),
+  // The session inbox owns the requester wake; an armed legacy wake only settles its batch.
+  maybeWakeRequesterAfterAllChildrenSettled: async (args) => {
+    await args.completeBatch(
+      [args.settledEntry],
+      args.settledEntry.requesterSettleWake?.rearmGeneration,
+      {
+        delivered: true,
+        path: "direct",
+      },
+    );
+    return false;
+  },
   warn,
 });
 
@@ -563,7 +573,12 @@ export const recordSwarmStructuredOutput = publicApi.recordSwarmStructuredOutput
 export const listSwarmRunsForGroup = publicApi.listSwarmRunsForGroup;
 export const resolveSwarmLaunchReplay = publicApi.resolveSwarmLaunchReplay;
 export const countActiveRunsForSession = publicApi.countActiveRunsForSession;
-export function initSubagentRegistry() {
+export async function initSubagentRegistry() {
+  // Owed completions from older builds move to the session inbox before rows load.
+  await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
+    type: "subagentInbox.importLegacy",
+    input: {},
+  }).catch((error: unknown) => warn("failed to import owed subagent completions", { error }));
   return subagentRestorer.restoreOnce();
 }
 

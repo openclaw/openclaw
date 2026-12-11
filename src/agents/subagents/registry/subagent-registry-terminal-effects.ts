@@ -203,7 +203,7 @@ export async function completeTerminalEffects(
         const shouldEmitEndedHook =
           effects.endedHook &&
           params.shouldEmitEndedHookForRun({ entry, reason: completionReason });
-        if (shouldEmitEndedHook && !effects.deferEndedHook) {
+        if (shouldEmitEndedHook) {
           await params.emitSubagentEndedHookForRun({
             entry,
             reason: completionReason,

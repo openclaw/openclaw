@@ -14,6 +14,7 @@ import {
   markRequesterTurnYielded,
   settleRequesterAfterSessionSpawns,
 } from "./subagents/registry/subagent-registry.js";
+import { drainSubagentCompletionInbox } from "./subagents/subagent-completion-inbox.js";
 
 // A fallback stop can also mean unrelated CLI cleanup failed. Only our failed
 // registry commit must suppress a second requester-settlement attempt.
@@ -75,6 +76,13 @@ export async function settleRequesterRun(
   result: EmbeddedAgentRunResult,
   assertCurrent: () => void,
 ): Promise<void> {
+  if (params.sessionKey) {
+    // Completions that arrived while this turn ran wait for its end.
+    void drainSubagentCompletionInbox({
+      requesterSessionKey: params.sessionKey,
+      requesterAgentId: params.agentId,
+    });
+  }
   const instance =
     params.admittedRunContext?.operationalRunInstance ??
     params.preparedRunAdmission?.operationalRunInstance;

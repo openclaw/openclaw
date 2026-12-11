@@ -11,6 +11,7 @@ import {
   acceptsAnnounceDeliveryResult,
   resolveAnnounceCleanupOutcome,
 } from "../announce/subagent-announce-obligation.js";
+import { drainSubagentCompletionInbox } from "../subagent-completion-inbox.js";
 import {
   matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
@@ -129,6 +130,8 @@ export const startSubagentAnnounceCleanupFlow = (
   observedEntry: SubagentRunRecord,
 ): boolean => {
   const params = context.options;
+  // Every publication that can make a completion owed reaches this point; the inbox delivers it.
+  void drainSubagentCompletionInbox(observedEntry);
   const publishedEntry = getCurrentSubagentRunOwner(params.runs, observedEntry);
   if (!publishedEntry || resolveSubagentChildAuthority(publishedEntry).status === "mismatch") {
     return false;
@@ -142,7 +145,8 @@ export const startSubagentAnnounceCleanupFlow = (
     return false;
   }
   const cleanup = entry.cleanup;
-  const skipRequesterDelivery = entry.suppressCompletionDelivery === true;
+  // The session inbox owns requester delivery; this flow only finishes child cleanup.
+  const skipRequesterDelivery = true;
   // The live spawning turn decides between individual review and a yielded batch.
   // Keep private results durable without admitting a competing requester turn.
   if (
