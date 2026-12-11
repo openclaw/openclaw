@@ -923,7 +923,6 @@ src/gateway/server-methods/sessions-delete.ts	19
 src/gateway/server-methods/sessions-dispatch.ts	2
 src/gateway/server-methods/sessions-fork-runtime-guard.ts	4
 src/gateway/server-methods/sessions-github.ts	2
-src/gateway/server-methods/sessions-goal-replace.ts	15
 src/gateway/server-methods/sessions-goal.ts	9
 src/gateway/server-methods/sessions-mutations.ts	18
 src/gateway/server-methods/sessions-patch-archive.ts	10
