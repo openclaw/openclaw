@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
-import { FailoverError } from "../../agents/failover-error.js";
+import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
@@ -22,6 +22,7 @@ import {
 } from "../../agents/runtime-plan/auth-fixtures.test-support.js";
 import { resolvePreparedRuntimeAuthAttempts } from "../../agents/runtime-plan/resolve-auth.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { ProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
 import type { TemplateContext } from "../templating.js";
@@ -97,6 +98,23 @@ it.each([
   ),
 ])("does not expose untrusted skill, userMessage, or embedded recovery details: %s", (error) => {
   expect(externalReply(error)).toEqual(genericFailure);
+});
+
+it("shows a harness's typed sign-in detail when an auth failure has no fallback", () => {
+  const providerDetail =
+    "Antigravity needs its Google account verified before it can answer. For now, choose another model.";
+  const harnessError = new Error(
+    "Google Antigravity needs Google account verification (HTTP 403).",
+    {
+      cause: new ProviderAuthFailure("provider_unavailable", { providerDetail }),
+    },
+  );
+  const error = coerceToFailoverError(harnessError, { provider: "acp-antigravity" });
+  expect(error?.reason).toBe("auth");
+  expect(externalReply(error as Error)).toEqual({
+    text: `⚠️ ${providerDetail} Please try again in a few minutes.`,
+    isGenericRunnerFailure: false,
+  });
 });
 
 it("uses typed runtime guidance without exposing the private diagnostic", () => {

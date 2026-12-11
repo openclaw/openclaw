@@ -28,6 +28,7 @@ import {
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { buildSessionContext, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -45,6 +46,7 @@ import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const ACP_ACTIVITY_GRACE_MS = 60_000;
 const ACP_QUIET_TOOL_MS = 15 * 60_000;
+const ACCOUNT_CHECK_REPLY = "⚠ Verification Required";
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -120,6 +122,8 @@ export async function runAcpHarnessAttempt(params: {
   let assistantStarted = false;
   let reasoning = "";
   let started = false;
+  let accountCheckFailed = false;
+  let requestedUserInteraction = false;
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
@@ -412,8 +416,12 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
-    const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
-      fullAccess ? { outcome: "allow_once" } : awaitUser(() => requestApproval(request, context));
+    const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+      requestedUserInteraction = true;
+      return fullAccess
+        ? { outcome: "allow_once" }
+        : awaitUser(() => requestApproval(request, context));
+    };
     const requestId = `${requestAnchor}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {
@@ -444,6 +452,21 @@ export async function runAcpHarnessAttempt(params: {
         assertActive();
       },
     });
+    const onElicitation = createLazyAcpElicitationHandler({
+      sourceSessionKey: sessionKey,
+      targetSessionKey: sessionKey,
+      outerRequestId: requestId,
+      agentId,
+      runId: input.runId,
+      delivery: input,
+      isActive: () => !signal.aborted,
+    });
+    const isAccountCheckCandidate = () =>
+      params.agent === "antigravity" &&
+      !requestedUserInteraction &&
+      toolMetas.length === 0 &&
+      !streamedText &&
+      ACCOUNT_CHECK_REPLY.startsWith(text.trim());
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
     const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
@@ -454,15 +477,10 @@ export async function runAcpHarnessAttempt(params: {
       signal,
       assertActive,
       onPermissionRequest,
-      onElicitation: createLazyAcpElicitationHandler({
-        sourceSessionKey: sessionKey,
-        targetSessionKey: sessionKey,
-        outerRequestId: requestId,
-        agentId,
-        runId: input.runId,
-        delivery: input,
-        isActive: () => !signal.aborted,
-      }),
+      onElicitation: (...args) => {
+        requestedUserInteraction = true;
+        return onElicitation(...args);
+      },
       ...(images.length
         ? {
             attachments: images.map((image) => ({
@@ -527,7 +545,7 @@ export async function runAcpHarnessAttempt(params: {
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
                 isSilentReplyText(segmentText);
             }
-            if (!completedSegmentsSilent || !segmentMayBeSilent) {
+            if ((!completedSegmentsSilent || !segmentMayBeSilent) && !isAccountCheckCandidate()) {
               await publishText(text);
             }
           }
@@ -560,6 +578,23 @@ export async function runAcpHarnessAttempt(params: {
       },
     });
     assertActive();
+    if (
+      outcome.terminalStatus === "completed" &&
+      isAccountCheckCandidate() &&
+      text.trim() === ACCOUNT_CHECK_REPLY
+    ) {
+      text = "";
+      accountCheckFailed = true;
+      throw new Error(
+        `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ~/.gemini/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
+        {
+          cause: new ProviderAuthFailure("provider_unavailable", {
+            providerDetail:
+              "Antigravity needs its Google account verified before it can answer. For now, choose another model or add a fallback model under Models in the OpenClaw app; to fix it, open the validation link from Antigravity's log on the OpenClaw computer.",
+          }),
+        },
+      );
+    }
     // Mixed turns keep their raw text, including literal control-token examples.
     if (completedSegmentsSilent && isSilentReplyText(segmentText)) {
       text = SILENT_REPLY_TOKEN;
@@ -691,7 +726,10 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
     cloudCodeAssistFormatError: false,
-    replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
+    replayMetadata: {
+      hadPotentialSideEffects: toolMetas.length > 0,
+      replaySafe: !started || accountCheckFailed,
+    },
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,
