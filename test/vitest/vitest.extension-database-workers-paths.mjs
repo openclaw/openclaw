@@ -35,6 +35,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/clickclack/src/discussions/service-open.agent-storage.test.ts",
   "extensions/discord/src/monitor/message-handler.context-history.test.ts",
   "extensions/irc/src/inbound.behavior.test.ts",
+  "extensions/knowledge/src/tool-results.test.ts",
   "extensions/line/src/bot-mention-context.test.ts",
   "extensions/line/src/bot-message-context.test.ts",
   "extensions/line/src/inbound-image-set.test.ts",
