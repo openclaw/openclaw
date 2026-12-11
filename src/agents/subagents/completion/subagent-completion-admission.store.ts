@@ -2,13 +2,18 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { appendSessionTranscriptReport } from "../../../config/sessions/session-accessor.js";
+import {
+  appendSessionTranscriptReport,
+  readLatestSessionTranscriptReport,
+} from "../../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { DeliveryQueueStoredStatus } from "../../../infra/delivery-queue-sqlite.kernel.js";
 import type { QueuedSessionDelivery } from "../../../infra/session-delivery-queue.records.js";
 import type { SessionDeliveryWorkerOperations } from "../../../infra/session-delivery-queue.worker.js";
+import { isStateDatabaseAdmissionClosedError } from "../../../infra/sqlite-error-diagnostics.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
+import { waitForAgentDatabasePreparation } from "../../../state/agent-database-preparation-context.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
@@ -145,6 +150,35 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
   };
 }
 
+function childStatusId(shown: readonly SubagentRunRecord[]) {
+  const runIds = shown
+    .map(
+      (child) =>
+        `${child.runId}:${child.delivery?.generation ?? 1}${isSubagentPausedByYield(child) ? ":pause" : ""}`,
+    )
+    .toSorted();
+  return buildAnnounceIdempotencyKey(`subagent-status:${runIds.join(",")}`);
+}
+
+async function childStatusTarget(first: SubagentRunRecord) {
+  const requester = {
+    agentId: first.requesterAgentId,
+    sessionKey: first.requesterSessionKey,
+    storePath: first.requesterStorePath,
+  };
+  // Address the current chat, including a compaction successor; a deleted chat gets nothing.
+  // A Stopped parent still gets the entry: Stop ends that turn, not the finished children's results.
+  const current = await readSessionEntryReadOnlyInWorker(requester);
+  if (!current?.sessionId) {
+    return undefined;
+  }
+  return {
+    ...requester,
+    sessionId: current.sessionId,
+    expectedLifecycleRevision: current.lifecycleRevision,
+  };
+}
+
 /**
  * Appends the children's end state to the requester transcript as model-visible history.
  * This is the delivery; a wake turn is best-effort. Consumed input is already in history.
@@ -165,29 +199,14 @@ async function appendChildStatusToRequester(
   if (!first) {
     return;
   }
-  // Address the current chat, including a compaction successor; a deleted chat gets nothing.
-  // A Stopped parent still gets the entry: Stop ends that turn, not the finished children's results.
-  const requester = {
-    agentId: first.requesterAgentId,
-    sessionKey: first.requesterSessionKey,
-    storePath: first.requesterStorePath,
-  };
-  const current = await readSessionEntryReadOnlyInWorker(requester);
-  if (!current?.sessionId) {
+  const target = await childStatusTarget(first);
+  if (!target) {
     return;
   }
-  const target = {
-    ...requester,
-    sessionId: current.sessionId,
-    expectedLifecycleRevision: current.lifecycleRevision,
-  };
-  const runIds = shown
-    .map((child) => `${child.runId}:${child.delivery?.generation ?? 1}`)
-    .toSorted();
   // The report owner dedupes against the latest status entry only. If the registry write after
   // this append fails and another child appends first, the retry repeats this entry. Accepted:
   // a rare repeated history line, never a lost result.
-  const runId = buildAnnounceIdempotencyKey(`subagent-status:${runIds.join(",")}`);
+  const runId = childStatusId(shown);
   // The status entry and its notice line dedupe on the same id, so they share one check.
   const alreadyReported = (latest: { details?: unknown } | undefined) =>
     isRecord(latest?.details) && latest.details.runId === runId;
@@ -226,7 +245,7 @@ async function appendChildStatusToRequester(
   // A running requester turn reads the entry on its next model call. An idle requester has
   // nothing left to wake it, so the person gets one short line; the result stays in the entry.
   // The physical session id scopes this to this parent; raw keys like "global" are shared.
-  if (isSessionRunActive(current.sessionId)) {
+  if (isSessionRunActive(target.sessionId)) {
     return;
   }
   const noticeLabels = reports.flatMap(({ noticeLabel }) => (noticeLabel ? [noticeLabel] : []));
@@ -598,6 +617,78 @@ export async function settleSubagentCompletionInHistory(
 ): Promise<boolean> {
   // The history entry must commit before the row can retire its result.
   await appendChildStatusToRequester([params.subagent], getDeliveryLastError(params.subagent));
+  return settleSavedChildStatus(params);
+}
+
+export async function restoreSavedChildStatuses(
+  runs: ReadonlyMap<string, SubagentRunRecord>,
+  options: CompletionMutationOptions,
+) {
+  const groups = new Map<string, SubagentRunRecord[]>();
+  for (const child of runs.values()) {
+    if (
+      child.execution.status !== "terminal" ||
+      child.expectsCompletionMessage !== true ||
+      (child.delivery?.status !== "pending" && child.delivery?.status !== "in_progress") ||
+      hasConsumedRequesterInput(child) ||
+      isSubagentPausedByYield(child)
+    ) {
+      continue;
+    }
+    const key = JSON.stringify([
+      child.requesterAgentId,
+      child.requesterStorePath,
+      child.requesterSessionKey,
+    ]);
+    const group = groups.get(key) ?? [];
+    group.push(child);
+    groups.set(key, group);
+  }
+  for (const children of groups.values()) {
+    options.assertCurrent?.();
+    const first = children[0]!;
+    let details: unknown;
+    try {
+      if (first.requesterAgentId) {
+        await waitForAgentDatabasePreparation(first.requesterAgentId);
+      }
+      const target = await childStatusTarget(first);
+      if (!target) {
+        continue;
+      }
+      const report = await readLatestSessionTranscriptReport(target, [CHILD_STATUS_CUSTOM_TYPE]);
+      details = report.ok ? report.value?.details : undefined;
+    } catch (error) {
+      options.assertCurrent?.();
+      if (isStateDatabaseAdmissionClosedError(error)) {
+        throw error;
+      }
+      subagentRegistryLog.warn("Could not read saved child status during restart", {
+        requesterSessionKey: first.requesterSessionKey,
+        error,
+      });
+      continue;
+    }
+    if (!isRecord(details) || !Array.isArray(details.childRunIds)) {
+      continue;
+    }
+    const saved = details.childRunIds.map((id: unknown) =>
+      typeof id === "string" ? runs.get(id) : undefined,
+    );
+    if (!saved.every((child) => child !== undefined) || childStatusId(saved) !== details.runId) {
+      continue;
+    }
+    for (const subagent of children) {
+      if (saved.includes(subagent)) {
+        await settleSavedChildStatus({ ...options, subagent });
+      }
+    }
+  }
+}
+
+async function settleSavedChildStatus(
+  params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
+): Promise<boolean> {
   const result = await mutateCompletion(
     [params.subagent],
     (rows) => {

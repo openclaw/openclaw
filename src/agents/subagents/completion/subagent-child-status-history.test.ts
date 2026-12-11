@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
@@ -13,6 +14,7 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import { createSubagentRegistryRestorer } from "../registry/subagent-registry-restore.js";
 import { settleSubagentCompletionInHistory } from "./subagent-completion-admission.store.js";
 import {
   armRequesterWake,
@@ -20,8 +22,22 @@ import {
   requesterWakeDriver,
   settleRequesterCompletionBatch,
 } from "./subagent-completion-admission.test-helpers.js";
+import { subagentTerminalTransition } from "./subagent-terminal-transition.js";
 
 afterEach(() => subagentRuns.clear());
+
+async function restartRegistry() {
+  setRuntimeConfigSnapshot({});
+  subagentRuns.clear();
+  const registry = createSubagentRegistryRestorer({
+    runs: subagentRuns,
+    ensureListener() {},
+    warn() {},
+  });
+  await registry.restoreOnce(true);
+  expect(subagentRuns.get("child-run")?.delivery?.status).toBe("pending");
+  await registry.activate();
+}
 
 type RequesterScope = { agentId: string; sessionId: string; sessionKey: string; storePath: string };
 
@@ -130,6 +146,29 @@ it("gives the announce give-up's provider failure as a plain reason, never the r
     await expectIdleParentNotice(scope, " because the AI service reached its usage limit");
   }));
 
+it("settles a saved child result before restart can deliver it again", () =>
+  withOpenClawTestState({ label: "child-status-restart" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    child.delivery = { status: "pending", generation: 1 };
+    seedSubagentCompletionOwner({ subagent: child });
+    await expect(
+      settleSubagentCompletionInHistory({
+        subagent: child,
+        assertCurrent() {
+          throw new Error("Gateway stopped");
+        },
+      }),
+    ).rejects.toThrow("Gateway stopped");
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+    seedSubagentCompletionOwner({ subagent: { ...child, runId: "unsaved" } });
+    await restartRegistry();
+    expect(subagentRuns.get("unsaved")?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+  }));
+
 it("keeps a successful child without a result in context without notifying an idle parent", () =>
   withOpenClawTestState({ label: "child-status-silent" }, async (state) => {
     const scope = await seedRequester(state);
@@ -189,6 +228,15 @@ it("keeps a refused pause request once without finishing the waiting child", () 
     expect(current.execution.outcome).toBeUndefined();
     expect(current.delivery?.status).toBe("pending");
     expect(current.requesterSettleWake?.pauseNotice).toBeUndefined();
+
+    const stopped = subagentTerminalTransition.terminate(current, {
+      now: Date.now(),
+      reason: "Stopped",
+      getRuntimeConfig: () => ({}),
+    })!;
+    seedSubagentCompletionOwner({ subagent: stopped.entry });
+    await restartRegistry();
+    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
   }));
 
 it("leaves a running parent's chat alone; its turn reads the status entry", () =>
