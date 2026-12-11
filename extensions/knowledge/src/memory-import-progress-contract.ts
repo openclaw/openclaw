@@ -105,12 +105,10 @@ const monthWords = [
 const monthName = monthWords
   .map((word) => (word.length === 3 ? word : word.slice(0, 3) + "(?:" + word.slice(3) + ")?"))
   .join("|");
-const dateExpression = new RegExp(
+const datePattern =
   String.raw`(?<![\p{L}\p{N}_-])(?:(?<qualifier>in the year|the year|year|as of|on|in|at|during|since|before|after|until|from|by)\s+)?` +
-    String.raw`(?:(?<iso>\d{4}-\d{2}(?:-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?)?)|` +
-    String.raw`(?:(?<dayFirst>\d{1,2})(?:st|nd|rd|th)?\s+(?<monthLast>${monthName})\.?|(?<monthFirst>${monthName})\.?(?:\s+(?<dayLast>\d{1,2})(?:st|nd|rd|th)?,?)?)\s+(?<calendarYear>\d{4})|(?<year>\d{4}))(?![\p{L}\p{N}_-])`,
-  "giu",
-);
+  String.raw`(?:(?<iso>\d{4}-\d{2}(?:-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?)?)|` +
+  String.raw`(?:(?<dayFirst>\d{1,2})(?:st|nd|rd|th)?\s+(?<monthLast>${monthName})\.?|(?<monthFirst>${monthName})\.?(?:\s+(?<dayLast>\d{1,2})(?:st|nd|rd|th)?,?)?)\s+(?<calendarYear>\d{4})|(?<year>\d{4}))(?![\p{L}\p{N}_-])`;
 
 const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
 type ClaimDateField = (typeof dateFields)[number];
@@ -133,7 +131,7 @@ function datedAssertion(
   let conflict = false;
   let offset = start;
   const words: string[] = [];
-  const dates = new RegExp(dateExpression);
+  const dates = new RegExp(datePattern, "giu");
   dates.lastIndex = start;
   for (const match of text.matchAll(dates)) {
     if (match.index >= end) {
