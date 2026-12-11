@@ -93,3 +93,22 @@ it("keeps commentary code context separate from final intent", () => {
     openclawDelivery: { replyToCurrent: true },
   });
 });
+
+it("preserves private native recap bytes without interpreting their delivery controls", () => {
+  const metadata =
+    "<openclaw_activity_recap>Private [[reply_to:wrong]] [[audio_as_voice]] [[tts:text]]Secret[[/tts:text]] outcome.</openclaw_activity_recap>";
+  const content = [
+    textPart("[[reply_to_current]]Answer.", "native-answer"),
+    textPart(metadata, "native-recap"),
+  ];
+  const message = { role: "assistant", content };
+  applyAssistantDeliveryDirectives(message);
+  expect(message.content).toEqual([
+    textPart("Answer.", "native-answer"),
+    textPart(metadata, "native-recap"),
+  ]);
+  expect(message).toMatchObject({ openclawDelivery: { replyToCurrent: true } });
+  expect(message).not.toHaveProperty("openclawDelivery.replyToId");
+  expect(message).not.toHaveProperty("openclawDelivery.audioAsVoice");
+  expect(message).not.toHaveProperty("openclawDelivery.tts");
+});

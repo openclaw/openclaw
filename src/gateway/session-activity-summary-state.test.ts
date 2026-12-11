@@ -40,13 +40,7 @@ it("retains valid cached text without treating old or uncovered text as fresh", 
     agentId: "main",
     entry,
     watermark: { generation: null, maxSeq: 2 },
-    compatible: true,
   };
-  for (const compatible of [false, null, undefined]) {
-    expect(projectSessionActivitySummary({ ...params, compatible })).toEqual({
-      state: "unavailable",
-    });
-  }
   expect(projectSessionActivitySummary(params)).toMatchObject({
     text: entry.activitySummary!.text,
     state: "current",

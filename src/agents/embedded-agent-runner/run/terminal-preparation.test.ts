@@ -641,17 +641,23 @@ describe("prepareEmbeddedRunTerminal", () => {
 it("does not carry recap metadata from a failed attempt into a successful finalization", () => {
   const carried = copyAttemptDeliveryState(
     attemptResult({
-      activityRecap: "Rejected draft.",
       messagingToolSentTargets: [
-        { tool: "message", provider: "test", activityRecap: "Rejected draft." },
+        {
+          tool: "message",
+          provider: "test",
+          terminalReply: { disposition: "empty", activityRecap: "Rejected draft." },
+        },
       ],
       messagingToolSourceReplyPayloads: [
-        { text: "Delivered evidence remains", activityRecap: "Rejected draft." },
+        {
+          text: "Delivered evidence remains",
+          terminalReply: { disposition: "empty", activityRecap: "Rejected draft." },
+        },
       ],
     }),
   );
-  expect(carried).not.toHaveProperty("activityRecap");
-  expect(carried.messagingToolSentTargets[0]).not.toHaveProperty("activityRecap");
+  expect(carried).not.toHaveProperty("terminalReply");
+  expect(carried.messagingToolSentTargets[0]).not.toHaveProperty("terminalReply");
   expect(carried.messagingToolSourceReplyPayloads?.[0]).toEqual({
     text: "Delivered evidence remains",
   });

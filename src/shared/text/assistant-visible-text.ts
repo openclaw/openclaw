@@ -3,8 +3,8 @@ import {
   createPlainTextToolCallBraceProbe,
   projectPlainTextToolCallBlocks,
 } from "../../../packages/tool-call-repair/src/payload.js";
+import { createInlineDirectiveDisplayTextFilter } from "../../utils/directive-tags-stream.js";
 import { escapeRegExp } from "../regexp.js";
-import { ACTIVITY_RECAP_OPEN, activityRecapDisplayTextFilter } from "./activity-recap.js";
 import {
   stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
@@ -44,6 +44,8 @@ export type AssistantVisibleTextSanitizerProfile =
   | "history"
   | "internal-scaffolding"
   | "tool-progress";
+
+const privateDirectiveDisplayTextFilter = createInlineDirectiveDisplayTextFilter(true);
 
 const invisibleTextFilter: TextFilter = {
   transform: stripInvisibleAssistantText,
@@ -142,7 +144,7 @@ export function assistantVisibleTextFilters(
   if (preserve) {
     const filters = orderInternalScaffoldingStages<TextFilter>({
       reasoning,
-      recap: activityRecapDisplayTextFilter,
+      recap: privateDirectiveDisplayTextFilter,
       modelTokens: modelSpecialTokensTextFilter,
       memories: memoriesTextFilter,
       xml: toolCallXmlTextFilter({}, streaming),
@@ -173,14 +175,7 @@ export function assistantVisibleTextFilters(
     downgradedToolCallTextFilter(options),
   ];
   filters.push(reasoning);
-  filters.push(
-    streaming
-      ? activityRecapDisplayTextFilter
-      : {
-          activationTokens: [ACTIVITY_RECAP_OPEN],
-          transform: activityRecapDisplayTextFilter.transform,
-        },
-  );
+  filters.push(privateDirectiveDisplayTextFilter);
   filters.push(trimTextFilter(trim, { preserveCodeIndentation }), invisibleTextFilter);
   profileFilters.set(key, filters);
   return filters;

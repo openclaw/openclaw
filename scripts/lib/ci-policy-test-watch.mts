@@ -888,7 +888,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   ...[
     "src/config/sessions/session-accessor.sqlite-participants.test.ts",
     "src/config/sessions/session-logical-entry-read.worker.test.ts",
-    "src/gateway/session-activity-summary-compatibility.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: [

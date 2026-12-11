@@ -38,13 +38,6 @@ import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
-  if (
-    context.execution.status === "ok" &&
-    !context.execution.result.meta.error &&
-    !context.execution.result.meta.aborted
-  ) {
-    context.activitySummaryCompletion?.offer(context.execution.result.meta.activityRecap);
-  }
   const initialGoal = context.activeSessionEntry?.goal;
   // A completed predecessor must not fence a new goal created by this user turn.
   const initialGoalId =
@@ -59,6 +52,13 @@ export async function finalizeReplyAgentRun(
       writer: context.execution.sessionWriter,
       operation: context.replyOperation,
       activitySummaryCompletion: context.activitySummaryCompletion,
+      terminalReply:
+        context.execution.status === "ok" &&
+        !context.execution.result.meta.error &&
+        !context.execution.result.meta.aborted &&
+        !context.execution.result.meta.replayInvalid
+          ? context.execution.result.meta.terminalReply
+          : undefined,
       compactionFacts: context.execution.compaction?.durable,
       publish(entry) {
         context.activeSessionEntry = entry;

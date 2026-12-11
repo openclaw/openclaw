@@ -1067,3 +1067,14 @@ describe("worker live events", () => {
     expect(deltas()).toEqual(["worker", "again"]);
   });
 });
+
+it("keeps worker finishing recap metadata out of public live-event projection", () => {
+  const payload = {
+    phase: "finishing" as const,
+    terminalReply: { activityRecap: "Verified the private repair." },
+  };
+  expect(liveProjection.prepareWorkerLiveEventData({ kind: "lifecycle", payload })).toEqual({
+    phase: "finishing",
+  });
+  expect(payload.terminalReply.activityRecap).toBe("Verified the private repair.");
+});

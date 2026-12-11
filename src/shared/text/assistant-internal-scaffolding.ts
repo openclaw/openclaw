@@ -1,4 +1,4 @@
-import { stripAssistantActivityRecapText } from "./activity-recap.js";
+import { stripAssistantActivityRecapText } from "../../utils/directive-tags-batch.js";
 import {
   stripRelevantMemoriesTags,
   stripAssistantInternalTraceLines,

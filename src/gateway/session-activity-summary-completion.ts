@@ -1,57 +1,60 @@
-import type { SessionActivitySummary } from "../config/sessions/activity-summary.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { AgentRunTerminalReplyEvidence } from "../agents/agent-run-terminal-reply.types.js";
+import type { CompactionAccountingFact } from "../agents/embedded-agent-runner/run/internal-params.js";
+import type { RuntimeContextFragment } from "../agents/internal-runtime-context.js";
+import {
+  prepareSessionActivitySummary,
+  type SessionActivitySummary,
+  type SessionActivitySummaryPreparation,
+} from "../config/sessions/activity-summary.js";
+import type { SessionActorHotState } from "../config/sessions/session-actor-contract.js";
 
 export type SessionActivitySummaryCompletion = {
-  take(): SessionActivitySummary | undefined;
-  committed(entry: SessionEntry): void;
+  context: RuntimeContextFragment[];
+  take(
+    snapshot: SessionActorHotState | (() => Promise<SessionActorHotState>),
+    terminalReply: AgentRunTerminalReplyEvidence | undefined,
+    compactions?: readonly CompactionAccountingFact[],
+    assertCurrent?: () => void,
+  ): Promise<SessionActivitySummary | undefined>;
+  committed(): void;
   release(): void;
 };
 
-export type PendingSessionActivitySummaryCompletion = SessionActivitySummaryCompletion & {
-  markTerminal(): void;
-  offer(summary: SessionActivitySummary): Promise<SessionEntry | undefined> | undefined;
-};
-
-/** A ready terminal recap borrows the turn's existing commit; late recaps write normally. */
-export function beginActivitySummaryCompletion(owner: {
-  completion?: PendingSessionActivitySummaryCompletion;
-}): SessionActivitySummaryCompletion {
-  owner.completion?.release();
-  let summary: SessionActivitySummary | undefined;
-  let settle: ((entry: SessionEntry | undefined) => void) | undefined;
+export function beginActivitySummaryCompletion(
+  params: SessionActivitySummaryPreparation & {
+    context: RuntimeContextFragment[];
+    onCommitted?: () => void;
+  },
+): SessionActivitySummaryCompletion {
   let closed = false;
-  let terminal = false;
-  const completion: PendingSessionActivitySummaryCompletion = {
-    markTerminal() {
-      terminal = true;
-    },
-    offer(value) {
-      if (closed || !terminal) {
+  return {
+    context: params.context,
+    async take(snapshot, terminalReply, compactions, assertCurrent = params.assertCurrent) {
+      if (closed) {
         return undefined;
       }
-      summary = value;
-      return new Promise((resolve) => {
-        settle = resolve;
+      closed = true;
+      const admission = params.readInitialAdmission?.();
+      if (terminalReply?.settlement) {
+        if (!(await terminalReply.settlement)) {
+          return undefined;
+        }
+        assertCurrent();
+      }
+      return prepareSessionActivitySummary({
+        ...params,
+        assertCurrent,
+        readInitialAdmission: () => admission,
+        snapshot: typeof snapshot === "function" ? await snapshot() : snapshot,
+        activityRecap: terminalReply?.activityRecap,
+        compactions,
       });
     },
-    take() {
-      // Completion takes only an already-ready recap; it never waits for the model.
-      closed = true;
-      return summary;
-    },
-    committed(entry) {
-      settle?.(entry);
-      settle = undefined;
+    committed() {
+      params.onCommitted?.();
     },
     release() {
       closed = true;
-      if (owner.completion === completion) {
-        owner.completion = undefined;
-      }
-      settle?.(undefined);
-      settle = undefined;
     },
   };
-  owner.completion = completion;
-  return completion;
 }

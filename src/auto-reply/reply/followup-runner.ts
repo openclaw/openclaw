@@ -9,12 +9,12 @@ import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness
 import { normalizeChatType } from "../../channels/chat-type.js";
 import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
-import type { SessionActivitySummaryCompletion } from "../../config/sessions/activity-summary-completion.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { CronDeliveryAuthorityError } from "../../cron/delivery-attempt-fence.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   collectErrorGraphCandidates,
@@ -249,6 +249,7 @@ export function createFollowupRunner(
             },
             turn.session.current(),
             () => turn.operation.abortSignal.throwIfAborted(),
+            () => turn.queued.userTurnTranscriptRecorder?.getAdmissionReceipt(),
           );
         turn.queued.run.runtimeContextFragments = activitySummaryCompletion?.context;
       }
@@ -324,14 +325,6 @@ export function createFollowupRunner(
         commentaryPayloadsEnabled: execution.commentaryPayloadsEnabled,
         onObservedReplyDelivery,
       };
-      if (
-        execution.execution.outcome.kind === "settled" &&
-        execution.execution.outcome.status === "ok" &&
-        !execution.execution.outcome.result.meta.error &&
-        !execution.execution.outcome.result.meta.aborted
-      ) {
-        activitySummaryCompletion?.offer(execution.execution.outcome.result.meta.activityRecap);
-      }
       const { decision, accounting: completedAccounting } = await runWithGoalReturn(() =>
         withAgentTurnCompletion(
           {
@@ -342,6 +335,14 @@ export function createFollowupRunner(
             writer: execution.execution.outcome.sessionWriter,
             operation: turn.operation,
             activitySummaryCompletion,
+            terminalReply:
+              execution.execution.outcome.kind === "settled" &&
+              execution.execution.outcome.status === "ok" &&
+              !execution.execution.outcome.result.meta.error &&
+              !execution.execution.outcome.result.meta.aborted &&
+              !execution.execution.outcome.result.meta.replayInvalid
+                ? execution.execution.outcome.result.meta.terminalReply
+                : undefined,
             compactionFacts: execution.execution.outcome.compaction?.durable,
             publish: (entry) => turn.session.publish(entry),
           },

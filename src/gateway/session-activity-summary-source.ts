@@ -49,7 +49,7 @@ function withActivitySummaryNotes(source: SessionActivitySummaryBatchResult) {
   return { ...source, notes };
 }
 
-export async function readActivitySummarySource(
+export async function readActivitySummarySourceFacts(
   params: SessionActivitySummaryBatchInput & {
     assertCurrent: () => void;
   },
@@ -66,7 +66,7 @@ export async function readActivitySummarySource(
   const resident =
     !admission && readActivitySummaryBatchFromReplica({ scope, previous: params.previous });
   if (resident) {
-    return withActivitySummaryNotes(resident);
+    return resident;
   }
   const { readRestoredSessionTranscript } =
     await import("../config/sessions/session-cold-storage-read.js");
@@ -81,7 +81,7 @@ export async function readActivitySummarySource(
         admission,
       });
       params.assertCurrent();
-      return withActivitySummaryNotes(source);
+      return source;
     };
     for (let retry = false; ; retry = true) {
       try {
@@ -101,4 +101,10 @@ export async function readActivitySummarySource(
       }
     }
   });
+}
+
+export async function readActivitySummarySource(
+  params: Parameters<typeof readActivitySummarySourceFacts>[0],
+) {
+  return withActivitySummaryNotes(await readActivitySummarySourceFacts(params));
 }

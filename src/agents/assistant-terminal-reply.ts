@@ -5,7 +5,7 @@ import {
   parseAssistantActivityRecap,
   parseAssistantActivityRecapParts,
   ACTIVITY_RECAP_OPEN,
-} from "../shared/text/activity-recap.js";
+} from "../utils/directive-tags-batch.js";
 import {
   prepareAgentRunTerminalReply,
   sanitizeAgentRunTerminalReply,
@@ -46,6 +46,9 @@ export function prepareTerminalAssistantReply(assistant: AssistantTextSource | u
     rawText = resolveRawAssistantAnswerText({ ...assistant, content });
   }
   const reply = prepareAgentRunTerminalReply({ preparedText: { ...parsed, text: rawText } });
+  if (rawText !== authoredText) {
+    reply.terminalReply.publicRawText = { answer: rawText };
+  }
   if (assistant && reply.terminalReply.disposition !== "silent") {
     // Preserve native part boundaries for either edge selected by the reply owner.
     const prefixOnly = rawText.endsWith(reply.text);
@@ -74,7 +77,10 @@ export function prepareTerminalAssistantReply(assistant: AssistantTextSource | u
       prefixOnly || nativeSourceText === rawText
         ? render()
         : extractAssistantVisibleText(assistant, (_text, final) => (final ? reply.text : ""));
-    reply.terminalReply = sanitizeAgentRunTerminalReply(parseReplyDirectives(reply.text).text);
+    reply.terminalReply = {
+      ...reply.terminalReply,
+      ...sanitizeAgentRunTerminalReply(parseReplyDirectives(reply.text).text),
+    };
   }
   return reply;
 }

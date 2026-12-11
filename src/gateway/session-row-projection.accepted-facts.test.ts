@@ -105,6 +105,41 @@ function sharedFactReads(reads: {
   return reads.mock.calls.filter(([, command]) => command.type === "sessionRows.sharedFacts");
 }
 
+it("reuses accepted facts for runtime publications independently of queued materialization", async () => {
+  await withAcceptedSuffix(async ({ projection, suffix, scope, query, reads, resume }) => {
+    const revision = suffix.databaseFactsRevision;
+    const sharedReads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+    sessionChanges.emit({ ...scope, scope: "runtime", facts: { kind: "unchanged" } });
+    await resume();
+    const materializations = projection.materializedCount;
+    const facts = projection.capture(query)?.facts;
+    sessionChanges.emit({ ...scope, scope: "runtime", facts: { kind: "unchanged" } });
+    await projection.ensureMaterialized();
+    expect(projection.materializedCount).toBe(materializations);
+    expect(projection.capture(query)?.facts).toBe(facts);
+    sessionChanges.emit({ ...scope, scope: "automation", facts: { kind: "unchanged" } });
+    await projection.ensureMaterialized();
+    expect(projection.capture(query)?.facts).toBe(facts);
+    expect(reads).toHaveLength(1);
+    expect(sharedReads).not.toHaveBeenCalled();
+    expect(projection.capture(query)?.databaseFactsRevision).toBe(revision);
+    sessionChanges.emit({ sessionKey: query.key, factsInvalidated: "category" });
+    expect(ready(projection.capture(query))).toBe(false);
+    await projection.ensureMaterialized();
+    expect(projection.capture(query)?.facts).toBe(facts);
+    const readsBeforeInvalidation = reads.length;
+    sessionChanges.emit({
+      ...scope,
+      storePath: suffix.storeTarget.storePath,
+      scope: "runtime",
+      factsInvalidated: true,
+    });
+    await projection.ensureMaterialized();
+    expect(reads.length).toBeGreaterThan(readsBeforeInvalidation);
+    expect(projection.snapshot(query).row?.label).toBe("accepted-1");
+  });
+});
+
 it.each([
   "ACP publication",
   "lifecycle reset",

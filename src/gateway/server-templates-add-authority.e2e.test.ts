@@ -37,7 +37,6 @@ import {
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { pairOperatorDeviceFixture } from "./paired-device.test-support.js";
 import { startGatewayServerCore } from "./server-start.js";
-import { ACTIVITY_RECAP_SYSTEM_PROMPT } from "./session-activity-summary-prompt.js";
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
 import { acquireGatewayE2ePortBlock, startClaimedGateway } from "./test-helpers.listener.js";
 import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
@@ -298,16 +297,6 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
                 expect(request.url).toBe("/v1/responses");
                 expect(request.headers.authorization).toBe("Bearer synthetic-scheduling-key");
                 const body = await readModelBody(request);
-                // Activity recaps run on the session provider's utility model; they are not
-                // part of the Template greeting or the scheduled run under test.
-                if (JSON.stringify(body.input).includes(ACTIVITY_RECAP_SYSTEM_PROMPT)) {
-                  writeOpenAiResponsesText(response, {
-                    text: "The Template agent was created.",
-                    messageId: "activity-recap",
-                    responseId: "activity-recap-response",
-                  });
-                  return;
-                }
                 expect(body.model).toBe("gpt-4.1");
                 // Main now opens ordinary chat before optional setup. Keep its greeting
                 // separate from the scheduled run's counted provider and tool effects.
@@ -415,8 +404,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
           if (
             input.includes(
               "Template setup (Gateway internal_system, sourceTool=template_add_setup)",
-            ) &&
-            !input.includes(ACTIVITY_RECAP_SYSTEM_PROMPT)
+            )
           ) {
             setupRequests++;
             await deliverOpening.promise;

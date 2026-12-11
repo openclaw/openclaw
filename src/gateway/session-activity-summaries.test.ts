@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -18,6 +18,7 @@ import {
   scope,
   target,
 } from "./session-activity-summaries.test-support.js";
+import * as activitySource from "./session-activity-summary-source.js";
 import { readActivitySummarySource } from "./session-activity-summary-source.js";
 
 afterEach(() => clearRuntimeConfigSnapshot());
@@ -47,24 +48,30 @@ it("reads an existing recap without a utility model and supplies cumulative turn
     expect(await service.ensure(target, loadSessionEntryReadOnly(scope))).toMatchObject({
       text: previous.text,
       state: "current",
-      canEnsure: false,
     });
     await messages(1, 2);
-    const completion = await service.beginCompletion(
-      { ...target, storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }) },
-      loadSessionEntryReadOnly(scope),
-      () => {},
-    );
+    let completion: Awaited<ReturnType<typeof service.beginCompletion>>;
+    {
+      using excerpt = vi
+        .spyOn(activitySource, "readActivitySummarySourceFacts")
+        .mockRejectedValue(new Error("normal turns must not prepare summary excerpts"));
+      completion = await service.beginCompletion(
+        { ...target, storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }) },
+        loadSessionEntryReadOnly(scope),
+        () => {},
+      );
+      expect(excerpt).not.toHaveBeenCalled();
+    }
     expect(completion?.context).toContainEqual({
       kind: "conversation-data",
       text: `Previous cumulative Activity recap:\n${previous.text}`,
     });
     expect(completion?.context[0]?.kind).toBe("runtime-instruction");
+    expect(Buffer.byteLength(completion!.context[0]!.text, "utf8")).toBeLessThanOrEqual(350);
     completion?.release();
     expect(await service.ensure(target, loadSessionEntryReadOnly(scope))).toMatchObject({
       text: previous.text,
       state: "stale",
-      canEnsure: false,
     });
     expect(loadSessionEntryReadOnly(scope)?.activitySummary).toEqual(previous);
     await upsertSessionEntryCore(scope, {
@@ -76,14 +83,21 @@ it("reads an existing recap without a utility model and supplies cumulative turn
       loadSessionEntryReadOnly(scope),
       () => {},
     );
-    refreshed?.offer("Retained the repair and pending approval.");
+    const refreshedReply = {
+      disposition: "silent" as const,
+      activityRecap: "Retained the repair and pending approval.",
+    };
     const omission = await withSessionActor(
       { ...scope, storePath },
       { assertCurrent() {}, assertReadable() {} },
       async (actor) => {
         const authority = { assertCurrent() {}, authorize() {} };
-        return (await refreshed?.take(actor.snapshot(authority) ?? (await actor.read(authority))))
-          ?.omittedContent;
+        return (
+          await refreshed?.take(
+            actor.snapshot(authority) ?? (await actor.read(authority)),
+            refreshedReply,
+          )
+        )?.omittedContent;
       },
     );
     expect(omission).toBe(false);
@@ -121,7 +135,6 @@ it("reads an existing recap without a utility model and supplies cumulative turn
       expect(rewound?.activitySummary).toEqual(previous);
       expect(await service.ensure(target, rewound)).toEqual({
         state: "unavailable",
-        canEnsure: false,
       });
     }
   } finally {
@@ -130,95 +143,6 @@ it("reads an existing recap without a utility model and supplies cumulative turn
     } finally {
       await state.cleanup();
     }
-  }
-});
-
-it("rejects a turn recap after a same-generation branch replacement reaches the old count", async () => {
-  const fixture = await createActivityRecapSessionFixture();
-  try {
-    await messages(3);
-    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
-    const service = createSessionActivitySummaries({ getConfig: () => ({}) });
-    const completion = await service.beginCompletion(
-      { ...target, storePath },
-      loadSessionEntryReadOnly(scope),
-      () => {},
-    );
-    const before = await readSessionTranscriptWatermarkAsync(scope);
-    await persistSessionTranscriptTurn(scope, {
-      expectedSessionId: scope.sessionId,
-      messages: [
-        {
-          eventId: "alternate-one",
-          parentId: "message-0",
-          message: { role: "assistant", content: "Alternative work." },
-        },
-        {
-          eventId: "alternate-two",
-          parentId: "alternate-one",
-          message: { role: "user", content: "Continue the alternative." },
-        },
-      ],
-      touchSessionEntry: false,
-    });
-    await waitForSessionTranscriptProjection(scope);
-    expect((await readSessionTranscriptWatermarkAsync(scope)).generation).toBe(before.generation);
-    expect(completion).toBeDefined();
-    completion!.offer("Discarded branch outcome must not become current.");
-    const result = await withSessionActor(
-      { ...scope, storePath },
-      { assertCurrent() {}, assertReadable() {} },
-      async (actor) => {
-        const authority = { assertCurrent() {}, authorize() {} };
-        const current = actor.snapshot(authority) ?? (await actor.read(authority));
-        expect(current.transcript.projection?.state?.activeMessageCount).toBe(3);
-        return completion!.take(current);
-      },
-    );
-    expect(result).toBeUndefined();
-    completion!.release();
-  } finally {
-    await waitForSessionTranscriptProjection(scope);
-    await fixture.cleanup();
-  }
-});
-
-it("retains a compatible saved recap when rewinding newer unsummarized messages", async () => {
-  const fixture = await createActivityRecapSessionFixture();
-  try {
-    await messages(2);
-    const source = await readActivitySummarySource({ scope, assertCurrent() {} });
-    const previous = {
-      version: 1 as const,
-      formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
-      text: "Verified earlier work. Approval remains pending.",
-      updatedAt: 1,
-      sessionId: scope.sessionId,
-      lifecycleRevision: "lifecycle-1",
-      ...source!.watermark,
-      leafEntryId: "message-1",
-      coveredMessages: 2,
-      totalMessages: 2,
-      omittedContent: false,
-    };
-    await upsertSessionEntryCore(scope, { activitySummary: previous });
-    await messages(1, 2);
-    await appendTranscriptEvent(scope, {
-      type: "leaf",
-      id: "retain-recap-rewind",
-      parentId: "message-2",
-      targetId: "message-1",
-    });
-    await waitForSessionTranscriptProjection(scope);
-    expect(loadSessionEntryReadOnly(scope)?.activitySummary).toEqual(previous);
-    const service = createSessionActivitySummaries({ getConfig: () => ({}) });
-    expect(await service.ensure(target, loadSessionEntryReadOnly(scope))).toMatchObject({
-      text: previous.text,
-      canEnsure: false,
-    });
-  } finally {
-    await waitForSessionTranscriptProjection(scope);
-    await fixture.cleanup();
   }
 });
 
@@ -255,13 +179,19 @@ it("keeps the explicitly selected agent for an unqualified session completion", 
       ],
       touchSessionEntry: false,
     });
-    completion!.offer("Verified the requested work. Approval remains pending.");
+    const completedReply = {
+      disposition: "silent" as const,
+      activityRecap: "Verified the requested work. Approval remains pending.",
+    };
     const recap = await withSessionActor(
       { ...selected, storePath },
       { assertCurrent() {}, assertReadable() {} },
       async (actor) => {
         const authority = { assertCurrent() {}, authorize() {} };
-        return completion!.take(actor.snapshot(authority) ?? (await actor.read(authority)));
+        return completion!.take(
+          actor.snapshot(authority) ?? (await actor.read(authority)),
+          completedReply,
+        );
       },
     );
     expect(recap).toMatchObject({

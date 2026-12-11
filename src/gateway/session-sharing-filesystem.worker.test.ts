@@ -41,7 +41,7 @@ it("prepares activity-summary sharing facts without synchronous request-thread f
       Error.stackTraceLimit = stackTraceLimit;
     }
     expect(rpc.respond).toHaveBeenCalledExactlyOnceWith(true, {
-      sessions: [{ ...target, activitySummary: { state: "unavailable", canEnsure: false } }],
+      sessions: [{ ...target, activitySummary: { state: "unavailable", canEnsure: true } }],
     });
     expect(rpc.ensure).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining(target),

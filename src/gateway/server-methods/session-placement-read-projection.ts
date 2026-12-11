@@ -32,7 +32,6 @@ import type { GatewayContextResolver } from "./types.js";
 /** Acquire row facts once; selected rows refresh placement facts after owner publications. */
 export function readSessionRowFacts(params: {
   cfg: OpenClawConfig;
-  activitySummaryEnabled?: boolean;
   target: Pick<GatewayStoredSessionTarget, "agentId" | "storeTarget"> & { key: string };
   entry: SessionEntry;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
@@ -48,16 +47,15 @@ export function readSessionRowFacts(params: {
     >;
   };
   placementFactsReader?: SessionRowPlacementFactsReader;
-  databaseFacts: Pick<
-    SessionRowDatabaseFacts,
-    "hasBoard" | "activitySummaryWatermark" | "activitySummaryCompatible"
-  >;
+  activitySummaryEnabled?: boolean;
+  databaseFacts: Pick<SessionRowDatabaseFacts, "hasBoard" | "activitySummaryWatermark">;
 }) {
   const {
     entry,
     preparedRuntimeOwnership,
     placementFactsReader,
     physicalPaths,
+    activitySummaryEnabled,
     context: sourceContext,
   } = params;
   const { key, agentId, storeTarget } = params.target;
@@ -126,18 +124,18 @@ export function readSessionRowFacts(params: {
   };
   let placementFacts = readPlacementFacts();
   let activitySummaryWatermark = params.databaseFacts.activitySummaryWatermark;
-  let activitySummaryCompatible = params.databaseFacts.activitySummaryCompatible;
-  const readActivitySummary = () => {
+  const readActivitySummary = (cfg: OpenClawConfig) => {
     const summary = projectSessionActivitySummary({
       key,
       agentId,
+      cfg,
       entry,
+      enabled: activitySummaryEnabled,
       watermark: activitySummaryWatermark,
-      compatible: activitySummaryCompatible,
     });
     return summary && Object.freeze(summary);
   };
-  let activitySummary = readActivitySummary();
+  let activitySummary = readActivitySummary(params.cfg);
   let presented:
     | Readonly<
         Pick<
@@ -167,24 +165,20 @@ export function readSessionRowFacts(params: {
         physicalPaths === next.physicalPaths &&
         sourceContext === next.context &&
         placementFactsReader === next.placementFactsReader &&
+        activitySummaryEnabled === next.activitySummaryEnabled &&
         hasBoard === next.databaseFacts.hasBoard &&
         matchesRuntimeOwnership(next.preparedRuntimeOwnership) &&
-        isDeepStrictEqual(activitySummaryWatermark, next.databaseFacts.activitySummaryWatermark) &&
-        activitySummaryCompatible === next.databaseFacts.activitySummaryCompatible
+        isDeepStrictEqual(activitySummaryWatermark, next.databaseFacts.activitySummaryWatermark)
       );
     },
     refreshActivitySummary(
-      _cfg: OpenClawConfig,
-      databaseFacts?: Pick<
-        SessionRowDatabaseFacts,
-        "activitySummaryWatermark" | "activitySummaryCompatible"
-      >,
+      cfg: OpenClawConfig,
+      databaseFacts?: Pick<SessionRowDatabaseFacts, "activitySummaryWatermark">,
     ) {
       if (databaseFacts) {
         activitySummaryWatermark = databaseFacts.activitySummaryWatermark;
-        activitySummaryCompatible = databaseFacts.activitySummaryCompatible;
       }
-      activitySummary = readActivitySummary();
+      activitySummary = readActivitySummary(cfg);
       presented = undefined;
     },
     present: () => {

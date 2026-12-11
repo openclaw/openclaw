@@ -658,28 +658,37 @@ export function prepareProjectedSessionPresentation(
         ? undefined
         : viewer(value, options.rowMode, record.materialized.source.unscopedHostRoot);
     const includeActivitySummary = options.includeActivitySummary !== false && fullRow;
+    const canEnsure =
+      includeActivitySummary && client !== undefined && preparedFacts?.activitySummary
+        ? !authorizeIncognitoSessionTarget({
+            client: client ?? null,
+            sessionKey: value.canonicalKey,
+            target: value,
+          }) && !sharing.authorizeTarget(value, recipientView?.sharingRole, true)
+        : undefined;
     const signature = views && optionKey(options);
     recipientFacts[0] = recipientView?.visibility;
     recipientFacts[1] = recipientView?.hiddenFromInvolvingMe;
     recipientFacts[2] = recipientView?.sharingRole;
     recipientFacts[3] = recipientView?.sendDisabledReason;
-    recipientFacts[4] = visibility
+    recipientFacts[4] = canEnsure;
+    recipientFacts[5] = visibility
       ? visibility.childKey
       : excludedChildKeys && JSON.stringify([...excludedChildKeys]);
-    recipientFacts[5] = visibility
+    recipientFacts[6] = visibility
       ? visibility.swarmKey
       : excludedSwarmKeys && JSON.stringify([...excludedSwarmKeys]);
-    recipientFacts[6] = recipientView?.workspaceReadDisabledReason;
+    recipientFacts[7] = recipientView?.workspaceReadDisabledReason;
     const personalPin = options.personalPins
       ? personalSessionPinRank(options.personalPins, record.key, record.entry, now) > 0
       : recipient.omitSharedPins || options.personalPins === null
         ? null
         : undefined;
-    recipientFacts[7] = recipientView?.invitedAccess;
-    recipientFacts[8] = recipientView?.invitedPermission;
-    recipientFacts[9] = personalPin;
-    recipientFacts[10] = childActivity.hasActiveSubagentRun;
-    recipientFacts.length = 11;
+    recipientFacts[8] = recipientView?.invitedAccess;
+    recipientFacts[9] = recipientView?.invitedPermission;
+    recipientFacts[10] = personalPin;
+    recipientFacts[11] = childActivity.hasActiveSubagentRun;
+    recipientFacts.length = 12;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -729,7 +738,7 @@ export function prepareProjectedSessionPresentation(
     if (recipientView) {
       Object.assign(row, recipientView);
       if (row.activitySummary) {
-        row.activitySummary = { ...row.activitySummary, canEnsure: false };
+        row.activitySummary = { ...row.activitySummary, canEnsure: canEnsure === true };
       }
     }
     applyGatewaySessionRowMode(row, options.rowMode);

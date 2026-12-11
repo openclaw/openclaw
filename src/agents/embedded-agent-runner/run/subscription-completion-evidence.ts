@@ -23,8 +23,6 @@ export function readSubscriptionCompletionEvidence(subscription: EmbeddedAttempt
     messagingToolSentTargets: subscription.getMessagingToolSentTargets(),
     messagingToolSourceReplyPayloads: subscription.getMessagingToolSourceReplyPayloads(),
     sourceReplyDelivered: subscription.getSourceReplyDelivered(),
-    activityRecap: subscription.getActivityRecap(),
-    yieldActivityRecap: subscription.getYieldActivityRecap(),
     sourceReplyDeliveryState: subscription.getSourceReplyDeliveryState(),
     toolMediaUrls: media?.mediaUrls,
     toolAudioAsVoice: media?.audioAsVoice,

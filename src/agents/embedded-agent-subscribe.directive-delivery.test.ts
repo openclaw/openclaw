@@ -14,6 +14,7 @@ import { createBlockReplyPipeline } from "../auto-reply/reply/block-reply-pipeli
 import { createBlockReplyDeliveryHandler } from "../auto-reply/reply/reply-delivery.js";
 import * as replyDirectives from "../auto-reply/reply/reply-directives.js";
 import { createReplyToModeFilterForChannel } from "../auto-reply/reply/reply-threading.js";
+import { createStreamingDirectiveAccumulator } from "../auto-reply/reply/streaming-directives.js";
 import { createTypingSignaler } from "../auto-reply/reply/typing-mode.js";
 import { createTypingController } from "../auto-reply/reply/typing.js";
 import type { ReplyPayload } from "../auto-reply/types.js";
@@ -615,24 +616,27 @@ it.each([
   expect(results.at(-1)?.text).toBe(replyDirectives.parseReplyDirectives(text).text);
   expect(performance.now() - started).toBeLessThan(1_000);
 });
-it("streams a long reply-tagged answer without a quadratic slowdown", () => {
-  const body = `${"Paragraph with `code` and **bold** text.\n\n- item `one`\n- item two\n\n".repeat(100)}\`\`\`ts\nconst x = 1;\n\`\`\`\n\nDone.`;
-  const text = `[[reply_to_current]] Intro.\n\n${body}`;
-  const partials: ReplyPayload[] = [];
-  const { emit } = createSubscribedSessionHarness({
-    runId: "run-tagged-stream",
-    onPartialReply: (payload) => void partials.push(payload),
-  });
-  emit({ type: "message_start", message: textMessage("") });
-  using parse = vi.spyOn(replyDirectives, "parseReplyDirectives");
-  for (let end = 40; end - 40 < text.length; end += 40) {
-    emitText(emit, "text_delta", text.slice(0, end), { delta: text.slice(end - 40, end) });
-  }
-  emitText(emit, "text_end", text);
-  expect(partials.at(-1)?.text).toBe(`Intro.\n\n${body}`);
-  const parsedChars = parse.mock.calls.reduce((sum, [source]) => sum + source.length, 0);
-  expect(parsedChars).toBeLessThan(text.length * 8);
-});
+it.each(["[[reply_to_current]]", "<openclaw_activity_recap>Verified.</openclaw_activity_recap>\n"])(
+  "streams a long tagged answer without a quadratic slowdown: %s",
+  (prefix) => {
+    const body = `${"Paragraph with `code` and **bold** text.\n\n- item `one`\n- item two\n\n".repeat(100)}\`\`\`ts\nconst x = 1;\n\`\`\`\n\nDone.`;
+    const text = `${prefix} Intro.\n\n${body}`;
+    const partials: ReplyPayload[] = [];
+    const { emit } = createSubscribedSessionHarness({
+      runId: "run-tagged-stream",
+      onPartialReply: (payload) => void partials.push(payload),
+    });
+    emit({ type: "message_start", message: textMessage("") });
+    using parse = vi.spyOn(replyDirectives, "parseReplyDirectives");
+    for (let end = 40; end - 40 < text.length; end += 40) {
+      emitText(emit, "text_delta", text.slice(0, end), { delta: text.slice(end - 40, end) });
+    }
+    emitText(emit, "text_end", text);
+    expect(partials.at(-1)?.text).toBe(`Intro.\n\n${body}`);
+    const parsedChars = parse.mock.calls.reduce((sum, [source]) => sum + source.length, 0);
+    expect(parsedChars).toBeLessThan(text.length * 8);
+  },
+);
 
 it.each([false, true])(
   "keeps recap metadata out of incremental media and routing interpretation (raw=%s)",
@@ -659,3 +663,25 @@ it.each([false, true])(
     expect(results.at(-1)?.text).toBe(replyDirectives.parseReplyDirectives(text).text);
   },
 );
+
+it("preserves the visible word boundary after private metadata and leading reply controls", () => {
+  const source =
+    "[[reply_to_current]] <openclaw_activity_recap>Private [[reply_to:other]] [[audio_as_voice]]\nMEDIA: ./private.txt</openclaw_activity_recap>\nVisible continuation.";
+  const split = source.indexOf("continuation.");
+  const stream = createStreamingDirectiveAccumulator();
+  const replies = [
+    stream.consume(source.slice(0, split)),
+    stream.consume(source.slice(split), { final: true }),
+  ];
+  expect(
+    replies
+      .map((reply) => reply?.text ?? "")
+      .join("")
+      .trim(),
+  ).toBe("Visible continuation.");
+  expect(
+    replies.some(
+      (reply) => reply?.replyToId === "other" || reply?.audioAsVoice || reply?.mediaUrls?.length,
+    ),
+  ).toBe(false);
+});

@@ -24,7 +24,7 @@ export function copyAttemptDeliveryState(
       previous?.didSendDeterministicApprovalPrompt || attempt.didSendDeterministicApprovalPrompt,
     ...visibleMessagingToolEvidence(
       append(attempt.messagingToolSentTargets, previous?.messagingToolSentTargets).map(
-        ({ activityRecap: _activityRecap, ...target }) => target,
+        ({ terminalReply: _terminalReply, ...target }) => target,
       ),
       append(attempt.messagingToolSentTexts, previous?.messagingToolSentTexts),
     ),
@@ -38,7 +38,7 @@ export function copyAttemptDeliveryState(
           previous.messagingToolSourceReplyPayloads,
         )
       : attempt.messagingToolSourceReplyPayloads
-    )?.map(({ activityRecap: _activityRecap, ...payload }) => payload),
+    )?.map(({ terminalReply: _terminalReply, ...payload }) => payload),
     successfulCronAdds: previous?.successfulCronAdds
       ? previous.successfulCronAdds + (attempt.successfulCronAdds ?? 0)
       : attempt.successfulCronAdds,

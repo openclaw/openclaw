@@ -9,6 +9,7 @@ import { createSessionActivitySummaries } from "../../gateway/session-activity-s
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db-disposal.js";
 import {
@@ -100,9 +101,11 @@ it.each([true, false])(
     );
     expect(completion).toBeDefined();
     fixture.context.activitySummaryCompletion = completion;
-    fixture.context.execution.result.meta.activityRecap = authored
-      ? "Verified the change. Approval remains pending."
-      : undefined;
+    fixture.context.execution.result.meta.terminalReply = {
+      disposition: "visible",
+      text: "done",
+      activityRecap: authored ? "Verified the change. Approval remains pending." : undefined,
+    };
     using observer = observeCommands();
     await expect(finalizeReplyAgentRun(fixture.context)).resolves.toMatchObject({ text: "done" });
     expect(fixture.read()).toMatchObject({ inputTokens: 120, outputTokens: 8 });
@@ -118,6 +121,95 @@ it.each([true, false])(
       expect(fixture.read()?.activitySummary).toBeUndefined();
     }
     completion?.release();
+  },
+);
+
+it.each(["accepted", "failed", "stopped", "queued"] as const)(
+  "returns final delivery custody before worker settlement (%s)",
+  async (outcome) => {
+    const fixture = await createFixture(true);
+    const sessionKey = fixture.context.sessionKey!;
+    const scope = { storePath, sessionKey, sessionId: fixture.sessionId, agentId: "main" };
+    await persistSessionTranscriptTurn(scope, {
+      messages: [{ eventId: "request", message: { role: "user", content: "Verify the repair." } }],
+      touchSessionEntry: false,
+    });
+    const completion = await createSessionActivitySummaries({
+      getConfig: () => fixture.context.cfg,
+    }).beginCompletion({ key: sessionKey, agentId: "main", storePath }, fixture.read(), () => {});
+    fixture.context.activitySummaryCompletion = completion;
+    const settlement = createDeferredCore<boolean>();
+    fixture.context.execution.result.meta.terminalReply = {
+      disposition: "visible",
+      text: "done",
+      activityRecap: "Verified the repair. Approval remains pending.",
+      settlement: settlement.promise,
+    };
+    const previous = fixture.read()?.activitySummary;
+    let stopAtCommit = false;
+    const stop = vi.fn(() => {
+      if (stopAtCommit) {
+        stopAtCommit = false;
+        expect(fixture.context.replyOperation.abortByUser()).toBe(true);
+      }
+    });
+    using observer = observeCommands({ beforeCommit: stop });
+    try {
+      if (outcome === "queued") {
+        expect(await fixture.deliverQueued()).toContainEqual(
+          expect.objectContaining({ text: "done" }),
+        );
+      } else {
+        await expect(finalizeReplyAgentRun(fixture.context)).resolves.toMatchObject({
+          text: "done",
+        });
+      }
+      completion?.release();
+      expect(fixture.read()).toMatchObject({ inputTokens: 120, outputTokens: 8 });
+      if (outcome !== "queued") {
+        expect(fixture.read()?.pendingFinalDelivery).toMatchObject({ text: "done" });
+      }
+      expect(fixture.read()?.activitySummary).toEqual(previous);
+      let retired = false;
+      void fixture.context.replyOperation.ownerSettlement.then(() => {
+        retired = true;
+      });
+      fixture.context.replyOperation.complete();
+      await Promise.resolve();
+      expect(retired).toBe(false);
+      await persistSessionTranscriptTurn(scope, {
+        messages: [
+          {
+            eventId: "reconciliation",
+            message: { role: "assistant", content: "Workspace reconciliation completed." },
+          },
+        ],
+        touchSessionEntry: false,
+      });
+      stop.mockClear();
+      stopAtCommit = outcome === "stopped";
+      settlement.resolve(outcome !== "failed");
+      await fixture.context.replyOperation.ownerSettlement;
+      expect(fixture.read()).toMatchObject({ inputTokens: 120, outputTokens: 8 });
+      if (outcome === "accepted" || outcome === "queued") {
+        expect(fixture.read()?.activitySummary).toMatchObject({
+          text: "Verified the repair. Approval remains pending.",
+          totalMessages: 2,
+          coveredMessages: 2,
+        });
+        expect(observer.count("session.actor.completeTurn")).toBe(2);
+      } else {
+        expect(fixture.read()?.activitySummary).toEqual(previous);
+        expect(observer.count("session.actor.completeTurn")).toBe(outcome === "failed" ? 1 : 2);
+        if (outcome === "stopped") {
+          expect(stop).toHaveBeenCalledOnce();
+        }
+      }
+    } finally {
+      settlement.resolve(false);
+      fixture.context.replyOperation.complete();
+      await fixture.context.replyOperation.ownerSettlement;
+    }
   },
 );
 
@@ -179,7 +271,7 @@ it.each([
   },
 );
 
-it.each(["unrelated-error", "writer-replaced"] as const)(
+it.each(["unrelated-error", "writer-replaced", "lifecycle-replaced"] as const)(
   "does not retry or publish a completed reply past %s",
   async (failure) => {
     const fixture = await createFixture();
@@ -192,11 +284,13 @@ it.each(["unrelated-error", "writer-replaced"] as const)(
           // Identical text must not turn an unrelated failure into a retry signal.
           throw new Error("Session actor changed before its read could publish");
         }
-        if (failure === "writer-replaced" && reads === 1) {
+        if (failure !== "unrelated-error" && reads === 1) {
           replacement = runOutsideStoreWriterContext(() =>
             fixture.replace({
               ...fixture.context.activeSessionEntry!,
-              activeWriterRunId: "replacement-writer",
+              ...(failure === "writer-replaced"
+                ? { activeWriterRunId: "replacement-writer" }
+                : { lifecycleRevision: "replacement-lifecycle" }),
             }),
           );
         }
@@ -210,9 +304,9 @@ it.each(["unrelated-error", "writer-replaced"] as const)(
       },
     });
     await expect(finalizeReplyAgentRun(fixture.context)).rejects.toThrow(
-      failure === "writer-replaced"
-        ? "Terminal accounting session changed"
-        : "Session actor changed before its read could publish",
+      failure === "unrelated-error"
+        ? "Session actor changed before its read could publish"
+        : "Terminal accounting session changed",
     );
     await replacement;
     // Replacement is rejected at admission before another worker read can execute.
@@ -222,6 +316,8 @@ it.each(["unrelated-error", "writer-replaced"] as const)(
     expect(fixture.read()?.inputTokens).toBeUndefined();
     if (failure === "writer-replaced") {
       expect(fixture.read()?.activeWriterRunId).toBe("replacement-writer");
+    } else if (failure === "lifecycle-replaced") {
+      expect(fixture.read()?.lifecycleRevision).toBe("replacement-lifecycle");
     }
   },
 );
@@ -331,7 +427,11 @@ it.each(["failed", "hook-blocked"] as const)(
     fixture.context.activitySummaryCompletion = await createSessionActivitySummaries({
       getConfig: () => fixture.context.cfg,
     }).beginCompletion({ key: sessionKey, agentId: "main", storePath }, fixture.read(), () => {});
-    fixture.context.execution.result.meta.activityRecap = "This rejected draft must not be saved.";
+    fixture.context.execution.result.meta.terminalReply = {
+      disposition: "visible",
+      text: "done",
+      activityRecap: "This rejected draft must not be saved.",
+    };
     if (kind === "failed") {
       fixture.context.execution = { ...fixture.context.execution, status: "failed" };
     } else {

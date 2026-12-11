@@ -56,7 +56,6 @@ export type SessionActivityViewProps = {
   onRetry: () => void;
   onAutomationDayToggle: (dayKey: string) => void;
   onFiltersChange: (filters: SessionActivityFilters) => void;
-  onSummaryRetry?: (row: GatewaySessionRow) => void;
 };
 
 function dayLabel(timestamp: number | null, now = Date.now()): string {
@@ -110,7 +109,6 @@ function DaySessions(props: {
             <SessionLinkView
               row={row()}
               elementRef={motion.row}
-              onSummaryRetry={props.view.onSummaryRetry}
               presentationRevision={props.view.presentationRevision}
             />
           )}
@@ -141,7 +139,6 @@ function DaySessions(props: {
                 {(row) => (
                   <SessionLinkView
                     row={row()}
-                    onSummaryRetry={props.view.onSummaryRetry}
                     presentationRevision={props.view.presentationRevision}
                   />
                 )}

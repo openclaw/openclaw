@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush } from "../../test-helpers/solid-settle.ts";
@@ -12,18 +12,15 @@ const renderActivity = mountSolid<ReturnType<typeof props>>(
   (input) => createSolidApplicationContextProvider(input.context).wrapper,
 );
 
-function showRecap(row: GatewaySessionRow, retry: (row: GatewaySessionRow) => void) {
+function showRecap(row: GatewaySessionRow) {
   const container = document.createElement("div");
   document.body.append(container);
-  const input = props({ rows: [row], onSummaryRetry: retry });
+  const input = props({ rows: [row] });
   renderActivity(input, container);
   return {
     recap: () => container.querySelector<HTMLElement>(".activity-feed__recap")!,
     update: (next: GatewaySessionRow) =>
-      renderActivity(
-        props({ rows: [next], context: input.context, onSummaryRetry: retry }),
-        container,
-      ),
+      renderActivity(props({ rows: [next], context: input.context }), container),
   };
 }
 
@@ -32,12 +29,8 @@ function session(activitySummary: GatewaySessionRow["activitySummary"]): Gateway
 }
 
 describe("Activity recap feedback", () => {
-  it("updates a pending recap and retries the currently displayed session", () => {
-    const retry = vi.fn();
-    const { recap, update } = showRecap(
-      session({ state: "updating", text: "", canEnsure: true }),
-      retry,
-    );
+  it("updates a pending recap without offering retired generation", () => {
+    const { recap, update } = showRecap(session({ state: "updating", text: "", canEnsure: true }));
     flush();
     expect(recap().querySelector('.activity-feed__note [role="status"]')?.textContent).toBe(
       "Updating recap…",
@@ -52,31 +45,27 @@ describe("Activity recap feedback", () => {
     expect(recap().querySelector('[role="status"]')).toBeNull();
     expect(recap().querySelector("p")?.textContent).toBe("Current recap");
     expect(recap().getAttribute("aria-busy")).toBe("false");
-    recap().querySelector<HTMLButtonElement>("button")?.click();
-    expect(retry).toHaveBeenCalledWith(current);
+    expect(recap().querySelector("button")).toBeNull();
   });
 
   it.each([true, false])(
     "retains a cached recap after refresh failure (canEnsure=%s)",
     (canEnsure) => {
-      const retry = vi.fn();
       const row = session({
         state: "unavailable",
         text: "Fixed the search. Tests passed.",
         canEnsure,
       });
-      const { recap } = showRecap(row, retry);
+      const { recap } = showRecap(row);
       flush();
       const container = recap();
       expect(container.textContent).toContain("Fixed the search. Tests passed.");
-      expect(container.textContent).toContain("Couldn’t refresh the recap. Try again.");
+      expect(container.textContent).toContain("New activity since this recap");
       expect(container.textContent).not.toContain("Recap unavailable");
       const button = container.querySelector<HTMLButtonElement>(
         ".activity-feed__note .activity-feed__note-action",
       );
-      expect(Boolean(button)).toBe(canEnsure);
-      button?.click();
-      expect(retry).toHaveBeenCalledTimes(canEnsure ? 1 : 0);
+      expect(button).toBeNull();
       expect(container.querySelector('[aria-busy="true"]')).toBeNull();
     },
   );
@@ -87,7 +76,7 @@ describe("Activity recap feedback", () => {
     ["stale", "", true, false],
     ["current", "", true, false],
   ] as const)("marks only pending generation busy (%s, %s, %s)", (state, text, canEnsure, busy) => {
-    const { recap } = showRecap(session({ state, text, canEnsure }), vi.fn());
+    const { recap } = showRecap(session({ state, text, canEnsure }));
     flush();
     const container = recap();
     expect(container.getAttribute("aria-busy")).toBe(String(busy));

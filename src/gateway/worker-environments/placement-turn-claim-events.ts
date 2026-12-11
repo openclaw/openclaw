@@ -9,6 +9,7 @@ import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../../agents/admitted-run-context.js";
+import type { AgentRunTerminalReplyEvidence } from "../../agents/agent-run-terminal-reply.types.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
@@ -33,6 +34,7 @@ import { safeEqualSecret } from "../../security/secret-equal.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import { notifyListeners } from "../../shared/listeners.js";
+import { normalizeActivityRecap } from "../../utils/directive-tags-batch.js";
 import type { WorkerConnectionIdentity, WorkerInferenceExecutor } from "./connection-identity.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { PlacementTurnClaimAuthority } from "./placement-turn-authority.js";
@@ -83,7 +85,7 @@ export type WorkerTurnExecutionIdentityCapability = WorkerTurnTranscriptSource &
 export type WorkerTurnFinishingOutcome = {
   error?: string;
   replayInvalid?: true;
-  activityRecap?: string;
+  terminalReply?: Pick<AgentRunTerminalReplyEvidence, "activityRecap">;
 };
 
 type BoundWorkerTurnOwner = {
@@ -637,8 +639,15 @@ export function captureWorkerTurnFinishing(
       replayInvalid: request.event.payload.replayInvalid,
       ...(!request.event.payload.error &&
       !request.event.payload.aborted &&
-      request.event.payload.activityRecap
-        ? { activityRecap: request.event.payload.activityRecap }
+      !request.event.payload.replayInvalid &&
+      request.event.payload.terminalReply
+        ? {
+            terminalReply: {
+              activityRecap: normalizeActivityRecap(
+                request.event.payload.terminalReply.activityRecap,
+              ),
+            },
+          }
         : {}),
     },
   };

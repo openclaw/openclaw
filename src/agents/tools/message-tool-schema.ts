@@ -2,7 +2,7 @@ import { Type, type TSchema } from "typebox";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/message-action-names.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { POLL_CREATION_PARAM_DEFS, SHARED_POLL_CREATION_PARAM_NAMES } from "../../poll-params.js";
-import { ACTIVITY_RECAP_MAX_CHARS } from "../../shared/text/activity-recap.js";
+import { ACTIVITY_RECAP_MAX_CHARS } from "../../utils/directive-tags-batch.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
   channelTargetSchema,

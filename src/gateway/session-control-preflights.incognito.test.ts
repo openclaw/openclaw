@@ -102,7 +102,7 @@ it("reports private activity recaps unavailable without acquiring a source or sc
   });
   options.context.sessionActivitySummaries = service;
   await sessionActivitySummaryHandlers[options.req.method]!(options);
-  const activitySummary = { state: "unavailable", canEnsure: false };
+  const activitySummary = { state: "unavailable", canEnsure: true };
   expect(options.respond).toHaveBeenCalledWith(true, {
     sessions: [{ key: sessionKey, agentId: "main", activitySummary }],
   });

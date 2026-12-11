@@ -221,6 +221,9 @@ export async function createAgentAccountingPersistenceFixture({
         sessionKey,
         entry: context.activeSessionEntry,
         operation: replyOperation,
+        activitySummaryCompletion: context.activitySummaryCompletion,
+        terminalReply: context.execution.result.meta.terminalReply,
+        compactionFacts: context.execution.compaction?.durable,
         publish(next) {
           context.activeSessionEntry = next;
           sessionStore[sessionKey] = next;

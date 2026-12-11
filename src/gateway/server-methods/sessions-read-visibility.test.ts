@@ -156,7 +156,7 @@ test("session-only roles filter people within readable sessions without exposing
   }
 });
 
-test("preserves sharing authority without separate recap generation for capped shared viewers", async () => {
+test("projects recap eligibility from current sharing authority, including capped shared viewers", async () => {
   const now = Date.now();
   using _ = vi.spyOn(Date, "now").mockReturnValue(now);
   const ownerId = ensureProfileForEmail("recap-reader@example.test").id;
@@ -193,16 +193,16 @@ test("preserves sharing authority without separate recap generation for capped s
     const sessions = new Map(result.sessions.map((session) => [session.key, session]));
     expect(sessions.get("agent:main:recap-own")).toMatchObject({
       sharingRole: "owner",
-      activitySummary: { canEnsure: false },
+      activitySummary: { canEnsure: true },
     });
     expect(sessions.get("agent:main:recap-member")).toMatchObject({
       sharingRole: "member",
-      activitySummary: { canEnsure: false },
+      activitySummary: { canEnsure: true },
     });
     expect(sessions.get("agent:main:recap-viewer")).toMatchObject({
       sharingRole: "viewer",
       visibility: "shared",
-      activitySummary: { canEnsure: false },
+      activitySummary: { canEnsure: !capped },
     });
     for (const includeActivitySummary of [undefined, false]) {
       const ordinary = await listSessions({ client, context, request: { includeActivitySummary } });

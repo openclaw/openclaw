@@ -3,10 +3,7 @@ import {
   readSessionRuntimeOwnershipAsync,
   SessionRuntimeOwnershipChanged,
 } from "../agents/harness/session-runtime-ownership.js";
-import {
-  readSessionActivitySummary,
-  sameSessionActivitySummaryBinding,
-} from "../config/sessions/activity-summary.js";
+import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readSessionActorRowFacts } from "../config/sessions/session-actor-replica.js";
 import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
@@ -115,12 +112,7 @@ export async function withSessionRowDatabaseFacts(
     }
     // Retained publications keep shared facets but a display read may still owe transcript facts.
     const previous = row.retainedDatabaseFacts;
-    if (
-      !previous ||
-      (readSessionActivitySummary(previous.entry) &&
-        previous.activitySummaryCompatible === undefined) ||
-      (owner.transcript && owesSessionRowTranscriptFacts(previous))
-    ) {
+    if (!previous || (owner.transcript && owesSessionRowTranscriptFacts(previous))) {
       const facts = readSessionActorRowFacts({
         path: group.database.path,
         sessionKey: row.key,
@@ -259,12 +251,7 @@ export async function withSessionRowDatabaseFacts(
                 entry === rowEntries.get(id) ||
                 !hasSameSessionRowFactsOwner(read.entry, entry) ||
                 // As at publication: a summary needs the watermark its read prepared.
-                (readSessionActivitySummary(entry) &&
-                  (!read.activitySummaryWatermark ||
-                    !sameSessionActivitySummaryBinding(
-                      readSessionActivitySummary(entry),
-                      readSessionActivitySummary(read.entry),
-                    )))
+                (readSessionActivitySummary(entry) && !read.activitySummaryWatermark)
               ) {
                 continue;
               }

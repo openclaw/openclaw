@@ -544,7 +544,9 @@ const WorkerLiveLifecycleTerminalPayloadSchema = Type.Union([
     ...WorkerLiveLifecycleTerminalCommonProperties,
     phase: Type.Literal("finishing"),
     error: OptionalLiveTextSchema,
-    activityRecap: Type.Optional(Type.String({ maxLength: 450 })),
+    terminalReply: Type.Optional(
+      closedObject({ activityRecap: Type.String({ minLength: 1, maxLength: 450 }) }),
+    ),
   }),
   closedObject({
     ...WorkerLiveLifecycleTerminalCommonProperties,

@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
 import * as sessionInventory from "../config/sessions/session-transcript-worker-resources.js";
 import { resolveStateDir } from "../config/state-dir.js";
@@ -24,7 +23,6 @@ import {
   emitSessionTitleChanged,
 } from "./server-methods/session-change-event.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import { setSessionActivitySummaryState } from "./session-activity-summary-state.js";
 import {
   invalidateSessionAutomationIndex,
   registerSessionAutomationSource,
@@ -180,8 +178,6 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
       );
       const changesAccess = publication === "sharing revocation";
       const dismissal = dismissMentionInbox(f.inbox, f.bobClient, [original.id]);
-      const owner = Symbol("mention-presentation");
-      const target = { key: SESSION_KEY, agentId: "main" };
       try {
         await awaitGateBeforeSettlement(
           prepared.promise,
@@ -189,10 +185,11 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
           "Dismissal did not prepare its commit authority",
         );
         if (publication === "activity summary") {
-          setSessionActivitySummaryState(target, owner, {
-            sessionId: SESSION_ID,
-            storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-            state: "updating",
+          sessionChanges.emit({
+            sessionKey: SESSION_KEY,
+            agentId: "main",
+            scope: "runtime",
+            facts: { kind: "unchanged" },
           });
         } else if (publication === "runtime settlement") {
           emitSettlement(f, cfg);
@@ -230,7 +227,6 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
       } finally {
         release.resolve();
         await dismissal;
-        setSessionActivitySummaryState(target, owner);
         if (publication === "automation") {
           registerSessionAutomationSource(null);
         }

@@ -229,6 +229,7 @@ async function executePreparedReplyAgentRunWithCompletion(
           },
           activeSessionEntry,
           () => context.replyOperation.abortSignal.throwIfAborted(),
+          () => context.followupRun.userTurnTranscriptRecorder?.getAdmissionReceipt(),
         )
       : undefined;
   context.followupRun.run.runtimeContextFragments = context.activitySummaryCompletion?.context;

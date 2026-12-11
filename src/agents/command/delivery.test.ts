@@ -11,6 +11,7 @@ import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { prepareTerminalAssistantReply } from "../assistant-terminal-reply.js";
 import {
   extractMessagingToolSend,
   extractMessagingToolSendResult,
@@ -869,4 +870,45 @@ describe("deliverAgentCommandResult payload normalization", () => {
       expect(String(json.deliveryStatus?.errorMessage)).toContain(error);
     }
   });
+});
+
+it("projects private terminal and raw recap metadata out of the command JSON envelope", () => {
+  const literal = JSON.stringify({
+    example: "<openclaw_activity_recap>literal</openclaw_activity_recap>",
+  });
+  const meta = {
+    durationMs: 1,
+    terminalReply: {
+      disposition: "visible" as const,
+      text: literal,
+      activityRecap: "Private verified outcome.",
+    },
+    finalAssistantRawText:
+      literal + "\n<openclaw_activity_recap>Private verified outcome.</openclaw_activity_recap>",
+    finalAssistantMessageRawText:
+      "NO_REPLY\n<openclaw_activity_recap>Private verified outcome.</openclaw_activity_recap>",
+  };
+  const document = formatAgentCommandJsonEnvelope({ payloads: [{ text: literal }], meta });
+  expect(JSON.stringify(document)).not.toContain("Private verified outcome.");
+  expect(document.meta?.terminalReply).toEqual({ disposition: "visible", text: literal });
+  expect(document.meta?.finalAssistantRawText).toBe(literal + "\n");
+  expect(document.meta?.finalAssistantMessageRawText).toBe("NO_REPLY\n");
+  expect(meta.terminalReply.activityRecap).toBe("Private verified outcome.");
+});
+
+it("keeps native-part recap text out of public raw diagnostics", () => {
+  const parts = [
+    "Answer.",
+    "<openclaw_activity_recap>Private native recap.</openclaw_activity_recap>",
+  ];
+  const terminalReply = prepareTerminalAssistantReply({
+    content: parts.map((text) => ({ type: "text", text })),
+  }).terminalReply;
+  const raw = parts.join("");
+  const result = {
+    payloads: [{ text: "Answer." }],
+    meta: { durationMs: 1, terminalReply, finalAssistantRawText: raw },
+  };
+  expect(formatAgentCommandJsonEnvelope(result).meta?.finalAssistantRawText).toBe("Answer.");
+  expect(result.meta.finalAssistantRawText).toBe(raw);
 });

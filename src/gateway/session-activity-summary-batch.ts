@@ -2,10 +2,7 @@ import type {
   SessionActivitySummaryBatchInput,
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
-import {
-  ACTIVITY_SUMMARY_FORMAT_REVISION,
-  isSessionActivitySummaryCompatible,
-} from "../config/sessions/activity-summary.js";
+import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
 
 type Batch = NonNullable<SessionActivitySummaryBatchResult>;
 
@@ -27,11 +24,9 @@ export function selectActivitySummaryBatch(params: {
   let previous = params.previous;
   if (
     previous &&
-    !isSessionActivitySummaryCompatible(previous, {
-      generation: snapshot.snapshot.generation ?? null,
-      totalMessages: snapshot.totalMessages,
-      isOnActivePath: params.isOnActivePath,
-    })
+    (previous.generation !== (snapshot.snapshot.generation ?? null) ||
+      previous.coveredMessages > snapshot.totalMessages ||
+      (previous.leafEntryId && !params.isOnActivePath(previous.leafEntryId)))
   ) {
     previous = undefined;
   }

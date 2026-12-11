@@ -26,6 +26,7 @@ const gatewayMethods = "test/vitest/vitest.gateway-methods.config.ts";
 const gatewayAggregate = "test/vitest/vitest.gateway.config.ts";
 const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target.test.ts";
 const streamApproval = "src/gateway/server-methods/cron-stream-approval.integration.test.ts";
+const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts";
 const statusText = "src/status/status-text.test.ts";
 const updateFailure = "src/update/prepare-failure.test.ts";
 const pluginUpdate = "src/plugins/update.test.ts";
@@ -116,6 +117,7 @@ it.each([
   },
   { name: "broad Gateway aggregate", config: gatewayAggregate, files: [], runtime: false },
   { name: "stream approval", config: gatewayMethods, files: [streamApproval], runtime: true },
+  { name: "recap freshness", config: gatewayDatabase, files: [recapFreshness], runtime: true },
   {
     name: "status text",
     config: "test/vitest/vitest.unit.config.ts",
@@ -137,15 +139,15 @@ it.each([
     runtime: false,
   },
   {
-    name: "aggregate Gateway acquisition",
+    name: "aggregate recap freshness",
     config: gatewayAggregate,
-    files: [gatewayAcquisition],
+    files: [recapFreshness],
     runtime: true,
   },
   {
-    name: "mixed Gateway acquisition",
+    name: "mixed recap freshness",
     config: gatewayDatabase,
-    files: [gatewayAcquisition, "src/gateway/unknown.test.ts"],
+    files: [recapFreshness, "src/gateway/unknown.test.ts"],
     runtime: false,
   },
   {
@@ -440,7 +442,7 @@ it.each([
   { name: "agent command", targets: [agentCommand], config: commands },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
-  { name: "Gateway acquisition", targets: [gatewayAcquisition], config: gatewayDatabase },
+  { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
   { name: "status text", targets: [statusText], config: "test/vitest/vitest.unit.config.ts" },
   { name: "cron completion", targets: [cronCompletion], config: gatewayServer },
   { name: "cron service", targets: [cronService], config: gatewayServer },
@@ -509,8 +511,8 @@ it.each([
   { targets: [githubReadTarget, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [streamApproval], extraArgs: false, preset: "runtime" },
   { targets: [streamApproval, "unknown.test.ts"], extraArgs: false, preset: "full" },
-  { targets: [gatewayAcquisition], extraArgs: false, preset: "runtime" },
-  { targets: [gatewayAcquisition, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [recapFreshness], extraArgs: false, preset: "runtime" },
+  { targets: [recapFreshness, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [statusText], extraArgs: false, preset: "runtime" },
   { targets: [statusText, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [statusText], extraArgs: true, preset: "full" },

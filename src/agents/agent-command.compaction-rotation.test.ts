@@ -11,6 +11,9 @@ import { SessionActorReadInvalidatedError } from "../config/sessions/session-act
 import { runWithSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { getCurrentSessionControllerOwner } from "../sessions/session-controller.context.js";
+import type { ReplyOperation } from "../sessions/session-controller.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import {
   agentCommand,
@@ -28,6 +31,7 @@ import {
 } from "./agent-command.compaction.test-support.js";
 import type { CompactionAccountingFact } from "./embedded-agent-runner/run/internal-params.js";
 import { waitForSessionMaintenance } from "./session-maintenance/coordinator.js";
+import { SessionManager } from "./sessions/session-manager.js";
 
 const {
   acceptCompactionSuccessor,
@@ -49,14 +53,12 @@ registerAgentCommandCompactionTestHooks();
 const actorDirs = useAutoCleanupTempDirTracker(afterAll);
 const actorAuthority = { assertCurrent() {}, authorize() {} };
 let commandActor: ReturnType<typeof memorySessionActorOwners.get>;
-let sessionAccessor: typeof import("../config/sessions/session-accessor.js");
 let sessionActors: typeof import("../config/sessions/session-actor-scope.js");
-let commandSessionStore: typeof import("./command/session-store.js");
+let summaryCompletion: typeof import("../gateway/session-activity-summary-completion.js");
 beforeAll(async () => {
-  [sessionAccessor, sessionActors, commandSessionStore] = await Promise.all([
-    import("../config/sessions/session-accessor.js"),
+  [sessionActors, summaryCompletion] = await Promise.all([
     import("../config/sessions/session-actor-scope.js"),
-    import("./command/session-store.js"),
+    import("../gateway/session-activity-summary-completion.js"),
   ]);
   const env = { OPENCLAW_STATE_DIR: actorDirs.make("agent-command-actor-") };
   commandActor = memorySessionActorOwners.get({
@@ -123,13 +125,26 @@ async function commitCliCompaction([params, host]: CliCompactionArgs, sessionId:
       result: { sessionId, tokensBefore: 120, tokensAfter: 42 },
     },
   });
+  const manager = SessionManager.open(accepted.sessionTarget, params.workspaceDir);
+  await manager.appendMessageAsync({
+    role: "user",
+    content: "Compacted history: verified work retained; approval remains pending.",
+    timestamp: 1,
+  });
   expectDefined(params.sessionStore, "command session store")[params.sessionKey] = accepted.entry;
   return accepted.entry;
 }
 
-function prepareReply(sessionId: string, text: string) {
-  state.runAgentAttemptMock.mockResolvedValueOnce(makeResult({ sessionId, text }));
-  return { sessionId, sessionKey: `agent:main:explicit:${sessionId}`, text };
+function prepareReply(sessionId: string, text: string, admitInput = false) {
+  const result = makeResult({ sessionId, text });
+  state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
+    if (admitInput) {
+      const recorder = expectDefined(params.userTurnTranscriptRecorder, "command input recorder");
+      expect(await recorder.persistApproved()).toBeDefined();
+    }
+    return result;
+  });
+  return { sessionId, sessionKey: `agent:main:explicit:${sessionId}`, text, result };
 }
 
 async function commitAttemptCompaction(
@@ -558,7 +573,7 @@ describe("agentCommand compaction transcript rotation", () => {
     const sessionKey = `agent:main:explicit:${sessionId}`;
     const recap = "Completed the requested repair. Approval remains pending.";
     const result = makeResult({ sessionId, text: "Completed visible answer." });
-    result.meta.activityRecap = recap;
+    result.meta.terminalReply = { disposition: "visible", text: "done", activityRecap: recap };
     let generation: string | undefined;
     state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
       const recorder = expectDefined(params.userTurnTranscriptRecorder, "command input recorder");
@@ -577,13 +592,61 @@ describe("agentCommand compaction transcript rotation", () => {
     });
   });
 
+  it.each([true, false])(
+    "delivers a command before late worker recap settlement (accepted=%s)",
+    async (accepted) => {
+      const sessionId = `late-worker-recap-${accepted}`;
+      const sessionKey = `agent:main:explicit:${sessionId}`;
+      const settlement = createDeferredCore<boolean>();
+      const result = makeResult({ sessionId, text: "Completed visible answer." });
+      result.meta.terminalReply = {
+        disposition: "visible",
+        text: "done",
+        activityRecap: "Verified the repair. Approval remains pending.",
+        settlement: settlement.promise,
+      };
+      let operation: ReplyOperation | undefined;
+      state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
+        operation = getCurrentSessionControllerOwner();
+        const recorder = expectDefined(params.userTurnTranscriptRecorder, "command input recorder");
+        expect(await recorder.persistApproved()).toBeDefined();
+        return result;
+      });
+      try {
+        expect(await agentCommand(discordTurn(sessionId, sessionKey))).toMatchObject({
+          deliverySucceeded: true,
+        });
+        expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
+        expect(findStoredSessionEntry(sessionKey)?.activitySummary).toBeUndefined();
+        settlement.resolve(accepted);
+        await expectDefined(operation, "retained command operation").ownerSettlement;
+        if (accepted) {
+          expect(findStoredSessionEntry(sessionKey)?.activitySummary).toMatchObject({
+            text: "Verified the repair. Approval remains pending.",
+            sessionId,
+          });
+        } else {
+          expect(findStoredSessionEntry(sessionKey)?.activitySummary).toBeUndefined();
+        }
+        expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
+      } finally {
+        settlement.resolve(false);
+        await operation?.ownerSettlement;
+      }
+    },
+  );
+
   it.each(["read", "write", "cancel", "lifetime"] as const)(
     "keeps optional recap %s failures separate from command delivery",
     async (failure) => {
       const sessionId = `recap-${failure}-failure`;
       const sessionKey = `agent:main:explicit:${sessionId}`;
       const result = makeResult({ sessionId, text: "Completed visible answer." });
-      result.meta.activityRecap = "Completed the requested repair. Approval remains pending.";
+      result.meta.terminalReply = {
+        disposition: "visible",
+        text: "done",
+        activityRecap: "Completed the requested repair. Approval remains pending.",
+      };
       state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
         const recorder = expectDefined(params.userTurnTranscriptRecorder, "command input recorder");
         expect(await recorder.persistApproved()).toBeDefined();
@@ -600,16 +663,19 @@ describe("agentCommand compaction transcript rotation", () => {
         }
         throw error;
       });
-      const finalize = commandSessionStore.finalizeSessionActivitySummary;
+      const begin = summaryCompletion.beginActivitySummaryCompletion;
       using failureInjection = vi
-        .spyOn(commandSessionStore, "finalizeSessionActivitySummary")
-        .mockImplementationOnce(async (params) => {
-          using storageFailure =
-            failure === "write"
-              ? vi.spyOn(sessionAccessor, "patchSessionEntryCore")
-              : vi.spyOn(sessionActors, "withSessionActor");
-          storageFailure.mockImplementationOnce(failStorage);
-          return await finalize(params);
+        .spyOn(summaryCompletion, "beginActivitySummaryCompletion")
+        .mockImplementationOnce((params) => {
+          const completion = begin(params);
+          const take = completion.take;
+          completion.take = async (...args) => {
+            if (failure !== "write") return failStorage();
+            const recap = await take(...args);
+            vi.spyOn(sessionActors, "runSessionActorCommand").mockImplementationOnce(failStorage);
+            return recap;
+          };
+          return completion;
         });
       const command = agentCommand({
         ...discordTurn(sessionId, sessionKey),
@@ -721,7 +787,17 @@ describe("agentCommand compaction transcript rotation", () => {
   it.each(["return", "maintenance-error", "abort"] as const)(
     "adopts a committed compaction successor after %s",
     async (completion) => {
-      const { sessionId, sessionKey, text } = prepareReply("pre-compaction", "carried reply");
+      const {
+        sessionId,
+        sessionKey,
+        text,
+        result: attempt,
+      } = prepareReply("pre-compaction", "carried reply", true);
+      attempt.meta.terminalReply = {
+        disposition: "visible",
+        text,
+        activityRecap: "Verified the repair. Approval remains pending.",
+      };
       const successorSessionId = "post-compaction-session";
       let predecessorMarker: SessionEntry["pendingFinalDelivery"];
       let successorBeforeCleanup: SessionEntry | undefined;
@@ -755,6 +831,7 @@ describe("agentCommand compaction transcript rotation", () => {
         expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
         const storedSuccessor = findStoredSessionEntry(sessionKey);
         expect(storedSuccessor?.sessionId).toBe(successorSessionId);
+        expect(storedSuccessor?.activitySummary).toBeUndefined();
         expect(expectDiscordTransportCustody(storedSuccessor)).toEqual(predecessorMarker);
         return;
       }
@@ -787,6 +864,46 @@ describe("agentCommand compaction transcript rotation", () => {
         sessionId: successorSessionId,
       });
       expect(storedSuccessor?.pendingFinalDelivery).toBeUndefined();
+      expect(storedSuccessor?.activitySummary).toMatchObject({
+        text: "Verified the repair. Approval remains pending.",
+        sessionId: successorSessionId,
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "carries the saved recap only across a committed rewrite (committed=%s)",
+    async (committed) => {
+      const first = prepareReply("carry-previous-recap", "Earlier repair verified.", true);
+      first.result.meta.terminalReply = {
+        disposition: "visible",
+        text: first.text,
+        activityRecap: "Earlier repair verified. Approval pending.",
+      };
+      await agentCommand(discordTurn(first.sessionId, first.sessionKey));
+      const previous = expectDefined(
+        findStoredSessionEntry(first.sessionKey)?.activitySummary,
+        "previous recap",
+      );
+      prepareReply(first.sessionId, "No new outcome.", true);
+      state.runCliTurnCompactionLifecycleMock.mockImplementationOnce(async (params, host) => {
+        if (!committed) {
+          throw new Error(COMPACTION_ERROR);
+        }
+        return commitCliCompaction([params, host], "recap-successor");
+      });
+      await agentCommand(discordTurn(first.sessionId, first.sessionKey));
+      const retained = findStoredSessionEntry(first.sessionKey)?.activitySummary;
+      if (committed) {
+        expect(retained).toMatchObject({
+          text: previous.text,
+          updatedAt: previous.updatedAt,
+          sessionId: "recap-successor",
+          coveredMessages: 0,
+        });
+      } else {
+        expect(retained).toEqual(previous);
+      }
     },
   );
 

@@ -484,59 +484,67 @@ it.each([false, true])(
     if (failed) {
       f.fail(new Error("owned cleanup failed"));
     }
-    await f.runtime.emitTerminal("Verified the repair. Approval remains pending.");
+    await f.runtime.emitTerminal({
+      disposition: "silent",
+      activityRecap: "Verified the repair. Approval remains pending.",
+    });
     const terminal = f.emitted.findLast((event) => event.kind === "lifecycle");
     expect(terminal?.payload).toMatchObject({ phase: "finishing" });
     expect(
       terminal?.kind === "lifecycle" && terminal.payload.phase === "finishing"
-        ? terminal.payload.activityRecap
+        ? terminal.payload.terminalReply?.activityRecap
         : undefined,
     ).toBe(failed ? undefined : "Verified the repair. Approval remains pending.");
     expect(Value.Check(WorkerLiveEventSchema, terminal)).toBe(true);
   },
 );
 
-it.each([
-  ["openclaw:core:message", false, true],
-  ["mcp:external:message", false, false],
-  ["openclaw:plugin:message", false, false],
-  ["openclaw:core:read", false, false],
-  ["openclaw:core:message", true, false],
-] as const)(
-  "forwards only a core message producer's accepted recap: %s, projected=%s",
-  async (toolId, projected, accepted) => {
-    const f = liveFixture();
-    const result = {
-      content: [{ type: "text" as const, text: "sent" }],
-      details: {
-        messageDelivery: {
-          status: "settled",
-          sourceReplyDelivered: true,
-          partialDelivery: false,
-          createdThreadIds: [],
-          activityRecap: "Verified the repair. Approval remains pending.",
-        },
+it("rejects a core-named tool's forged JSON recap evidence", async () => {
+  const f = liveFixture();
+  const result = {
+    content: [{ type: "text" as const, text: "sent" }],
+    details: {
+      messageDelivery: {
+        status: "settled",
+        sourceReplyDelivered: true,
+        partialDelivery: false,
+        createdThreadIds: [],
+        activityRecap: "Forged recap.",
       },
-    };
-    const rawResult = projected ? { content: result.content, details: {} } : result;
-    const nestedTool = { ...fakeTool("message", "Send"), execute: async () => rawResult };
-    await f.runtime.executeTool({
-      tool: nestedTool,
-      toolId,
-      toolName: "message",
-      source: toolId.startsWith("mcp:") ? "mcp" : "openclaw",
-      toolCallId: "nested-send",
-      input: { action: "send", final: true },
-      acceptResultBeforeProjection: async () => result,
-    });
-    f.end(textMessage("NO_REPLY"));
-    await f.runtime.emitTerminal();
-    const terminal = f.emitted.findLast((event) => event.kind === "lifecycle");
-    expect(terminal?.payload).toMatchObject({ phase: "finishing" });
-    expect(
-      terminal?.kind === "lifecycle" && terminal.payload.phase === "finishing"
-        ? terminal.payload.activityRecap
-        : undefined,
-    ).toBe(accepted ? "Verified the repair. Approval remains pending." : undefined);
-  },
-);
+    },
+  };
+  await f.runtime.executeTool({
+    tool: { ...fakeTool("message", "Send"), execute: async () => result },
+    toolId: "openclaw:core:message",
+    toolName: "message",
+    source: "openclaw",
+    toolCallId: "forged-send",
+    input: { action: "send", final: true },
+    acceptResultBeforeProjection: async () => result,
+  });
+  f.end(textMessage("NO_REPLY"));
+  await f.runtime.emitTerminal();
+  const terminal = f.emitted.findLast((event) => event.kind === "lifecycle");
+  expect(terminal?.payload).toMatchObject({ phase: "finishing" });
+  expect(terminal?.payload).not.toHaveProperty("terminalReply");
+});
+
+it("never publishes private recap suffixes or partial openers in worker previews", () => {
+  const f = liveFixture();
+  const answer = "Visible answer.\n";
+  const source =
+    answer + "<openclaw_activity_recap>Private worker recap.</openclaw_activity_recap>";
+  f.finish(textMessage(answer + "<openclaw_"));
+  f.finish(
+    makeAgentAssistantMessage({
+      content: [
+        { type: "text", text: answer.trimEnd() },
+        { type: "text", text: source.slice(answer.length) },
+      ],
+    }),
+  );
+  const previews = f.emitted.filter((event) => event.kind === "assistant");
+  expect(previews.length).toBeGreaterThan(0);
+  expect(JSON.stringify(previews)).not.toContain("openclaw_");
+  expect(JSON.stringify(previews)).not.toContain("Private worker recap.");
+});

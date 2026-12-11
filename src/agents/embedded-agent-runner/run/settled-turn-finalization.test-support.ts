@@ -175,8 +175,6 @@ export function projectSettledProviderFailureAttempt(
     getMessagingToolSentTexts: () => [],
     getMessagingToolSourceReplyPayloads: () => [],
     getSourceReplyDelivered: () => undefined,
-    getActivityRecap: () => undefined,
-    getYieldActivityRecap: () => undefined,
     getSourceReplyDeliveryState: () => undefined,
     getPendingToolMediaReply: () => undefined,
     getToolAutoDeliveryMediaUrls: () => [],

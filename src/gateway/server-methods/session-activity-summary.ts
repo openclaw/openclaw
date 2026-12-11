@@ -138,7 +138,7 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
               ...(target.unavailable
                 ? { state: "unavailable" as const }
                 : await service.ensure(target, target.entry)),
-              canEnsure: false,
+              canEnsure: true,
             },
           })),
         );

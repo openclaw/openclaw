@@ -4,7 +4,6 @@ import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-ha
 import { describe, beforeEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
@@ -17,7 +16,6 @@ import {
   loadPreparedGatewayModelCatalogSnapshot,
   readPreparedGatewayModelCatalogOwnerSnapshot,
 } from "../gateway/server-model-catalog.js";
-import { createSessionActivitySummaries } from "../gateway/session-activity-summaries.js";
 import { prepareSessionUtilityRoute } from "../gateway/session-utility-route.js";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
@@ -31,7 +29,6 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { resolveEmbeddedRunModelSetup } from "./embedded-agent-runner/run/model-setup.js";
 import type { AgentHarnessModelCatalogResult, AgentHarness } from "./harness/types.js";
 import { harnessRegistry, snapshot } from "./model-catalog-fixtures.test-support.js";
@@ -121,7 +118,7 @@ async function prepareOwner(
   return owner;
 }
 
-it("admits a recap when native discovery makes the retained utility catalog authoritative", async () => {
+it("publishes the retained utility route when native discovery makes its catalog authoritative", async () => {
   const config = nativeConfig("custom/vendor/chat", {});
   const utility = { ...saved, id: "vendor/small" };
   const metadata = createPluginMetadataSnapshotFixture({
@@ -138,38 +135,22 @@ it("admits a recap when native discovery makes the retained utility catalog auth
   mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([utility]));
   setRuntimeConfigSnapshot(config);
   setGatewayPluginMetadataSnapshot(metadata, { config });
-  const scheduler = createTestGatewayScheduler();
-  const service = createSessionActivitySummaries({
-    scheduler,
-    getConfig: () => config,
-    onChanged: () => {},
-  });
   try {
     await publish(config);
     const agentId = "pro";
     const owner = readSnapshot(fixture.agentInput(agentId, config))!;
     const catalog = await owner.loadFullModelCatalog!({ includeNative: false });
     expect(catalog.authoritative).toBe(false);
-    const target = {
-      key: "agent:pro:catalog-recap",
-      agentId,
-      storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
-    };
     const entry: SessionEntry = { sessionId: "catalog-recap", updatedAt: 1 };
-    expect(service.beginCompletion(target, entry)).toBeUndefined();
+    expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBeUndefined();
 
     expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
     expect(catalog.authoritative).not.toBe(false);
     expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBe("custom/vendor/small");
-    const completion = service.beginCompletion(target, entry);
-    expect(completion).toBeDefined();
-    completion?.release();
 
     setGatewayPluginMetadataSnapshot(createPluginMetadataSnapshotFixture(), { config });
-    expect(service.beginCompletion(target, entry)).toBeUndefined();
+    expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBeUndefined();
   } finally {
-    await service.dispose();
-    await scheduler.stop();
     clearCurrentPluginMetadataSnapshot();
   }
 });

@@ -1,5 +1,6 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { withAgentTurnCompletion } from "../../auto-reply/reply/agent-runner-completion.js";
 import { recordGoalContinuationSettlement } from "../../auto-reply/reply/goal-continuation-return.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
@@ -17,6 +18,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -138,7 +140,9 @@ export async function finalizeEmbeddedAgentCommand(params: {
     ...params.attempt.result,
     meta: {
       ...params.attempt.result.meta,
-      ...(terminalReply ? { terminalReply } : {}),
+      ...(terminalReply
+        ? { terminalReply: { ...params.attempt.result.meta.terminalReply, ...terminalReply } }
+        : {}),
       ...(terminalReceipt && params.attempt.result.meta.agentMeta
         ? { agentMeta: { ...params.attempt.result.meta.agentMeta, terminalReceipt } }
         : {}),
@@ -502,20 +506,35 @@ export async function finalizeEmbeddedAgentCommand(params: {
       params.attempt.activitySummaryCompletion
     ) {
       try {
-        const { finalizeSessionActivitySummary } = await import("./session-store.js");
-        await finalizeSessionActivitySummary({
-          agentId: sessionAgentId,
-          sessionKey,
-          storePath,
-          sessionStore,
-          result:
-            fallbackExhausted || lifecycle.resolveResultError(result, false)
-              ? { ...result, meta: { ...result.meta, activityRecap: undefined } }
-              : result,
-          completion: params.attempt.activitySummaryCompletion,
-          assertSourceCurrent,
-          compactionAccounting: compactionFact,
-        });
+        const operation = getCurrentSessionControllerOwner();
+        if (!operation) {
+          throw new Error("Terminal accounting requires the admitted session operation");
+        }
+        await withAgentTurnCompletion(
+          {
+            agentId: sessionAgentId,
+            storePath,
+            sessionKey,
+            entry: sessionEntry,
+            operation,
+            activitySummaryCompletion: params.attempt.activitySummaryCompletion,
+            terminalReply:
+              fallbackExhausted ||
+              lifecycle.resolveResultError(result, false) ||
+              result.meta.aborted ||
+              result.meta.replayInvalid
+                ? undefined
+                : result.meta.terminalReply,
+            compactionFacts: compactionFact ? [compactionFact] : [],
+            publish(entry) {
+              sessionStore[sessionKey] = entry;
+              sessionEntry = entry;
+            },
+          },
+          async (completion) => {
+            await completion?.complete();
+          },
+        );
       } catch (error) {
         params.opts.abortSignal?.throwIfAborted();
         if (

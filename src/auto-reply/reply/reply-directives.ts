@@ -1,6 +1,5 @@
 import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import { splitMediaFromOutput } from "../../media/parse.js";
-import { stripAssistantActivityRecapText } from "../../shared/text/activity-recap.js";
 import {
   parseInlineDirectives,
   stripInlineDirectiveTagsForDelivery,
@@ -26,7 +25,7 @@ export function parseReplyDirectives(
     onAudioDirective?: () => void;
   } = {},
 ): ReplyDirectiveParseResult {
-  const split = splitMediaFromOutput(stripAssistantActivityRecapText(raw), {
+  const split = splitMediaFromOutput(raw, {
     extractMarkdownImages: options.extractMarkdownImages,
     preserveTrailingWhitespace: options.preserveTrailingWhitespace,
     onAudioDirective: options.onAudioDirective,

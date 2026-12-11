@@ -8,10 +8,6 @@ import {
   setSessionRuntimeModel,
   type SessionEntry,
 } from "../../config/sessions.js";
-import {
-  persistActivitySummaryCompletion,
-  type SessionActivitySummaryCompletion,
-} from "../../config/sessions/activity-summary-completion.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { COMPACTION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
 import { projectSessionUsageSnapshot } from "../../config/sessions/session-entry-usage.js";
@@ -21,7 +17,6 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readVisibleSessionActivityAt } from "../../gateway/session-row-transcript-backfill.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
-import { normalizeActivityRecap } from "../../shared/text/activity-recap.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { clearAllCliSessions } from "../cli-session.js";
 import { resolveContextTokensForModel } from "../context.js";
@@ -236,42 +231,6 @@ export async function updateSessionStoreAfterAgentRun(params: {
       },
     },
   );
-}
-
-export async function finalizeSessionActivitySummary(params: {
-  agentId: string;
-  sessionKey: string;
-  storePath: string;
-  sessionStore: Record<string, SessionEntry>;
-  result: RunResult;
-  completion: SessionActivitySummaryCompletion;
-  assertSourceCurrent?: () => void;
-  compactionAccounting?: Extract<CompactionAccountingFact, { kind: "durable" }>;
-}) {
-  const { agentId, sessionKey, storePath, sessionStore, result, completion } = params;
-  const expectedSession = params.compactionAccounting?.target ?? sessionStore[sessionKey];
-  if (!expectedSession) {
-    return;
-  }
-  const activityRecap =
-    !result.meta.error && !result.meta.aborted
-      ? normalizeActivityRecap(result.meta.activityRecap)
-      : undefined;
-  if (!activityRecap && !params.compactionAccounting?.hostCompactionCommitted) {
-    return;
-  }
-  completion.offer(activityRecap);
-  const assertCurrent = () => params.assertSourceCurrent?.();
-  await persistActivitySummaryCompletion({
-    target: { agentId, storePath, sessionKey },
-    expected: expectedSession,
-    completion,
-    compactions: params.compactionAccounting ? [params.compactionAccounting] : [],
-    assertCurrent,
-    onCommitted: (committed) => {
-      sessionStore[sessionKey] = committed;
-    },
-  });
 }
 
 function isSameSessionLifecycleOwner(

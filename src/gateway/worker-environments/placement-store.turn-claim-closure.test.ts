@@ -752,7 +752,7 @@ it("retains a successful worker recap only under the finishing ACK", async () =>
           phase: "finishing" as const,
           endedAt: 2,
           stopReason: "stop",
-          activityRecap: "Verified the repair. Approval remains pending.",
+          terminalReply: { activityRecap: "Verified the repair. Approval remains pending." },
         },
       },
     };
@@ -761,7 +761,7 @@ it("retains a successful worker recap only under the finishing ACK", async () =>
     acknowledgeWorkerTurnFinishing(h.identity, request.seq, () => true);
     expect(h.take("wrong-credential")).toBeUndefined();
     expect(h.take(h.identity.credentialHash)).toMatchObject({
-      activityRecap: request.event.payload.activityRecap,
+      terminalReply: request.event.payload.terminalReply,
     });
     expect(h.take(h.identity.credentialHash)).toBeUndefined();
   } finally {

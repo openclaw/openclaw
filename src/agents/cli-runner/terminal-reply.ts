@@ -54,6 +54,10 @@ export function resolveCliSourceReplyMirror(params: {
 }
 
 export function prepareCliRunTerminalReply(context: PreparedCliRunContext, output: CliOutput) {
+  const finalSource = [
+    ...(output.messagingToolSourceReplyPayloads ?? []),
+    ...(output.messagingToolSentTargets ?? []),
+  ].findLast((record) => record.terminalReply)?.terminalReply;
   const rawText = output.rawFinalText ?? output.rawText ?? output.text;
   const prepared = prepareAgentRunTerminalReply({ rawText });
   // Input injected mid-turn runs as its own result after the answer; its silent
@@ -70,6 +74,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
         })
       : [];
   const earlierText = earlierParts.filter(Boolean).join("\n");
+  const activityRecap = (finalSource ?? prepared.terminalReply).activityRecap;
   const terminalReply = earlierText
     ? sanitizeAgentRunTerminalReply(earlierText)
     : prepared.terminalReply;
@@ -98,21 +103,22 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     const text = sourceReplyMirror.visibleText;
     return {
       sourceReplyMirror,
-      activityRecap: prepared.activityRecap ?? output.activityRecap,
       completedFinalSource,
       text,
-      terminalReply: sanitizeAgentRunTerminalReply(text),
+      terminalReply: {
+        ...sanitizeAgentRunTerminalReply(text),
+        ...(activityRecap ? { activityRecap } : {}),
+      },
     };
   }
   if (earlierText) {
     // Other parts stay as empty slots so the answers keep their block indices.
     return {
       sourceReplyMirror,
-      activityRecap: prepared.activityRecap ?? output.activityRecap,
       completedFinalSource,
       text: earlierText,
       textParts: earlierParts,
-      terminalReply,
+      terminalReply: { ...terminalReply, ...(activityRecap ? { activityRecap } : {}) },
     };
   }
   const finalText =
@@ -133,7 +139,6 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   const finalMessageText = prepared.terminalReply.disposition === "visible" ? finalText : undefined;
   return {
     sourceReplyMirror,
-    activityRecap: prepared.activityRecap ?? output.activityRecap,
     completedFinalSource,
     text,
     // Completed result boundaries, delivered as separate answers.
@@ -147,10 +152,12 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
       (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
         ? output.text
         : undefined),
-    terminalReply:
-      prepared.terminalReply.disposition === "visible"
+    terminalReply: {
+      ...(prepared.terminalReply.disposition === "visible"
         ? sanitizeAgentRunTerminalReply(finalText)
-        : prepared.terminalReply,
+        : prepared.terminalReply),
+      ...(activityRecap ? { activityRecap } : {}),
+    },
   };
 }
 

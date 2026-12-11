@@ -13,10 +13,7 @@ export type SessionActorEntryFacts = Pick<
     snapshots: "full" | readonly SessionEntrySnapshotField[];
     /** Only a complete actor transcript snapshot proves archive absence. */
     coldArchiveAbsent?: boolean;
-    projection?: Pick<
-      SessionRowDatabaseFacts,
-      "hasBoard" | "activitySummaryWatermark" | "activitySummaryCompatible"
-    >;
+    projection?: Pick<SessionRowDatabaseFacts, "hasBoard" | "activitySummaryWatermark">;
   };
 
 export type FileTarget = SessionActorTarget & { database: AgentDatabaseExecutionFileIdentity };

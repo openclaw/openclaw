@@ -1,5 +1,6 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
+import type { AgentRunTerminalReplyEvidence } from "../agent-run-terminal-reply.types.js";
 import {
   deliveredMessageTextKey,
   projectMessagingToolText,
@@ -87,7 +88,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
     asOptionalRecord(asOptionalRecord(params.mediaTrustResult ?? params.result)?.details)
       ?.messageDelivery,
   );
-  const activityRecap = !params.isError ? delivery?.activityRecap : undefined;
+  const terminalReply = !params.isError ? delivery?.terminalReply : undefined;
   if (
     asOptionalRecord(asOptionalRecord(params.mediaTrustResult)?.details)?.sourceReplySink ===
     "internal-ui"
@@ -97,7 +98,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
       facts: params.telemetry,
       sourceReplyPayload,
       sourceReplyFinal: params.sourceReplyFinal,
-      activityRecap,
+      terminalReply,
     });
     if (record && params.mediaDeliveryConfirmed) {
       params.telemetry.confirmedMediaDeliveries.push({
@@ -126,7 +127,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
       ...projectMessagingToolText(undefined, readDeliveredMessageText(params.mediaTrustResult)),
     },
     sourceReplyFinal: params.sourceReplyFinal,
-    activityRecap,
+    terminalReply,
   });
   if (mediaUrls.length > 0 && record) {
     params.telemetry.confirmedMediaDeliveries.push({
@@ -184,7 +185,7 @@ export function recordAgentHarnessMessagingDelivery(
   facts.didSendViaMessagingTool = true;
   const finality = {
     ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
-    ...(params.activityRecap ? { activityRecap: params.activityRecap } : {}),
+    ...(params.terminalReply ? { terminalReply: params.terminalReply } : {}),
   };
   if (sourceReplyPayload) {
     const record = { ...sourceReplyPayload, ...finality };
@@ -200,7 +201,7 @@ export function recordAgentHarnessMessagingDelivery(
     text ?? target?.text,
     target?.[deliveredMessageTextKey],
   );
-  if (sentText.text) {
+  if (sentText.text && !params.progress) {
     facts.messagingToolSentTexts.push(sentText.text);
   }
   facts.messagingToolSentMediaUrls.push(...mediaUrls);
@@ -250,7 +251,7 @@ export function recordAgentHarnessToolResultMedia(params: {
 }
 
 type AgentHarnessMessagingDeliveryParams = {
-  activityRecap?: string;
+  terminalReply?: AgentRunTerminalReplyEvidence;
   facts: AgentHarnessMessagingDeliveryFacts;
   messageAction?: unknown;
   sourceReplyPayload?: MessagingToolSourceReplyPayload;
@@ -258,6 +259,7 @@ type AgentHarnessMessagingDeliveryParams = {
   text?: string;
   mediaUrls?: string[];
   sourceReplyFinal?: boolean;
+  progress?: boolean;
 };
 
 export type AgentHarnessMessagingDeliveryFacts = {
@@ -288,7 +290,10 @@ export type AgentHarnessToolResultTelemetry = AgentHarnessMessagingDeliveryFacts
     latestMcpConnectAction?: McpConnectAction;
   };
 
-function readFirstString(record: Record<string, unknown>, keys: string[]): string | undefined {
+export function readFirstString(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): string | undefined {
   for (const key of keys) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {

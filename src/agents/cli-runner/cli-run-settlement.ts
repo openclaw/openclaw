@@ -652,10 +652,15 @@ export function buildCliRunResult(params: {
         ? { finalAssistantVisibleText }
         : {}),
       ...(rawText ? { finalAssistantRawText: rawText } : {}),
-      activityRecap: preparedReply.activityRecap ?? output.activityRecap,
       terminalReply: presentationHiddenRequiredReply
         ? { disposition: "empty" as const }
-        : preparedReply.terminalReply,
+        : {
+            ...preparedReply.terminalReply,
+            activityRecap:
+              terminalInterruption || output.errorText || output.terminalFailure
+                ? undefined
+                : preparedReply.terminalReply.activityRecap,
+          },
       terminalReplyExpectation: replyExpectation,
       // An empty final message is recorded as "" so capture never falls back to
       // the cumulative raw text.

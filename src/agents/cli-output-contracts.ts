@@ -51,7 +51,6 @@ export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timest
 
 /** Normalized result from a CLI-backed model provider turn. */
 export type CliOutput = {
-  activityRecap?: string;
   text: string;
   preToolText?: CliPreToolText[];
   /** Completed result boundaries, retained for independent delivery and retry. */

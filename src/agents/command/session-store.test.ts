@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it as baseIt, vi } from "vitest";
 import {
   isSessionEntryDataSql,
@@ -10,16 +9,10 @@ import type { OpenClawConfig } from "../../config/config.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
 import { contextBudgetStatusFixture } from "../../config/sessions/context-budget.test-support.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
-import { persistSessionTranscriptTurn } from "../../config/sessions/session-accessor.transcript-turn.js";
-import { SessionActorReadInvalidatedError } from "../../config/sessions/session-actor-read-error.js";
-import * as sessionActors from "../../config/sessions/session-actor-scope.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
-import { createSessionActivitySummaries } from "../../gateway/session-activity-summaries.js";
-import { createAbortError } from "../../infra/abort-signal.js";
 import { publishEmbeddedRequestContext } from "../embedded-agent-runner/run/attempt-context-accounting.js";
 import { modelDefinition } from "../model-auth.fixtures.test-support.js";
-import { finalizeSessionActivitySummary, recordCliCompactionInStore } from "./session-store.js";
+import { recordCliCompactionInStore } from "./session-store.js";
 import {
   createRunResult,
   loadPersistedSessionEntry,
@@ -140,139 +133,6 @@ function accountingState(revision: number): SessionEntry {
 }
 
 describe("updateSessionStoreAfterAgentRun", () => {
-  it.for(["storage", "abort", "lifetime"] as const)(
-    "preserves the recap ancestry-read %s boundary",
-    async (failure, { s }) => {
-      const entry = await s.seed();
-      await persistSessionTranscriptTurn(
-        { agentId: "main", storePath: s.storePath, sessionKey, sessionId },
-        {
-          messages: [
-            { eventId: "anchor-request", message: { role: "user", content: "Verify the repair." } },
-          ],
-          touchSessionEntry: false,
-        },
-      );
-      const completion = expectDefined(
-        await createSessionActivitySummaries({ getConfig: () => s.cfg }).beginCompletion(
-          { key: sessionKey, agentId: "main", storePath: s.storePath },
-          entry,
-          () => {},
-        ),
-        "recap completion",
-      );
-      const error =
-        failure === "lifetime"
-          ? new SessionActorReadInvalidatedError()
-          : failure === "abort"
-            ? createAbortError("Ancestry read cancelled")
-            : new Error("Optional ancestry storage unavailable");
-      using read = vi
-        .spyOn(transcriptAnchors, "readSessionTranscriptAnchorsAsync")
-        .mockRejectedValueOnce(error);
-      const result = finalizeSessionActivitySummary({
-        agentId: "main",
-        sessionKey,
-        storePath: s.storePath,
-        sessionStore: s.sessionStore,
-        result: runResult({}, { activityRecap: "Verified the repair. Approval remains pending." }),
-        completion,
-      });
-      if (failure === "storage") {
-        await expect(result).resolves.toBeUndefined();
-      } else {
-        await expect(result).rejects.toBe(error);
-      }
-      expect(read).toHaveBeenCalledOnce();
-      expect(s.read()?.activitySummary).toBeUndefined();
-      completion.release();
-    },
-  );
-
-  it("does not acquire recap storage without valid text or a prior recap", async ({ s }) => {
-    await s.seed();
-    const completion = {
-      context: [],
-      offer: vi.fn(),
-      take: vi.fn(),
-      committed: vi.fn(),
-      release: vi.fn(),
-    };
-    using reads = vi.spyOn(sessionActors, "withSessionActor");
-    using writes = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
-    await finalizeSessionActivitySummary({
-      agentId: "main",
-      sessionKey,
-      storePath: s.storePath,
-      sessionStore: s.sessionStore,
-      result: runResult({}, { activityRecap: "x".repeat(451) }),
-      completion,
-    });
-    expect(reads).not.toHaveBeenCalled();
-    expect(writes).not.toHaveBeenCalled();
-    expect(completion.take).not.toHaveBeenCalled();
-  });
-
-  it.for([false, true])(
-    "persists only an accepted command recap without restoring pre-compaction usage (failed=%s)",
-    async (failed, { s }) => {
-      const entry = await s.seed();
-      await persistSessionTranscriptTurn(
-        { agentId: "main", storePath: s.storePath, sessionKey, sessionId },
-        {
-          messages: [
-            { eventId: "recap-request", message: { role: "user", content: "Verify the repair." } },
-          ],
-          touchSessionEntry: false,
-        },
-      );
-      const completion = expectDefined(
-        await createSessionActivitySummaries({ getConfig: () => s.cfg }).beginCompletion(
-          { key: sessionKey, agentId: "main", storePath: s.storePath },
-          entry,
-          () => {},
-        ),
-        "command recap completion",
-      );
-      expect(completion.context[0]?.kind).toBe("runtime-instruction");
-      const result = runResult(
-        { usage: { input: 2_400, output: 60 }, lastCallUsage: { input: 2_400, output: 60 } },
-        {
-          activityRecap: "Verified the repair. Approval remains pending.",
-          ...(failed ? { error: { kind: "hook_block" as const, message: "Rejected draft" } } : {}),
-        },
-      );
-      await s.update({ result });
-      const compacted = expectDefined(
-        await s.compact({
-          compactionKind: "native-harness",
-          expectedSession: entry,
-          tokensAfter: 42,
-        }),
-        "compacted command session",
-      );
-      await finalizeSessionActivitySummary({
-        agentId: "main",
-        sessionKey,
-        storePath: s.storePath,
-        sessionStore: s.sessionStore,
-        result,
-        completion,
-      });
-      s.check({ totalTokens: 42, totalTokensFresh: true, updatedAt: compacted.updatedAt }, [
-        "inputTokens",
-        "outputTokens",
-        "cacheRead",
-        "cacheWrite",
-        "estimatedCostUsd",
-      ]);
-      expect(s.read()?.activitySummary?.text).toBe(
-        failed ? undefined : "Verified the repair. Approval remains pending.",
-      );
-      completion.release();
-    },
-  );
-
   it("publishes request occupancy during a turn and replaces it with final accounting", async ({
     s,
   }) => {

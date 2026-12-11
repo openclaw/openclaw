@@ -10,7 +10,7 @@ import type {
   SessionSystemPromptReport,
 } from "../../config/sessions/types.js";
 import type { AgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
-import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
+import type { AgentRunTerminalReplyEvidence } from "../agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agent-terminal-snapshot.js";
 import type { FallbackAttempt } from "../model-fallback.types.js";
 import type { ReplyExpectation } from "../reply-completion.js";
@@ -157,7 +157,6 @@ export type EmbeddedRunTerminalToolFailure =
     };
 
 export type EmbeddedAgentRunMeta = {
-  activityRecap?: string;
   /** Optional content-free facts from the selected failed agent attempt. */
   agentTerminal?: AgentTerminalSnapshot;
   durationMs: number;
@@ -188,7 +187,7 @@ export type EmbeddedAgentRunMeta = {
   agentHarnessResultClassification?: "empty" | "reasoning-only" | "planning-only";
   /** An exact, successfully settled tool batch intentionally completed the turn without a reply. */
   intentionalTerminalCompletion?: "tool-batch";
-  terminalReply?: AgentRunTerminalReplySnapshot;
+  terminalReply?: AgentRunTerminalReplyEvidence;
   terminalReplyExpectation?: ReplyExpectation;
   /** Retain a failed internal result without a user-facing retry notice. */
   suppressErrorNotice?: boolean;
@@ -215,6 +214,7 @@ export type EmbeddedAgentRunMeta = {
     fallbackSafe?: boolean;
     /** True when the payload includes a trusted structured terminal tool summary. */
     terminalPresentation?: boolean;
+    notice?: string;
   };
   failureSignal?: EmbeddedRunFailureSignal;
   /** Bounded, sanitized unresolved Code Mode failure for operator diagnostics. */

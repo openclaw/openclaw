@@ -3,10 +3,7 @@ import {
   type ReasoningTagTextPartitioner,
 } from "../../../packages/markdown-core/src/reasoning-tags.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
-import {
-  ACTIVITY_RECAP_OPEN,
-  stripAssistantActivityRecapSuffix,
-} from "../../shared/text/activity-recap.js";
+import { stripAssistantActivityRecapText } from "../../utils/directive-tags-batch.js";
 import {
   parseInlineDirectives,
   stripInlineDirectiveTagsForDelivery,
@@ -77,9 +74,6 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
   readonly sourceSettled: boolean;
   consumeSnapshot(raw: string, options: ConsumeOptions & { append?: string }): string | null;
 } {
-  let recapSeen = false;
-  let recapTail = "";
-  let pendingRecapPrefix = "";
   let pendingTail = "";
   let pendingSeparator = "";
   let replyToId: string | undefined;
@@ -95,13 +89,11 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
   let probeTail = "";
   let insideFinalEnvelope = false;
   let sourceText = "";
+  let interpretedSource = "";
   let sourceAppend: string | undefined;
   let snapshot: { raw: string; identity: boolean; appendable: boolean; dirty: boolean } | undefined;
 
   const reset = () => {
-    recapSeen = false;
-    recapTail = "";
-    pendingRecapPrefix = "";
     pendingTail = "";
     pendingSeparator = "";
     replyToId = undefined;
@@ -117,6 +109,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     probeTail = "";
     insideFinalEnvelope = false;
     sourceText = "";
+    interpretedSource = "";
     sourceAppend = undefined;
     snapshot = undefined;
   };
@@ -213,22 +206,9 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     }
     sourceAppend = sourceAppend === "" && prepared === raw ? raw : undefined;
     sourceText += prepared;
-    const recapProbe = recapTail + prepared;
-    recapSeen ||= recapProbe.includes(ACTIVITY_RECAP_OPEN);
-    recapTail = recapProbe.slice(-(ACTIVITY_RECAP_OPEN.length - 1));
-    const recapStart = recapTail.lastIndexOf("<");
-    const recapPrefix =
-      recapStart >= 0 && ACTIVITY_RECAP_OPEN.startsWith(recapTail.slice(recapStart))
-        ? recapTail.slice(recapStart)
-        : "";
-    const interpretationSuffix = pendingRecapPrefix + prepared;
-    if (recapSeen || recapPrefix || pendingRecapPrefix) {
-      prepared = stripAssistantActivityRecapSuffix(sourceText, interpretationSuffix);
-    }
-    pendingRecapPrefix =
-      recapPrefix && stripAssistantActivityRecapSuffix(sourceText, recapPrefix) === ""
-        ? recapPrefix
-        : "";
+    const projected = stripAssistantActivityRecapText(sourceText, !options?.final);
+    prepared = projected.slice(interpretedSource.length);
+    interpretedSource = projected;
     const hadPendingTail = pendingTail.length > 0;
     const heldSeparator = pendingSeparator;
     let combined = `${pendingTail}${prepared}`;

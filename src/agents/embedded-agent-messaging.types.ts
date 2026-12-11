@@ -1,7 +1,8 @@
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import type { AgentRunTerminalReplyEvidence } from "./agent-run-terminal-reply.types.js";
 
 export type MessagingToolSend = {
-  activityRecap?: string;
+  terminalReply?: AgentRunTerminalReplyEvidence;
   tool: string;
   provider: string;
   accountId?: string;
@@ -28,7 +29,7 @@ export type MessagingToolSourceReplyPayload = Pick<
   | "text"
   | "trustedLocalMedia"
 > & {
-  activityRecap?: string;
+  terminalReply?: AgentRunTerminalReplyEvidence;
   idempotencyKey?: string;
   transcriptOwner?: true;
   /** Current-source progress (`false`) or completed reply (`true`). */

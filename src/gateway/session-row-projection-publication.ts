@@ -1,9 +1,6 @@
 import { worktreeRegistryPublication } from "../agents/worktrees/registry-publication.js";
 import { rowToRecord } from "../agents/worktrees/registry-read.kernel.js";
-import {
-  readSessionActivitySummary,
-  sameSessionActivitySummaryBinding,
-} from "../config/sessions/activity-summary.js";
+import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { projectSessionEntryPredicateChange } from "../config/sessions/session-accessor.sqlite-sharing-acquisition.js";
 import {
@@ -172,16 +169,6 @@ export function createSessionRowPublication(owner: {
       sameSession &&
       previousFacts.activitySummaryWatermark?.generation === activitySummaryWatermark?.generation &&
       previousFacts.activitySummaryWatermark?.maxSeq === activitySummaryWatermark?.maxSeq;
-    const activitySummaryCompatible =
-      committed?.activitySummaryCompatible !== undefined
-        ? committed.activitySummaryCompatible
-        : sameTranscript &&
-            sameSessionActivitySummaryBinding(
-              readSessionActivitySummary(entry),
-              readSessionActivitySummary(previousFacts?.entry),
-            )
-          ? previousFacts?.activitySummaryCompatible
-          : undefined;
     // Entry-only writes preserve Board/transcript facts. Shared facets retain their
     // independent lifetime; a changed binding requires preparation by that owner.
     const databaseFacts: records.RetainedSessionRowDatabaseFacts | undefined =
@@ -191,7 +178,6 @@ export function createSessionRowPublication(owner: {
             entry,
             hasBoard: projection.hasBoard,
             activitySummaryWatermark,
-            activitySummaryCompatible,
             transcriptPreview: sameTranscript ? previousFacts.transcriptPreview : undefined,
             transcriptHasMessages: sameTranscript ? previousFacts.transcriptHasMessages : undefined,
             transcriptAssistantMessage: sameTranscript

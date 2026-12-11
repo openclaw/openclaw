@@ -157,7 +157,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   #acceptedRows: readonly TranscriptRow[] | null = null;
   readonly searchReturn = new TranscriptSearchReturn(
     this.messageElements.elements,
-    ({ messageKey, rowKey, top }) => this.#position.pinMessage(messageKey, rowKey, top),
+    ({ messageKey, rowKey, top }) => {
+      this.cancelScroll();
+      this.#position.pinMessage(messageKey, rowKey, top);
+    },
   );
   #renderPreviousRows: (() => HTMLDivElement) | null = null;
   readonly #announcement = new TranscriptAnnouncementState();

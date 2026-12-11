@@ -1,19 +1,21 @@
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
 import {
-  beginActivitySummaryCompletion,
-  type SessionActivitySummaryCompletion,
-} from "../config/sessions/activity-summary-completion.js";
-import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
+  ACTIVITY_SUMMARY_FORMAT_REVISION,
+  readCurrentSessionActivitySummary,
+} from "../config/sessions/activity-summary.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { readSessionActorTranscriptStateFromReplica } from "../config/sessions/session-actor-replica.js";
 import { withSessionActor } from "../config/sessions/session-actor-scope.js";
 import type { TranscriptTurnAdmission } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logVerbose } from "../globals.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import {
+  beginActivitySummaryCompletion,
+  type SessionActivitySummaryCompletion,
+} from "./session-activity-summary-completion.js";
 import { buildActivityRecapContext } from "./session-activity-summary-prompt.js";
-import { readActivitySummarySource } from "./session-activity-summary-source.js";
+import { readActivitySummarySourceFacts } from "./session-activity-summary-source.js";
 import {
   isActivitySummaryEligible,
   prepareSessionActivitySummaryView,
@@ -43,65 +45,47 @@ export function createSessionActivitySummaries(deps: {
         return undefined;
       }
       try {
-        const previous = readSessionActivitySummary(entry);
-        const source = previous
-          ? await readActivitySummarySource({
-              scope: {
-                agentId: target.agentId,
-                storePath: target.storePath,
-                sessionKey: target.key,
-                sessionId: entry.sessionId,
-              },
-              previous,
-              assertCurrent,
-            })
-          : undefined;
-        if (previous && !source) {
-          return undefined;
-        }
-        const snapshot = source
-          ? undefined
-          : (readSessionActorTranscriptStateFromReplica({
-              path: target.storePath,
-              sessionKey: target.key,
-              sessionId: entry.sessionId,
-            }) ??
-            (await withSessionActor(
-              { agentId: target.agentId, storePath: target.storePath, sessionKey: target.key },
-              { assertCurrent, assertReadable: assertCurrent },
-              async (actor) => {
-                const authority = { assertCurrent, authorize: assertCurrent };
-                return actor.snapshot(authority) ?? (await actor.read(authority));
-              },
-            )));
-        if (!source && !snapshot) {
-          return undefined;
-        }
-        return beginActivitySummaryCompletion({
+        const scope = {
           agentId: target.agentId,
-          entry,
-          generation: source
-            ? source.watermark.generation
-            : snapshot!.transcript.watermark.generation,
-          totalMessages:
-            source?.snapshot.totalMessages ??
-            snapshot!.transcript.projection?.state?.activeMessageCount ??
-            0,
-          leafEntryId:
-            source?.snapshot.activeLeafEntryId ??
-            snapshot?.transcript.projection?.state?.leafEventId ??
-            null,
-          assertCurrent,
           storePath: target.storePath,
           sessionKey: target.key,
-          omittedContent: source?.omitted ?? false,
-          previous: source?.previous,
+        };
+        const snapshot = await withSessionActor(
+          scope,
+          { assertCurrent, assertReadable: assertCurrent },
+          async (actor) => {
+            const authority = { assertCurrent, authorize: assertCurrent };
+            return actor.snapshot(authority) ?? (await actor.read(authority));
+          },
+        );
+        if (!snapshot) {
+          return undefined;
+        }
+        let previous = await readCurrentSessionActivitySummary(
+          { ...scope, assertCurrent },
+          snapshot,
+        );
+        if (
+          previous?.omittedContent &&
+          previous.formatRevision !== ACTIVITY_SUMMARY_FORMAT_REVISION
+        ) {
+          const legacy = await readActivitySummarySourceFacts({
+            scope: { ...scope, sessionId: entry.sessionId },
+            previous,
+            assertCurrent,
+          });
+          previous = legacy?.previous && { ...legacy.previous, omittedContent: legacy.omitted };
+        }
+        return beginActivitySummaryCompletion({
+          ...scope,
+          assertCurrent,
+          source: {
+            generation: snapshot.transcript.watermark.generation,
+            leafEntryId: snapshot.transcript.projection?.state?.leafEventId ?? null,
+          },
+          previous,
           readInitialAdmission,
-          initialTranscriptPath:
-            snapshot?.target.database.kind === "file"
-              ? snapshot.target.database.nativeLocation
-              : undefined,
-          context: buildActivityRecapContext(source?.previous?.text),
+          context: buildActivityRecapContext(previous?.text),
           onCommitted: () => {
             const agentId = target.agentId ?? parseAgentSessionKey(target.key)?.agentId;
             if (agentId) {
@@ -122,7 +106,7 @@ export function createSessionActivitySummaries(deps: {
         entry,
         storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: target.agentId }),
       });
-      return { ...summary, canEnsure: false };
+      return summary;
     },
   };
 }

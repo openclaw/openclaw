@@ -13,7 +13,8 @@ import {
   readSourceReplyProgress,
   type ReplyOperation,
 } from "../sessions/session-controller.contracts.js";
-import { normalizeActivityRecap } from "../shared/text/activity-recap.js";
+import { sanitizeAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
+import type { AgentRunTerminalReplyEvidence } from "./agent-run-terminal-reply.types.js";
 import {
   deliveredMessageTextKey,
   getProgressPost,
@@ -31,6 +32,8 @@ import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-statu
 import { isMessageToolConversationCreateActionName } from "./embedded-agent-messaging.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { markFinalSourceReplyResult } from "./tool-source-reply-completion.js";
+
+const settledTerminalReplies = new WeakMap<object, AgentRunTerminalReplyEvidence>();
 
 export function readDeliveredMessageText(result: unknown): string | undefined {
   const fact = asOptionalRecord(
@@ -104,7 +107,7 @@ function confirmedMessagePost(
 }
 
 export type EmbeddedMessageDeliveryFact = {
-  activityRecap?: string;
+  terminalReply?: AgentRunTerminalReplyEvidence;
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
   primaryPlatformMessageId?: string;
@@ -153,7 +156,7 @@ export function recordSourceReplySettlement({
     // A later stall cannot erase a final answer that the transport already confirmed.
     delivery.sourceReplyDelivered = true;
     if (activityRecap) {
-      delivery.activityRecap = activityRecap;
+      settledTerminalReplies.set(delivery, { disposition: "empty", activityRecap });
     }
     operation?.markSourceReplyDelivered();
   }
@@ -167,6 +170,13 @@ export function recordSourceReplySettlement({
   // Empty means no whole text was proven; callers must not fall back to the requested text.
   if (!createsConversation) {
     delivery[deliveredMessageTextKey] = confirmed.text;
+    const terminalReply = settledTerminalReplies.get(delivery);
+    if (terminalReply) {
+      settledTerminalReplies.set(delivery, {
+        ...sanitizeAgentRunTerminalReply(confirmed.text),
+        activityRecap: terminalReply.activityRecap,
+      });
+    }
   }
   if (!posts || (!createsConversation && final !== false) || !confirmed.text) {
     return;
@@ -628,7 +638,7 @@ export function readEmbeddedMessageDeliveryFact(
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? {
           sourceReplyDelivered: true as const,
-          activityRecap: normalizeActivityRecap(fact.activityRecap),
+          terminalReply: settledTerminalReplies.get(fact),
         }
       : {}),
     ...(fact.primaryPlatformMessageId

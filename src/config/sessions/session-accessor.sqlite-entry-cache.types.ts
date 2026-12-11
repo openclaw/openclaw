@@ -177,7 +177,6 @@ export type SessionEntryProjectionFacts = {
   membership: SessionMembershipFact;
   hasBoard: boolean;
   activitySummaryWatermark: SessionTranscriptWatermark | undefined;
-  activitySummaryCompatible?: boolean | null;
 };
 
 export type SessionEntryReplacementPublication = {

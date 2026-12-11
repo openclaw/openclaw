@@ -40,7 +40,6 @@ registerEnglishCatalog(registerActivityEnglish);
 export function SessionLinkView(props: {
   elementRef?: (key: string) => (element: HTMLDivElement) => void;
   row: GatewaySessionRow;
-  onSummaryRetry?: (row: GatewaySessionRow) => void;
   presentationRevision?: number;
 }) {
   const context = useApplication();
@@ -117,9 +116,7 @@ export function SessionLinkView(props: {
       case "stale":
         return t(summary()?.text ? "activityFeed.recapStale" : "activityFeed.recapMissing");
       case "unavailable":
-        return t(
-          summary()?.text ? "activityFeed.recapRefreshFailed" : "activityFeed.recapUnavailable",
-        );
+        return t(summary()?.text ? "activityFeed.recapStale" : "activityFeed.recapUnavailable");
       case "missing":
         return t("activityFeed.recapMissing");
       default:
@@ -270,16 +267,6 @@ export function SessionLinkView(props: {
         {feedback() ? (
           <div class="activity-feed__note">
             <span role={updating() ? "status" : undefined}>{feedback()}</span>
-            {props.onSummaryRetry &&
-            summary()?.canEnsure === true &&
-            (state() === "unavailable" || state() === "stale") ? (
-              <button
-                class="activity-feed__note-action"
-                onClick={() => props.onSummaryRetry?.(props.row)}
-              >
-                {t("activityFeed.recapRetry")}
-              </button>
-            ) : undefined}
           </div>
         ) : undefined}
         {phone() ? <InspectRun /> : undefined}

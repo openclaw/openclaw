@@ -59,16 +59,6 @@ export function recordTurnCompaction(
     count: (previous?.count ?? 0) + fact.count,
     currentContextSnapshot: fact.currentContextSnapshot ?? previous?.currentContextSnapshot,
     // A later native-only fact from the same writer cannot erase an earlier host rewrite.
-    ...(fact.hostCompactionCommitted || previous?.hostCompactionCommitted
-      ? { hostCompactionCommitted: true }
-      : {}),
-    ...(previous?.admissionTransitions || fact.admissionTransitions
-      ? {
-          admissionTransitions: [
-            ...(previous?.admissionTransitions ?? []),
-            ...(fact.admissionTransitions ?? []),
-          ],
-        }
-      : {}),
+    hostCompactionCommitted: fact.hostCompactionCommitted || previous?.hostCompactionCommitted,
   });
 }

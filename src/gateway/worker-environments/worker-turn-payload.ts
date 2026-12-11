@@ -15,15 +15,13 @@ import {
   resolvePreparedRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../agents/admitted-run-context.js";
-import {
-  prepareAgentRunTerminalReply,
-  sanitizeAgentRunTerminalReply,
-} from "../../agents/agent-run-terminal-reply.js";
+import { sanitizeAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import {
   isDefaultAgentRuntimeId,
   normalizeOptionalAgentRuntimeId,
   OPENCLAW_AGENT_RUNTIME_ID,
 } from "../../agents/agent-runtime-id.js";
+import { prepareTerminalAssistantReply } from "../../agents/assistant-terminal-reply.js";
 import { bindActiveOperatorTurnAuthority } from "../../agents/cron-creator-authority-context.js";
 import {
   buildUsageAgentMetaFields,
@@ -457,14 +455,17 @@ export async function finalizeWorkerTurnResult(
     });
   }
   const rawText = resolveFinalAssistantRawText(terminal.message);
-  const preparedReply = prepareAgentRunTerminalReply({ rawText });
+  const preparedReply = prepareTerminalAssistantReply(terminal.message);
   const renderedText = extractAssistantVisibleText(terminal.message, (_text, final) =>
     final ? preparedReply.text : "",
   );
   const parsedReply = parseReplyDirectives(renderedText);
   const { text } = parsedReply;
   if (preparedReply.terminalReply.disposition === "visible") {
-    preparedReply.terminalReply = sanitizeAgentRunTerminalReply(text);
+    preparedReply.terminalReply = {
+      ...preparedReply.terminalReply,
+      ...sanitizeAgentRunTerminalReply(text),
+    };
   }
   const baseIndex = completed.getBranch().findIndex((entry) => entry.id === params.baseLeafId);
   const workerMessages = completed
@@ -598,8 +599,13 @@ export async function finalizeWorkerTurnResult(
       stopReason: terminal.message.stopReason,
       finalAssistantVisibleText: rawText === undefined ? undefined : text,
       finalAssistantRawText: rawText,
-      terminalReply: preparedReply.terminalReply,
-      activityRecap: preparedReply.activityRecap ?? finishing?.activityRecap,
+      terminalReply: {
+        ...preparedReply.terminalReply,
+        activityRecap:
+          workerFailure || aborted || finishing?.replayInvalid
+            ? undefined
+            : (finishing?.terminalReply ?? preparedReply.terminalReply).activityRecap,
+      },
     },
   };
   assertResultCurrent();

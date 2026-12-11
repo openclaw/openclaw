@@ -14,7 +14,6 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { createPresenceActivityLifecycle } from "../../lib/presence-activity-lifecycle.ts";
 import { projectPresencePayload } from "../../lib/presence-users.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
@@ -26,7 +25,6 @@ import {
 import type { ActivityPageState } from "./activity-page-state.ts";
 import { renderCurrentWork as CurrentWork } from "./current-work-view.tsx";
 import { renderRunInspector as RunInspector } from "./run-inspector-view.tsx";
-import { ACTIVITY_SUMMARY_ENSURE_METHOD } from "./session-activity-owner.ts";
 import { renderSessionActivityView as SessionActivityView } from "./session-activity-view.tsx";
 import "../../styles/activity.css";
 
@@ -133,16 +131,6 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
                 retrying={state().sessionActivity.retrying}
                 error={state().sessionActivity.error}
                 onRetry={() => pageProps.page.syncSessionActivity("retry")}
-                onSummaryRetry={
-                  canCallGatewayMethod(
-                    state().context.gateway.snapshot,
-                    ACTIVITY_SUMMARY_ENSURE_METHOD,
-                    "operator.write",
-                    { requireAdvertisement: false },
-                  )
-                    ? (row) => state().sessionActivity.retrySummary(row)
-                    : undefined
-                }
                 onAutomationDayToggle={(day) =>
                   setExpandedAutomationDays((days) => toggle(days, day))
                 }
