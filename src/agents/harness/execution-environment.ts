@@ -37,7 +37,10 @@ import {
   readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
-import { resolveWebSearchToolPolicy } from "../web-search-tool-policy.js";
+import {
+  resolveWebSearchToolPolicy,
+  type WebSearchToolPolicyParams,
+} from "../web-search-tool-policy.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   collectHarnessSafeDeniedToolNames,
@@ -409,6 +412,7 @@ type PluginHarnessToolPolicyContext = Pick<
 
 export type ResolvedPluginHarnessToolPolicies = {
   webSearchPolicy?: EmbeddedRunAttemptParams["preparedWebSearchPolicy"];
+  requesterPolicy?: WebSearchToolPolicyParams["preparedRequesterPolicy"];
   senderPolicy?: PluginHarnessToolPolicy;
   senderScopedGroupPolicy?: PluginHarnessToolPolicy;
   groupPolicy?: PluginHarnessToolPolicy;
@@ -486,6 +490,7 @@ export async function preparePluginHarnessToolPolicies(
               ...params,
               modelProvider: webSearchModel.provider,
               modelId: webSearchModel.model,
+              preparedRequesterPolicy: policies.requesterPolicy,
               // An independent policy session can belong to another agent than the execution.
               agentId: sandbox.classificationAgentId,
               sessionKey: sandbox.classificationSessionKey || params.sessionId,
@@ -633,7 +638,6 @@ export function resolvePluginHarnessToolPolicies(
     sessionKey: params.scheduledToolPolicy?.ownerSessionKey ?? params.sessionKey,
     spawnedBy: params.spawnedBy,
     messageProvider: callerContext.local ? messageProvider : (callerContext.channel ?? undefined),
-    groupId: params.groupId,
     groupChannel: params.groupChannel,
     groupSpace: params.groupSpace,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,
@@ -701,6 +705,7 @@ export function resolvePluginHarnessToolPolicies(
     senderPolicy: policy.senderPolicy,
     senderScopedGroupPolicy,
     groupPolicy: policy.groupPolicy,
+    requesterPolicy: policy,
     runtimePolicies: [
       ...profilePolicies,
       policy.globalPolicy,
