@@ -1,4 +1,3 @@
-import { isValidAgentId } from "@openclaw/normalization-core/agent-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString as normalizeText,
@@ -15,7 +14,10 @@ import {
 } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
-import { canonicalTelegramGeneralTopicAddress } from "./telegram-general-topic-identity.js";
+import {
+  canonicalTelegramGeneralTopicAddress,
+  isTelegramGroupDeliveryAddress,
+} from "./telegram-general-topic-identity.js";
 import type { SessionEntry } from "./types.js";
 
 export type ConversationKind = ChatType;
@@ -52,22 +54,7 @@ export function resolveDeliveryConversationKind(
   channel: string | undefined,
   target: string | undefined,
 ): ConversationKind {
-  if (kind !== "direct" || channel?.toLowerCase() !== "telegram" || !target) {
-    return kind;
-  }
-  const [, prefix, peer] =
-    /^((?:[a-z0-9_-]+:\s*)*?)(-?\d+|@[a-z0-9_]+)(?::(?:topic:)?\d+)?$/iu.exec(target) ?? [];
-  if (prefix === undefined || !peer) {
-    return kind;
-  }
-  const qualifiers = prefix.toLowerCase().split(/:\s*/u);
-  const accounts = qualifiers.filter(
-    (part) => part && part !== "telegram" && part !== "tg" && part !== "group",
-  );
-  if (accounts.length > 1 || (accounts.length === 1 && !isValidAgentId(accounts[0]))) {
-    return kind;
-  }
-  return peer.startsWith("-") || qualifiers.includes("group") ? "group" : kind;
+  return kind === "direct" && isTelegramGroupDeliveryAddress(channel, target) ? "group" : kind;
 }
 
 export function isInheritedGroupAddress(
