@@ -6,6 +6,7 @@ import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { loadOrCreateDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { publicKeyRawBase64UrlFromPem } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
@@ -31,7 +32,7 @@ async function cacheOperatorToken(params: {
   await storeDeviceAuthToken({
     deviceId: params.deviceId,
     role: "operator",
-    token: token.token,
+    token: deviceAuthTokenForWire(token),
     scopes: token.scopes,
   });
   return true;

@@ -15,14 +15,21 @@ import { WORKTREE_SETUP_HEADROOM_BYTES } from "../../agents/worktrees/capacity.j
 import { withWorktreeGitConfig } from "../../agents/worktrees/checkout-git-config.js";
 import { hasWorktreeUnknownOutcome } from "../../agents/worktrees/errors.js";
 import { detectWorktreeFilesystemBackend } from "../../agents/worktrees/filesystem-backend.js";
-import type { WorktreeFilesystemOptions } from "../../agents/worktrees/filesystem-backend.types.js";
-import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
+import type {
+  WorktreeFilesystemBackend,
+  WorktreeFilesystemOptions,
+} from "../../agents/worktrees/filesystem-backend.types.js";
+import {
+  nativeWorktreeFilesystem,
+  prepareWorktreeFilesystemMutation,
+} from "../../agents/worktrees/filesystem-native.js";
 import { requireGit, runGit } from "../../agents/worktrees/git.js";
 import {
   recordWorktreeTemplateProbeFailure,
   setWorktreePreparationTemplate,
   timeWorktreePreparationPhase,
 } from "../../agents/worktrees/preparation-timing.js";
+import { acquireWorktreeRunLease } from "../../agents/worktrees/run-lease.js";
 import { prepareWorktreeTemplate } from "../../agents/worktrees/template-cache.js";
 import {
   readTemplateManifest,
@@ -30,10 +37,17 @@ import {
   type TemplateManifest,
 } from "../../agents/worktrees/template-registry-async.js";
 import type { WorktreeTemplateRecord } from "../../agents/worktrees/template-registry.js";
+import { prepareSessionSourceEffect } from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { root as fsRoot } from "../../infra/fs-safe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { prepareLocalWorkspaceCheckout } from "./local-workspace-checkout.js";
+import {
+  assertLocalWorkspaceDirectory,
+  localWorkspaceProjectionPath,
+  prepareLocalWorkspaceCheckout,
+  type LocalWorkspaceTemplateCloneOptions,
+} from "./local-workspace-checkout.js";
+import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { captureTemplateWorkspaceManifest } from "./workspace-manifest-worker.js";
 import { buildCacheInputPaths, WORKSPACE_PATH_EXCLUSIONS_JS } from "./workspace-path-exclusions.js";
 
@@ -156,8 +170,8 @@ type LocalWorkspaceTemplateParams = {
   sandbox: SandboxConfig;
   identity?: SandboxDependencyTemplateIdentity;
   backgroundUsedAt?: number;
-  buildCacheInputs?: string[];
-  guard: Pick<WorktreeAllocationGuard, "commitGuard" | "rollbackGuard" | "requireDiskSpace"> &
+  buildCacheInputs: string[];
+  guard: Pick<WorktreeAllocationGuard, "commitGuard" | "waitBudget"> &
     Pick<WorktreeFilesystemOptions, "workerAuthority" | "idleIoPriority"> & {
       signal: AbortSignal;
     };
@@ -169,9 +183,74 @@ function sandboxTemplateCacheKey(commonDir: string, templateRoot: string, identi
 
 /** The returned template retains its generation until the caller settles its clone. */
 export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTemplateParams) {
+  using _ = observeDiagnosticsTimelinePhases(`${TEMPLATE_PHASE}.select`);
+  return await timeWorktreePreparationPhase("templatePrepare", () => selectTemplate(params));
+}
+
+export type PreparedLocalWorkspaceTemplate = NonNullable<
+  Awaited<ReturnType<typeof prepareLocalWorkspaceTemplate>>
+>;
+
+export async function prepareLocalWorkspaceProjectionTemplate(
+  owner: LocalWorkspaceOwner,
+  inputs: Pick<LocalWorkspaceTemplateParams, "baseCommit" | "buildCacheInputs">,
+  sandbox: SandboxConfig,
+  options: { signal?: AbortSignal; waitBudget: WorktreeAllocationGuard["waitBudget"] },
+) {
+  const env = owner.env ?? process.env;
+  const signal = options.signal ?? new AbortController().signal;
+  const source = await acquireWorktreeRunLease(owner.worktree.id, { env });
+  let prepared: PreparedLocalWorkspaceTemplate | undefined;
+  let outcome: unknown;
+  try {
+    const temporaryRoot = path.dirname(await localWorkspaceProjectionPath(owner));
+    const guard = {
+      signal,
+      waitBudget: options.waitBudget,
+      commitGuard: owner.assertCurrent,
+      workerAuthority: owner.workerAuthority,
+    };
+    {
+      const effect = await prepareSessionSourceEffect(guard.commitGuard);
+      await using _ = { [Symbol.asyncDispose]: async () => await effect.release?.() };
+      await prepareWorktreeFilesystemMutation(guard, effect);
+      await fs.mkdir(temporaryRoot, { recursive: true, mode: 0o700 });
+      await assertLocalWorkspaceDirectory(temporaryRoot);
+    }
+    prepared = await prepareLocalWorkspaceTemplate({
+      ...inputs,
+      source: owner.worktree.path,
+      repoRoot: owner.worktree.repoRoot,
+      temporaryRoot,
+      templateRoot: path.dirname(temporaryRoot),
+      env,
+      sandbox,
+      guard,
+    });
+    return prepared;
+  } catch (error) {
+    outcome = error;
+    throw error;
+  } finally {
+    if (!hasWorktreeUnknownOutcome(outcome)) {
+      await source.release().catch(async (error: unknown) => {
+        await prepared?.record.release(error);
+        if (outcome !== undefined) {
+          throw new AggregateError(
+            [outcome, error],
+            "Sandbox template source custody could not settle",
+            { cause: outcome },
+          );
+        }
+        throw error;
+      });
+    }
+  }
+}
+
+async function selectTemplate(params: LocalWorkspaceTemplateParams) {
   const { guard } = params;
-  const buildCacheInputs =
-    params.buildCacheInputs && [...buildCacheInputPaths(params.buildCacheInputs)].toSorted();
+  const buildCacheInputs = [...buildCacheInputPaths(params.buildCacheInputs)].toSorted();
   const policyKey = digest(
     JSON.stringify(["template-manifest-v1", WORKSPACE_PATH_EXCLUSIONS_JS, buildCacheInputs]),
   );
@@ -182,10 +261,7 @@ export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTempla
     record: WorktreeTemplateRecord,
     options: Pick<WorktreeAllocationGuard, "commitGuard" | "signal">,
   ) => {
-    if (!buildCacheInputs) {
-      return;
-    }
-    manifest = await prepareTemplateManifest(
+    const selected = await prepareTemplateManifest(
       record,
       policyKey,
       async () => {
@@ -211,6 +287,7 @@ export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTempla
       options.signal,
     );
     options.commitGuard();
+    return selected;
   };
   const backend = await detectWorktreeFilesystemBackend(params.temporaryRoot, guard);
   if (!backend) {
@@ -255,10 +332,6 @@ export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTempla
     templateGuard: typeof guard,
     retainedCommit?: string,
   ) => {
-    await guard.requireDiskSpace(
-      [{ path: params.templateRoot, bytes: WORKTREE_SETUP_HEADROOM_BYTES }],
-      "sandbox dependency template",
-    );
     if (!retainedCommit) {
       await backend.createTemplate(directory, templateGuard);
     }
@@ -345,8 +418,8 @@ export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTempla
     worktreeRoot: params.templateRoot,
     sourceCommit: params.baseCommit,
     backend: `sandbox-${backend.id}`,
-    requireSpace: () =>
-      guard.requireDiskSpace(
+    requireSpace: (options) =>
+      options.requireDiskSpace(
         [{ path: params.templateRoot, bytes: WORKTREE_SETUP_HEADROOM_BYTES }],
         "sandbox dependency template",
       ),
@@ -392,22 +465,28 @@ export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTempla
         backend.cloneTemplate(existing.path, preparing.path, templateOptions),
       );
       await prepare(preparing.path, templateOptions, existing.sourceCommit);
-      await prepareManifest(preparing, templateOptions);
+      manifest = await prepareManifest(preparing, templateOptions);
       return true;
     },
     prepare: async (preparing, templateOptions) => {
       await prepare(preparing.path, templateOptions);
-      await prepareManifest(preparing, templateOptions);
+      manifest = await prepareManifest(preparing, templateOptions);
     },
   });
   if (!record) {
     return undefined;
   }
   try {
-    if (!manifest) {
-      await prepareManifest(record, guard);
-    }
-    return { record, backend, manifest };
+    const selected = {
+      record,
+      backend,
+      manifest: manifest ?? (await prepareManifest(record, guard)),
+    };
+    return {
+      ...selected,
+      clone: (options: LocalWorkspaceTemplateCloneOptions) =>
+        cloneLocalWorkspaceTemplate(selected, options),
+    };
   } catch (error) {
     await record.release(error);
     throw error;
@@ -416,64 +495,51 @@ export async function prepareLocalWorkspaceTemplate(params: LocalWorkspaceTempla
 
 /** The caller holds worktree mutation before projection custody, matching removal's lock order. */
 export async function cloneLocalWorkspaceTemplate(
-  params: LocalWorkspaceTemplateParams & { branch: string; destination: string },
+  prepared: {
+    record: Pick<WorktreeTemplateRecord, "path">;
+    backend: WorktreeFilesystemBackend;
+    manifest: TemplateManifest;
+  },
+  params: LocalWorkspaceTemplateCloneOptions,
 ) {
-  using phases = observeDiagnosticsTimelinePhases(`${TEMPLATE_PHASE}.select`);
-  const prepared = await timeWorktreePreparationPhase("templatePrepare", () =>
-    prepareLocalWorkspaceTemplate({ ...params, buildCacheInputs: params.buildCacheInputs ?? [] }),
-  );
-  if (!prepared) {
-    return false;
-  }
+  using _ = observeDiagnosticsTimelinePhases(`${TEMPLATE_PHASE}.clone`);
   const { record, backend } = prepared;
   const { guard } = params;
-  let outcome: unknown;
+  guard.commitGuard();
+  await guard.requireDiskSpace(
+    [
+      {
+        path: params.destination,
+        bytes:
+          backend.id === "btrfs" ? backend.estimateCloneBytes(0, 0) : WORKTREE_SETUP_HEADROOM_BYTES,
+      },
+    ],
+    "sandbox workspace clone",
+  );
   try {
-    phases.mark(`${TEMPLATE_PHASE}.clone`);
-    guard.commitGuard();
-    await guard.requireDiskSpace(
-      [
-        {
-          path: params.destination,
-          bytes:
-            backend.id === "btrfs"
-              ? backend.estimateCloneBytes(0, 0)
-              : WORKTREE_SETUP_HEADROOM_BYTES,
-        },
-      ],
-      "sandbox workspace clone",
+    await timeWorktreePreparationPhase("templateApply", () =>
+      backend.cloneTemplate(record.path, params.destination, guard),
     );
-    try {
-      await timeWorktreePreparationPhase("templateApply", () =>
-        backend.cloneTemplate(record.path, params.destination, guard),
-      );
-    } catch (error) {
-      if (hasWorktreeUnknownOutcome(error)) {
-        throw error;
-      }
-      await nativeWorktreeFilesystem.remove(params.destination, guard);
-      log.warn("sandbox dependency snapshot unavailable; using source-only checkout");
-      return false;
-    }
-    // This .git was host-created and read-only throughout installation; guests only
-    // receive the independent cloned metadata after its session branch is selected.
-    await requireGit(params.destination, ["branch", "-m", params.branch], {
-      signal: guard.signal,
-      beforeRun: guard.commitGuard,
-      stateOwnerPath: guard.workerAuthority?.stateOwnerPath,
-      killProcessTree: true,
-    });
-    return {
-      ...prepared.manifest!,
-      ...(backend.id === "btrfs"
-        ? { clonedDevice: (await fs.stat(params.destination, { bigint: true })).dev }
-        : {}),
-    };
   } catch (error) {
-    outcome = error;
-    throw error;
-  } finally {
-    phases.mark(`${TEMPLATE_PHASE}.release`);
-    await record.release(outcome);
+    if (hasWorktreeUnknownOutcome(error)) {
+      throw error;
+    }
+    await nativeWorktreeFilesystem.remove(params.destination, guard);
+    log.warn("sandbox dependency snapshot unavailable; using source-only checkout");
+    return false;
   }
+  // This .git was host-created and read-only throughout installation; guests only
+  // receive the independent cloned metadata after its session branch is selected.
+  await requireGit(params.destination, ["branch", "-m", params.branch], {
+    signal: guard.signal,
+    beforeRun: guard.commitGuard,
+    stateOwnerPath: guard.workerAuthority?.stateOwnerPath,
+    killProcessTree: true,
+  });
+  return {
+    ...prepared.manifest,
+    ...(backend.id === "btrfs"
+      ? { clonedDevice: (await fs.stat(params.destination, { bigint: true })).dev }
+      : {}),
+  };
 }
