@@ -271,16 +271,15 @@ async function runSubagentAnnounceFlowBound(
       ) {
         // Settled descendant delivery may retain cleanup but cannot hold this completion.
         shouldDeleteChildSession = false;
-        const ownChildren =
-          !runScoped ||
-          listSubagentRunsForRequester(params.childSessionKey, {
-            requesterRunId: params.childRunId,
-          }).length > 0;
         if (
           !reviewedFinal &&
-          ownChildren &&
           (await countPendingDescendantRuns(params.childSessionKey, assertChildSessionCurrent, {
             excludeSettledDelivery: true,
+            childSessionKeys: runScoped
+              ? listSubagentRunsForRequester(params.childSessionKey, {
+                  requesterRunId: params.childRunId,
+                }).map((entry) => entry.childSessionKey)
+              : undefined,
           })) > 0
         ) {
           return "undelivered";

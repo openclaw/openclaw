@@ -5,7 +5,7 @@ let sessionStore: Record<string, Record<string, unknown>> = {};
 const configOverride = { session: { mainKey: "main", scope: "per-sender" } } as const;
 const isActive = vi.fn((_sessionId: string) => false);
 const waitForEnd = vi.fn(async (_sessionId: string, _timeoutMs?: number, _runId?: string) => true);
-const pendingDescendants = vi.fn(async () => 0);
+const pendingDescendants = vi.fn(async (_options?: { childSessionKeys?: readonly string[] }) => 0);
 const ownChildren = vi.fn((): unknown[] => []);
 let chatHistoryMessages: Array<Record<string, unknown>> = [];
 
@@ -89,7 +89,11 @@ vi.mock("./subagent-announce.runtime.js", async (importOriginal) => ({
 }));
 // mock-isolation: Timeout scenarios use synthetic requester state instead of the live subagent registry.
 vi.mock("../registry/subagent-registry-read.js", () => ({
-  countPendingDescendantRuns: () => pendingDescendants(),
+  countPendingDescendantRuns: (
+    _key: string,
+    _assert: unknown,
+    options?: { childSessionKeys?: readonly string[] },
+  ) => pendingDescendants(options),
   getLatestSubagentRunByChildSessionKey: () => undefined,
   listSubagentRunsForRequester: () => ownChildren(),
   isSubagentSessionRunActive: () => true,
@@ -214,11 +218,18 @@ describe("subagent announce timeout config", () => {
 
   it("does not hold the completion for helpers started by a later run in the session", async () => {
     sessionStore["agent:main:subagent:worker"] = { sessionId: "child-session" };
-    pendingDescendants.mockResolvedValue(1);
+    pendingDescendants.mockImplementation(async (options) =>
+      !options?.childSessionKeys || options.childSessionKeys.includes("agent:main:subagent:own")
+        ? 1
+        : 0,
+    );
 
     await expect(announce("followup-descendant")).resolves.toBe("delivered");
 
-    ownChildren.mockReturnValue([{ runId: "own-child" }]);
+    ownChildren.mockReturnValue([{ childSessionKey: "agent:main:subagent:settled-own" }]);
+    await expect(announce("settled-own-descendant")).resolves.toBe("delivered");
+
+    ownChildren.mockReturnValue([{ childSessionKey: "agent:main:subagent:own" }]);
     await expect(announce("own-descendant")).resolves.toBe("undelivered");
   });
 
