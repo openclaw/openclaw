@@ -89,6 +89,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     "Enables background chat archival (default true). Set false to disable future extraction. A worker checks for eligible chats every minute. This archive policy is separate from deletion and disk-budget cleanup.",
   "session.maintenance.coldStorage.afterDays":
     "Archive chats after this many inactive days (positive integer, default 30). Active work is protected; changing the cutoff takes effect on the next worker pass without a Gateway restart.",
+  "session.maintenance.coldStorage.detachArchivedAfterDays":
+    "Detach long-archived chats whose complete history is already in cold files. Unset by default. Detached chats disappear from the Gateway and cannot be restored online; use a full-state backup to keep the manifest and transcript files.",
   "session.maintenance.pruneAfter":
     "Archives eligible durable conversations and removes disposable automation entries older than this duration (default `30d`; for example `12h`). Archived conversations retain their history and can be restored; protected or routable conversations remain active.",
   "session.maintenance.archiveDashboardAfter":

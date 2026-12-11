@@ -287,6 +287,24 @@ Use the supported update path and a verified pre-upgrade backup. An older
 build must not open a database after cold payloads have moved out of its event
 table, so lowering the schema marker is not a downgrade procedure.
 
+### Detach archived chats
+
+`session.maintenance.coldStorage.detachArchivedAfterDays` is unset by default. Set
+it to a positive integer to remove old archived chats from the online session
+catalog in both `warn` and `enforce` mode, while keeping their compressed
+transcripts on disk. Only chats with every owned transcript window already
+file-backed qualify. Active, pinned, or referenced sessions stay online. The
+storage status reports an eligibility preview for a bounded batch, not a total
+or a guarantee of detachment.
+
+OpenClaw verifies the transcript files and writes a detached-session manifest
+next to them in `cold/` before removing the database rows. Detached chats no
+longer appear in lists, history, or search and cannot be restored online. This
+reduces the live database footprint, not the space used by transcript files.
+A full-state backup preserves detached manifests and chunks inside its state
+roots. Database-only SQLite snapshots and Git backups omit them because they
+are no longer referenced by the database.
+
 ### Downgrading After The SQLite Flip
 
 Stop the Gateway and back up its state. Using the current SQLite-capable OpenClaw

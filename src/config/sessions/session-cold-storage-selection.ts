@@ -18,9 +18,11 @@ import type {
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
+import { selectArchivedSessionDetachmentCandidates } from "./session-cold-storage-detach.worker.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
 import { SESSION_PURGE_COLD_FILES_SCOPE } from "./session-cold-storage-reset-files.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
@@ -146,6 +148,15 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
             plans,
             externalizations,
             freePages,
+            detachCandidates:
+              input.detachBeforeMs === undefined
+                ? undefined
+                : selectArchivedSessionDetachmentCandidates(
+                    database,
+                    input.detachBeforeMs,
+                    SESSION_DETACH_BATCH_SIZE,
+                    input.detachCursor,
+                  ),
             purgePending:
               !isPostgresSqlConnection(database.db) &&
               executeSqliteQuerySync(

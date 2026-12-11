@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
@@ -24,6 +25,10 @@ import {
   resolveIncognitoOpenClawAgentSqlitePath,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
+import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
 import { resolveCurrentConversationSession } from "./conversation-registry.js";
 import {
@@ -67,8 +72,12 @@ import {
 import { trimSessionTranscriptForManualCompact } from "./session-accessor.transcript.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { embedSessionColdArchivesInSnapshotInWorker } from "./session-cold-storage-backup.worker.js";
+import { readSessionColdChunks } from "./session-cold-storage-chunks.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
+import { detachedSessionManifestName } from "./session-cold-storage-detached-manifest.js";
+import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { getSessionColdStorageStatus } from "./session-cold-storage-status.js";
 import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
 import { maintenanceConfig } from "./session-cold-storage.test-support.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "./session-entry-current-check.js";
@@ -462,6 +471,105 @@ async function runAction(action: Action, fixture: Fixture) {
 }
 
 describe("cold current transcript lifecycle", () => {
+  it("detaches an old archived file-backed session only when opted in", async () => {
+    const { archivePath, scope, entry, database, descriptor } = await createColdCurrentSession();
+    const chunks = readSessionColdChunks(database(), descriptor);
+    await replaceSessionEntry(scope, { ...entry, archivedAt: 1 });
+    const bytes = await fs.readFile(archivePath);
+    const config = maintenanceConfig(scope.storePath);
+    await runSessionColdStorageMaintenance({ config });
+    expect(loadSessionEntry(scope)?.sessionId).toBe(scope.sessionId);
+    const enabled = {
+      ...config,
+      session: {
+        ...config.session,
+        maintenance: { mode: "warn" as const, coldStorage: { detachArchivedAfterDays: 1 } },
+      },
+    };
+    expect(await getSessionColdStorageStatus(enabled)).toEqual([
+      expect.objectContaining({ detachPreview: { eligible: 1, skipped: 0 } }),
+    ]);
+    const manifestPath = path.join(
+      path.dirname(archivePath),
+      detachedSessionManifestName(scope.sessionId),
+    );
+    expect(await fs.stat(manifestPath).catch((error: unknown) => error)).toMatchObject({
+      code: "ENOENT",
+    });
+    await fs.writeFile(manifestPath, "conflicting manifest");
+    await expect(runSessionColdStorageMaintenance({ config: enabled })).rejects.toThrow(
+      /archive collision/,
+    );
+    expect(loadSessionEntry(scope)?.sessionId).toBe(scope.sessionId);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    await fs.unlink(manifestPath);
+    await expect(runSessionColdStorageMaintenance({ config: enabled })).resolves.toMatchObject({
+      detachedSessions: 1,
+    });
+    expect(loadSessionEntry(scope)).toBeUndefined();
+    expect(await loadTranscriptEvents(scope)).toEqual([]);
+    expect(database().prepare("SELECT session_id FROM session_windows").all()).toEqual([]);
+    expect(database().prepare("SELECT session_id FROM session_transcript_fts_rows").all()).toEqual(
+      [],
+    );
+    expect(database().prepare("SELECT session_id FROM session_transcript_archives").all()).toEqual(
+      [],
+    );
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    const manifests = (await fs.readdir(path.dirname(archivePath))).filter((name) =>
+      name.endsWith(".json"),
+    );
+    expect(manifests).toHaveLength(1);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(path.dirname(archivePath), manifests[0]!), "utf8"),
+    );
+    expect(manifest).toMatchObject({
+      version: 1,
+      sessionKey: scope.sessionKey,
+      sessionId: scope.sessionId,
+    });
+    runOpenClawAgentWriteTransaction(
+      (db) => retainSessionColdFilesForReset(db, descriptor, chunks, "purge"),
+      { agentId: scope.agentId, path: scope.storePath },
+    );
+    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([]);
+    await runSessionColdStorageMaintenance({ config: enabled });
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    await resetSessionStore(scope);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    expect(JSON.parse(await fs.readFile(manifestPath, "utf8"))).toEqual(manifest);
+  });
+
+  it("keeps a personally pinned archived transcript in the live catalog", async () => {
+    const { scope, entry } = await createColdCurrentSession();
+    await replaceSessionEntry(scope, { ...entry, archivedAt: 1 });
+    const config = maintenanceConfig(scope.storePath);
+    const enabled = {
+      ...config,
+      session: { ...config.session, maintenance: { coldStorage: { detachArchivedAfterDays: 1 } } },
+    };
+    const stateDir = tempDirs.make("openclaw-detach-pins-");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      try {
+        const profile = ensureProfileForEmail("pin@example.test");
+        await expect(
+          setCanonicalUserPreferences(profile.id, {
+            [UI_RAIL_SHORTCUTS_PREFERENCE_KEY]: ["session-rail:" + scope.sessionKey],
+          }),
+        ).resolves.toMatchObject({ ok: true });
+        expect(await getSessionColdStorageStatus(enabled)).toEqual([
+          expect.objectContaining({ detachPreview: { eligible: 0, skipped: 1 } }),
+        ]);
+        await expect(runSessionColdStorageMaintenance({ config: enabled })).resolves.toMatchObject({
+          detachedSessions: 0,
+        });
+        expect(loadSessionEntry(scope)?.sessionId).toBe(scope.sessionId);
+      } finally {
+        await closeOpenClawStateDatabaseByPathAsync(path.join(stateDir, "openclaw.sqlite"));
+      }
+    });
+  });
+
   it("deletes a cold stub without adding transcript bytes back to SQLite", async () => {
     const fixture = await createColdCurrentSession();
     const { archivePath, scope, target } = fixture;
