@@ -351,9 +351,10 @@ export const createPluginRuntime: PluginRuntimeFactory = (
           method: "runtime.webSearch.listProviders",
           replacement: "runtime.webSearch.listProvidersAsync",
         });
-        return listWebSearchProviders(params);
+        return listWebSearchProviders({ ...params, includeUnloadedCandidates: true });
       },
-      listProvidersAsync: listWebSearchProvidersAsync,
+      listProvidersAsync: (params) =>
+        listWebSearchProvidersAsync({ ...params, includeUnloadedCandidates: true }),
       search: runWebSearch,
     },
     channel: createRuntimeChannel(
