@@ -122,11 +122,6 @@ export function consumesCyberAccessPrograms(params: {
   );
 }
 
-/**
- * One default selection for catalog presentation and physical runtime requests. Configuration
- * wins; otherwise a model whose advertised programs exclude Standard (cyber models advertise
- * only Daybreak Red) uses its one program, and unknown or Standard-capable models use Standard.
- */
 export function resolveModelCyberAccessProgramDefault(params: {
   config?: OpenClawConfig;
   agentId?: string;
@@ -149,7 +144,7 @@ export function resolveModelCyberAccessProgramDefault(params: {
             provider: params.provider,
             modelId: params.modelId,
           },
-          advertised?.length === 1 ? advertised[0] : "standard",
+          "standard",
         ),
         params.permitted,
       )
