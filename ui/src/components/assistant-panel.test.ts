@@ -15,6 +15,7 @@ import {
   CHAT_ROUTE_READY_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import { publishChatWorkContext } from "../pages/chat/chat-work-context.ts";
 import { createContext } from "../pages/custodian/custodian-page.test-harness.ts";
 import { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
@@ -350,6 +351,36 @@ describe("assistant panel", () => {
     expect(panel.assistantPanelOpen).toBe(false);
     await update(panel, { pageRouteId: "appearance" });
     expect(panel.assistantPanelOpen).toBe(false);
+  });
+
+  it("attaches plugin context to the visible chat without opening a duplicate dock", async () => {
+    const sessionKey = "agent:research:review";
+    const pane: ChatPaneElement = document.createElement("openclaw-chat-pane");
+    const { context, panel } = await mountPanel({
+      homeAvailable: true,
+      pageRouteId: "chat",
+      pageSessionKey: sessionKey,
+      pageAgentId: "research",
+      getPrimaryChatPane: (key) => (key === sessionKey ? pane : undefined),
+    });
+    context.assistantDock.openSession(
+      {
+        sessionKey,
+        agentId: "research",
+        label: "Review conversation",
+        context: { page: "review:board", detail: { filter: "stuck" } },
+      },
+      {},
+    );
+    await panel.updateComplete;
+    expect(pane.workContextAttachment).toEqual({
+      page: "review:board",
+      title: "Review conversation",
+      detail: { filter: "stuck" },
+    });
+    expect(home(panel)).toBeNull();
+    expect(context.assistantDock.openSessionKey).toBeNull();
+    expect(chatInputOwnerForContext(context).current).toBe("page");
   });
 
   it("retains plugin intent across context replacement and retires it on element removal", async () => {
