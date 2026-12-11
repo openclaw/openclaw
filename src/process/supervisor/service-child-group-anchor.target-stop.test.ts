@@ -127,9 +127,10 @@ afterEach(() => {
 
 async function fixture() {
   const command = createStubChild();
+  const lineage = new PassThrough();
   Object.defineProperty(command.child, "stdio", {
     configurable: true,
-    value: [...command.child.stdio, new PassThrough()],
+    value: [...command.child.stdio, lineage],
   });
   io.spawn.mockImplementation(() => {
     queueMicrotask(() => command.child.emit("spawn"));
@@ -173,8 +174,31 @@ async function fixture() {
     );
     await vi.advanceTimersByTimeAsync(0);
   };
-  return { delivered, send };
+  return { delivered, send, lineage };
 }
+
+it("retires on lineage EOF without leaving a timer that keeps the empty owner alive", async () => {
+  const scheduled = vi.spyOn(globalThis, "setTimeout");
+  const cleared = vi.spyOn(globalThis, "clearTimeout");
+  const { send, delivered, lineage } = await fixture();
+  io.live.clear();
+  lineage.end();
+  await vi.advanceTimersByTimeAsync(0);
+  const closing = io.frames.find((frame) => frame.type === "closing");
+  expect(closing).toMatchObject({ reason: "lineage-closed" });
+  expect(io.finish).not.toHaveBeenCalled();
+  await send({ type: "closing-ack", closingSequence: closing!.sequence });
+  expect(io.finish).toHaveBeenCalledWith(io.socket, 0);
+  expect(delivered).toEqual([]);
+  const refTimers = scheduled.mock.results.flatMap((result) =>
+    result.type === "return" &&
+    result.value.hasRef() &&
+    !cleared.mock.calls.some(([timer]) => timer === result.value)
+      ? [result.value]
+      : [],
+  );
+  expect(refTimers).toEqual([]);
+});
 
 it("serializes accepted target cleanup before giving remaining group members their full TERM grace", async () => {
   const { send, delivered } = await fixture();

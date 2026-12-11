@@ -90,6 +90,7 @@ export function runServiceChildGroupAnchor(): void {
   const rootSettledDone = createDeferredCore();
   const startupErrorAcknowledged = createDeferredCore();
   const retirementReady = createDeferredCore<boolean>();
+  let wakeRetirement: (() => void) | undefined;
   let closingSequence: number | undefined;
   let inputEndRequested = false;
   let finishInput: (() => void) | undefined;
@@ -290,6 +291,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     state = "closing";
+    wakeRetirement?.();
     forceCleanup = force;
     if (!command) {
       await reportStartupFailure("command startup cancelled before spawn", true);
@@ -560,22 +562,37 @@ export function runServiceChildGroupAnchor(): void {
       for (const release of releaseOutput) {
         void release();
       }
-      for (;;) {
-        if (state !== "active") {
-          return;
+      const onChildExit = () => wakeRetirement?.();
+      if (subreaper) {
+        process.on("SIGCHLD", onChildExit);
+      }
+      try {
+        for (;;) {
+          if (state !== "active") {
+            return;
+          }
+          descendantsReaped = subreaper?.drain() ?? false;
+          if (
+            rootExit &&
+            pendingOutput.size === 0 &&
+            (subreaper
+              ? lineageClosed && descendantsReaped
+              : hasLiveOwnedProcessGroupMembers() === false)
+          ) {
+            await closeAuthority(lineageClosed ? "lineage-closed" : "lineage-lost", false);
+            return;
+          }
+          const changed = createDeferredCore();
+          const timer = setTimeout(changed.resolve, 1_000);
+          wakeRetirement = () => {
+            clearTimeout(timer);
+            changed.resolve();
+          };
+          await changed.promise;
+          wakeRetirement = undefined;
         }
-        descendantsReaped = subreaper?.drain() ?? false;
-        if (
-          rootExit &&
-          pendingOutput.size === 0 &&
-          (subreaper
-            ? lineageClosed && descendantsReaped
-            : hasLiveOwnedProcessGroupMembers() === false)
-        ) {
-          await closeAuthority(lineageClosed ? "lineage-closed" : "lineage-lost", false);
-          return;
-        }
-        await delay(1_000, true);
+      } finally {
+        process.off("SIGCHLD", onChildExit);
       }
     }
     const targetOutcomes = await Promise.all(
@@ -587,6 +604,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     state = "closed";
+    wakeRetirement?.();
     closingSequence = sequence + 1;
     await send({ type: "released", survivors, ...(forcedAtCompletion && { forced: true }) });
     // The receipt is consumed before transport closure, like a closing receipt.
@@ -834,6 +852,7 @@ export function runServiceChildGroupAnchor(): void {
       }
       lineageClosed = true;
       lineageDone.resolve();
+      wakeRetirement?.();
       if (state === "active" && cleanupOnLineageEnd) {
         // Programs can close inherited descriptors while still running. Keep this
         // observer waiting for the direct child's exit before reclaiming descendants.
@@ -903,6 +922,7 @@ export function runServiceChildGroupAnchor(): void {
         // Bun may need an explicit half-close; ENOTCONN after its own is harmless.
         shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
         pendingOutput.delete(stream);
+        wakeRetirement?.();
         void settleRoot();
       }),
     );
