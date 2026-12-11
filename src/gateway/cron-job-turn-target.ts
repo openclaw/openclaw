@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { resolveScheduledRequester } from "../cron/execution-context.js";
@@ -6,7 +5,10 @@ import type { CronStoredJob } from "../cron/types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
-/** Capture the requester's reference; the event admits it when its work starts. */
+/**
+ * Capture the requester's reference; the event admits it when its work starts. A later job edit
+ * applies from the next occurrence; it does not stop a turn that already started.
+ */
 export async function captureCronJobTurnTarget(params: {
   job: CronStoredJob;
   agentId: string;
@@ -15,7 +17,15 @@ export async function captureCronJobTurnTarget(params: {
 }): Promise<SessionEventTarget> {
   const { job, agentId, sessionKey, context } = params;
   const capture = async (options?: Parameters<typeof captureSessionEventTargetForHost>[2]) => {
-    const target = await captureSessionEventTargetForHost(agentId, sessionKey, options);
+    const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
+      ...options,
+      // Fence the notice's subject, not its requester's already admitted authority.
+      assertCurrent: () => {
+        if (context.cron.getJob(job.id)?.createdAtMs !== job.createdAtMs) {
+          throw new Error("The automation for this notice no longer exists.");
+        }
+      },
+    });
     bindGatewayContextResolver(target, context.resolveGatewayContext ?? (() => context));
     return target;
   };
@@ -24,13 +34,7 @@ export async function captureCronJobTurnTarget(params: {
     return await capture();
   }
   if (requester.kind !== "operator-source") {
-    const assertCurrent = () => {
-      const current = context.cron.getJob(job.id);
-      if (!current || !isDeepStrictEqual(resolveScheduledRequester(current), requester)) {
-        throw new Error("Automation requester changed.");
-      }
-    };
-    return await capture({ scheduledRequester: requester, assertCurrent });
+    return await capture({ scheduledRequester: requester });
   }
   const { source } = requester;
   if (
@@ -39,13 +43,5 @@ export async function captureCronJobTurnTarget(params: {
   ) {
     throw new Error("Automation operator source names another conversation");
   }
-  const captured = job.operatorSource;
-  return await capture({
-    operatorSource: source,
-    assertCurrent: () => {
-      if (!isDeepStrictEqual(context.cron.getJob(job.id)?.operatorSource, captured)) {
-        throw new Error("Automation operator source changed");
-      }
-    },
-  });
+  return await capture({ operatorSource: source });
 }

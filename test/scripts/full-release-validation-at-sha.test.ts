@@ -14,7 +14,6 @@ import {
   assertTrustedWorkflowHarness,
   dispatchInputsDigest,
   fullReleaseConcurrencyBranchPrefix,
-  formatCandidateToolingLagWarning,
   parseArgs,
   releaseProfileForVersion,
   releaseDecisionStopsForeground,
@@ -38,12 +37,10 @@ import {
   isWorkflowDispatch,
   ghField,
   expectDispatchFailure,
+  expectCandidateToolingLagWarning,
+  rejectArgs,
 } from "./full-release-validation-at-sha.test-support.js";
 import { publicationSelectionFixture } from "./full-release-validation-state.test-support.js";
-
-function rejectArgs(args: string[], error: string) {
-  expect(() => parseArgs(args)).toThrow(error);
-}
 
 describe("full-release-validation-at-sha", () => {
   it("continues candidate dispatch after a tooling comparison fails", () => {
@@ -56,26 +53,6 @@ describe("full-release-validation-at-sha", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toContain("WARNING: candidate tooling lag is unavailable");
     expect(fixture.dispatches()).toHaveLength(2);
-  });
-
-  it("reports patch-inequivalent main FRV tooling without changing frozen Q", () => {
-    const candidateSha = "a".repeat(40);
-    const mainSha = "b".repeat(40);
-
-    expect(
-      formatCandidateToolingLagWarning(candidateSha, mainSha, 3508, 28162, [
-        "14.8% extensions/",
-        "1.3% scripts/",
-      ]),
-    ).toBe(
-      [
-        `WARNING: frozen qualification Q ${candidateSha} is 3508 non-merge commit(s) behind main ${mainSha}, with 28162 net changed path(s). Moving main cannot repair this harness; explicitly select and admit any replacement Q before dispatch.`,
-        "Largest changed areas (share of net changed paths):",
-        "14.8% extensions/",
-        "1.3% scripts/",
-        `Inspect every exact path: git diff --name-status ${candidateSha} ${mainSha}`,
-      ].join("\n"),
-    );
   });
 
   it("keeps candidate dispatch available when the tooling-lag lookup is unavailable", () => {
@@ -92,6 +69,7 @@ describe("full-release-validation-at-sha", () => {
   });
 
   it("does not depend on a manually maintained release-path inventory", () => {
+    expectCandidateToolingLagWarning();
     const fixture = createDispatchFixture({ candidateOwned: true });
     const result = fixture.run();
 
@@ -229,7 +207,7 @@ describe("full-release-validation-at-sha", () => {
     expect(reopened.status, reopened.stderr).toBe(0);
     expect(reopened.stdout).toContain("release_profile=stable rerun_group=all soak=true");
     expect(reopened.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(readFileSync(fixture.requestPath())).toEqual(before);
     expect(
@@ -239,7 +217,7 @@ describe("full-release-validation-at-sha", () => {
         .every((args) => ghApiMethod(args) === "GET"),
     ).toBe(true);
     const relabeled = fixture.run(
-      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=diagnostic"],
+      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=postpublish-confidence"],
       true,
     );
     expect(relabeled.status).toBe(1);
@@ -1131,7 +1109,7 @@ describe("full-release-validation-at-sha", () => {
     expect(result.stdout).toContain("release_profile=stable rerun_group=all soak=true");
     expect(result.stdout).toContain("(dry run; not written)");
     expect(result.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(result.stdout).toContain(`Validation SHA fetchable by bare SHA: ${fixture.targetSha}`);
     expect(result.stdout).not.toContain("validation/target-");
@@ -1605,7 +1583,7 @@ describe("full-release-validation-at-sha", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(`Trusted workflow ref: ${fixture.trustedWorkflowTag}`);
     expect(result.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(fixture.gitCalls()).toContainEqual([
       "ls-remote",
@@ -1633,7 +1611,7 @@ describe("full-release-validation-at-sha", () => {
     expect(fixture.calls().filter((args) => ghApiMethod(args) !== "GET")).toEqual([]);
   });
 
-  it.each(["publish", "diagnostic"])(
+  it.each(["publish", "main-qualification"])(
     "requires registry capability only for fresh publish requests: %s",
     (purpose) => {
       const fixture = createDispatchFixture({

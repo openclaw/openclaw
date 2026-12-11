@@ -16,7 +16,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import { createCodexNativeHookRelay } from "./native-hook-relay.js";
-import { resolveCodexNativeModelInputTools } from "./native-model-input-tools.js";
+import {
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import {
   createClient,
@@ -135,6 +138,7 @@ function createRelay(
     signal,
     hostCapabilities,
     onPreToolUseFailure: () => {},
+    nativeToolNames: buildCodexNativeToolNames(),
     ...admission,
   });
   if (!relay) {
@@ -678,6 +682,22 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         ]);
         expect(beforeToolCall).toHaveBeenCalledTimes(2);
 
+        await harness.notify({
+          method: "rawResponse/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            responseId: "response-before-yield",
+            usage: {
+              inputTokens: 150,
+              cachedInputTokens: 100,
+              cacheWriteInputTokens: 0,
+              outputTokens: 7,
+              reasoningOutputTokens: 0,
+              totalTokens: 157,
+            },
+          },
+        });
         const yieldResponse = await yieldRequest(harness, `yield-${childThreadId}`);
         expect(yieldResponse).toMatchObject({ success: true, contentItems: expect.any(Array) });
         if (terminal === "failed") {
@@ -707,6 +727,22 @@ describe("runCodexAppServerAttempt native hook relay retention", () => {
         expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, promptError: null });
         expect(result.runtimeContinuationStarted).toBe(hasDeliveryScope ? true : undefined);
         const continuationHistory = await readCodexMirroredSessionHistoryMessages(params);
+        expect(
+          continuationHistory?.filter(
+            (message) => message.role === "assistant" && message.usage.totalTokens > 0,
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            usage: expect.objectContaining({
+              input: 50,
+              output: 7,
+              cacheRead: 100,
+              totalTokens: 157,
+            }),
+            __openclaw: expect.objectContaining({ mirrorIdentity: "turn-1:assistant" }),
+          }),
+        ]);
+        expect(result.assistantTexts).toEqual([]);
         expect(continuationHistory?.filter((message) => message.role === "custom")).toEqual([
           expect.objectContaining({
             customType: "openclaw.sessions_yield",

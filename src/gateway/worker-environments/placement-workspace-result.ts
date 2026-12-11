@@ -32,7 +32,7 @@ export async function findPendingWorkerWorkspaceResult(
   placements: {
     listPendingWorkspaceResultsAsync(sessionId?: string): Promise<WorkerWorkspacePendingResult[]>;
   },
-  claim: WorkerSessionTurnClaim,
+  claim: Pick<WorkerSessionTurnClaim, "sessionId" | "claimId" | "runId">,
 ): Promise<WorkerWorkspacePendingResult | undefined> {
   return (await placements.listPendingWorkspaceResultsAsync(claim.sessionId)).find(
     (pending) =>

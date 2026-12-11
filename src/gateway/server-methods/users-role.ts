@@ -1,20 +1,19 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   type UsersListParams,
   type UsersSetRoleParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
+import { isRestrictedSessionGuest } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import {
   readUserProfileSnapshot,
   prepareUserProfileCatalog,
 } from "../../state/user-profile-list.js";
-import {
-  setCanonicalUserProfileRole,
-  type UserProfileRoleChange,
-} from "../../state/user-profile-writes.js";
+import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { listProfiles } from "../../state/user-profiles.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { operatorRoleSubject } from "../operator-role-enforcement.js";
@@ -22,6 +21,7 @@ import {
   invalidateOperatorRolePolicy,
   resolveOperatorRoleSelection,
   resolveOperatorRoleSelfLockout,
+  roleChangeLosesAccess,
 } from "../operator-role-policy.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import { respondError } from "./response.js";
@@ -31,72 +31,6 @@ import {
   prepareUserProfileAdministration,
   resolveUserRoleAssignmentError,
 } from "./users-profile-access.js";
-
-type RoleSessions = GatewayOperatorRoleDefinition["sessions"];
-
-const OTHERS_ORDER = ["none", "view", "suggest", "write"];
-// Without a ceiling a member's stored level is ignored; any ceiling applies it
-// (resolveSessionMemberAccess), so "uncapped" ranks above "send".
-const INVITED_ORDER = ["read", "suggest", "send", "uncapped"];
-
-/**
- * Session permissions only narrow along their order: none < view < suggest < write, and
- * none < invited < write, where an invitation narrows when its access ceiling drops. Invited and
- * view or suggest are not comparable, so a change between them counts as a loss. Invited tool
- * and permission limits apply to the next request.
- */
-function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
-  if (before.others === "none" || after.others === "write") {
-    return false;
-  }
-  if (before.others === "invited" && after.others === "invited") {
-    return (
-      INVITED_ORDER.indexOf(after.maxInvitedAccess ?? "uncapped") <
-      INVITED_ORDER.indexOf(before.maxInvitedAccess ?? "uncapped")
-    );
-  }
-  if (before.others === "invited" || after.others === "invited") {
-    return true;
-  }
-  return OTHERS_ORDER.indexOf(after.others) < OTHERS_ORDER.indexOf(before.others);
-}
-
-/**
- * A role write loses access unless the new effective role keeps every operator scope, agent and
- * session permission of the old one. A role that cannot be resolved is not comparable, so it
- * counts as a loss. Other role limits (tools, sandbox, projects) apply to the next request only.
- */
-export function roleChangeLosesAccess(
-  cfg: OpenClawConfig,
-  change: UserProfileRoleChange,
-  identity: { githubLogin?: string | null; openclawIdAccountIds?: readonly string[] } | undefined,
-): boolean {
-  const definition = (role: string | null) => {
-    const { effectiveRole } = resolveOperatorRoleSelection(
-      change.profileId,
-      role,
-      cfg,
-      identity?.githubLogin ?? null,
-      operatorRoleSubject({ ...identity, profileId: change.profileId }),
-    );
-    return effectiveRole ? cfg.gateway?.roles?.definitions[effectiveRole] : undefined;
-  };
-  const before = definition(change.previousRole);
-  const after = definition(change.role);
-  if (!before || !after) {
-    return before !== after;
-  }
-  return (
-    !roleScopesAllow({
-      role: "operator",
-      requestedScopes: before.scopes,
-      allowedScopes: after.scopes,
-    }) ||
-    (after.agents !== "*" &&
-      (before.agents === "*" || before.agents.some((agent) => !after.agents.includes(agent)))) ||
-    sessionsNarrowed(before.sessions, after.sessions)
-  );
-}
 
 export async function handleUsersSetRole(
   options: Omit<GatewayRequestHandlerOptions, "params"> & { params: UsersSetRoleParams },
@@ -120,7 +54,6 @@ export async function handleUsersSetRole(
   }
   holdGatewayPolicyResponse(respond);
   let recorded: Promise<void> | undefined;
-  let lostAccess: string | undefined;
   const write = setCanonicalUserProfileRole(profileId, role, {
     assertCurrent: () => {
       assertCurrent();
@@ -139,7 +72,10 @@ export async function handleUsersSetRole(
     onRoleChanged: (change) => {
       recorded = recordRoleAssignmentChange(change, options.client, context.logGateway);
       if (roleChangeLosesAccess(context.getRuntimeConfig(), change, target)) {
-        lostAccess = change.profileId;
+        recorded = Promise.all([
+          recorded,
+          stopWorkStartedBy(context, { profileId: change.profileId, stopReason: "access-reduced" }),
+        ]).then(() => undefined);
       }
     },
   });
@@ -148,10 +84,6 @@ export async function handleUsersSetRole(
     () => recorded,
     () => recorded,
   );
-  // The new role is committed, so the person's next message is admitted against it.
-  if (lostAccess) {
-    await stopWorkStartedBy(context, { profileId: lostAccess, stopReason: "access-reduced" });
-  }
   respond(true, { profile: await write });
 }
 
@@ -159,7 +91,12 @@ export async function listUserProfiles({
   params,
   respond,
   context,
+  client,
 }: Omit<GatewayRequestHandlerOptions, "params"> & { params: UsersListParams }): Promise<void> {
+  const showsInvitePending = hasGatewayClientCap(
+    client?.connect?.caps,
+    GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
+  );
   const { githubAccountIds } = params;
   const result =
     githubAccountIds === undefined
@@ -173,16 +110,24 @@ export async function listUserProfiles({
       ...result,
       profiles: result.profiles.map((profile) => {
         const canonical = profilesById.get(profile.mergedInto ?? profile.id) ?? profile;
-        return Object.assign(
-          profile,
-          resolveOperatorRoleSelection(
-            canonical.id,
-            canonical.role ?? null,
-            cfg,
-            canonical.githubIdentity?.host ? null : (canonical.githubIdentity?.login ?? null),
-            operatorRoleSubject(catalog.readCurrentIdentity(canonical.id)),
-          ),
+        if (!showsInvitePending) {
+          delete profile.invitePending;
+        }
+        const selection = resolveOperatorRoleSelection(
+          canonical.id,
+          canonical.role ?? null,
+          cfg,
+          canonical.githubIdentity?.host ? null : (canonical.githubIdentity?.login ?? null),
+          operatorRoleSubject(catalog.readCurrentIdentity(canonical.id)),
         );
+        const role = selection.effectiveRole
+          ? cfg.gateway?.roles?.definitions[selection.effectiveRole]
+          : undefined;
+        return Object.assign(profile, selection, {
+          isGuest: role
+            ? isRestrictedSessionGuest({ scopes: role.scopes, sessionCap: role.sessions.others })
+            : undefined,
+        });
       }),
     });
   } finally {

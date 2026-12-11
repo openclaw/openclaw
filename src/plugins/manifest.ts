@@ -462,6 +462,7 @@ export function loadPluginManifest(
       channels,
     ),
     providers,
+    providerNames: capabilityNormalizers.normalizeManifestStringRecord(raw.providerNames),
     ...(raw.managesOwnAvailability === true ? { managesOwnAvailability: true } : {}),
     providerCatalogEntry: normalizeOptionalString(raw.providerCatalogEntry),
     capabilityCatalogEntry:
@@ -521,6 +522,7 @@ export function loadPluginManifest(
     rootDir,
     controlUi: raw.controlUi,
     channels,
+    pluginId: id,
     rejectHardlinks,
     rootRealPath,
   });

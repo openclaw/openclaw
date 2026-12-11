@@ -26,7 +26,7 @@ export function createSlackThreadTsResolver(params: { client: SlackWebClient }) 
   return {
     resolve: async (request: {
       message: SlackMessageEvent;
-      source: "message" | "app_mention";
+      source: "message" | "app_mention" | "block_action";
       turnAdoptionLifecycle?: SlackIngressTurnLifecycle;
     }): Promise<SlackMessageEvent> => {
       const { message } = request;

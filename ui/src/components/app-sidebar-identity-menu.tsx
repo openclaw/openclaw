@@ -82,7 +82,6 @@ export type SidebarIdentityMenuParams = {
   position: { x: number; bottom: number; width: number; placement?: "right-end" };
   anchor?: HTMLElement;
   nativeGatewaySnapshot: NativeGatewaysSnapshot | null;
-  canPairDevice: boolean;
   basePath: string;
   gatewayVersion: string | null;
   updateAvailable: boolean;
@@ -93,7 +92,6 @@ export type SidebarIdentityMenuParams = {
   triggerWidth: number;
   onClose: (restoreFocus?: boolean) => void;
   onNavigate: (routeId: NavigationRouteId, options?: ApplicationNavigationOptions) => void;
-  onPairMobile: () => void;
   onRetryConnect?: () => void;
   /** Optional feature-owned extension; the ordinary menu has no feature runtime. */
   extension?: {
@@ -340,11 +338,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
       },
       ...(params.extension?.entries ?? []),
       ...(gateways ? [gatewayTitle, gateways, gatewaySeparator] : []),
-      renderSidebarMenuAction("command:pair-mobile", t("devices.pairing.button"), "smartphone", {
-        className: "sidebar-pair-mobile",
-        disabled: !params.canPairDevice,
-        title: params.canPairDevice ? undefined : t("devices.pairing.adminRequired"),
-      }),
       ...(!document.documentElement.classList.contains("openclaw-native-macos")
         ? [renderSidebarMenuAction("command:apps", t("agentChip.getApps"), "layoutGrid")]
         : []),
@@ -494,9 +487,6 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
             break;
           case `${COMMAND_VALUE_PREFIX}usage`:
             params.onNavigate("usage");
-            break;
-          case `${COMMAND_VALUE_PREFIX}pair-mobile`:
-            params.onPairMobile();
             break;
           case `${COMMAND_VALUE_PREFIX}apps`:
             params.onNavigate("apps");

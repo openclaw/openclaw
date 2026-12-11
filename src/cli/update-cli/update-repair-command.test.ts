@@ -279,7 +279,7 @@ describe("update repair ledger recovery", () => {
         expect(tagLookup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tag }));
       }
       const runStatus = await readUpdateRunStatus();
-      if (runStatus.runStatusError !== undefined) {
+      if ("runStatusError" in runStatus) {
         throw new Error(runStatus.runStatusError);
       }
       const lastRun = runStatus.lastRun!;

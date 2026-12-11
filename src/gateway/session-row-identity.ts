@@ -33,7 +33,10 @@ function sameRowField(left: unknown, right: unknown): boolean {
 }
 
 /** Construct optional facts without deleting properties from the published row's V8 shape. */
-export function definedSessionRowFields<T extends Partial<GatewaySessionRow>>(fields: T): T {
+export function definedSessionRowFields<T extends Partial<GatewaySessionRow>>(
+  fields: T,
+  freeze?: { previous: Readonly<GatewaySessionRow> | undefined },
+): T {
   const row = {};
   const descriptor: PropertyDescriptor = {
     value: undefined,
@@ -45,12 +48,15 @@ export function definedSessionRowFields<T extends Partial<GatewaySessionRow>>(fi
   for (const field of Object.keys(fields)) {
     const value = Reflect.get(fields, field);
     if (value !== undefined) {
-      descriptor.value = value;
+      descriptor.value =
+        freeze && value && typeof value === "object"
+          ? freezeRowField(value, freeze.previous, field)
+          : value;
       Object.defineProperty(row, field, descriptor);
     }
   }
   // SAFETY: Omitting undefined optional facts preserves every retained field's type.
-  return row as T;
+  return (freeze ? Object.freeze(row) : row) as T;
 }
 
 export function definedSessionRowField<K extends keyof GatewaySessionRow>(
@@ -84,20 +90,23 @@ export function freezeSessionRowPatch(
 }
 
 /** Previous rows are deeply frozen publications; only new facts need freezing. */
+function freezeRowField(
+  value: object,
+  previous: Readonly<GatewaySessionRow> | undefined,
+  field: string,
+) {
+  const retained = previous && Reflect.get(previous, field);
+  return sameRowField(value, retained) ? retained : freezeTrustedJsonSnapshot(value);
+}
+
 export function freezeSessionRow(
   row: GatewaySessionRow,
   previous?: Readonly<GatewaySessionRow>,
-  fields = Object.keys(row),
 ): Readonly<GatewaySessionRow> {
-  for (const field of fields) {
+  for (const field of Object.keys(row)) {
     const current = Reflect.get(row, field);
     if (current && typeof current === "object") {
-      const retained = previous && Reflect.get(previous, field);
-      Reflect.set(
-        row,
-        field,
-        sameRowField(current, retained) ? retained : freezeTrustedJsonSnapshot(current),
-      );
+      Reflect.set(row, field, freezeRowField(current, previous, field));
     }
   }
   return Object.freeze(row);

@@ -52,9 +52,13 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   }>;
   /** Verified configured-owner sender; admission re-checks `commands.ownerAllowFrom` per start. */
   channelOwner?: Readonly<UserChannelIdentity>;
+  /** An authless local socket admitted by the Gateway; fresh starts require that auth mode. */
+  localOwner?: true;
   scopes: readonly string[];
   /** The only answer to what this turn may do; scopes above are its operator ceiling. */
   grant: TurnGrant;
+  /** In-memory scheduling provenance only; never used to decide authority. */
+  originStartGrant?: "operator.cron";
   /** Live original-source restriction on a participant child or completion turn. */
   participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
   /** Original access dependency; null is proven independent, undefined is unclassified. */
@@ -87,6 +91,8 @@ export type AdmittedRunInvocationAuthority = Readonly<{
   participationAuthority?: AdmittedRunOperatorAuthority;
   participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
   assertCurrent: () => void;
+  /** Fence only (target, store, lifecycle); never roles, scopes, policy or membership. */
+  assertFenceCurrent?: () => void;
   signal?: AbortSignal;
   release?: () => void;
 }>;

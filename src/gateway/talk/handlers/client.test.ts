@@ -652,6 +652,15 @@ it("keeps the active selection when a pending same-id browser candidate fails", 
   expect(() => control?.bindControl?.({ sendUserMessage: vi.fn() })).not.toThrow();
 });
 
+it("offers a public browser provider the host consult callback without model function tools", async () => {
+  const fixture = browserFixture(true);
+  await fixture.create();
+  expectBrowserResponse(fixture.respond);
+  const request = fixture.createBrowserSession.mock.calls[0]?.[0];
+  expect(request?.tools).toBeUndefined();
+  expect(request?.runAgentConsult).toEqual(expect.any(Function));
+});
+
 it("cancels a public provider that resolves after its browser disconnects without creating a chat", async ({
   signal,
 }) => {

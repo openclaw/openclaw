@@ -110,6 +110,8 @@ export function prepareMessageGroupFrame(
     ) &&
     !isForwarded &&
     !sourceOnly &&
+    // A user group with no recorded sender has no name to show, like its avatar.
+    showAvatar &&
     (normalizedRole !== "user" || !isOwnGroup || opts.showOwnSenderName !== false);
   const visibleSources = group.sourceClients?.filter((source) => {
     const kind = gatewayClientKind(source);
@@ -140,6 +142,7 @@ export function prepareMessageGroupFrame(
   const isTurnBlock =
     normalizedRole === "tool" ||
     (normalizedRole === "assistant" &&
+      !ownsRunFrame &&
       group.visibleContent === "none" &&
       group.messages.length > 0 &&
       group.messages.every(({ message }) => Boolean(extractThinkingCached(message)))) ||

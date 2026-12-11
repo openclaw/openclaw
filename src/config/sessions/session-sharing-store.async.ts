@@ -540,6 +540,7 @@ export function removeSessionMemberInWorker(
   expectedSessionId?: string,
   assertCurrent?: () => void,
   expectedEntry?: Parameters<typeof removeSessionMember>[4],
+  revokedProfileId?: string,
 ): Promise<ReturnType<typeof removeSessionMember>> {
   if (!identityId.trim()) {
     return Promise.resolve(null);
@@ -556,6 +557,7 @@ export function removeSessionMemberInWorker(
         expected: capturedExpected,
         expectedSessionId,
         expectedEntry: capturedExpectedEntry,
+        revokedProfileId,
       },
     },
     (result, location, database, currentKeys) => {

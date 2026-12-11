@@ -7,16 +7,12 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
-import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { normalizeMessagesForLlmBoundary } from "../embedded-agent-runner/run/attempt-llm-boundary.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
-import {
-  attachSteeringRuntimeContext,
-  setSteeringRuntimeContextRetention,
-} from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { attachSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import type { AgentTool } from "../runtime/index.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import {
@@ -195,29 +191,6 @@ async function startAbortableQueuedRun() {
 }
 
 describe("AgentSession queue and next-turn lifecycle correctness", () => {
-  it("keeps a tool loaded during the first tool batch for the run's later requests", async () => {
-    const loaded = makeTool("loaded_later");
-    const lookup = makeTool("lookup", async () => {
-      getAgentToolExecutionContext()?.loadTool?.(loaded);
-      return toolResult("loaded");
-    });
-    const requests = recordRequests((model, index) =>
-      index === 1 ? toolStream(model, "lookup") : textStream(model),
-    );
-    const { session } = await createTestSession({ customTools: [lookup] });
-    // Like the embedded runner, resend the session's own tool list on every continuation.
-    session.agent.prepareNextTurn = async () => ({
-      prepareContinuation: (context) => ({
-        systemPrompt: context.systemPrompt,
-        tools: session.agent.state.tools.slice(),
-      }),
-    });
-    await session.prompt("look it up");
-    expect(requests).toHaveLength(2);
-    expect(requests[0]?.tools).not.toContain("loaded_later");
-    expect(requests[1]?.tools).toContain("loaded_later");
-  });
-
   it.each(["queued", "steering"] as const)(
     "preserves %s custom context envelopes across transcript replay",
     async (delivery) => {
@@ -225,8 +198,7 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
       const timestamp = 1717570800000;
       const text = "Persistent synthetic context";
       const convert = session.agent.convertToLlm;
-      session.agent.convertToLlm = (messages) =>
-        convert(normalizeMessagesForLlmBoundary(messages, { appendOnlyRuntimeContext: true }));
+      session.agent.convertToLlm = (messages) => convert(normalizeMessagesForLlmBoundary(messages));
       let requested: Context["messages"] = [];
       streamMocks.streamSimple.mockImplementation((model, context) => {
         requested = structuredClone(context.messages);
@@ -241,7 +213,6 @@ describe("AgentSession queue and next-turn lifecycle correctness", () => {
           timestamp,
         });
       } else {
-        setSteeringRuntimeContextRetention(session, true);
         const user = { role: "user" as const, content: "Queued user", timestamp };
         {
           using clock = vi.spyOn(Date, "now");

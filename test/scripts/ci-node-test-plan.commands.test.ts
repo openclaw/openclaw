@@ -84,6 +84,31 @@ async function withCommandInventory(
   }
 }
 
+it("keeps hosted timing changes out of native command partitions", async () => {
+  const owner = "agentic-commands-agent-channel";
+  const files = ["agent-one", "agent-two", "agent-three", "agent-four"].map(commandFile);
+  let nativeSeconds = 120;
+  let hostedSeconds = 120;
+  await withCommandInventory(
+    files,
+    [fixtureShard()],
+    (profile) => ({ [owner]: profile === "github" ? hostedSeconds : nativeSeconds }),
+    async ({ createNodeTestShardBundles: create }) => {
+      const native = () => create({ ...planOptions, runnerBackend: "blacksmith" });
+      const hybrid = () => create({ ...planOptions, runnerBackend: "hybrid" });
+      const groups = (jobs: ReturnType<typeof native>) => jobs.flatMap((job) => job.groups);
+      const original = native();
+      const hybridOriginal = hybrid();
+      hostedSeconds = 900;
+      expect(native()).toEqual(original);
+      expect(create(planOptions)).toEqual(original);
+      expect(groups(hybrid()).length).toBeGreaterThan(groups(hybridOriginal).length);
+      nativeSeconds = 900;
+      expect(groups(native()).length).toBeGreaterThan(groups(original).length);
+    },
+  );
+});
+
 it.each(["hybrid", "blacksmith", "github"])(
   "plans measured and fallback command allocations on %s",
   (runnerBackend) => {

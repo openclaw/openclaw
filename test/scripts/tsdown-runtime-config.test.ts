@@ -150,7 +150,7 @@ describe("tsdown config", () => {
       "package-update-activation-recovery",
       "native-hook-relay/entry",
       "infra/sqlite-readonly-location.worker",
-      // Regression: the transcript reader moved out of the shared graph (#182259).
+      // Regression: the transcript reader moved out of the shared graph.
       "config/sessions/session-transcript.worker",
     ]) {
       const inlinePlugins = (await resolvePluginNames(runtimeGraph(entry).plugins)).filter(
@@ -185,12 +185,14 @@ describe("tsdown config", () => {
     );
   });
 
-  it("builds the two broker attachments together outside the shared Gateway graph", async () => {
+  it("builds broker attachments together outside the shared Gateway graph", async () => {
+    const envFile = "infra/container-env-file.resource";
     const sqlite = "infra/sqlite-readonly-native-resource";
     const plugin = "plugins/plugin-capture-native-resource";
     const graph = runtimeGraph(sqlite);
+    expect(graph).toBe(runtimeGraph(envFile));
     expect(graph).toBe(runtimeGraph(plugin));
-    expect(Object.keys(entrySources(graph)).toSorted()).toEqual([sqlite, plugin]);
+    expect(Object.keys(entrySources(graph)).toSorted()).toEqual([envFile, sqlite, plugin]);
     expect(graph.outputOptions).toMatchObject({
       codeSplitting: true,
       chunkFileNames: "native-resource-private/[name]-[hash].mjs",
@@ -247,6 +249,7 @@ describe("tsdown config", () => {
       [runtimeGraph("plugins/runtime/index"), false, false],
       [runtimeGraph("plugins/plugin-capture-native-resource"), true, false],
       [runtimeGraph("state/openclaw-state-lease-heartbeat.worker"), true, false],
+      [runtimeGraph("process/supervisor/service-child-group-anchor"), true, true],
       [runtimeGraph("config/sessions/disk-budget.worker"), true, true],
       [runtimeGraph("infra/fs-safe-copy.worker"), true, true],
       [runtimeGraph("infra/sqlite-readonly-location.worker"), true, true],

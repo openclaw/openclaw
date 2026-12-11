@@ -1,3 +1,4 @@
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { GatewayUiCommandTarget } from "../gateway/ui-command-target.types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { ReplyTurnParticipants } from "../sessions/session-controller.contracts.js";
@@ -57,6 +58,12 @@ export function captureRunMcpRequester(params: {
   }
   return Object.freeze({
     sessionId: params.sessionId,
+    initiatingProfile:
+      browser &&
+      profileId !== GATEWAY_OWNER_PROFILE_ID &&
+      operatorAuthority?.canonicalIdentity?.profileId === profileId
+        ? Object.freeze({ id: profileId })
+        : undefined,
     requesterSenderId: profileId,
     assertCurrent: () => {
       // Reuse the host's attempt fence for Stop and ownership, never mint a second one.

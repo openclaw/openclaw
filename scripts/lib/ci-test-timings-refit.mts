@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import { decodeNodeTestGroups } from "./ci-node-test-groups-codec.mts";
 import type { NodeTestShardGroup } from "./ci-node-test-plan.mts";
+import { isObservationPath } from "./ci-test-observations.mjs";
 import {
   NATIVE_SOLO_TIMING_PROFILE,
   CI_TIMING_PROFILES,
@@ -36,12 +37,14 @@ export type CiTimingRun = {
   changedUiFiles?: string[];
   logs: (
     | { kind: "uiE2e" | "repoE2e"; text: string }
-    | { kind: "compact" | "tooling" | "release-packed"; text: string; labels: string[] }
+    | { kind: "compact" | "tooling" | "direct" | "release-packed"; text: string; labels: string[] }
   )[];
 };
 
 type Samples = Map<string, number[]>;
 type WorkerCeilings = Map<string, Set<number | "unspecified" | "ambiguous">>;
+const passedVitestFile =
+  /^✓\s+(?:\|[^|]+\||\S+)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?:\s+>|\s+\(\d+ tests?)/u;
 type ParentGenerationSample = {
   parent: string;
   generationKey: string;
@@ -463,10 +466,7 @@ function readSingletonVitestInvocations(
       }
       active.runs += 1;
     }
-    const file =
-      /^✓\s+(?:\|[^|]+\||\S+)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)(?:\s+>|\s+\(\d+ tests?)/u.exec(
-        body,
-      );
+    const file = passedVitestFile.exec(body);
     if (file && active) {
       active.files.add(file[1]!);
     }
@@ -934,6 +934,167 @@ function readCompactLog(
   }
 }
 
+/** Bind direct children to the executor's declared target/config pairs and complete job receipt. */
+function readDirectTargetInputs(text: string): Map<string, string> | undefined {
+  try {
+    const targets: unknown = JSON.parse(
+      readLogEnv(text, "OPENCLAW_NODE_TEST_TARGETS_JSON") ?? "null",
+    );
+    const encoded = readLogEnv(text, "OPENCLAW_NODE_TEST_TARGET_VOLUMES_GZIP_BASE64");
+    if (
+      !isRuntimePlacementIncludePatterns(targets) ||
+      !targets.every(isObservationPath) ||
+      !encoded
+    ) {
+      return undefined;
+    }
+    const volumes = decodeNodeTestGroups(encoded);
+    const configs = new Map<string, string>();
+    for (const value of volumes) {
+      if (!isRecord(value) || typeof value.target !== "string" || !targets.includes(value.target)) {
+        continue;
+      }
+      if (
+        configs.has(value.target) ||
+        !Array.isArray(value.configs) ||
+        value.configs.length !== 1 ||
+        typeof value.configs[0] !== "string" ||
+        !isObservationPath(value.configs[0]) ||
+        !isRecord(value.volume)
+      ) {
+        return undefined;
+      }
+      configs.set(value.target, value.configs[0]);
+    }
+    if (configs.size !== targets.length) {
+      return undefined;
+    }
+    const receipts = [
+      ...text.matchAll(/^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+\[shard:completion\] (.+)$/gmu),
+    ];
+    if (receipts.length !== 1) {
+      return undefined;
+    }
+    const receipt: unknown = JSON.parse(receipts[0]![2]!);
+    if (
+      !isRecord(receipt) ||
+      receipt.version !== 1 ||
+      receipt.planned !== targets.length ||
+      receipt.completed !== targets.length ||
+      receipt.failedInvocations !== 0
+    ) {
+      return undefined;
+    }
+    // Count raw invocations before runtime folding removes or combines their markers.
+    const active = new Map<string, number>();
+    const seen = new Set<string>();
+    const completed = new Set<string>();
+    let count = 0;
+    let lastEnd = 0;
+    for (const event of text.matchAll(
+      /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+\[shard:([^\]]+)\] (begin|end \(exit (\d+)\))$/gmu,
+    )) {
+      const timestamp = Date.parse(event[1]!);
+      const key = event[2]!;
+      const target = key.replace(/^(?:bun|bun-native|node-subset):/u, "");
+      if (!configs.has(target) || !Number.isFinite(timestamp)) {
+        return undefined;
+      }
+      if (event[3] === "begin") {
+        if (seen.has(key)) {
+          return undefined;
+        }
+        seen.add(key);
+        active.set(key, timestamp);
+      } else {
+        const start = active.get(key);
+        if (start === undefined || event[4] !== "0" || timestamp <= start) {
+          return undefined;
+        }
+        active.delete(key);
+        completed.add(target);
+        count += 1;
+        lastEnd = Math.max(lastEnd, timestamp);
+      }
+    }
+    return active.size === 0 &&
+      completed.size === targets.length &&
+      count === receipt.invocations &&
+      Date.parse(receipts[0]![1]!) >= lastEnd
+      ? configs
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readDirectTargetLog(
+  text: string,
+  configs: ReadonlyMap<string, string>,
+  samples: Samples,
+  workerCeilings?: WorkerCeilings,
+) {
+  const workers = readJobWorkerCeiling(text);
+  const active = new Map<
+    string,
+    {
+      start: number;
+      last: number;
+      stage: "begin" | "running" | "passed" | "invalid";
+      matchedFile: boolean;
+    }
+  >();
+  for (const line of text.split("\n")) {
+    const row = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+\[shard:([^\]]+)\]\s+(.*)$/u.exec(line);
+    if (!row || !configs.has(row[2]!)) {
+      continue;
+    }
+    const timestamp = Date.parse(row[1]!);
+    const target = row[2]!;
+    const body = row[3]!.trim();
+    if (body === "begin") {
+      active.set(target, { start: timestamp, last: timestamp, stage: "begin", matchedFile: false });
+      continue;
+    }
+    const span = active.get(target);
+    if (!span) {
+      continue;
+    }
+    if (!Number.isFinite(timestamp) || timestamp < span.last) {
+      span.stage = "invalid";
+      continue;
+    }
+    span.last = timestamp;
+    if (body.startsWith("end (exit ")) {
+      const elapsed = (timestamp - span.start) / 1000;
+      if (body === "end (exit 0)" && span.stage === "passed" && elapsed > 0) {
+        recordSample(samples, target, elapsed);
+        if (workerCeilings) {
+          const ceilings = workerCeilings.get(target) ?? new Set();
+          ceilings.add(typeof workers === "number" ? workers : "ambiguous");
+          workerCeilings.set(target, ceilings);
+        }
+      }
+      active.delete(target);
+      continue;
+    }
+    const start = /^\[test\] starting (\S+)$/u.exec(body);
+    if (start) {
+      span.stage =
+        span.stage === "begin" && start[1] === configs.get(target) ? "running" : "invalid";
+    } else if (passedVitestFile.exec(body)?.[1] === target && span.stage === "running") {
+      span.matchedFile = true;
+    } else if (body.startsWith("[test] passed ")) {
+      span.stage =
+        span.stage === "running" &&
+        span.matchedFile &&
+        /^\[test\] passed 1 Vitest shard in [\d.]+s$/u.test(body)
+          ? "passed"
+          : "invalid";
+    }
+  }
+}
+
 function readToolingLog(text: string, samples: Samples, workerCeilings?: WorkerCeilings) {
   const jobWorkers = workerCeilings ? readJobWorkerCeiling(text) : undefined;
   const descriptors = readRuntimeTimingGroups(text);
@@ -1293,11 +1454,12 @@ export function refitTestTimings(
       const text = normalizeTimingLog(log.text);
       if (log.kind === "release-packed") {
         readPackedReleaseLog(text, log.labels, current.github);
-      } else if (log.kind === "compact" || log.kind === "tooling") {
+      } else if (log.kind === "compact" || log.kind === "tooling" || log.kind === "direct") {
         const profile = ciTimingRunnerProfile(log.labels);
         if (!profile || (profile === "boat" && !isQualifiedBoatTimingLog(text))) {
           continue;
         }
+        const directTargets = log.kind === "direct" ? readDirectTargetInputs(text) : undefined;
         for (const runtimeLog of splitRuntimeTimingLogs(text)) {
           const compact = {
             blacksmith: new Map<string, number[]>(),
@@ -1354,17 +1516,25 @@ export function refitTestTimings(
               }
             }
           }
-          if (
-            runtimeLog.prefix !== "dual-all:" &&
-            (log.kind === "tooling" || run.pullRequestMergeRef)
-          ) {
+          if (runtimeLog.prefix !== "dual-all:") {
             const tooling = new Map<string, number[]>();
             const toolingWorkers: WorkerCeilings = new Map();
-            readToolingLog(
-              runtimeLog.text,
-              tooling,
-              profile === "boat" ? toolingWorkers : undefined,
-            );
+            if (log.kind === "direct") {
+              if (directTargets) {
+                readDirectTargetLog(
+                  runtimeLog.text,
+                  directTargets,
+                  tooling,
+                  profile === "boat" ? toolingWorkers : undefined,
+                );
+              }
+            } else {
+              readToolingLog(
+                runtimeLog.text,
+                tooling,
+                profile === "boat" ? toolingWorkers : undefined,
+              );
+            }
             const destination =
               profile === "blacksmith"
                 ? current.toolingBlacksmith

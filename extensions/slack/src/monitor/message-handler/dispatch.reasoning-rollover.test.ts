@@ -551,14 +551,15 @@ it("rolls a slow think with sparse rows before Slack closes its stream", async (
   expect(deliverRepliesMock).not.toHaveBeenCalled();
 });
 
-it("streams the answer as its own message when the think outlives the stream age", async () => {
+it("rolls a silent think before the stream ages out and streams the answer below it", async () => {
   await dispatchCardsScenario({
     events: [reasoningSnapshot("Plan the migration."), settle, waitMinutes(9)],
   });
 
   const [first = [], second = []] = expectStreamMessages(2);
-  // The think closes with its summary on the old message; the answer starts fresh.
-  expect(planTitlesOf(first).at(-1)).toMatch(/^Thought for \d+s$/u);
+  // The liveness tick rolls the silent think at eight minutes, before Slack
+  // closes the stream; the answer streams on the continuation.
+  expect(planTitlesOf(first).at(-1)).toBe("Thinking, continued below");
   expect(carriesText(first)).toBe(false);
   expect(carriesText(second, FINAL_REPLY_TEXT)).toBe(true);
   expect(deliverRepliesMock).not.toHaveBeenCalled();

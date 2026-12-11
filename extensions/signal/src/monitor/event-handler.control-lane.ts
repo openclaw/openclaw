@@ -44,6 +44,8 @@ export type SignalInboundEntry = {
   resolveChannelIngress: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
+  /** Batched messages this Stop dropped before dispatch (`CommandCancelledQueuedCount`). */
+  cancelledQueuedCount?: number;
 };
 
 type TrackedSignalInboundLane = {
@@ -135,13 +137,25 @@ export function createSignalPendingInboundRegistry(accountId: string) {
     }
   };
 
-  const cancelPendingOnAbort = (entry: SignalInboundEntry, cancelKey: (key: string) => boolean) => {
+  // Entries the debouncer handed to `cancelled` during the current Stop's cancel.
+  let cancelledCount = 0;
+  /** The debouncer's onCancel: the entries never reach dispatch. */
+  const cancelled = (entries: SignalInboundEntry[]) => {
+    cancelledCount += entries.length;
+    complete(entries);
+  };
+
+  /** Drops the conversation's batched messages for an authorized Stop; returns how many. */
+  const cancelPendingOnAbort = (
+    entry: SignalInboundEntry,
+    cancelKey: (key: string) => boolean,
+  ): number => {
     if (!entry.commandAuthorized || !isAbortRequestText(entry.commandBody)) {
-      return;
+      return 0;
     }
     const conversationKey = resolveSignalInboundConversationKey(accountId, entry);
     if (!conversationKey) {
-      return;
+      return 0;
     }
     // Group members have distinct normal debounce keys, but stop applies to the shared session.
     // Cancel every still-tracked sender lane before core interrupts the active run.
@@ -151,10 +165,13 @@ export function createSignalPendingInboundRegistry(accountId: string) {
         inboundKeys.add(tracked.inboundKey);
       }
     }
+    // cancelKey reports its dropped entries to onCancel synchronously.
+    cancelledCount = 0;
     for (const inboundKey of inboundKeys) {
       cancelKey(inboundKey);
     }
+    return cancelledCount;
   };
 
-  return { track, complete, cancelPendingOnAbort };
+  return { track, complete, cancelled, cancelPendingOnAbort };
 }

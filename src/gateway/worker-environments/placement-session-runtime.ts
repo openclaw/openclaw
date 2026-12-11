@@ -1,5 +1,5 @@
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
-import { resolveSharedAuthStoreOwnershipAsync } from "../../agents/auth-profiles/path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "../../agents/auth-profiles/path-resolve.async.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
@@ -221,6 +221,9 @@ export function resolveWorkerPlacementModelRuntime(
     provider: string;
     model: string;
     preparedEnvironment?: NodeJS.ProcessEnv;
+    readPreparedAuthStore?: Parameters<
+      typeof resolveCliRuntimeExecutionProvider
+    >[0]["readPreparedAuthStore"];
     metadataSnapshot?: PluginMetadataSnapshot | null;
     resolveEmbeddedRuntime?: () => string;
   },

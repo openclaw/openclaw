@@ -8,6 +8,7 @@ import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   readProviderJsonResponse,
@@ -53,6 +54,7 @@ const LINE_PROVIDER_RESPONSE_MAX_BYTES = 16 * 1024;
 
 interface LineSendOpts {
   cfg: OpenClawConfig;
+  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   channelAccessToken?: string;
   accountId?: string;
   mediaUrl?: string;
@@ -109,7 +111,7 @@ function normalizeTarget(to: string): string {
   // Reject values that match the LINE id shape but lost their leading capital
   // so the failure is surfaced as a permanent error (recovery moves the entry
   // to failed/ immediately instead of silently retrying 5 times). Short test
-  // fixtures (e.g. "U123") are left alone. openclaw/openclaw#81628
+  // fixtures (e.g. "U123") are left alone.
   if (normalized.length >= 33 && !/^[CUR]/.test(normalized)) {
     throw new Error(
       `Recipient is not a valid LINE id (case-sensitive; expected leading capital C/U/R): ${truncateUtf16Safe(normalized, 4)}…`,
@@ -340,18 +342,7 @@ export async function pushMessageLine(
 
   const mediaUrl = opts.mediaUrl?.trim();
   if (mediaUrl) {
-    messages.push(
-      await buildLineMediaMessage(
-        mediaUrl,
-        {
-          mediaKind: opts.mediaKind,
-          previewImageUrl: opts.previewImageUrl,
-          durationMs: opts.durationMs,
-          trackingId: opts.trackingId,
-        },
-        chatId,
-      ),
-    );
+    messages.push(await buildLineMediaMessage(mediaUrl, opts, chatId));
   }
 
   if (text?.trim()) {

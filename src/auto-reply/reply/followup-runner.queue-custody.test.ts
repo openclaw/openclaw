@@ -27,7 +27,7 @@ import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./q
 import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.test-helpers.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { createTypingController } from "./typing.js";
 
 const state = vi.hoisted(() => ({
@@ -179,7 +179,7 @@ it("acquires fresh required placement for a queued successor after its predecess
     await retirement;
     predecessor.complete();
     successor?.complete();
-    clearFollowupQueue(identity.sessionKey);
+    clearFollowupQueue(identity.sessionKey, "reset");
     await queued.controllerInput?.settlement.promise;
     uninstall();
     clearRuntimeConfigSnapshot();
@@ -295,7 +295,7 @@ it.each([
     for (const operation of operations) {
       operation.complete();
     }
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     await Promise.allSettled(sources.map((source) => source.controllerInput!.settlement.promise));
   }
 });

@@ -11,6 +11,7 @@ import {
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import {
+  SetupInferenceActivationRecoverySchema,
   SetupInferenceActivationRejectionSchema,
   SetupInferenceFailureStatusSchema,
 } from "./setup-inference.js";
@@ -440,6 +441,7 @@ export const SystemAgentSetupActivateResultSchema = closedObject({
   error: Type.Optional(Type.String()),
   /** Owner-recorded rejection, not a claim that preparation had no persistent effects. */
   disposition: Type.Optional(SetupInferenceActivationRejectionSchema.properties.disposition),
+  activationRecovery: Type.Optional(SetupInferenceActivationRecoverySchema),
 });
 
 /** Starts one provider-owned interactive login as a gateway wizard session. */

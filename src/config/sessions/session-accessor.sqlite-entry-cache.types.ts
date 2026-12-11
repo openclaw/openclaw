@@ -52,6 +52,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     sandboxMode: entry.sandboxMode,
     execHost: entry.execHost,
     execCwd: entry.execCwd,
+    authProfileOverride: entry.authProfileOverride,
     providerOverride: entry.providerOverride,
     modelOverride: entry.modelOverride,
     modelOverrideSource: entry.modelOverrideSource,
@@ -127,13 +128,21 @@ export function sessionSharingEntriesEqual(
   const { updatedAt: _previousUpdatedAt, ...before } = selectSessionSharingEntry(previous);
   const { updatedAt: _currentUpdatedAt, ...after } = selectSessionSharingEntry(current);
   if (scope === "session-access") {
-    // A person's access does not depend on which run currently owns transcript writes.
+    // First-turn initialization and transcript writer handoffs do not change session access.
     const {
       lifecycleRunId: _beforeRun,
       activeWriterRunId: _beforeWriter,
+      sessionStartedAt: _beforeStartedAt,
+      clientCapabilities: _beforeCapabilities,
       ...beforeAccess
     } = before;
-    const { lifecycleRunId: _afterRun, activeWriterRunId: _afterWriter, ...afterAccess } = after;
+    const {
+      lifecycleRunId: _afterRun,
+      activeWriterRunId: _afterWriter,
+      sessionStartedAt: _afterStartedAt,
+      clientCapabilities: _afterCapabilities,
+      ...afterAccess
+    } = after;
     return isDeepStrictEqual(beforeAccess, afterAccess);
   }
   return isDeepStrictEqual(before, after);

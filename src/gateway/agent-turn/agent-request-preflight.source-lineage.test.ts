@@ -6,6 +6,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { prepareAgentRequestPreflight } from "./agent-request-preflight.js";
 import { createAgentTurnTestContext } from "./agent-run-dispatch.test-support.js";
 import { createAgentTurnIo } from "./io.js";
@@ -73,7 +74,7 @@ it.each([
           },
         },
         context,
-        client: null,
+        client: createSyntheticPluginRuntimeClient(),
         io: createAgentTurnIo(vi.fn()),
       });
       expect(result).toBeDefined();
@@ -101,12 +102,69 @@ it("keeps parent assignment context only for an attested visible child's own spa
       );
     }
     for (const spec of [
-      { name: "parent", source: parent, spawned: true, trusted: true, assignment: true },
-      { name: "peer", source: peer, spawned: true, trusted: true, assignment: false },
-      { name: "ui-parent", source: parent, spawned: false, trusted: true, assignment: false },
-      { name: "unattested", source: parent, spawned: true, trusted: false, assignment: false },
-      { name: "forged-spawn", source: parent, spawned: true, trusted: false, assignment: false },
-      { name: "hidden", source: parent, spawned: true, trusted: true, assignment: false },
+      {
+        name: "parent",
+        source: parent,
+        tool: "sessions_send",
+        spawned: true,
+        trusted: true,
+        assignment: false,
+        relation: true,
+      },
+      {
+        name: "opening-parent",
+        source: parent,
+        tool: "sessions_spawn",
+        spawned: true,
+        trusted: true,
+        assignment: true,
+        relation: true,
+      },
+      {
+        name: "peer",
+        source: peer,
+        tool: "sessions_send",
+        spawned: true,
+        trusted: true,
+        assignment: false,
+        relation: false,
+      },
+      {
+        name: "ui-parent",
+        source: parent,
+        tool: "sessions_send",
+        spawned: false,
+        trusted: true,
+        assignment: false,
+        relation: false,
+      },
+      {
+        name: "unattested",
+        source: parent,
+        tool: "sessions_send",
+        spawned: true,
+        trusted: false,
+        assignment: false,
+        relation: false,
+      },
+      {
+        name: "forged-spawn",
+        source: parent,
+        tool: "sessions_spawn",
+        spawned: true,
+        trusted: false,
+        assignment: false,
+        relation: false,
+      },
+      {
+        name: "hidden",
+        source: parent,
+        tool: "sessions_send",
+        spawned: true,
+        trusted: true,
+        assignment: false,
+        relation: false,
+      },
     ]) {
       const key = `agent:main:${spec.name === "hidden" ? "subagent" : "dashboard"}:${spec.name}-target`;
       await replaceSessionEntry(
@@ -124,7 +182,7 @@ it("keeps parent assignment context only for an attested visible child's own spa
       context.getRuntimeConfig = () => cfg;
       const inputProvenance = {
         kind: "inter_session" as const,
-        sourceTool: spec.name === "forged-spawn" ? "sessions_spawn" : "sessions_send",
+        sourceTool: spec.tool,
         sourceSessionKey: spec.source,
         sourceRelation: "parent" as const,
       };
@@ -137,7 +195,11 @@ it("keeps parent assignment context only for an attested visible child's own spa
         },
         context,
         client: {
-          connect: { client: { mode: "backend" } },
+          // Admin scope admits the explicit origin, not the claimed parent relation.
+          connect: {
+            client: { mode: "backend" },
+            scopes: [spec.trusted ? "operator.write" : "operator.admin"],
+          },
           internal: { localBackendClient: spec.trusted },
         } as never,
         io: createAgentTurnIo(vi.fn()),
@@ -151,6 +213,8 @@ it("keeps parent assignment context only for an attested visible child's own spa
       expect(prompt.includes("not a direct end-user instruction"), spec.name).toBe(
         !spec.assignment,
       );
+      expect(result?.inputProvenance?.sourceRelation === "parent", spec.name).toBe(spec.relation);
+      expect(prompt.includes("sourceRelation=parent"), spec.name).toBe(spec.relation);
     }
   });
 });

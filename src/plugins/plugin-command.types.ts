@@ -11,6 +11,19 @@ import type { PluginRequesterModels } from "./model-catalog.types.js";
 
 type ChannelId = import("../channels/plugins/types.core.js").ChannelId;
 
+/** Manual pairing operations bound to one admitted command requester and invocation. */
+export type PluginCommandDevicePairingV1 = {
+  list(this: void): Promise<import("../gateway/device-pairing-list.types.js").DevicePairingList>;
+  approve(
+    this: void,
+    requestId: string,
+  ): Promise<{
+    requestId: string;
+    device: import("../gateway/device-pairing-list.types.js").PairedDevice;
+  }>;
+  reject(this: void, requestId: string): Promise<{ requestId: string; deviceId: string }>;
+};
+
 export type PluginCommandDiagnosticsSession = Pick<
   PluginCommandContext,
   | "sessionKey"
@@ -81,6 +94,8 @@ export type PluginCommandContext = {
   diagnosticsSessions?: PluginCommandDiagnosticsSession[];
   /** Host-bound runtime capabilities scoped to this command invocation. */
   runtimeContext?: {
+    /** Uses the Gateway's manual pairing policy and lifecycle, with the admitted caller's scope ceiling. */
+    devicePairingV1?: PluginCommandDevicePairingV1;
     /** Read-only requester/session-bound catalog, when explicitly requested and admitted. */
     models?: PluginRequesterModels;
     llm?: Pick<import("./runtime/types-core.js").PluginRuntimeCore["llm"], "complete">;
@@ -88,6 +103,10 @@ export type PluginCommandContext = {
     subagents?: import("./runtime/types-native-subagent.js").NativeSubagentRuntime;
     /** Bounded native schedules admitted by this external requester invocation only. */
     scheduledTurns?: import("./runtime/types-scheduled-turns.js").PluginCommandScheduledTurns;
+    /** Change only this conversation through the Gateway permission owner. */
+    setPermissionModeV1?: (request: {
+      permissionMode: "read-only" | "guarded" | "workspace" | "full" | null;
+    }) => Promise<void>;
     compactCurrent?: () => Promise<{
       compacted: boolean;
       reason?: string;
@@ -183,6 +202,8 @@ export type OpenClawPluginCommandDefinition = {
   };
   /** Whether only authorized senders can use this command (default: true) */
   requireAuth?: boolean;
+  /** Handler can resolve beside an active session run; continued agent work still acquires a turn. */
+  activeRunSafe?: true | ((args: string) => boolean);
   /** Operator scopes required by gateway clients; command owners may satisfy this on chat surfaces. */
   requiredScopes?: OperatorScope[];
   /** Optional invocation capabilities; subagents requires a manifest contract and requireAuth: true. */

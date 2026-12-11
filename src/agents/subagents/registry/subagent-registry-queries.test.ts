@@ -19,10 +19,7 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const STALE_UNENDED_SUBAGENT_RUN_MS = 2 * 60 * 60 * 1_000;
 
-function makeRun(
-  runId: string,
-  overrides: Partial<SubagentRunRecordOverrides> = {},
-): SubagentRunRecord {
+function makeRun(runId: string, overrides: Partial<SubagentRunRecordOverrides>): SubagentRunRecord {
   const childSessionKey = overrides.childSessionKey ?? `agent:main:subagent:${runId}`;
   const requesterSessionKey = overrides.requesterSessionKey ?? "agent:main:main";
   return createSubagentRunRecord({
@@ -160,8 +157,8 @@ describe("subagent registry query regressions", () => {
             if (row.requesterSessionKey !== parent) {
               continue;
             }
-            rows.push(row);
             if (!visited.has(row.childSessionKey)) {
+              rows.push(row);
               visited.add(row.childSessionKey);
               pending.push(row.childSessionKey);
             }
@@ -422,8 +419,9 @@ describe("subagent registry query regressions", () => {
     );
     let index = buildSubagentRunReadIndexFromRuns({ runs: toRunMap(rows) });
     for (const view of [index, index.atTime(100)]) {
-      expect(descendants(view, "parent")).toEqual(["child", "sibling", "parent"]);
-      expect(view.countPendingDescendantRuns("parent")).toBe(3);
+      expect(descendants(view, "parent")).toEqual(["child", "sibling"]);
+      expect(view.countPendingDescendantRuns("parent")).toBe(2);
+      expect(view.countActiveDescendantRuns("parent")).toBe(2);
     }
     const successor = makeRun("successor", {
       ...rows[0]!,

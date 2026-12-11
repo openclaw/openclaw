@@ -117,6 +117,7 @@ export type ControlUiPluginTabAuthGrant = {
   match: "exact" | "prefix";
   scopes: OperatorScope[];
   profileId?: string;
+  pairedDeviceAccess?: import("./person-device-token.js").PairedDeviceAccess;
 };
 
 function projectControlUiPluginTabs(

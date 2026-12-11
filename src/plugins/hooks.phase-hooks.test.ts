@@ -12,6 +12,7 @@ import { getPluginInstance } from "./plugin-instance-scope.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { createEmptyPluginRegistry } from "./registry.js";
 import { createPluginRecord } from "./status.test-helpers.js";
+import { buildPluginToolMetadataKey } from "./tool-metadata.js";
 import type {
   PluginHookBeforeAgentFinalizeResult,
   PluginHookBeforePromptBuildResult,
@@ -254,6 +255,9 @@ describe("prompt phase hooks", () => {
       expect(ctx.toolAuthority?.allows("memory_search")).toBe(false);
       expect(ctx.toolAuthority?.allows("message")).toBe(true);
       expect(ctx.toolAuthority?.list?.()).toEqual(["message"]);
+      const route = ctx.toolAuthority?.routeForPluginTool?.("fixture", "message");
+      expect(route).toEqual({ callableName: "message" });
+      expect(Object.isFrozen(route)).toBe(true);
       return { prependContext: "authorized context", systemPrompt: "ignored override" };
     });
     const runner = promptRunner([
@@ -264,7 +268,18 @@ describe("prompt phase hooks", () => {
       toolsAllow: ["message"],
     });
     expect(enrichment).not.toHaveBeenCalled();
-    await expect(runner.runAuthorizedPromptBuild(phaseEvent, {}, authority)).resolves.toEqual({
+    await expect(
+      runner.runAuthorizedPromptBuild(
+        phaseEvent,
+        {},
+        {
+          ...authority,
+          pluginToolRoutes: new Map([
+            [buildPluginToolMetadataKey("fixture", "message"), { callableName: "message" }],
+          ]),
+        },
+      ),
+    ).resolves.toEqual({
       prependContext: "authorized context",
     });
     const retained = enrichment.mock.calls[0]?.[1].toolAuthority;
