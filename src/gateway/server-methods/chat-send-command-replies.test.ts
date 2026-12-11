@@ -38,6 +38,17 @@ function selectReplies(
   });
 }
 
+it("omits the interim command status only when the final reply replaces it", () => {
+  const partial = setReplyPayloadMetadata(
+    { text: "Partial total", isStatusNotice: true },
+    { commandReply: true },
+  );
+  const final = { text: "Complete total" };
+  expect(selectReplies(raw(partial), raw(final)).map(readPayload)).toEqual([partial, final]);
+  setReplyPayloadMetadata(final, { replacesCommandStatus: true });
+  expect(selectReplies(raw(partial), raw(final)).map(readPayload)).toEqual([final]);
+});
+
 it("keeps consumed reply policy when raw duplicate replies are folded", () => {
   const filter = createReplyToModeFilterForChannel("first", "telegram");
   filter({ text: "First", replyToId: "source" });

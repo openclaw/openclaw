@@ -2,6 +2,7 @@ import { isAudioFileName } from "@openclaw/media-core/mime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import {
   copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
   type ReplyMediaAttachment,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
@@ -232,9 +233,18 @@ export function selectChatSendFinalReplyInputs(params: {
   const finalInputs = deliveredReplies
     .filter((entry) => entry.kind === "final")
     .map((entry) => entry.input);
+  const replacesStatus = finalInputs.some(
+    (input) => getReplyPayloadMetadata(readChatSendReplyPayload(input))?.replacesCommandStatus,
+  );
   let commandBlockInputs: ReplyDispatchOperation[] = foldCommandBlocks
     ? deliveredReplies
-        .filter((entry) => entry.kind === "block")
+        .filter(({ kind, input }) => {
+          if (kind !== "block" || !replacesStatus) {
+            return kind === "block";
+          }
+          const payload = readChatSendReplyPayload(input);
+          return !(payload.isStatusNotice && getReplyPayloadMetadata(payload)?.commandReply);
+        })
         .map(({ input }) =>
           input.kind === "raw"
             ? { kind: "raw", payload: canonicalizeReplyMedia(input.payload) }

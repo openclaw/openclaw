@@ -138,29 +138,29 @@ describe("Slack native command argument menus", () => {
   it.each([
     ["login", ""],
     ["usage", "cost"],
-  ])("delivers the interim /%s reply before the command finishes", async (name, text) => {
+  ])("delivers the /%s interim reply before completion", async (name, text) => {
     const commandFinished = createDeferred<void>();
-    const interimDelivered = createDeferred<void>();
+    const partialDelivered = createDeferred<void>();
     deliverSlackSlashRepliesMock.mockImplementation(async (params: unknown) => {
       const replies = (params as SlashReplies).replies;
-      if (replies.some((reply) => reply.text === "Interim result")) {
-        interimDelivered.resolve();
+      if (replies.some((reply) => reply.text === "Partial reply")) {
+        partialDelivered.resolve();
       }
     });
     dispatchMock.mockImplementation(async ({ dispatcherOptions: { deliver } }: DispatchParams) => {
-      await deliver({ text: "Interim result" }, { kind: "block" });
+      await deliver({ text: "Partial reply" }, { kind: "block" });
       await commandFinished.promise;
-      await deliver({ text: "Final result." }, { kind: "final" });
+      await deliver({ text: "Complete reply" }, { kind: "final" });
       return { counts: { final: 1, tool: 0, block: 1 } };
     });
 
     const runPromise = runCommandHandler(command(name), { text });
-    await interimDelivered.promise;
-    expectDelivery(1, [{ text: "Interim result" }]);
+    await partialDelivered.promise;
+    expectDelivery(1, [{ text: "Partial reply" }]);
 
     commandFinished.resolve();
     await runPromise;
-    expectDelivery(2, [{ text: "Final result." }]);
+    expectDelivery(2, [{ text: "Complete reply" }]);
   });
 
   it("batches ordinary block streams with the terminal reply", async () => {

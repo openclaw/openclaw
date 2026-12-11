@@ -32,7 +32,7 @@ import { scheduleGatewayRestart, triggerOpenClawRestart } from "../../infra/rest
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import { parseActivationCommand } from "../group-activation.js";
-import { markCommandReplyForDelivery } from "../reply-payload.js";
+import { markCommandReplyForDelivery, setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   isSessionDefaultDirectiveValue,
   normalizeFastMode,
@@ -235,7 +235,13 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
           hasBlockReplyDeliveryCustody(delivery) ? undefined : report.text,
         );
       }
-      return sessionCommandReply(await report.readUpdate(params.opts?.abortSignal));
+      await params.opts?.turnAdoptionLifecycle?.onAdopted();
+      const update = await report.readUpdate(params.opts?.abortSignal);
+      return sessionCommandReply(
+        update
+          ? setReplyPayloadMetadata({ text: update }, { replacesCommandStatus: true })
+          : undefined,
+      );
     }
 
     const isReset = rawArgs ? isSessionDefaultDirectiveValue(rawArgs) : false;

@@ -3,6 +3,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { recentUsageCostWindow } from "../../infra/session-cost-usage-cache-runtime.js";
 import {
   loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
@@ -11,7 +12,6 @@ import {
   type SessionCostSummary,
 } from "../../infra/session-cost-usage.js";
 import { DEFAULT_AGENT_ID, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
-import { recentUsageCostWindow } from "../../shared/usage-calendar.js";
 import { sleep } from "../../utils/sleep.js";
 import { formatTokenCount } from "../../utils/token-format.js";
 import { formatCostUsageCachePrefix, formatUsd } from "../../utils/usage-format.js";

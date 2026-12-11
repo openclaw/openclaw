@@ -5,7 +5,6 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
-import { recentUsageCostWindow } from "../shared/usage-calendar.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -185,6 +184,13 @@ async function flushPendingUsageCostRefresh(
     signal?.removeEventListener("abort", stopWaiting);
     stopWaiting();
   }
+}
+
+export function recentUsageCostWindow() {
+  const endMs = Date.now();
+  const start = new Date(endMs);
+  start.setDate(start.getDate() - 29);
+  return { startMs: start.getTime(), endMs };
 }
 
 export async function loadCostUsageSummary(params: {

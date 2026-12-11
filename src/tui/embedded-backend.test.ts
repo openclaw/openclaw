@@ -161,7 +161,8 @@ vi.mock("../agents/btw.js", () => ({
   runBtwSideQuestion: (...args: unknown[]) => runBtwSideQuestionMock(...args),
 }));
 
-vi.mock("../auto-reply/reply/commands-session-cost.runtime.js", () => ({
+vi.mock(import("../auto-reply/reply/commands-session-cost.runtime.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   getSessionUsageCostReport: (...args: unknown[]) => getSessionUsageCostReportMock(...args),
 }));
 

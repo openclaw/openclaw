@@ -36,7 +36,8 @@ vi.mock("../../agents/agent-scope.js", async () => {
   };
 });
 
-vi.mock("../../infra/session-cost-usage.js", () => ({
+vi.mock(import("../../infra/session-cost-usage.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   loadSessionCostSummary: loadSessionCostSummaryMock,
   loadCostUsageSummary: loadCostUsageSummaryMock,
   loadCostUsageSummaryFromCache: loadCachedCostMock,
@@ -181,7 +182,6 @@ describe("handleUsageCommand", () => {
         } else {
           expect(correction).toBeUndefined();
         }
-        expect(onBlockReply).toHaveBeenCalledTimes(1);
       } finally {
         vi.useRealTimers();
       }
