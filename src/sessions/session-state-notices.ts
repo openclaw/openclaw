@@ -7,6 +7,7 @@ import {
   enqueueSessionEventForHost,
   type SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
+import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { isSystemEventStoreCurrent } from "../infra/system-event-ownership.js";
 import {
   enqueueDeferredSystemEventEntry,
@@ -16,6 +17,11 @@ import {
 } from "../infra/system-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
+import {
+  getCanonicalGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -25,13 +31,32 @@ import { sessionStateNoticeText } from "./session-state-notice-text.js";
 
 const SESSION_STATE_CONTEXT_PREFIX = "session-state:";
 const log = createSubsystemLogger("sessions/state-notices");
+const gatewayOwnerIds = new WeakMap<GatewayContextResolver, number>();
+let nextGatewayOwnerId = 1;
+
 type PendingNotice = {
   sessionKey: string;
   changedSessionKey: string;
   agentId: string;
   target: SessionEventTarget;
   occurrence: SystemEvent;
+  resolveGatewayContext?: GatewayContextResolver;
 };
+
+function gatewayOwnerKey(resolver: GatewayContextResolver | undefined): number {
+  const canonical = resolver
+    ? (getCanonicalGatewayContextResolver(resolver) ?? resolver)
+    : undefined;
+  if (!canonical) {
+    return 0;
+  }
+  let id = gatewayOwnerIds.get(canonical);
+  if (id === undefined) {
+    id = nextGatewayOwnerId++;
+    gatewayOwnerIds.set(canonical, id);
+  }
+  return id;
+}
 
 function noticeKey(notice: PendingNotice): string {
   return JSON.stringify([
@@ -42,6 +67,7 @@ function noticeKey(notice: PendingNotice): string {
     notice.target.generation,
     notice.target.chatType,
     channelRouteDedupeKey(notice.target.deliveryContext),
+    gatewayOwnerKey(notice.resolveGatewayContext),
   ]);
 }
 
@@ -68,44 +94,59 @@ const notices = resolveGlobalSingleton(
             if (!latest) {
               return;
             }
-            const pending = peekSystemEventEntries(latest.sessionKey);
-            // A user turn or store replacement can consume the notice before admission.
-            const selected = items.filter((item) =>
-              pending.some((event) => event.id === item.occurrence.id),
+            const resolveGatewayContext = latest.resolveGatewayContext;
+            await withPluginRuntimeGatewayContextResolver(
+              resolveGatewayContext,
+              async () => {
+                const pending = peekSystemEventEntries(latest.sessionKey);
+                // A user turn or store replacement can consume the notice before admission.
+                const selected = items.filter((item) =>
+                  pending.some((event) => event.id === item.occurrence.id),
+                );
+                if (selected.length > 0) {
+                  const target = combineSessionEventTargetsForHost(
+                    selected.map((item) => item.target),
+                  );
+                  const occurrences = selected.map((item) => item.occurrence);
+                  const receipt = enqueueSessionEventForHost(
+                    occurrences.map((event) => event.text).join("\n"),
+                    {
+                      agentId: latest.agentId,
+                      sessionKey: latest.sessionKey,
+                      source: "session_state",
+                      replyExpectation: "optional",
+                      expectedTarget: target,
+                      occurrences,
+                      preserveOccurrenceOnRejection: true,
+                      onAdopted: async () => {
+                        await withPluginRuntimeGatewayContextResolver(
+                          resolveGatewayContext,
+                          async () => {
+                            await lifecycle.onAdopted();
+                            await acknowledgeSessionStateNoticesInWorker(
+                              latest.sessionKey,
+                              selected.map((item) => ({
+                                targetSessionKey: item.changedSessionKey,
+                                watcherStorePath: item.occurrence.sessionStorePath ?? null,
+                              })),
+                              enqueueSessionStateNotice,
+                              { assertCurrent: () => assertSessionEventTargetCurrent(target) },
+                            );
+                          },
+                          { inheritRequestScope: false },
+                        );
+                      },
+                    },
+                  );
+                  const outcome = await receipt.settled;
+                  if (outcome.status === "failed") {
+                    throw new Error(outcome.error ?? "Session state notice failed");
+                  }
+                  // Cancellation leaves unconsumed notices for an ordinary turn or the next sweep.
+                }
+              },
+              { inheritRequestScope: false },
             );
-            if (selected.length > 0) {
-              const target = combineSessionEventTargetsForHost(selected.map((item) => item.target));
-              const occurrences = selected.map((item) => item.occurrence);
-              const receipt = enqueueSessionEventForHost(
-                occurrences.map((event) => event.text).join("\n"),
-                {
-                  agentId: latest.agentId,
-                  sessionKey: latest.sessionKey,
-                  source: "session_state",
-                  replyExpectation: "optional",
-                  expectedTarget: target,
-                  occurrences,
-                  preserveOccurrenceOnRejection: true,
-                  onAdopted: async () => {
-                    await lifecycle.onAdopted();
-                    await acknowledgeSessionStateNoticesInWorker(
-                      latest.sessionKey,
-                      selected.map((item) => ({
-                        targetSessionKey: item.changedSessionKey,
-                        watcherStorePath: item.occurrence.sessionStorePath ?? null,
-                      })),
-                      enqueueSessionStateNotice,
-                      { assertCurrent: () => assertSessionEventTargetCurrent(target) },
-                    );
-                  },
-                },
-              );
-              const outcome = await receipt.settled;
-              if (outcome.status === "failed") {
-                throw new Error(outcome.error ?? "Session state notice failed");
-              }
-              // Cancellation leaves unconsumed notices for an ordinary turn or the next sweep.
-            }
           },
         });
       },
@@ -159,6 +200,7 @@ export function enqueueSessionStateNotice(params: {
   if (!agentId || !isSessionStateWatchAddress(params)) {
     return;
   }
+  const resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
   const storePath = params.watcherStorePath ?? null;
   // An accepted notice will refill this store's durable backlog when it is acknowledged.
   const enqueue =
@@ -200,6 +242,7 @@ export function enqueueSessionStateNotice(params: {
           agentId,
           target,
           occurrence,
+          resolveGatewayContext,
         });
       }
       return undefined;

@@ -6,7 +6,12 @@ import type {
   enqueueSessionEventForHost,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
+import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import type { SystemEvent } from "../infra/system-events.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   decodeSessionStateNoticeContextKey,
@@ -197,4 +202,46 @@ it("does not adopt a notice consumed during coalescing", async () => {
   await vi.advanceTimersByTimeAsync(19_999);
   expect(mocks.enqueue).not.toHaveBeenCalled();
   expect(mocks.acknowledge).not.toHaveBeenCalled();
+});
+
+it("preserves the captured Gateway context resolver across detached debouncing and adoption", async () => {
+  const gatewayResolver: GatewayContextResolver = () => undefined;
+  const observedEnqueueResolvers: Array<GatewayContextResolver | undefined> = [];
+  const observedAckResolvers: Array<GatewayContextResolver | undefined> = [];
+  mocks.enqueue.mockImplementation(() => {
+    observedEnqueueResolvers.push(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
+    return receipt("gateway-bound");
+  });
+  mocks.acknowledge.mockImplementation(async () => {
+    observedAckResolvers.push(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
+  });
+
+  withPluginRuntimeGatewayContextResolver(gatewayResolver, () => {
+    enqueue("agent:main:watched-child", { lastSeenSequence: 7 });
+  });
+  await vi.advanceTimersByTimeAsync(20_000);
+
+  expect(observedEnqueueResolvers).toEqual([gatewayResolver]);
+  await mocks.enqueue.mock.calls[0]![1].onAdopted?.();
+  expect(observedAckResolvers).toEqual([gatewayResolver]);
+});
+
+it("keeps notices from distinct Gateway owners in separate batches", async () => {
+  const gatewayA: GatewayContextResolver = () => undefined;
+  const gatewayB: GatewayContextResolver = () => undefined;
+  const observed: Array<GatewayContextResolver | undefined> = [];
+  mocks.enqueue.mockImplementation(() => {
+    observed.push(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
+    return receipt(`batch-${observed.length}`);
+  });
+
+  withPluginRuntimeGatewayContextResolver(gatewayA, () => {
+    enqueue("agent:main:first", { lastSeenSequence: 1 });
+  });
+  withPluginRuntimeGatewayContextResolver(gatewayB, () => {
+    enqueue("agent:main:second", { lastSeenSequence: 2 });
+  });
+  await vi.advanceTimersByTimeAsync(20_000);
+
+  expect(observed).toEqual([gatewayA, gatewayB]);
 });
