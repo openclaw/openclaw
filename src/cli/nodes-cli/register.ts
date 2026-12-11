@@ -173,8 +173,16 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
             defaultRuntime.writeJson(result);
             return;
           }
+          const { delivery, priority } = asRecord(asRecord(result).payload);
+          const notes: string[] = [];
+          if (delivery === "overlay" && opts.delivery !== "overlay") {
+            notes.push("shown as an in-app overlay");
+          }
+          if (opts.priority === "timeSensitive" && priority === "active") {
+            notes.push("sent at active priority; timeSensitive is not available on this node");
+          }
           const { ok } = getNodesTheme();
-          defaultRuntime.log(ok("notify ok"));
+          defaultRuntime.log(ok(notes.length ? `notify ok (${notes.join("; ")})` : "notify ok"));
         });
       }),
   );

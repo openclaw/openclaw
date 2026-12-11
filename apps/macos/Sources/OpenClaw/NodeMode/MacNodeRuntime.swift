@@ -825,7 +825,7 @@ extension MacNodeRuntime {
             let services = await self.mainActorServices()
             let missing = await services.missingPermissions([.notifications], disabled: [])
             if let missing, delivery == .system { throw missing }
-            let result: Result<Void, NotificationManager.SendFailure>? = if missing == nil {
+            let result: Result<OpenClawNotificationPriority, NotificationManager.SendFailure>? = if missing == nil {
                 await self.makeNotificationManager().send(
                     title: title,
                     body: body,
@@ -835,8 +835,11 @@ extension MacNodeRuntime {
             } else {
                 nil
             }
-            if case .success? = result {
-                return BridgeInvokeResponse(id: req.id, ok: true)
+            if case let .success(priority)? = result {
+                return try BridgeInvokeResponse(
+                    id: req.id,
+                    ok: true,
+                    payloadJSON: Self.encodePayload(NotifyResult(delivery: .system, priority: priority)))
             }
             try Task.checkCancellation()
             if delivery == .system, case let .failure(failure)? = result {
@@ -859,7 +862,15 @@ extension MacNodeRuntime {
             try Task.checkCancellation()
             self.presentNotificationOverlay(title, body)
         }
-        return BridgeInvokeResponse(id: req.id, ok: true)
+        return try BridgeInvokeResponse(
+            id: req.id,
+            ok: true,
+            payloadJSON: Self.encodePayload(NotifyResult(delivery: .overlay, priority: nil)))
+    }
+
+    private struct NotifyResult: Encodable {
+        let delivery: OpenClawNotificationDelivery
+        let priority: OpenClawNotificationPriority?
     }
 }
 

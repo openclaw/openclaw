@@ -45,10 +45,35 @@ struct MacNodePermissionTests {
             #expect(overlays.isEmpty)
         } else {
             #expect(response.ok)
+            #expect(response.payloadJSON == #"{"delivery":"overlay"}"#)
             #expect(overlays.count == 1)
             #expect(overlays.first?.title == "Synthetic")
             #expect(overlays.first?.body == "Delivery failure proof")
         }
+    }
+
+    @Test
+    func `unentitled time-sensitive notification reports active priority`() async throws {
+        let services = MacNodeRuntimeTests.MainActorServicesProbe()
+        var enqueued: [UNNotificationInterruptionLevel] = []
+        let center = NotificationManager.Center(
+            authorizationStatus: { .authorized },
+            requestAuthorization: { false },
+            add: { enqueued.append($0.content.interruptionLevel) })
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            makeNotificationManager: { NotificationManager(makeCenter: { center }) },
+            presentNotificationOverlay: { _, _ in Issue.record("System delivery must not present an overlay") })
+        let response = await runtime.handleInvoke(BridgeInvokeRequest(
+            id: "notify",
+            command: "system.notify",
+            paramsJSON: #"{"title":"Synthetic","body":"Priority","priority":"timeSensitive"}"#))
+
+        #expect(response.ok)
+        #expect(enqueued == [.active])
+        let payload = try JSONDecoder().decode([String: String].self, from: Data(#require(response.payloadJSON).utf8))
+        #expect(payload == ["delivery": "system", "priority": "active"])
     }
 
     @Test(arguments: [

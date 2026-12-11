@@ -46,7 +46,7 @@ struct NotificationManager {
         priority: OpenClawNotificationPriority? = nil,
         identifier: String = UUID().uuidString,
         requestPermission: Bool = true,
-        isCurrent: () -> Bool = { true }) async -> Result<Void, SendFailure>
+        isCurrent: () -> Bool = { true }) async -> Result<OpenClawNotificationPriority, SendFailure>
     {
         guard let center = self.makeCenter() else {
             self.logger.warning("notification skipped: process has no bundle identity")
@@ -79,28 +79,18 @@ struct NotificationManager {
             content.sound = UNNotificationSound(named: UNNotificationSoundName(soundName))
         }
 
-        if let priority {
-            switch priority {
-            case .passive:
-                content.interruptionLevel = .passive
-            case .active:
-                content.interruptionLevel = .active
-            case .timeSensitive:
-                if Self.hasTimeSensitiveEntitlement {
-                    content.interruptionLevel = .timeSensitive
-                } else {
-                    self.logger.debug(
-                        "time-sensitive notification requested without entitlement; falling back to active")
-                    content.interruptionLevel = .active
-                }
-            }
+        var actualPriority = priority ?? .active
+        if actualPriority == .timeSensitive, !Self.hasTimeSensitiveEntitlement {
+            self.logger.debug("time-sensitive notification requested without entitlement; falling back to active")
+            actualPriority = .active
         }
+        content.interruptionLevel = actualPriority.interruptionLevel
 
         guard isCurrent() else { return .failure(.skipped) }
         let req = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         do {
             try await center.add(req)
-            return .success(())
+            return .success(actualPriority)
         } catch {
             self.logger.error("notification send failed: \(error.localizedDescription)")
             return .failure(error is CancellationError ? .skipped : .unavailable)
