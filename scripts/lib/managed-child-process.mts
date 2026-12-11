@@ -103,6 +103,8 @@ export type RunManagedCommandOptions = ManagedCommandOptions & {
   memoryLimitBytes?: number;
   onMemoryScope?: (unit: string) => void;
   timeoutMs?: number;
+  /** Absolute wall deadline for admission, execution, and verified settlement. */
+  deadlineAt?: number;
   timeoutKillGraceMs?: number;
   signalKillGraceMs?: number;
   timeoutForceKillOnLeaderExit?: boolean;
@@ -584,6 +586,14 @@ export async function runManagedCommand({
   waitForCleanupRelease = false,
   ...options
 }: RunManagedCommandOptions): Promise<number> {
+  if (options.deadlineAt !== undefined) {
+    if (!Number.isSafeInteger(options.deadlineAt) || options.deadlineAt <= Date.now()) {
+      throw Object.assign(new Error("Managed command deadline expired"), { code: "ETIMEDOUT" });
+    }
+    if ((options.platform ?? process.platform) === "win32" || hasManagedCleanupParent()) {
+      throw new Error("Absolute managed deadline requires the POSIX root cleanup owner");
+    }
+  }
   const command = {
     ...options,
     args: options.args?.slice(),
@@ -751,6 +761,7 @@ async function runManagedCommandInner(
     memoryLimitBytes: _memoryLimitBytes,
     onMemoryScope: _onMemoryScope,
     timeoutMs,
+    deadlineAt,
     timeoutKillGraceMs,
     signalKillGraceMs,
     timeoutForceKillOnLeaderExit = false,
@@ -773,6 +784,22 @@ async function runManagedCommandInner(
     );
   }
   signal?.throwIfAborted();
+  const settlementReserve =
+    Math.max(
+      timeoutKillGraceMs ?? FORCE_KILL_DELAY_MS,
+      signalKillGraceMs ?? FORCE_KILL_DELAY_MS,
+      abortKillGraceMs ?? FORCE_KILL_DELAY_MS,
+    ) + (cleanupDrainTimeoutMs ?? PROCESS_GROUP_DRAIN_TIMEOUT_MS);
+  const executionDeadline = deadlineAt === undefined ? undefined : deadlineAt - settlementReserve;
+  const remainingExecution = () =>
+    executionDeadline === undefined
+      ? timeoutMs
+      : Math.min(timeoutMs ?? Infinity, Math.floor(executionDeadline - Date.now()));
+  if (executionDeadline !== undefined && executionDeadline <= Date.now()) {
+    throw Object.assign(new Error("Insufficient managed command settlement time"), {
+      code: "ETIMEDOUT",
+    });
+  }
   const managedStdio: StdioOptions =
     stdio === "inherit"
       ? ["inherit", "inherit", "inherit"]
@@ -807,6 +834,9 @@ async function runManagedCommandInner(
   const loading = loadManagedChildSpawner(platform);
   const spawnManagedChild = typeof loading === "function" ? loading : await loading;
   signal?.throwIfAborted();
+  if (executionDeadline !== undefined && executionDeadline <= Date.now()) {
+    throw Object.assign(new Error("Managed command admission expired"), { code: "ETIMEDOUT" });
+  }
   let releaseClaim = claimResources
     ? findVitestResourceOwner(
         commandEnv.TMPDIR || commandEnv.TMP || commandEnv.TEMP || tmpdir(),
@@ -902,6 +932,7 @@ async function runManagedCommandInner(
       forceKillDelayMs,
       forceKillOnLeaderExit,
       drainTimeoutMs: cleanupDrainTimeoutMs,
+      deadlineAt,
       areOutputPipesClosed: () => pendingOutputCloses.size === 0,
       isChildClosed: () => childClosed,
       onTerminated: releaseOwnership,
@@ -944,20 +975,29 @@ async function runManagedCommandInner(
         exit: received ?? status ?? 1,
       });
     });
-    if (timeoutMs !== undefined) {
-      timeoutTimer = setTimeout(() => {
-        try {
-          onTimeout?.({
-            elapsedMs: Date.now() - startedAt,
-            exit: observedExit,
-            stdout: outputProgress[0]?.snapshot() ?? null,
-            stderr: outputProgress[1]?.snapshot() ?? null,
-          });
-        } catch {
-          // Diagnostics must not replace the timeout or prevent joined cleanup.
-        }
-        void stop({ type: "timeout" }, "SIGTERM", timeoutKillGraceMs, timeoutForceKillOnLeaderExit);
-      }, timeoutMs);
+    const admittedTimeout = remainingExecution();
+    if (admittedTimeout !== undefined) {
+      timeoutTimer = setTimeout(
+        () => {
+          try {
+            onTimeout?.({
+              elapsedMs: Date.now() - startedAt,
+              exit: observedExit,
+              stdout: outputProgress[0]?.snapshot() ?? null,
+              stderr: outputProgress[1]?.snapshot() ?? null,
+            });
+          } catch {
+            // Diagnostics must not replace the timeout or prevent joined cleanup.
+          }
+          void stop(
+            { type: "timeout" },
+            "SIGTERM",
+            timeoutKillGraceMs,
+            timeoutForceKillOnLeaderExit,
+          );
+        },
+        Math.max(0, admittedTimeout),
+      );
     }
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) {
@@ -1047,6 +1087,7 @@ export async function finalizeManagedChild(
     forceKillDelayMs = FORCE_KILL_DELAY_MS,
     forceKillOnLeaderExit: initialForceKillOnLeaderExit = false,
     drainTimeoutMs = PROCESS_GROUP_DRAIN_TIMEOUT_MS,
+    deadlineAt: absoluteDeadline = Infinity,
     retainOutputOnFailure = false,
     areOutputPipesClosed,
     isChildClosed = () => true,
@@ -1058,6 +1099,7 @@ export async function finalizeManagedChild(
     forceKillDelayMs?: number;
     forceKillOnLeaderExit?: boolean;
     drainTimeoutMs?: number;
+    deadlineAt?: number;
     retainOutputOnFailure?: boolean;
     areOutputPipesClosed?: () => boolean;
     isChildClosed?: () => boolean;
@@ -1073,9 +1115,9 @@ export async function finalizeManagedChild(
   // Reserve half the existing drain budget for natural exit, half for cleanup.
   const startedAt = Date.now();
   const forceDelay = signal ? forceKillDelayMs : 0;
-  const naturalForceAt = startedAt + Math.floor(drainTimeoutMs / 2);
-  let forceAt = startedAt + forceDelay;
-  let deadline = forceAt + drainTimeoutMs;
+  const naturalForceAt = Math.min(absoluteDeadline, startedAt + Math.floor(drainTimeoutMs / 2));
+  let forceAt = Math.min(absoluteDeadline, startedAt + forceDelay);
+  let deadline = Math.min(absoluteDeadline, forceAt + drainTimeoutMs);
   let forced = !signal || platform === "win32";
   const signalErrors: unknown[] = [];
   const recordSignalError = (error: unknown) => {
@@ -1085,7 +1127,7 @@ export async function finalizeManagedChild(
   };
   const terminationOptions = {
     // Cancellation's loop owns observation time; do not delay its force-kill boundary here.
-    deadlineAt: signal ? startedAt : startedAt + drainTimeoutMs,
+    deadlineAt: Math.min(absoluteDeadline, signal ? startedAt : startedAt + drainTimeoutMs),
     platform,
     runTaskkill,
     onChildSignalError: recordSignalError,
@@ -1143,7 +1185,7 @@ export async function finalizeManagedChild(
           child.off("close", finish);
           resolve();
         };
-        const timer = setTimeout(finish, Math.max(0, startedAt + drainTimeoutMs / 2 - Date.now()));
+        const timer = setTimeout(finish, Math.max(0, naturalForceAt - Date.now()));
         child.once("close", finish);
       });
     }
@@ -1151,7 +1193,7 @@ export async function finalizeManagedChild(
       !signal &&
       (platform === "win32"
         ? inspectManagedProcessGroup(child, {
-            deadlineAt: startedAt + drainTimeoutMs,
+            deadlineAt: Math.min(absoluteDeadline, startedAt + drainTimeoutMs),
             errorPolicy: "indeterminate",
             platform,
           }) === "dead"
@@ -1180,8 +1222,8 @@ export async function finalizeManagedChild(
     // Normal Job output drainage shares the original budget. Windows cancellation
     // retains its existing post-taskkill allowance; POSIX probes remain bounded too.
     if (platform === "win32" && !normalJobExit) {
-      forceAt = Date.now() + forceDelay;
-      deadline = forceAt + drainTimeoutMs;
+      forceAt = Math.min(absoluteDeadline, Date.now() + forceDelay);
+      deadline = Math.min(absoluteDeadline, forceAt + drainTimeoutMs);
     }
     let groupState: "dead" | "indeterminate" | "live" = "indeterminate";
     let survivingPids: number[] | undefined;
@@ -1267,6 +1309,7 @@ export async function finalizeManagedChild(
       }
       if (
         groupState === "dead" &&
+        Date.now() <= absoluteDeadline &&
         exited &&
         isChildClosed() &&
         outputClosed() &&

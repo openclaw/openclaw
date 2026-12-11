@@ -85,10 +85,25 @@ docker_e2e_cleanup_container_run() {
   rm -f "$2"
 }
 
+docker_e2e_settlement_cmd() {
+  local deadline="$1" remaining timeout_bin
+  shift
+  remaining=$(( deadline - $(date +%s) ))
+  if [ "$remaining" -le 0 ]; then
+    echo "Docker settlement deadline expired; absence is unconfirmed" >&2
+    return 1
+  fi
+  timeout_bin="$(docker_e2e_timeout_bin)" || return 1
+  # Keep direct Docker descendants in the admitted process group and spend no
+  # second kill grace after the one absolute settlement deadline.
+  "$timeout_bin" --foreground --signal=KILL "${remaining}s" docker "$@" || return $?
+  [ "$(date +%s)" -lt "$deadline" ]
+}
+
 docker_e2e_settle_container_cidfile() {
   # Call only inside a bounded process owner (scheduler finalizer or lane).
   # Direct Docker children stay in that group; a nested watchdog could escape it.
-  local cidfile="$1" container_id remaining
+  local cidfile="$1" deadline="${2:-}" container_id remaining
   if [ -L "$cidfile" ] || { [ -e "$cidfile" ] && [ ! -f "$cidfile" ]; }; then
     echo "Docker producer CID must be a host-owned regular file" >&2
     return 1
@@ -105,10 +120,19 @@ docker_e2e_settle_container_cidfile() {
     echo "Docker producer CID is invalid" >&2
     return 1
   fi
-  docker rm -f "$container_id" >/dev/null 2>&1 || true
+  if [ -n "$deadline" ]; then
+    [[ "$deadline" =~ ^[0-9]+$ ]] || return 1
+    docker_e2e_settlement_cmd "$deadline" rm -f "$container_id" >/dev/null 2>&1 || true
+  else
+    docker rm -f "$container_id" >/dev/null 2>&1 || true
+  fi
   # A failed inspect is not absence. Require a successful daemon query after
   # removal, including when another cleanup already removed this exact ID.
-  remaining="$(docker ps -a --no-trunc --filter "id=$container_id" --format '{{.ID}}')" || return 1
+  if [ -n "$deadline" ]; then
+    remaining="$(docker_e2e_settlement_cmd "$deadline" ps -a --no-trunc --filter "id=$container_id" --format '{{.ID}}')" || return 1
+  else
+    remaining="$(docker ps -a --no-trunc --filter "id=$container_id" --format '{{.ID}}')" || return 1
+  fi
   if [ -n "$remaining" ]; then
     echo "Docker producer remains after cleanup; evidence publication refused" >&2
     return 1

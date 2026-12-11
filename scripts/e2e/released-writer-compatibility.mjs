@@ -62,8 +62,57 @@ export function checkFit({ platform, arch, memory, available, remaining }) {
   assert.ok(memory >= 14 * GiB, "host needs 14 GiB physical memory");
   assert.ok(available >= remaining + 2 * GiB, "complete private-copy route does not fit");
 }
+// No filesystem-wide delta is owned-allocation evidence. Until a complete
+// allocation inventory is available, every backing filesystem retains the full
+// remaining reservation, even after this route has written some of its files.
+export function routeFilesystems(roots) {
+  const filesystems = new Map();
+  for (const root of roots) {
+    const real = fs.realpathSync(root);
+    const stat = fs.statSync(real);
+    const space = fs.statfsSync(real);
+    const available = space.bavail * space.bsize;
+    const prior = filesystems.get(stat.dev);
+    filesystems.set(stat.dev, {
+      device: stat.dev,
+      paths: [...(prior?.paths ?? []), real],
+      available: Math.min(prior?.available ?? Infinity, available),
+    });
+  }
+  return [...filesystems.values()];
+}
+export function checkRouteFit(roots, remaining = 22 * GiB) {
+  const filesystems = routeFilesystems(roots);
+  for (const filesystem of filesystems) {
+    checkFit({
+      platform: process.platform,
+      arch: process.arch,
+      memory: os.totalmem(),
+      available: filesystem.available,
+      remaining,
+    });
+  }
+  return filesystems.map((filesystem) => Object.assign(filesystem, { remaining }));
+}
+export function operationBudget(workDeadline, cleanup = false, now = Date.now()) {
+  const deadlineAt = workDeadline + (cleanup ? 120_000 : 0);
+  // 5s qualification, 10s managed-child settlement, 15s scope settlement,
+  // and 5s scheduling/publication margin. Late entry cannot reset any part.
+  assert.ok(
+    Number.isSafeInteger(deadlineAt) && deadlineAt - now > 35_000,
+    "insufficient complete settlement budget",
+  );
+  return { deadlineAt, executionDeadline: deadlineAt - 30_000 };
+}
+
 function git(root, ...args) {
-  return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 30_000 }).trim();
+  const remaining = Number(process.env.RELEASED_WRITER_DEADLINE) * 1000 - Date.now();
+  assert.ok(remaining > 0, "source qualification deadline expired");
+  return execFileSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    timeout: Math.min(30_000, remaining),
+    killSignal: "SIGKILL",
+  }).trim();
 }
 export function verifyGuest(output, role) {
   assert.ok(roles[role]);
@@ -103,8 +152,8 @@ async function main() {
   assert.ok(
     Number.isSafeInteger(deadline) && deadline > Date.now() && deadline - Date.now() <= 17400_000,
   );
-  const startedAvailable = fs.statfsSync(work).bavail * fs.statfsSync(work).bsize;
   const growthUpper = 22 * GiB;
+  const allocationRoots = [source, before, work, output, os.tmpdir(), os.homedir(), "/"];
   const env = Object.fromEntries(
     [
       "PATH",
@@ -126,7 +175,13 @@ async function main() {
     npm_config_registry: "https://registry.npmjs.org",
     npm_config_userconfig: path.join(work, "empty.npmrc"),
     npm_config_cache: path.join(work, "npm-cache"),
+    DOCKER_HOST: process.env.DOCKER_HOST || "unix:///var/run/docker.sock",
   });
+  assert.match(env.DOCKER_HOST, /^unix:\/\//u, "hosted Docker must use a local daemon");
+  assert.ok(
+    fs.statSync(env.DOCKER_HOST.slice(7)).isSocket(),
+    "Docker endpoint is not a local socket",
+  );
   fs.writeFileSync(env.npm_config_userconfig, "", { flag: "wx", mode: 0o600 });
   const receipts = [];
   const save = (name, value) =>
@@ -134,23 +189,15 @@ async function main() {
       flag: "wx",
     });
   const fit = () => {
-    const stat = fs.statfsSync(work);
-    const available = stat.bavail * stat.bsize;
-    checkFit({
-      platform: process.platform,
-      arch: process.arch,
-      memory: os.totalmem(),
-      available,
-      remaining: Math.max(0, growthUpper - Math.max(0, startedAvailable - available)),
-    });
+    const filesystems = checkRouteFit(allocationRoots, growthUpper);
     assert.ok(Date.now() < deadline, "released-writer cell expired");
+    return filesystems;
   };
   async function run(label, bin, args, cwd = source, extra = {}, cleanup = false) {
-    const operationDeadline = deadline + (cleanup ? 120_000 : 0);
+    const budget = operationBudget(deadline, cleanup);
     if (!cleanup) {
       fit();
     }
-    assert.ok(Date.now() < operationDeadline, "operation deadline expired");
     const log = path.join(output, `${label}.log`);
     const fd = fs.openSync(log, "wx", 0o600);
     const abort = new AbortController();
@@ -171,10 +218,15 @@ async function main() {
         bin,
         args,
         cwd,
-        env: { ...env, ...extra },
+        env: {
+          ...env,
+          ...extra,
+          RELEASED_WRITER_SETTLEMENT_DEADLINE: String(Math.floor(budget.executionDeadline / 1000)),
+        },
         stdio: ["ignore", fd, fd],
         memoryLimitBytes: label.endsWith("-proof") || cleanup ? 512 * 1024 ** 2 : 12 * GiB,
-        timeoutMs: Math.max(1, operationDeadline - Date.now()),
+        timeoutMs: Math.max(1, budget.executionDeadline - Date.now()),
+        deadlineAt: budget.deadlineAt,
         signal: abort.signal,
         requireProcessTreeExit: true,
         waitForCleanupRelease: true,
@@ -191,6 +243,8 @@ async function main() {
         cwd,
         status: status ?? null,
         elapsedMs: Date.now() - at,
+        deadlineAt: budget.deadlineAt,
+        settlement: status === undefined ? "failed-or-unconfirmed" : "joined",
         bytes,
       });
       fs.writeFileSync(
@@ -208,9 +262,22 @@ async function main() {
     platform: process.platform,
     arch: process.arch,
     memory: os.totalmem(),
-    startedAvailable,
+    filesystems: fit(),
     growthUpper,
     deadline,
+  });
+  await run("docker-info", "docker", ["info", "--format", "{{json .}}"]);
+  const dockerInfo = JSON.parse(fs.readFileSync(path.join(output, "docker-info.log"), "utf8"));
+  // The ordinary overlay2 driver keeps the daemon-owned image/build graph in
+  // DockerRootDir. An external snapshotter needs its actual backing-root join.
+  assert.equal(dockerInfo.Driver, "overlay2", "unbound Docker snapshotter backing store");
+  assert.ok(path.isAbsolute(dockerInfo.DockerRootDir));
+  allocationRoots.push(fs.realpathSync(dockerInfo.DockerRootDir));
+  save("allocation-filesystems.json", {
+    dockerRoot: dockerInfo.DockerRootDir,
+    driver: dockerInfo.Driver,
+    credit: 0,
+    filesystems: fit(),
   });
   await run("release-pack", "npm", [
     "pack",
@@ -320,6 +387,7 @@ async function main() {
         fs.constants.COPYFILE_EXCL,
       );
     }
+    let proofFailure;
     try {
       await run(
         `${role}-proof`,
@@ -336,7 +404,13 @@ async function main() {
         source,
         { RELEASED_WRITER_DEADLINE: String(deadline / 1000) },
       );
-    } finally {
+    } catch (error) {
+      proofFailure =
+        error instanceof Error
+          ? error
+          : new Error("Released-writer proof failed", { cause: error });
+    }
+    try {
       await run(
         `${role}-settle`,
         "bash",
@@ -345,6 +419,18 @@ async function main() {
         {},
         true,
       );
+    } catch (error) {
+      save(`${role}-settlement-unconfirmed.json`, {
+        cleanupDeadline: deadline + 120_000,
+        at: Date.now(),
+        reason: String(error),
+        priorFailure: proofFailure?.message ?? null,
+        containerAbsenceConfirmed: false,
+      });
+      throw error;
+    }
+    if (proofFailure !== undefined) {
+      throw proofFailure;
     }
     const report = JSON.parse(fs.readFileSync(path.join(output, `${role}.json`), "utf8"));
     save(`${role}-verified.json`, {
@@ -353,6 +439,7 @@ async function main() {
     });
     if (role === "before") {
       fs.rmSync(before, { recursive: true });
+      allocationRoots.splice(allocationRoots.indexOf(before), 1);
     }
   }
   save("result.json", {

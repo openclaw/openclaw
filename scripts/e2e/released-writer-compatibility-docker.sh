@@ -9,7 +9,7 @@ case "$operation" in
     output="${3:?output}"
     role="${4:?role}"
     case "$role" in before | candidate) ;; *) exit 2 ;; esac
-    docker_e2e_settle_container_cidfile "$output/$role.cid"
+    docker_e2e_settle_container_cidfile "$output/$role.cid" "${RELEASED_WRITER_SETTLEMENT_DEADLINE:?deadline}"
     if [ -s "$output/$role.cid" ]; then
       printf 'settled exact CID %s\n' "$(cat "$output/$role.cid")" > "$output/$role-settlement.txt"
     else
@@ -41,7 +41,7 @@ case "$operation" in
     settle() {
       status=$?
       trap - EXIT
-      docker_e2e_settle_container_cidfile "$DOCKER_E2E_CONTAINER_CIDFILE" || status=1
+      docker_e2e_settle_container_cidfile "$DOCKER_E2E_CONTAINER_CIDFILE" "${RELEASED_WRITER_SETTLEMENT_DEADLINE:?deadline}" || status=1
       exit "$status"
     }
     trap settle EXIT

@@ -17,14 +17,34 @@ export async function runLinuxMemoryCommand(
   // creation and let a failed contender stop another command during cleanup.
   const unit = "openclaw-check-" + randomUUID() + ".scope";
   options.signal?.throwIfAborted();
-  const control = (args: string[]) =>
-    spawnSync("systemctl", ["--user", ...args, unit], {
+  const scopeDeadline = options.deadlineAt ?? Infinity;
+  // The outer owner retains time for kill, stop, and an independent extinction probe.
+  const innerDeadline = options.deadlineAt === undefined ? undefined : scopeDeadline - 15_000;
+  const control = (args: string[]) => {
+    const remaining = Math.floor(scopeDeadline - Date.now());
+    if (remaining <= 0) {
+      return { error: new Error("Memory scope deadline expired"), stdout: "", status: null };
+    }
+    const result = spawnSync("systemctl", ["--user", ...args, unit], {
       encoding: "utf8",
-      timeout: 5_000,
+      timeout: Math.min(5_000, remaining),
       killSignal: "SIGKILL",
       env: options.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    return Date.now() > scopeDeadline
+      ? {
+          error: new Error("Memory scope observation exceeded its deadline"),
+          stdout: "",
+          status: null,
+        }
+      : result;
+  };
+  if (innerDeadline !== undefined && innerDeadline - Date.now() <= 15_000) {
+    throw Object.assign(new Error("Insufficient memory-scope settlement time"), {
+      code: "ETIMEDOUT",
+    });
+  }
   // Qualification precedes creation: unavailable backends must not strand admission.
   const initial = control(["show", "--property=LoadState"]);
   if (initial.error || !initial.stdout?.includes("LoadState=not-found")) {
@@ -43,7 +63,7 @@ export async function runLinuxMemoryCommand(
     // escalate systemd's longer stop timer, so kill any remaining owned descendants.
     control(["kill", "--kill-whom=all", "--signal=SIGKILL"]);
     control(["stop"]);
-    const deadline = Date.now() + 5_000;
+    const deadline = Math.min(scopeDeadline, Date.now() + 5_000);
     let empty: boolean;
     do {
       const state = control([
@@ -80,7 +100,10 @@ export async function runLinuxMemoryCommand(
       if (empty) {
         break;
       }
-      await delay(50);
+      if (Date.now() >= deadline) {
+        break;
+      }
+      await delay(Math.min(50, deadline - Date.now()));
     } while (Date.now() < deadline);
     // A failed scope can still contain descendants after a SIGKILL timeout.
     // Only kernel extinction or manager-confirmed removal releases admission.
@@ -106,6 +129,7 @@ export async function runLinuxMemoryCommand(
   try {
     return await run({
       ...command,
+      ...(innerDeadline === undefined ? {} : { deadlineAt: innerDeadline }),
       // Cgroup ownership starts cleanup at launcher exit, even when a detached
       // descendant still holds output open and the caller supplied no deadline.
       requireProcessTreeExit: true,
