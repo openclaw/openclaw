@@ -256,7 +256,7 @@ suite.define(() => {
       const copy = notice.getByRole("button", { name: "Copy error", exact: true });
       const panel = notice.getByRole("dialog", { name: "Couldn’t finish this reply" });
       const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
-      const earlier = notice.getByText("Earlier failure");
+      const earlier = notice.getByText("Previous");
       expect(await earlier.count()).toBe(0);
       if (captureUiProofEnabled) {
         const frame = await takeControlUiScreenshotFrame(page, notice, [toggle, retryButton], {

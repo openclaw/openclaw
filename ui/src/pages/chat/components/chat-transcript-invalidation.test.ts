@@ -535,7 +535,7 @@ describe("chat transcript invalidation", () => {
       rerender();
       await flushDeferredRowPrune();
       expect(find(container, ".chat-run-failure__retry")).toBeNull();
-      expect(required(container, ".chat-run-failure").textContent).toContain("Earlier failure");
+      expect(required(container, ".chat-run-failure").textContent).toContain("Previous");
       expect(prepare).not.toHaveBeenCalled();
 
       const failureTime = ".chat-run-failure__repeat";

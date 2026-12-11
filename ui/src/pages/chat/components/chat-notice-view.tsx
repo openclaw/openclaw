@@ -1,8 +1,6 @@
 import { createMemo, Show } from "solid-js";
 import { formatTimeMs } from "../../../lib/format.ts";
 import { getLocale, t } from "../../../lib/reactive/i18n.ts";
-// The system-notice projection registers the catalog used by these rows.
-import "../chat-system-notice.ts";
 import { ChatNoticeDetails, type ChatNoticeProps } from "./chat-divider.tsx";
 import { ChatRunFailureNotice } from "./chat-run-failure-notice.tsx";
 
@@ -50,7 +48,7 @@ function FailureNotice(props: ChatNoticeProps) {
         feedback={feedback()}
         metadata={
           (props.recovery && failure().runId !== props.recovery.failureActionsRunId
-            ? ` · ${t("chat.systemNotice.earlierFailure")}`
+            ? ` · ${t("common.previous")}`
             : "") +
           (props.item.timestamp && getLocale() ? ` · ${formatTimeMs(props.item.timestamp)}` : "")
         }
