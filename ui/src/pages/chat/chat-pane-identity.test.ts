@@ -691,7 +691,6 @@ describe("chat pane message cuts", () => {
           id: expect.stringMatching(/^att-/),
           mimeType: "image/png",
           dataUrl: "data:image/png;base64,aW1hZ2U=",
-          sizeBytes: 5,
         },
       ],
       draft: "edit me",

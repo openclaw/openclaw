@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateSessionsBranchesListParams,
@@ -161,6 +165,10 @@ async function mutatePreparedSessionAtMessage({
   assertSourceCurrent: () => void;
 }): Promise<void> {
   const { params, respond, context, client } = options;
+  const includeAttachmentWarnings = hasGatewayClientCap(
+    client?.connect.caps,
+    GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
+  );
   const memory = getSessionActorStorageBinding({
     sessionKey: initial.canonicalKey,
     agentId: initial.agentId,
@@ -612,6 +620,25 @@ async function mutatePreparedSessionAtMessage({
       }
       const committedResult = result;
       const complete = async () => {
+        const editorPayload = {
+          ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
+          ...("editorText" in committedResult && committedResult.editorText
+            ? { editorText: committedResult.editorText }
+            : {}),
+        };
+        const responseBytes = Buffer.byteLength(
+          JSON.stringify({
+            type: "res",
+            id: options.req.id,
+            ok: true,
+            payload: {
+              ...editorPayload,
+              editorAttachments: [],
+              ...(includeAttachmentWarnings ? { editorAttachmentsIncomplete: true } : {}),
+            },
+          }),
+          "utf8",
+        );
         const editor =
           action === "switch"
             ? { attachments: [], incomplete: false }
@@ -621,6 +648,7 @@ async function mutatePreparedSessionAtMessage({
                 "editorAttachments" in committedResult
                   ? committedResult.editorAttachments
                   : undefined,
+                responseBytes,
               );
         if (action !== "fork") {
           // The committed cut retires captured inputs while the mutation still fences claims.
@@ -639,12 +667,11 @@ async function mutatePreparedSessionAtMessage({
           action === "switch"
             ? {}
             : {
-                ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
-                ...("editorText" in committedResult && committedResult.editorText
-                  ? { editorText: committedResult.editorText }
-                  : {}),
+                ...editorPayload,
                 ...(editor.attachments.length > 0 ? { editorAttachments: editor.attachments } : {}),
-                ...(editor.incomplete ? { editorAttachmentsIncomplete: true } : {}),
+                ...(editor.incomplete && includeAttachmentWarnings
+                  ? { editorAttachmentsIncomplete: true }
+                  : {}),
               },
           undefined,
         );

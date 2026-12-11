@@ -248,7 +248,8 @@ extension OpenClawChatViewModel {
         self.attachments = (editorAttachments ?? []).enumerated().compactMap { index, attachment in
             guard let contentType = UTType(mimeType: attachment.mimeType) else { return nil }
             let isImage = contentType.conforms(to: .image)
-            let limit = isImage ? limits.maxImageBytes : limits.maxBytes
+            let isDocument = attachment.mimeType.hasPrefix("application/") || attachment.mimeType.hasPrefix("text/")
+            let limit = isDocument ? limits.maxBytes : Self.maxAttachmentBytes
             guard attachment.data.utf8.count <= ((limit + 2) / 3) * 4,
                   let data = Data(base64Encoded: attachment.data),
                   data.count <= limit
@@ -263,7 +264,7 @@ extension OpenClawChatViewModel {
         }
         if incomplete || self.attachments.count < (editorAttachments?.count ?? 0) {
             self.errorText = String(
-                localized: "Some attachments could not be restored. Attach them again before sending.")
+                localized: "Couldn’t load this attachment. Try again.")
         }
     }
 

@@ -1665,7 +1665,7 @@ class MainViewModel internal constructor(
     val guard = chatComposerState.textDrafts.captureForRestore(owner)
     viewModelScope.launch {
       val result = ensureRuntime().rewindChatAtEntry(entryId) ?: return@launch
-      chatComposerState.restoreSessionEditor(guard, result.editorText, result.editorAttachments, result.editorAttachmentsIncomplete)
+      chatComposerState.restoreSessionEditor(guard, result.editorText, result.editorAttachments)
     }
   }
 
@@ -1677,7 +1677,7 @@ class MainViewModel internal constructor(
     if (!isCurrentChatSelection(owner, selectionGeneration)) return
     viewModelScope.launch {
       val result = ensureRuntime().forkChatAtEntry(entryId, owner, selectionGeneration) ?: return@launch
-      chatComposerState.seedForkDraft(owner.copy(sessionKey = result.sessionKey), result.editorText, result.editorAttachments, result.editorAttachmentsIncomplete)
+      chatComposerState.seedForkDraft(owner.copy(sessionKey = result.sessionKey), result.editorText, result.editorAttachments)
     }
   }
 

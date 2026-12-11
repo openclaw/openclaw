@@ -328,8 +328,6 @@ const catalog = {
     outboxRecoveryDeleteConflict:
       "This saved copy changed while you were reviewing it. Nothing was deleted. Reload and review it again.",
     attachments: {
-      restoreIncomplete:
-        "Some attachments could not be restored. Attach them again before sending.",
       allowImage: "Allow image",
       attachedFile: "Attached file",
       audio: "Audio",

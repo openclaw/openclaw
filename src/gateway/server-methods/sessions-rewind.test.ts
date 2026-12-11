@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionsForkResult } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -104,6 +105,7 @@ import {
 import { listSessionStateEventsSince } from "../../sessions/session-state-events.js";
 import { upsertSessionUpstreamLink } from "../../sessions/session-upstream-links.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 
 // One teardown owns drainage and deletion so a failed drain retains the fixture root.
@@ -123,7 +125,6 @@ const imageAttachment = {
 };
 const editorReply = {
   editorText: "edit me",
-  editorAttachmentsIncomplete: true,
   editorAttachments: [
     { mimeType: "image/png", data: "aW1hZ2U=" },
     imageAttachment,
@@ -131,6 +132,15 @@ const editorReply = {
     { mimeType: "application/pdf", data: documentData.toString("base64"), fileName: "report.pdf" },
   ],
 };
+
+function editorWarningClient(): GatewayClient {
+  return {
+    connect: {
+      ...gatewayConnect(["operator.admin"]),
+      caps: [GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS],
+    },
+  };
+}
 
 function sourceStore() {
   return resolveSessionStorePathCore(undefined, { agentId: "main" });
@@ -505,6 +515,7 @@ describe("session message-cut methods", () => {
       } as GatewayClient,
     });
     expectReplyFields(fork, { ...editorReply, sessionKey: expect.any(String) });
+    expect(fork.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachmentsIncomplete");
     expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(4);
     expect(mocks.readMediaBuffer).toHaveBeenCalledWith(
       storedImageId,
@@ -532,12 +543,21 @@ describe("session message-cut methods", () => {
 
     const rewind = await invoke("sessions.rewind", "user-entry");
     expectCutReply(rewind, editorReply);
+    expect(rewind.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachmentsIncomplete");
     expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(8);
     expect((await readEntry())?.sandboxMode).toBe("off");
     expect((await entries()).map((row) => row.sessionKey).toSorted()).toEqual(
       [sessionKey, forkKey ?? ""].toSorted(),
     );
   });
+
+  it.each(["sessions.fork", "sessions.rewind"] as const)(
+    "%s reports skipped media only to a client that accepts editor warnings",
+    async (method) => {
+      const respond = await invoke(method, "user-entry", { client: editorWarningClient() });
+      expectReplyFields(respond, { ...editorReply, editorAttachmentsIncomplete: true });
+    },
+  );
 
   it.each(["sessions.fork", "sessions.rewind"] as const)(
     "%s restores an admitted document above the image limit byte-for-byte",
@@ -573,13 +593,9 @@ describe("session message-cut methods", () => {
       await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
 
       const restricted = await invoke("sessions.fork", "document-entry", {
+        client: editorWarningClient(),
         context: context({ agents: { ...cfg.agents, defaults: { mediaMaxMb: 4 } } }),
       });
-      expectReplyFields(restricted, {
-        editorText: "Keep these notes",
-        editorAttachmentsIncomplete: true,
-      });
-      expect(restricted.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachments");
 
       const respond = await invoke(method, "document-entry");
       expectReplyFields(respond, { editorText: "Keep these notes" });
@@ -590,8 +606,94 @@ describe("session message-cut methods", () => {
       expect(restored.mimeType).toBe("application/pdf");
       expect(restored.fileName).toBe("notes.pdf");
       expect(Buffer.from(restored.data, "base64").equals(bytes)).toBe(true);
+      expectReplyFields(restricted, {
+        editorText: "Keep these notes",
+        editorAttachmentsIncomplete: true,
+      });
+      expect(restricted.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachments");
     },
   );
+
+  it("keeps the stored-image ceiling without imposing it on inline image history", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    const { resolveEditorMediaAttachments } = await import("./session-rewind-editor-media.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const image = Buffer.alloc(5 * 1024 * 1024, 0x41);
+    const larger = Buffer.concat([image, Buffer.from([0x41])]);
+    const stored = await Promise.all(
+      [image, larger].map((bytes) =>
+        saveMediaBuffer(bytes, "image/png", "inbound", bytes.length, "image.png"),
+      ),
+    );
+    const result = await resolveEditorMediaAttachments(
+      stored.map(({ id }) => ({
+        path: `media://inbound/${id}`,
+        contentType: "image/png",
+      })),
+      cfg,
+    );
+    expect(result.incomplete).toBe(true);
+    expect(result.attachments).toHaveLength(1);
+    expect(Buffer.from(result.attachments[0]!.data, "base64").equals(image)).toBe(true);
+
+    const inline = { mimeType: "image/png", data: larger.toString("base64") };
+    expect(await resolveEditorMediaAttachments(undefined, cfg, [inline])).toEqual({
+      attachments: [inline],
+      incomplete: false,
+    });
+  });
+
+  it("charges escaped prompt and attachment metadata to the full reply frame", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    const { MAX_PAYLOAD_BYTES } = await import("../payload-limits.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const large = Buffer.alloc(18 * 1024 * 1024, 0x41);
+    const saved = await saveMediaBuffer(
+      large,
+      "application/pdf",
+      "inbound",
+      large.length,
+      "large.pdf",
+    );
+    const small = await saveMediaBuffer(Buffer.from("ok"), "text/plain", "inbound", 2, "small.txt");
+    const prompt = "\u0000".repeat(512 * 1024);
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "large-editor-entry",
+      parentId: "assistant-entry",
+      message: {
+        role: "user",
+        content: prompt,
+        __openclaw: {
+          media: [
+            {
+              url: `media://inbound/${saved.id}`,
+              contentType: "application/pdf",
+              fileName: "large.pdf",
+            },
+            {
+              url: `media://inbound/${small.id}`,
+              contentType: "text/plain",
+              fileName: "small.txt",
+            },
+          ],
+        },
+      },
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const respond = await invoke("sessions.fork", "large-editor-entry", {
+      client: editorWarningClient(),
+    });
+    expectReplyFields(respond, { editorText: prompt, editorAttachmentsIncomplete: true });
+    const payload = respond.mock.calls[0]?.[1] as SessionsForkResult;
+    expect(payload.editorAttachments?.map((attachment) => attachment.fileName)).toEqual([
+      "small.txt",
+    ]);
+    expect(
+      Buffer.byteLength(JSON.stringify({ type: "res", id: "test", ok: true, payload }), "utf8"),
+    ).toBeLessThanOrEqual(MAX_PAYLOAD_BYTES);
+  });
 
   it("bounds combined inline and stored editor attachments to one frame", async () => {
     const { readMediaBuffer, saveMediaBuffer } =

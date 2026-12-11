@@ -17,10 +17,10 @@ import {
   getChatAttachmentVideoPosterUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
+  replaceChatAttachmentsFromEditor,
 } from "./attachment-payload-store.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatWorkContext } from "./chat-work-context.ts";
-import { replaceChatAttachmentsFromEditor } from "./components/chat-attachment-admission.ts";
 import { AssistantAttachments } from "./components/chat-message-attachments-solid.tsx";
 import { projectMessageMedia } from "./components/chat-message-media-projection.ts";
 import { stubObjectUrls } from "./components/chat-message-media.test-helpers.ts";
@@ -216,7 +216,7 @@ it.each(["application/pdf", "text/plain"])(
     const data = Buffer.alloc(6 * 1024 * 1024, 0xab).toString("base64");
     const restored = replaceChatAttachmentsFromEditor(
       [],
-      { editorAttachments: [{ mimeType, data, fileName: "attachment.bin" }] },
+      [{ mimeType, data, fileName: "attachment.bin" }],
       { maxBytes: 8 * 1024 * 1024, maxImageBytes: 5 * 1024 * 1024, maxBatchBytes: 8 * 1024 * 1024 },
     );
     owned.push(...restored);
@@ -226,7 +226,7 @@ it.each(["application/pdf", "text/plain"])(
   },
 );
 
-it("retains validation and the advertised image, file and batch limits on restored attachments", () => {
+it("retains validation, document admission and aggregate limits on restored attachments", () => {
   const attachment = (fileName: string, mimeType: string, bytes: number) => ({
     fileName,
     mimeType,
@@ -234,19 +234,32 @@ it("retains validation and the advertised image, file and batch limits on restor
   });
   const restored = replaceChatAttachmentsFromEditor(
     [],
-    {
-      editorAttachments: [
-        attachment("large-image", "image/png", 6),
-        attachment("large-file", "application/pdf", 9),
-        { fileName: "bad-bytes", mimeType: "application/pdf", data: "%%%" },
-        { fileName: "bad-mime", mimeType: "invalid", data: "YQ==" },
-        attachment("image", "image/png", 5),
-        attachment("document", "application/pdf", 8),
-        attachment("overflow", "text/plain", 1),
-      ],
-    },
+    [
+      attachment("large-file", "application/pdf", 9),
+      { fileName: "bad-bytes", mimeType: "application/pdf", data: "%%%" },
+      { fileName: "bad-mime", mimeType: "invalid", data: "YQ==" },
+      attachment("image", "image/png", 5),
+      attachment("document", "application/pdf", 8),
+      attachment("overflow", "text/plain", 1),
+    ],
     { maxBytes: 8, maxImageBytes: 5, maxBatchBytes: 13 },
   );
   owned.push(...restored);
   expect(restored.map(({ fileName }) => fileName)).toEqual(["image", "document"]);
+});
+
+it("preserves the restored-image ceiling even when upload admits a larger image", () => {
+  const image = Buffer.alloc(5 * 1024 * 1024, 0x41).toString("base64");
+  const larger = Buffer.alloc(5 * 1024 * 1024 + 1, 0x41).toString("base64");
+  const restored = replaceChatAttachmentsFromEditor(
+    [],
+    [
+      { mimeType: "image/png", data: image, fileName: "within.png" },
+      { mimeType: "image/png", data: larger, fileName: "above.png" },
+    ],
+    { maxBytes: 8 * 1024 * 1024, maxImageBytes: 6 * 1024 * 1024, maxBatchBytes: 16 * 1024 * 1024 },
+  );
+  owned.push(...restored);
+  expect(restored.map(({ fileName }) => fileName)).toEqual(["within.png"]);
+  expect(getChatAttachmentDataUrl(restored[0]!)).toBe(`data:image/png;base64,${image}`);
 });

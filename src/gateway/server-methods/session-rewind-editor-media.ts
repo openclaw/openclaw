@@ -1,8 +1,9 @@
 import path from "node:path";
 import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
+import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseInboundMediaUri } from "../../media/media-reference.js";
-import { readMediaBuffer } from "../../media/store.js";
+import { MEDIA_MAX_BYTES, readMediaBuffer } from "../../media/store.js";
 import { resolveChatAttachmentFrameBudgetBytes } from "../../shared/chat-attachment-frame-budget.js";
 import { resolveChatAttachmentPolicy } from "../chat-attachment-policy.js";
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
@@ -15,16 +16,23 @@ export async function resolveEditorMediaAttachments(
   refs: Array<{ path: string; contentType: string; fileName?: string }> | undefined,
   cfg: OpenClawConfig,
   inline: readonly EditorAttachment[] = [],
+  responseBytes = 0,
 ): Promise<{ attachments: EditorAttachment[]; incomplete: boolean }> {
   const policy = resolveChatAttachmentPolicy(cfg);
   let remaining = resolveChatAttachmentFrameBudgetBytes(MAX_PAYLOAD_BYTES);
-  const limitFor = (mimeType: string) =>
-    Math.min(mimeType.startsWith("image/") ? policy.maxImageBytes : policy.maxBytes, remaining);
+  let remainingWireBytes = Math.max(0, MAX_PAYLOAD_BYTES - responseBytes);
+  const metadataBytes = (attachment: Omit<EditorAttachment, "data">) =>
+    Buffer.byteLength(JSON.stringify({ ...attachment, data: "" }), "utf8") + 1;
   const attachments: EditorAttachment[] = [];
   let incomplete = inline.length > EDITOR_MEDIA_REF_LIMIT;
   for (const attachment of inline.slice(0, EDITOR_MEDIA_REF_LIMIT)) {
-    const limit = limitFor(attachment.mimeType);
-    if (attachment.data.length > Math.ceil(limit / 3) * 4 || !isValidBase64(attachment.data)) {
+    const overhead = metadataBytes(attachment);
+    const limit = remaining;
+    if (
+      attachment.data.length > remainingWireBytes - overhead ||
+      attachment.data.length > Math.ceil(limit / 3) * 4 ||
+      !isValidBase64(attachment.data)
+    ) {
       incomplete = true;
       continue;
     }
@@ -35,6 +43,7 @@ export async function resolveEditorMediaAttachments(
     }
     attachments.push(attachment);
     remaining -= bytes;
+    remainingWireBytes -= overhead + attachment.data.length;
   }
   const seen = new Set<string>();
   for (const ref of refs ?? []) {
@@ -53,19 +62,26 @@ export async function resolveEditorMediaAttachments(
       incomplete = true;
       break;
     }
-    const limit = limitFor(ref.contentType);
+    const metadata = {
+      mimeType: ref.contentType,
+      ...(ref.fileName ? { fileName: ref.fileName } : {}),
+    };
+    const overhead = metadataBytes(metadata);
+    const limit = Math.min(
+      mediaKindFromMime(ref.contentType) === "document" ? policy.maxBytes : MEDIA_MAX_BYTES,
+      remaining,
+      Math.floor(Math.max(0, remainingWireBytes - overhead) / 4) * 3,
+    );
     if (limit <= 0) {
       incomplete = true;
-      break;
+      continue;
     }
     try {
       const media = await readMediaBuffer(id, "inbound", limit);
-      attachments.push({
-        mimeType: ref.contentType,
-        data: media.buffer.toString("base64"),
-        ...(ref.fileName ? { fileName: ref.fileName } : {}),
-      });
+      const data = media.buffer.toString("base64");
+      attachments.push({ ...metadata, data });
       remaining -= media.buffer.length;
+      remainingWireBytes -= overhead + data.length;
     } catch {
       incomplete = true;
     }

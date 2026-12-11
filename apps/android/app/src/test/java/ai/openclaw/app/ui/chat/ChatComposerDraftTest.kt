@@ -112,8 +112,7 @@ class ChatComposerDraftTest {
     for (textOnly in listOf(true, false)) {
       val state = ChatComposerStateStore()
       if (textOnly) state.textDrafts[child] = "new caption" else state.addAttachments(child, listOf(image))
-      state.seedForkDraft(child, "forked prompt", emptyList(), incomplete = true)
-      assertEquals(null, state.attachmentNotices.value[child])
+      state.seedForkDraft(child, "forked prompt", emptyList())
       assertEquals(if (textOnly) "new caption" else "", state.textDrafts[child])
       assertEquals(if (textOnly) emptyList() else listOf(image), state.attachments.value[child].orEmpty())
     }
@@ -127,8 +126,7 @@ class ChatComposerDraftTest {
     val guard = state.textDrafts.captureForRestore(owner)
     state.addAttachments(owner, listOf(existing))
 
-    state.restoreSessionEditor(guard, "", listOf(SessionEditorAttachment("application/pdf", "Yg==", "report.pdf")), incomplete = true)
-    assertEquals(ChatComposerAttachmentNotice.Attachment, state.attachmentNotices.value[owner])
+    state.restoreSessionEditor(guard, "", listOf(SessionEditorAttachment("application/pdf", "Yg==", "report.pdf")))
 
     val restored = requireNotNull(state.attachments.value[owner]).single()
     assertEquals("application/pdf", restored.mimeType)
@@ -600,8 +598,7 @@ class ChatComposerDraftTest {
     state.textDrafts[owner] = "before"
     val guard = state.textDrafts.captureForRestore(owner)
     state.textDrafts[owner] = "typed while waiting"
-    state.restoreSessionEditor(guard, "rewound text", emptyList(), incomplete = true)
-    assertEquals(null, state.attachmentNotices.value[owner])
+    state.restoreSessionEditor(guard, "rewound text", emptyList())
     assertEquals("typed while waiting", state.textDrafts[owner])
   }
 
