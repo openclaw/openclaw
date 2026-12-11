@@ -7,6 +7,7 @@ import {
 } from "../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
+  isAcpSessionKey,
   isSubagentSessionKey,
   normalizeAgentId,
   normalizeDefaultMainSessionAliasForUi,
@@ -98,7 +99,11 @@ export function projectSidebarAgentSessionRows({
   });
   const allowedAgents = new Set(agentIds);
   const inScope = (row: GatewaySessionRow) =>
-    !grouped || allowedAgents.has(resolveUiSessionRowAgentId(row, defaultAgentId));
+    !grouped ||
+    allowedAgents.has(resolveUiSessionRowAgentId(row, defaultAgentId)) ||
+    // Retained ACP sessions can outlive their configured owner. Keep them
+    // discoverable in the shared all-agent roster after that owner is removed.
+    isAcpSessionKey(row.key);
   const lineageRoot = host.sessionData.activeSessionLineageRoot;
   const knownRows = grouped
     ? collectSidebarSessionRowsByKey({
