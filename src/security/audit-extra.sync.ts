@@ -723,7 +723,6 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
     }
   }
 
-  // These refusals depend on inherited flags and workspace roots, not just raw binds.
   const bindAgents = agents.length > 0 ? agents : [{ id: DEFAULT_AGENT_ID, sandbox: undefined }];
   for (const agent of bindAgents) {
     if (!defaultDocker?.binds?.length && !agent.sandbox?.docker?.binds?.length) {

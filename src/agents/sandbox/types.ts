@@ -48,7 +48,6 @@ type RequiredDockerConfigKeys =
 
 export type SandboxDockerConfig = Omit<SandboxDockerSettings, RequiredDockerConfigKeys> &
   Required<Pick<SandboxDockerSettings, RequiredDockerConfigKeys>> & {
-    /** Diagnostic provenance for per-agent binds and overrides. */
     agentBindSource?: {
       agentId: string;
       startIndex?: number;

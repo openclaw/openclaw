@@ -55,7 +55,6 @@ function normalizeForHash(value: unknown): unknown {
 
 /** Computes the sandbox container config hash. */
 export function computeSandboxConfigHash(input: SandboxHashInput): string {
-  // Bind provenance only changes diagnostics, not the container being reused.
   const { agentBindSource: _agentBindSource, ...docker } = input.docker;
   return hashTextSha256(JSON.stringify(normalizeForHash({ ...input, docker })));
 }

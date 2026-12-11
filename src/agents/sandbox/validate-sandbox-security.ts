@@ -279,7 +279,6 @@ function formatBindRefusal(
   );
 }
 
-/** Report the same bind refusals creation stops at, in the same order. */
 export function* iterateSandboxBindRefusals(cfg: BindValidationConfig) {
   if (!cfg.binds?.length) {
     return;
@@ -291,7 +290,6 @@ export function* iterateSandboxBindRefusals(cfg: BindValidationConfig) {
       continue;
     }
 
-    // Check both lexical and canonical sources against blocked paths.
     let reason: BlockedBindReason | null = getBlockedBindReason(bind);
     if (!reason && cfg.dangerouslyAllowReservedContainerTargets !== true) {
       reason = getReservedTargetReason(bind);
