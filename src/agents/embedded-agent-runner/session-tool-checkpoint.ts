@@ -20,7 +20,7 @@ type PublicationListing = ToolDefinition &
 export type ToolSurface = {
   routeKey: string;
   historyId: string | null;
-  /** Digest of tool policy; a change starts a new pin. */
+  /** Digest of tool policy and participation scope; a change starts a new pin. */
   toolPolicy: string;
   /** Absent until the series' first request pins its tools; a listing can precede it. */
   tools?: ToolDefinition[];
@@ -69,7 +69,7 @@ function selectToolSurfaceCheckpoint<T extends { type: string }>(
   return undefined;
 }
 
-/** Configuration a pin depends on. */
+/** Configuration and admitted participation scope a pin depends on. */
 export function resolveSessionToolPolicyDigest(
   config: OpenClawConfig | undefined,
   agentId: string,

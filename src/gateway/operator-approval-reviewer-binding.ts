@@ -31,7 +31,6 @@ export type OperatorApprovalExecSelection = Readonly<{
   ordinary: boolean;
 }>;
 
-/** Selection overrides reviewer bindings for the participation approvals it names. */
 export function matchesOperatorApprovalSelection(
   record: { id: string; reviewerDeviceIds?: readonly string[] | null },
   reviewerDeviceId: string | undefined,
