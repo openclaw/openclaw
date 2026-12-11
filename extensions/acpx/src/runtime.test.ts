@@ -207,13 +207,18 @@ describe("AcpxRuntime fresh reset wrapper", () => {
         acpSessionId: "initial",
         createdAt: "2026-01-01T00:00:00.000Z",
       });
-      const handle = { ...testHandle, acpxRecordId: sessionKey, backendSessionId: "initial" };
+      const handle = {
+        ...testHandle,
+        lastRequestId: "observed",
+        acpxRecordId: sessionKey,
+        backendSessionId: "initial",
+      };
       const { runtime, delegate, wrappedStore } = makeRuntime(sessionStore(record));
       vi.spyOn(delegate, "startTurn").mockImplementation((input) =>
         makeTurn(input, {
           result: (async () => {
             if (prepared) {
-              await wrappedStore.save({ ...record });
+              await wrappedStore.save({ ...record, lastRequestId: "foreign-preparation" });
             }
             await wrappedStore.save({ ...record, acpSessionId: "recovered", lastRequestId });
             return { status: "completed" as const };
@@ -224,6 +229,7 @@ describe("AcpxRuntime fresh reset wrapper", () => {
         status: "completed",
       });
       expect(handle.backendSessionId).toBe(expected);
+      expect(handle.lastRequestId).toBe(expected === "recovered" ? "turn" : "observed");
     },
   );
 

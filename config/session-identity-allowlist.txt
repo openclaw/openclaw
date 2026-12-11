@@ -233,7 +233,7 @@ extensions/zoom-meetings/src/transports/zoom-meetings-page-scripts.ts	4
 extensions/zoom-meetings/src/transports/zoom-meetings-status-prejoin-source.ts	4
 src/acp/control-plane/manager.cancel-session.ts	3
 src/acp/control-plane/manager.identity-reconcile.ts	4
-src/acp/control-plane/manager.runtime-handle-cache.ts	4
+src/acp/control-plane/manager.runtime-handle-cache.ts	3
 src/acp/control-plane/manager.turn-runner.ts	2
 src/acp/control-plane/spawn.ts	4
 src/acp/runtime/session-control-owner.ts	4

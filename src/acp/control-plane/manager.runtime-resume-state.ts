@@ -28,7 +28,7 @@ const SESSION_RESUME_REQUIRED_DETAIL_CODE = "SESSION_RESUME_REQUIRED";
 
 // Backends wrap missing-session errors differently; the structured cause code
 // preserves recovery across their wording.
-function hasRuntimeDetailCode(error: AcpRuntimeError, code: string): boolean {
+function hasRuntimeDetailCode(error: unknown, code: string): boolean {
   let current: unknown = error;
   // Depth-capped to defend against self-referential cause cycles.
   for (let depth = 0; current && depth < 8; depth += 1) {
@@ -40,6 +40,10 @@ function hasRuntimeDetailCode(error: AcpRuntimeError, code: string): boolean {
   return false;
 }
 
+export function isStaleRuntimeHandle(error: unknown) {
+  return hasRuntimeDetailCode(error, ACPX_STALE_HANDLE);
+}
+
 /** Prepares a one-time fresh-handle retry only before authoritative prompt submission. */
 export async function prepareFreshManagerRuntimeHandleRetry(params: {
   attempt: number;
@@ -48,6 +52,7 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
   agentId: string;
   error: AcpRuntimeError;
   promptStarted: boolean;
+  signal: AbortSignal;
   sawTurnOutput: boolean;
   runtime?: AcpRuntime;
   meta?: SessionAcpMeta;
@@ -56,6 +61,7 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
   isCurrentActor: () => boolean;
 }): Promise<boolean | "current-record"> {
   if (
+    params.signal.aborted ||
     !params.isCurrentActor() ||
     isAcpOwnerRepairRequired(params.error) ||
     params.attempt > 0 ||
@@ -64,7 +70,7 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
   ) {
     return false;
   }
-  const stale = hasRuntimeDetailCode(params.error, ACPX_STALE_HANDLE);
+  const stale = isStaleRuntimeHandle(params.error);
   if (!stale && isRecoverableManagerAcpxExitError(params.error.message)) {
     params.runtimeHandles.clear(params);
     logVerbose(
@@ -80,7 +86,9 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
   ) {
     return false;
   }
-  if (!stale && params.runtime.prepareFreshSession) {
+  if (stale) {
+    params.runtimeHandles.clear(params, true);
+  } else if (params.runtime.prepareFreshSession) {
     try {
       await params.runtime.prepareFreshSession({
         persistedHandle: persistedAcpRuntimeHandle(params, params.meta),
@@ -104,10 +112,12 @@ export async function prepareFreshManagerRuntimeHandleRetry(params: {
     ...params,
     staleRecord: stale ? params.meta : undefined,
   });
-  if (!cleared || !params.isCurrentActor()) {
+  if (!cleared || params.signal.aborted || !params.isCurrentActor()) {
     return false;
   }
-  params.runtimeHandles.clear(params);
+  if (!stale) {
+    params.runtimeHandles.clear(params);
+  }
   logVerbose(
     `acp-manager: retrying ${params.sessionKey} with ${stale ? "the current record after a stale handle" : "a fresh persistent session after missing backend resume target"}: ${params.error.message}`,
   );
@@ -124,8 +134,10 @@ async function clearPersistedRuntimeResumeState(params: {
   isCurrentActor: () => boolean;
   discardPersistentState?: boolean;
   staleRecord?: SessionAcpMeta;
+  signal?: AbortSignal;
 }): Promise<boolean> {
   const stale = params.staleRecord;
+  let cleared = false;
   const now = Date.now();
   const updated = await params.writeSessionMeta({
     assertCommitAllowed: params.assertCommitAllowed,
@@ -135,18 +147,19 @@ async function clearPersistedRuntimeResumeState(params: {
     agentId: params.agentId,
     isCurrentActor: params.isCurrentActor,
     mutate: (current, entry) => {
-      if (!params.isCurrentActor()) {
+      cleared = false;
+      if (params.signal?.aborted || !params.isCurrentActor()) {
         return undefined;
       }
       if (!entry || !current) {
         return null;
       }
       if (stale) {
-        return current.backend === stale.backend &&
+        cleared =
+          current.backend === stale.backend &&
           current.runtimeSessionName === stale.runtimeSessionName &&
-          identityEquals(current.identity, stale.identity)
-          ? { ...current, identity: undefined, state: "idle" }
-          : undefined;
+          identityEquals(current.identity, stale.identity);
+        return cleared ? { ...current, identity: undefined, state: "idle" } : undefined;
       }
       const currentIdentity = resolveSessionIdentityFromMeta(current);
       if (
@@ -179,22 +192,14 @@ async function clearPersistedRuntimeResumeState(params: {
           : {}),
       };
     },
-    ...(params.discardPersistentState || stale ? { failOnError: true } : {}),
+    failOnError: params.discardPersistentState,
   });
-  if (!updated) {
-    if (!params.discardPersistentState) {
-      logVerbose(
-        `acp-manager: unable to clear persisted runtime resume state for ${params.sessionKey}`,
-      );
-    }
-    return false;
+  if (!updated && !params.discardPersistentState) {
+    logVerbose(
+      `acp-manager: unable to clear persisted runtime resume state for ${params.sessionKey}`,
+    );
   }
-  return (
-    !stale ||
-    (updated.acp !== undefined &&
-      updated.acp.identity === undefined &&
-      updated.acp.runtimeSessionName === stale.runtimeSessionName)
-  );
+  return Boolean(updated && (!stale || cleared));
 }
 
 /** Clears persisted runtime resume identifiers while preserving the manager session shell. */

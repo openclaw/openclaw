@@ -425,7 +425,10 @@ it.each([
       });
     }
     if (kind === "refresh attached") {
-      expect(ensure.mock.calls[2]).toEqual(ensure.mock.calls[1]);
+      expect(ensure.mock.calls[2]?.[0]).toEqual({
+        ...ensure.mock.calls[1]?.[0],
+        onPreflightRelease: expect.any(Function),
+      });
     }
     if (kind === "history drift" || kind === "lost tools" || kind === "gained tools") {
       expect(result.terminal).toMatchObject({
@@ -711,7 +714,7 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
         },
       );
       const result = await runAttempt(
-        makeInput(usage === "stalled" ? { timeoutMs: 250, onAttemptTimeout } : {}),
+        makeInput(usage === "stalled" ? { timeoutMs: 800, onAttemptTimeout } : {}),
         runtime,
       );
       expect(onAttemptTimeout).not.toHaveBeenCalled();

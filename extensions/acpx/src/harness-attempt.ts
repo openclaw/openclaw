@@ -43,12 +43,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
-import {
-  ACPX_STALE_HANDLE,
-  AcpRuntimeError,
-  type AcpRuntimeHandle,
-  type AcpRuntimeTurnInput,
-} from "../runtime-api.js";
+import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
 import { assertAgyDefaultMode, prepareAgyContainedLaunch } from "./agy-contained.js";
 import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
@@ -191,9 +186,6 @@ export async function runAcpHarnessAttempt(params: {
     return owned?.close();
   };
   let releasePreflight: (() => Promise<void>) | undefined;
-  const onPreflightRelease = (release: () => Promise<void>) => {
-    releasePreflight = release;
-  };
   async function abandonPreflight() {
     const release = releasePreflight;
     releasePreflight = undefined;
@@ -266,7 +258,9 @@ export async function runAcpHarnessAttempt(params: {
   ) {
     const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
     const target = () => ({
-      onPreflightRelease,
+      onPreflightRelease(release: () => Promise<void>) {
+        releasePreflight = release;
+      },
       agentId,
       sessionKey: contained ? `${harnessSessionKey}:contained` : harnessSessionKey,
       agent: params.agent,
@@ -317,14 +311,6 @@ export async function runAcpHarnessAttempt(params: {
       handle = await runtime.ensureSession(target());
       assertActive();
     }
-    const status = await configureHandle(handle, Boolean(contained), expected);
-    return { handle, status, supportsToolAttachment };
-  }
-  async function configureHandle(
-    handle: AcpRuntimeHandle,
-    contained: boolean,
-    expected?: { cursor?: string },
-  ) {
     const status = await runtime.getStatus({ handle });
     assertActive();
     if (expected && lastRecordedRequestId(status.lastRequestId) !== expected.cursor) {
@@ -379,7 +365,7 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
-    return status;
+    return { handle, status, supportsToolAttachment };
   }
   try {
     assertActive();

@@ -366,18 +366,21 @@ function followTurnBackendSession(
     }
     if (recordBelongsToBackendSession(record, backendSessionId)) {
       sawPrepared = true;
-      return;
+    } else if (
+      sawPrepared &&
+      record.lastRequestId === input.requestId &&
+      record.acpSessionId &&
+      handle.backendSessionId === backendSessionId
+    ) {
+      handle.backendSessionId = record.acpSessionId;
+      handle.agentSessionId = record.agentSessionId;
     }
     if (
-      !sawPrepared ||
-      record.lastRequestId !== input.requestId ||
-      !record.acpSessionId ||
-      handle.backendSessionId !== backendSessionId
+      record.lastRequestId === input.requestId &&
+      recordBelongsToBackendSession(record, handle.backendSessionId)
     ) {
-      return;
+      handle.lastRequestId = record.lastRequestId.trim() || null;
     }
-    handle.backendSessionId = record.acpSessionId;
-    handle.agentSessionId = record.agentSessionId;
   };
 }
 

@@ -141,6 +141,7 @@ it("follows this turn's recovered backend ID before prompt delivery and through 
         await turn.promptStarted;
         const saved = await store.load(handle.acpxRecordId!);
         expect(saved?.lastRequestId).toBe("recovered-turn");
+        expect(handle.lastRequestId).toBe("recovered-turn");
         expect(saved?.acpSessionId).not.toBe(prior.backendSessionId);
         expect(handle.backendSessionId).toBe(saved?.acpSessionId);
         expect(handle.runtimeSessionName).toBe(prior.runtimeSessionName);
@@ -281,6 +282,7 @@ it("reuses a sibling runtime's post-reset persistent record instead of creating 
     }
     expect(successor.backendSessionId).not.toBe(original.backendSessionId);
     expect((await promptJson(first, successor, "after reset")).history).toEqual(["after reset"]);
+    expect(successor.lastRequestId).toBe("after reset");
     const recovered = await second.ensureSession(admissionInput);
     expect(recovered.backendSessionId).toBe(successor.backendSessionId);
     expect((await promptJson(second, recovered, "sibling turn")).history).toEqual([
