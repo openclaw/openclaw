@@ -30,7 +30,7 @@ import type { TraceAttempt } from "../types.js";
 import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
-import type { EmbeddedRunAttemptResult } from "./types.js";
+import type { EmbeddedRunAttemptResult, ModelWatchdogTimeout } from "./types.js";
 
 const MAX_TRANSIENT_RETRIES = 8;
 const MAX_OUTPUT_LIMIT_RETRIES = 1;
@@ -333,6 +333,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     },
     maybeRetryTransient: async (retry: {
       reason: TransientRetryReason;
+      initiatingTimeout?: ModelWatchdogTimeout;
       sameModelRetry?: boolean;
       retryDelaysMs?: readonly number[];
       message?: string;
@@ -369,7 +370,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
             type: "mark",
             name: "model.retry.decision",
             runId: params.runId,
-            attributes: { decision, reason, retryCount: transientRetryCount },
+            attributes: {
+              decision,
+              reason,
+              retryCount: transientRetryCount,
+              ...retry.initiatingTimeout,
+            },
           },
           { config: params.config },
         );
@@ -563,8 +569,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
         ? Math.min(retryBudget, MAX_OUTPUT_LIMIT_RETRIES)
         : retryBudget;
       if (outputLimit || log.isEnabled("debug")) {
+        const timeout = retry.initiatingTimeout;
+        const timeoutDetails = timeout
+          ? ` timeoutKind=${timeout.timeoutKind} timeoutMs=${timeout.timeoutMs} timeoutCallId=${JSON.stringify(timeout.timeoutCallId)}`
+          : "";
         log[outputLimit ? "warn" : "debug"](
-          `${outputLimit ? "output-limit continuation" : "transient same-model retry"} ${attempt}/${maxRetries} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} reason=${retry.reason}: delayMs=${delayMs} runId=${JSON.stringify(params.runId)} sessionId=${JSON.stringify(input.getSessionId())}`,
+          `${outputLimit ? "output-limit continuation" : "transient same-model retry"} ${attempt}/${maxRetries} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} reason=${retry.reason}: delayMs=${delayMs} runId=${JSON.stringify(params.runId)} sessionId=${JSON.stringify(input.getSessionId())}${timeoutDetails}`,
         );
       }
       try {
