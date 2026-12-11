@@ -153,6 +153,7 @@ type ChatAbortHost = ChatAbortRunState &
     pendingAbort?: PendingChatAbort | null;
     chatReplyTarget?: ChatReplyTarget | null;
     composerDraftChanged?: () => void;
+    cancelScheduledRetry?: () => void;
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
   };
 
@@ -399,6 +400,7 @@ export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boole
 }
 
 export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptions): Promise<void> {
+  host.cancelScheduledRetry?.();
   const scope = resolveUiConversationIdentity(host, host.sessionKey);
   chatOutboxOwner(host).admissions.cancelRequests(host, scope);
   // Park before the request: the aborted terminal event can beat its response and

@@ -7,6 +7,7 @@ import {
   type JSONRPCMessage,
 } from "@modelcontextprotocol/client";
 import { ResultSchema } from "@modelcontextprotocol/core";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import {
   appendCapturedOutput,
@@ -253,7 +254,9 @@ export function createMcpStdioClient(params: McpStdioClientParams): McpStdioClie
       return transport.cleanupResult;
     },
     async request(method, requestParams, options) {
-      await startup;
+      await racePromiseWithAbortSignal(startup, options.signal, () =>
+        errors.unavailable("request was cancelled", options.signal?.reason),
+      );
       return request(method, requestParams, options);
     },
     async stop() {
