@@ -60,6 +60,50 @@
         "baseUrl": "https://console.nace.ai/v1",
         "models": [
           {
+            "id": "drex-latest",
+            "name": "Drex Latest",
+            "input": [
+              "text"
+            ],
+            "inference": {
+              "chat": false,
+              "decision": {
+                "protocol": "openai-decisions",
+                "input": [
+                  "text"
+                ],
+                "questions": {
+                  "boolean": {
+                    "probabilities": "boolean",
+                    "abstention": false
+                  },
+                  "choice": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 255
+                  },
+                  "score": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 255
+                  }
+                },
+                "confidence": "provider-specific",
+                "reasoning": {
+                  "modes": [
+                    "auto"
+                  ]
+                },
+                "limits": {
+                  "maxQuestions": 400,
+                  "maxRequestTokens": 262144
+                }
+              }
+            }
+          },
+          {
             "id": "drex-max-v1.2",
             "name": "Drex Max v1.2",
             "input": [
@@ -110,9 +154,9 @@
       {
         "provider": "nace",
         "model": "drex-max-v1.1",
-        "reason": "Nace retired Drex Max v1.1 on 2026-11-25; use nace/drex-max-v1.2.",
+        "reason": "Nace retired Drex Max v1.1 on 2026-11-25; use nace/drex-latest, or pin nace/drex-max-v1.2.",
         "retirement": {
-          "replacedBy": "drex-max-v1.2"
+          "replacedBy": "drex-latest"
         }
       }
     ]

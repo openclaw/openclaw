@@ -1,14 +1,14 @@
 ---
-summary: "Connect Drex Max v1.2 as a native Decision model"
+summary: "Connect Nace's Drex models as native Decision models"
 title: "Nace"
 read_when:
   - Configuring Nace credentials for native decisions
-  - Selecting Drex Max v1.2 for typed decisions
+  - Selecting Drex (drex-latest or a pinned version) for typed decisions
 ---
 
 # Nace
 
-Drex Max v1.2 answers typed questions with probabilities instead of
+Nace's Drex models answer typed questions with probabilities instead of
 generating chat text. OpenClaw uses its native OpenAI Decisions-compatible endpoint:
 
 ```text
@@ -41,10 +41,16 @@ Select the [Decision model](/concepts/decision-models) explicitly:
 ```json5
 {
   agents: {
-    defaults: { decisionModel: "nace/drex-max-v1.2" },
+    defaults: { decisionModel: "nace/drex-latest" },
   },
 }
 ```
+
+`nace/drex-latest` is the recommended selection. Nace points it at its current
+Drex version, so when Nace releases a new version you get it without changing
+your config or updating OpenClaw. Answers can change when that happens. Each
+result's `model` field names the version that answered. For stable answers,
+pin an exact version such as `nace/drex-max-v1.2` instead.
 
 ## Supported decisions
 
@@ -69,19 +75,19 @@ supported. There is no chat-completions fallback.
 
 ## Limits and routing
 
-Drex Max v1.2 documents 512 questions, but this adapter uses the shared OpenAI
+Drex documents 512 questions, but this adapter uses the shared OpenAI
 Decisions transport's conservative limit of 400. Choice and Score questions
 accept 2–255 options or levels. Its 262,144-token limit covers the **whole packed
 request**: state, all questions, formatting, and decision markers. It is not a
 per-question budget. The upstream serialized-body limit is 4 MiB. The provider
 rejects oversized requests; OpenClaw does not truncate or split the evidence.
 
-The selected model is pinned to `drex-max-v1.2`; this adapter does not substitute
-`drex-latest` or retired aliases. Nace retired `drex-max-v1.1` on 2026-11-25 and
-answers requests that name it with `drex-max-v1.2`. A saved `nace/drex-max-v1.1`
-Decision selection no longer runs; [`openclaw doctor --fix`](/cli/doctor) rewrites
-it to `nace/drex-max-v1.2`. Nace documents that model
-availability can vary by environment and API key. A catalog entry does not
+The adapter sends the selected model ID to Nace unchanged and lets Nace resolve
+it; it does not substitute one ID for another. Nace retired `drex-max-v1.1` on
+2026-11-25. A saved `nace/drex-max-v1.1` Decision selection no longer runs;
+[`openclaw doctor --fix`](/cli/doctor) rewrites it to `nace/drex-latest`, which
+then follows later Drex versions without another repair. Nace documents that
+model availability can vary by environment and API key. A catalog entry does not
 establish access.
 
 The default base URL is `https://console.nace.ai/v1`.
