@@ -179,19 +179,18 @@ export function createRuntimeLlm(
       const { operatorAuthority, signal: requestSignal, assertCurrent } = source;
       assertCurrent();
 
-      const [
-        {
-          acquireSimpleCompletionModelForAgent,
-          completeWithPreparedSimpleCompletionModel,
-          resolveSimpleCompletionSelectionForAgent,
-        },
-        { completeWithAuthProfileFailover },
-        cfg,
-      ] = await Promise.all([
-        import("../../agents/simple-completion-runtime.js"),
-        import("../../agents/simple-completion-profile-failover.js"),
-        Promise.resolve(resolveRuntimeConfig(options)),
-      ]);
+      const [simpleCompletionRuntime, { completeWithAuthProfileFailover }, cfg] = await Promise.all(
+        [
+          import("../../agents/simple-completion-runtime.js"),
+          import("../../agents/simple-completion-profile-failover.js"),
+          Promise.resolve(resolveRuntimeConfig(options)),
+        ],
+      );
+      const {
+        acquireSimpleCompletionModelForAgent,
+        completeWithPreparedSimpleCompletionModel,
+        resolveSimpleCompletionSelectionForAgent,
+      } = simpleCompletionRuntime;
       const pluginPolicyId = resolvePluginPolicyId(authority, caller);
       const pluginPolicy = resolvePluginLlmPolicy(cfg, pluginPolicyId);
       const authorityPolicy = resolveAuthorityModelPolicy(authority);
@@ -214,6 +213,10 @@ export function createRuntimeLlm(
         }),
       });
       const requestedModel = normalizeOptionalString(params.model);
+      const useUtilityModel = params.useUtilityModel === true;
+      if (requestedModel && useUtilityModel) {
+        throw new TypeError("Plugin LLM completion cannot combine model and useUtilityModel.");
+      }
       const requestedModelProfile = requestedModel
         ? normalizeOptionalString(splitTrailingAuthProfile(requestedModel).profile)
         : undefined;
@@ -221,6 +224,7 @@ export function createRuntimeLlm(
         cfg,
         agentId,
         modelRef: requestedModel,
+        useUtilityModel,
       });
       if (!selection) {
         throw completionError("LLM_COMPLETION_FAILED", `No model configured for agent ${agentId}.`);
@@ -310,7 +314,7 @@ export function createRuntimeLlm(
       void trackOwner(async () => {
         assertCurrent();
         let preparedLogicalModel: ModelRef | undefined;
-        const preparation = await acquireSimpleCompletionModelForAgent({
+        const preparationParams: Parameters<typeof acquireSimpleCompletionModelForAgent>[0] = {
           cfg,
           agentId,
           modelRef: params.model,
@@ -334,7 +338,13 @@ export function createRuntimeLlm(
                 return resolved;
               }
             : undefined,
-        });
+        };
+        const preparation = useUtilityModel
+          ? await simpleCompletionRuntime.acquireSimpleCompletionModelWithSelection(
+              preparationParams,
+              () => ({ selection }),
+            )
+          : await acquireSimpleCompletionModelForAgent(preparationParams);
 
         if ("error" in preparation) {
           throw new Error(`Plugin LLM completion failed: ${preparation.error}`);

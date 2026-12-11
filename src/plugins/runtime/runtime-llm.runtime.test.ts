@@ -10,6 +10,7 @@ import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePluginGenerationRetiredError,
 } from "../../agents/prepared-model-runtime.errors.js";
+import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { createRuntimeLlmUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -24,6 +25,10 @@ const hoisted = vi.hoisted(() => ({
     vi.fn<
       typeof import("../../agents/simple-completion-runtime.js").acquireSimpleCompletionModelForAgent
     >(),
+  acquireSimpleCompletionModelWithSelection:
+    vi.fn<
+      typeof import("../../agents/simple-completion-runtime.js").acquireSimpleCompletionModelWithSelection
+    >(),
   completeWithPreparedSimpleCompletionModel: vi.fn(),
   resolveSimpleCompletionSelectionForAgent: vi.fn(),
   logger: {
@@ -36,6 +41,7 @@ const hoisted = vi.hoisted(() => ({
 
 vi.mock("../../agents/simple-completion-runtime.js", () => ({
   acquireSimpleCompletionModelForAgent: hoisted.acquireSimpleCompletionModelForAgent,
+  acquireSimpleCompletionModelWithSelection: hoisted.acquireSimpleCompletionModelWithSelection,
   completeWithPreparedSimpleCompletionModel: hoisted.completeWithPreparedSimpleCompletionModel,
   resolveSimpleCompletionSelectionForAgent: hoisted.resolveSimpleCompletionSelectionForAgent,
 }));
@@ -158,10 +164,70 @@ function primeCompletionMocks(usage = createRuntimeLlmUsageFixture()) {
 describe("runtime.llm.complete", () => {
   beforeEach(() => {
     hoisted.acquireSimpleCompletionModelForAgent.mockReset();
+    hoisted.acquireSimpleCompletionModelWithSelection.mockReset();
     hoisted.completeWithPreparedSimpleCompletionModel.mockReset();
     hoisted.resolveSimpleCompletionSelectionForAgent.mockReset();
     Object.values(hoisted.logger).forEach((method) => method.mockClear());
     primeCompletionMocks();
+  });
+
+  it.each([
+    { utilityModel: "openai/gpt-5.4-mini", model: "gpt-5.4-mini" },
+    { utilityModel: "", model: "gpt-5.5" },
+  ])(
+    "dispatches the authorized host selection with utilityModel=$utilityModel",
+    async ({ utilityModel, model }) => {
+      hoisted.resolveSimpleCompletionSelectionForAgent.mockImplementationOnce(
+        resolveSimpleCompletionSelectionForAgent,
+      );
+      hoisted.acquireSimpleCompletionModelWithSelection.mockImplementationOnce(
+        async (_params, resolveRequest) => createPreparedModel(resolveRequest()?.selection.modelId),
+      );
+      const llm = createRuntimeLlm({
+        getConfig: () => ({
+          agents: { defaults: { ...cfg.agents.defaults, utilityModel } },
+          plugins: {
+            entries: { "llm-task": { llm: { allowedCompletionModels: [`openai/${model}`] } } },
+          },
+        }),
+        authority: { allowComplete: true },
+      });
+
+      await withPluginRuntimePluginScope({ pluginId: "llm-task" }, () =>
+        llm.complete({
+          messages: [{ role: "user", content: "summarize" }],
+          useUtilityModel: true,
+        }),
+      );
+
+      expect(hoisted.completeWithPreparedSimpleCompletionModel).toHaveBeenCalledWith(
+        expect.objectContaining({ model: expect.objectContaining({ id: model }) }),
+      );
+    },
+  );
+
+  it("rejects a utility selection outside the plugin completion allowlist before preparation", async () => {
+    hoisted.resolveSimpleCompletionSelectionForAgent.mockImplementationOnce(
+      resolveSimpleCompletionSelectionForAgent,
+    );
+    const llm = createRuntimeLlm({
+      getConfig: () => ({
+        ...configWithPluginPolicy("llm-task", { allowedCompletionModels: ["openai/gpt-5.5"] }),
+        agents: { defaults: { ...cfg.agents.defaults, utilityModel: "openai/gpt-5.4-mini" } },
+      }),
+      authority: { allowComplete: true },
+    });
+
+    await expect(
+      withPluginRuntimePluginScope({ pluginId: "llm-task" }, () =>
+        llm.complete({
+          messages: [{ role: "user", content: "summarize" }],
+          useUtilityModel: true,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "LLM_COMPLETION_NOT_AUTHORIZED" });
+    expect(hoisted.acquireSimpleCompletionModelForAgent).not.toHaveBeenCalled();
+    expect(hoisted.acquireSimpleCompletionModelWithSelection).not.toHaveBeenCalled();
   });
 
   it("denies context-engine model overrides without owning plugin llm policy", async () => {
