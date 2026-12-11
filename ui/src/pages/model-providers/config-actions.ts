@@ -209,7 +209,7 @@ export function createModelProviderConfigActions(deps: {
               ) {
                 const name = profileIdentity(profile, refreshedProvider.profiles);
                 return {
-                  kind: "warning",
+                  kind: "info",
                   text: t("modelProviders.apiKey.outsideOrder", {
                     name:
                       name === profile.profileId ? t("modelProviders.profiles.kindApiKey") : name,

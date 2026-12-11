@@ -155,7 +155,7 @@ export function mergeProbeResults(cardId: string, results: ModelsProbeResult[]):
 }
 
 export type ModelProviderRowMessage = {
-  kind: "success" | "warning" | "error";
+  kind: "success" | "info" | "warning" | "error";
   text: string;
   warning?: string;
   helpUrl?: string;

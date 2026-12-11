@@ -1332,7 +1332,7 @@ const enSettings = {
       replaceNamed: "Replace API key",
       saved: "API key saved.",
       outsideOrder:
-        "{name} saved. Access wasn’t tested. Add it to this provider’s account order to use it automatically.",
+        "{name} is saved but hasn’t been tested. To use it, add the key to Account priority, the list of accounts OpenClaw tries.",
       verified: "API key saved and verified.",
       checking: "Checking…",
       checkFailed: "The provider didn’t accept this key. Enter a different one.",
