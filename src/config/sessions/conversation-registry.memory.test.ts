@@ -170,6 +170,25 @@ describe("memory conversation registry", () => {
     });
   });
 
+  it("lists an inherited Telegram group address without claiming its history", async () => {
+    const to = "telegram:-100123:topic:7";
+    await createMemoryConversation(sessionKey, {
+      entry: {
+        sessionId: "hint",
+        updatedAt: 1,
+        chatType: "direct",
+        delivery: {
+          kind: "external",
+          context: { channel: "telegram", to },
+          route: { channel: "telegram", target: { to } },
+          origin: { provider: "telegram", to },
+        },
+      },
+    });
+    expect(await list()).toMatchObject([{ kind: "group", role: "related", target: to }]);
+    expect(await primary("hint")).toBeUndefined();
+  });
+
   it("keeps both owners of canonical Telegram General in an alias lookup", async () => {
     const target = "telegram:-100123:topic:1";
     for (const index of [1, 2]) {

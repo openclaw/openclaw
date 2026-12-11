@@ -9,6 +9,8 @@ import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
+import { buildConversationIdentity } from "../config/sessions/conversation-identity.js";
+import { listConversations } from "../config/sessions/conversation-registry.js";
 import {
   commitReplySessionInitialization,
   loadReplySessionInitializationSnapshot,
@@ -16,7 +18,16 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import {
+  linkSessionConversation,
+  prepareConversationIdentities,
+  upsertConversationIdentities,
+} from "../config/sessions/session-accessor.sqlite-conversation.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import {
+  resolveSqliteReadScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-state-context.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
@@ -34,7 +45,10 @@ import {
 } from "../plugins/runtime.js";
 import { resolveAgentRoute } from "../routing/resolve-route.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
-import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -457,6 +471,32 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
+  it("keeps an inbound Telegram group explicitly routed into Home as its primary", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const cfg: OpenClawConfig = { session: { store: storePath, groupScope: "main" } };
+      const peer = { kind: "group" as const, id: "-100456" };
+      const to = `telegram:${peer.id}`;
+      const inboundRoute = resolveAgentRoute({ cfg, channel: "telegram", peer });
+      expect(inboundRoute.sessionKey).toBe("agent:main:main");
+      const ctx = buildChannelInboundEventContext({
+        channel: "telegram",
+        accountId: inboundRoute.accountId,
+        from: `telegram:group:${peer.id}`,
+        sender: { id: "23456" },
+        conversation: { ...peer, label: "Group" },
+        route: { agentId: inboundRoute.agentId, routeSessionKey: inboundRoute.sessionKey },
+        reply: { to },
+        message: { rawBody: "hello" },
+      });
+      const { initSessionState } = await import("../auto-reply/reply/session.js");
+      await initSessionState({ cfg, ctx: finalizeInboundContext(ctx), commandAuthorized: false });
+      expect(
+        await listConversations({ agentId: "main", storePath }, { channel: "telegram" }),
+      ).toMatchObject([{ kind: "group", sessionKey: inboundRoute.sessionKey, role: "primary" }]);
+    });
+  });
+
   it("appends a second confirmed recovery to newly created Telegram General, not Home", async () => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
@@ -468,8 +508,40 @@ describe("confirmed visible message ownership", () => {
       const general = { sessionKey: "agent:main:telegram:group:-100123:topic:1", storePath };
       const target = { channel: "telegram", to: "telegram:-100123:topic:1", threadId: 1 };
       const delivery = normalizeSessionDeliveryState({ context: target });
+      await replaceSessionEntry(home, sharedDmEntry("telegram:-456"));
+      await replaceSessionEntry(home, sharedDmEntry("telegram:-789:topic:7"));
       await replaceSessionEntry(home, { ...sharedDmEntry(target.to), delivery });
-      await replaceSessionEntry(home, sharedDmEntry("telegram:67890"));
+      await replaceSessionEntry(home, sharedDmEntry("telegram:67890:topic:7"));
+      const rows = await listConversations({ agentId: "main", storePath }, { channel: "telegram" });
+      expect(
+        rows
+          .toSorted((a, b) => a.target.localeCompare(b.target, "en"))
+          .map((row) => [row.kind, row.role, row.target]),
+      ).toEqual([
+        ["group", "related", "telegram:-100123"],
+        ["group", "related", "telegram:-456"],
+        ["group", "related", "telegram:-789:topic:7"],
+        ["direct", "participant", "telegram:67890:topic:7"],
+      ]);
+      const legacy = buildConversationIdentity({
+        channel: target.channel,
+        kind: "direct",
+        peerId: target.to,
+        deliveryTarget: target.to,
+        threadId: target.threadId,
+      })!;
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          upsertConversationIdentities(database, prepareConversationIdentities([legacy]), 1);
+          linkSessionConversation({
+            database,
+            sessionId: "home",
+            updatedAt: 1,
+            conversation: { identity: legacy, role: "participant" },
+          });
+        },
+        toDatabaseOptions(resolveSqliteReadScope(home)),
+      );
       expect(loadSessionEntryReadOnly(general)).toBeUndefined();
       expect(await recoverText(cfg, target, "first-general")).toEqual([]);
       await expectHistory(general, "first-general");
