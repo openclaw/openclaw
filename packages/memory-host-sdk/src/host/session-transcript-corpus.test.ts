@@ -11,8 +11,13 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, vi } from "vitest";
-import { upsertSessionEntryCore } from "../../../../src/config/sessions/session-accessor.js";
+import {
+  deleteSessionEntryLifecycle,
+  replaceSessionEntry,
+  upsertSessionEntryCore,
+} from "../../../../src/config/sessions/session-accessor.js";
 import * as transcriptStats from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
+import { replaceTranscriptEventsSync } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { markCanonicalSessionValidationPending } from "../../../../src/config/sessions/session-canonical-key.js";
 import { seedCanonicalSessionValidation } from "../../../../src/config/sessions/session-canonical-validation.js";
 import * as transcriptResources from "../../../../src/config/sessions/session-transcript-worker-resources.js";
@@ -275,6 +280,36 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         ["active-session", "private-thread", true],
         ["archive-artifact", "private-thread", true],
       ]);
+    });
+  });
+
+  it("leaves nothing indexable after a private session is deleted with ordinary deletion", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      for (const [sessionKey, sessionId, privateSession] of [
+        ["agent:main:private:deleted", "private-deleted", true],
+        ["agent:main:telegram:direct:333", "normal-deleted", false],
+      ] as const) {
+        await replaceSessionEntry(
+          { sessionKey, storePath },
+          { sessionId, updatedAt: 1, ...(privateSession ? { privateSession } : {}) },
+        );
+        replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+          { type: "session", id: sessionId },
+        ]);
+        await deleteSessionEntryLifecycle({
+          agentId: "main",
+          storePath,
+          target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+          archiveTranscript: true,
+        });
+      }
+
+      const entries = await listCorpus("main", { includeContentRevision: false });
+
+      expect(
+        entries.filter((entry) => entry.memoryExcluded !== true).map((entry) => entry.sessionId),
+      ).toEqual(["normal-deleted"]);
     });
   });
 
