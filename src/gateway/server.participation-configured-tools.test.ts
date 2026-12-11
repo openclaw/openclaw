@@ -59,7 +59,7 @@ it("adds a configured plugin to participant defaults and denies openclaw exact-i
             ["tool_describe", { id: "openclaw:participant-proof:participant_probe" }],
             ["dispatch_action", { id: "openclaw:participant-proof:participant_probe", args: {} }],
             ["dispatch_action", { id: "openclaw:core:openclaw", args: {} }],
-            ["openclaw", {}],
+            ["openclaw", { message: "Restart the Gateway." }],
           ] as const;
           const next = action[step++];
           if (next) {
