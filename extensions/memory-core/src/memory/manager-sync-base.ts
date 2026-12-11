@@ -30,6 +30,7 @@ import {
   type MemoryProviderLifecycleState,
 } from "./manager-provider-state.js";
 import {
+  matchesPublishedSettings,
   resolveConfiguredScopeHash,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexProviderIdentities,
@@ -579,17 +580,20 @@ export abstract class MemoryManagerSyncBase {
       initializedProviderIdentities.length > 0
         ? initializedProviderIdentities
         : configuredProviderIdentities;
-    const configuredProviderKeyKnown = configuredProviderIdentities.length > 0;
+    const meta = params.meta === undefined ? this.database.facts.meta : params.meta;
+    const configuredKey = configuredProviderIdentities[0]?.providerKey;
     return resolveMemoryIndexIdentityState({
-      meta: params.meta === undefined ? this.database.facts.meta : params.meta,
+      meta,
       provider,
-      providerKey: configuredProviderKeyKnown
-        ? providerIdentities[0]?.providerKey
+      providerKey: configuredKey
+        ? matchesPublishedSettings(configuredKey, meta?.providerKey)
+          ? meta?.providerKey
+          : configuredKey
         : params.providerKeyKnown === false
           ? undefined
           : (this.providerKey ?? undefined),
       providerAliases: providerIdentities.slice(1),
-      providerKeyKnown: configuredProviderKeyKnown ? true : params.providerKeyKnown,
+      providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
       configuredSources: resolveConfiguredSourcesForMeta(this.sources),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
       chunkTokens: this.settings.chunking.tokens,

@@ -25,6 +25,10 @@ function createStatus(
 }
 
 const gatherDaemonStatus = vi.fn(async (_opts?: unknown) => createStatus());
+const waitForGatewayDiagnosticReadiness = vi.fn(
+  async (_opts?: { localPortOverride?: number }): Promise<{ healthy: boolean } | undefined> =>
+    undefined,
+);
 const printDaemonStatus = vi.fn();
 const readDaemonServiceStatus = vi.fn();
 const projectDaemonRuntimeStatus = vi.fn();
@@ -50,6 +54,12 @@ vi.mock("./status.gather.js", () => ({
   gatherDaemonStatus: (opts: unknown) => gatherDaemonStatus(opts),
 }));
 
+// mock-isolation: readiness must not inspect the host Gateway or shared state.
+vi.mock("./diagnostic-readiness.js", () => ({
+  waitForGatewayDiagnosticReadiness: (opts: { localPortOverride?: number }) =>
+    waitForGatewayDiagnosticReadiness(opts),
+}));
+
 vi.mock("./status.print.js", () => ({
   printDaemonStatus: (...args: unknown[]) => printDaemonStatus(...args),
 }));
@@ -69,6 +79,7 @@ const { runDaemonStatus } = await import("./status.js");
 describe("runDaemonStatus", () => {
   beforeEach(() => {
     gatherDaemonStatus.mockReset().mockResolvedValue(createStatus());
+    waitForGatewayDiagnosticReadiness.mockReset().mockResolvedValue(undefined);
     readDaemonServiceStatus.mockReset();
     projectDaemonRuntimeStatus.mockReset();
     vi.mocked(fetchNpmPackageTargetStatus).mockReset();
@@ -191,6 +202,41 @@ describe("runDaemonStatus", () => {
     expect(JSON.stringify(defaultRuntime.writeJson.mock.calls)).not.toContain(secret);
     expect(defaultRuntime.error).not.toHaveBeenCalled();
     expect(defaultRuntime.exit).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for startup before requiring RPC and preserves the remaining probe budget", async () => {
+    let ready = false;
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    waitForGatewayDiagnosticReadiness.mockImplementationOnce(async (opts) => {
+      await Promise.resolve();
+      clock.mockReturnValue(600);
+      ready = opts?.localPortOverride === 19091;
+      return { healthy: ready };
+    });
+    gatherDaemonStatus.mockImplementation(async () => {
+      const status = createStatus({ ok: ready, url: "ws://127.0.0.1:19091" });
+      status.gateway = {
+        bindMode: "loopback",
+        bindHost: "127.0.0.1",
+        port: 19091,
+        portSource: "service args",
+        probeUrl: "ws://127.0.0.1:19091",
+      };
+      return status;
+    });
+    try {
+      await runDaemonStatus({ ...statusOptions, rpc: { timeout: "1000" }, requireRpc: true });
+      expect(defaultRuntime.exit).not.toHaveBeenCalled();
+      expect(gatherDaemonStatus).toHaveBeenLastCalledWith(
+        expect.objectContaining({ rpc: { timeout: "400" } }),
+      );
+      expect(printDaemonStatus).toHaveBeenCalledWith(
+        expect.objectContaining({ rpc: expect.objectContaining({ ok: true }) }),
+        { json: false, deep: false },
+      );
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("exits only once after printing a failed required RPC probe", async () => {

@@ -10,7 +10,12 @@ import {
   resolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
 import { resolveSandboxDockerEnv, resolveSandboxScope } from "../agents/sandbox/config-contract.js";
+import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { LEGACY_AGENT_ROSTER_RULES } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
+import {
+  isToolPolicyPath,
+  TOOL_POLICY_ROOTS,
+} from "../commands/doctor/shared/legacy-tool-policy-scopes.js";
 import { collectLegacyToolsBySenderIssues } from "../commands/doctor/shared/legacy-tools-by-sender.js";
 import { getContainerEnvFileEntryIssue } from "../infra/container-env-file.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -71,6 +76,58 @@ export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigVali
       });
     }
   });
+  return warnings;
+}
+
+export function collectDeniedWritePatchWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
+  const warnings: ConfigValidationIssue[] = [];
+  const visit = (value: unknown, segments: string[]): void => {
+    if (Array.isArray(value)) {
+      value.forEach((entry, index) => visit(entry, [...segments, String(index)]));
+      return;
+    }
+    if (!isRecord(value)) {
+      return;
+    }
+    const { allow, deny } = value;
+    if (
+      isToolPolicyPath(segments) &&
+      Array.isArray(allow) &&
+      allow.length > 0 &&
+      allow.every((entry): entry is string => typeof entry === "string") &&
+      Array.isArray(deny) &&
+      deny.length > 0 &&
+      deny.every((entry): entry is string => typeof entry === "string")
+    ) {
+      const explicitlyAllows = createToolPolicyMatcher({ allow }, false);
+      if (
+        explicitlyAllows("write") &&
+        !createToolPolicyMatcher({ deny })("write") &&
+        !explicitlyAllows("apply_patch") &&
+        !createToolPolicyMatcher({ allow, deny })("apply_patch")
+      ) {
+        warnings.push(
+          withConfigIssuePath(
+            {
+              path: segments.join("."),
+              errorCode: "tool-policy-denied-write-patch",
+              message:
+                "write matches both allow and deny. Deny wins, so this policy does not grant apply_patch through write. If patching is intended, explicitly allow apply_patch; other restrictions still apply.",
+            },
+            segments,
+          ),
+        );
+      }
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      visit(entry, [...segments, key]);
+    }
+  };
+  for (const root of TOOL_POLICY_ROOTS) {
+    if (root !== "gateway") {
+      visit(config[root], [root]);
+    }
+  }
   return warnings;
 }
 

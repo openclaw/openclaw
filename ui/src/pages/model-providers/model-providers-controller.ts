@@ -18,6 +18,7 @@ import {
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
+import { showToast } from "../../lib/toast.ts";
 import { navigateToAgent } from "../agents/route-navigation.ts";
 import { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
 import { createModelProviderConfigActions } from "./config-actions.ts";
@@ -229,8 +230,14 @@ export function createModelProviders(
       agentId: context.settingsAgentSelection.state.selectedId,
     }),
     onClose: () => void refresh("replacement"),
-    onError: (error) =>
-      setMessage("connection", { kind: "error", text: modelProviderErrorMessage(error) }),
+    onError: (error, phase) => {
+      const text = modelProviderErrorMessage(error);
+      if (phase === "loading") {
+        showToast({ message: text, severity: "error" });
+      } else {
+        setMessage("connection", { kind: "error", text });
+      }
+    },
   });
   const login = createModelProviderLogin({
     getScope: () => {
@@ -687,8 +694,8 @@ export function createModelProviders(
       onKeyDraftChange: (value: string) => (state.keyDraft = value),
       onSaveKey: (provider: string, configKey: string) =>
         void mutateApiKey(provider, configKey, state.keyDraft.trim()),
-      onProbe: (cardId: string, providers: string[]) =>
-        void profileActions.probe(cardId, providers),
+      onProbe: (cardId: string, providerName: string, providers: string[]) =>
+        void profileActions.probe(cardId, providerName, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>
         void profileActions.requestLogout(pending),
       ...profileActions.orderProps,

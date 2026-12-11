@@ -344,6 +344,12 @@ An explicit tool model remains selected; the Grok 4.3 examples below are overrid
     [xAI generation guide](https://docs.grok.com/developers/model-capabilities/video/generation)
     (checked December 7, 2026).
 
+    `grok-imagine-video-1.5-lite` uses the same text-to-video and single-image
+    validation and forwards `1080P` requests as `1080p`. Its 1080p output is
+    upscaled from 720p, not native, per the
+    [xAI capability specification](https://docs.grok.com/developers/model-capabilities/video/overview#capabilities-and-specifications)
+    (checked December 8, 2026).
+
     To use xAI as the default video provider:
 
     ```json5

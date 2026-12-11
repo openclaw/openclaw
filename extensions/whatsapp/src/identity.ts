@@ -83,12 +83,13 @@ export function getComparableIdentityValues(
 export function identitiesOverlap(
   left: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
   right: WhatsAppIdentity | WhatsAppSelfIdentity | null | undefined,
+  authDir?: string,
 ): boolean {
-  const leftValues = new Set(getComparableIdentityValues(left));
+  const leftValues = new Set(getComparableIdentityValues(left, authDir));
   if (leftValues.size === 0) {
     return false;
   }
-  return getComparableIdentityValues(right).some((value) => leftValues.has(value));
+  return getComparableIdentityValues(right, authDir).some((value) => leftValues.has(value));
 }
 
 export function getSenderIdentity(msg: LegacySenderLike, authDir?: string): WhatsAppIdentity {

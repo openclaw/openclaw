@@ -335,7 +335,18 @@ export async function restoreDoctorGatewayService(params: {
         installation = verdict;
       }
     }
-    if (!(await mayRestore()) || (await hasOperatorDisabledGateway(serviceEnv))) {
+    const reportDisabledTask = () => {
+      const warning = `Gateway Scheduled Task is disabled, so Doctor left the Gateway stopped. Start it with \`${formatCliCommand("openclaw gateway start", serviceEnv)}\` (this re-enables the task), then check \`${formatCliCommand("openclaw gateway status --deep", serviceEnv)}\`.`;
+      warnings.push(warning);
+      params.runtime.log(warning);
+    };
+    if (!(await mayRestore())) {
+      return undefined;
+    }
+    if (!before.windowsTaskAutoStartRecovery && (await hasOperatorDisabledGateway(serviceEnv))) {
+      if (process.platform === "win32") {
+        reportDisabledTask();
+      }
       return undefined;
     }
     if (
@@ -396,6 +407,9 @@ export async function restoreDoctorGatewayService(params: {
                     },
                     serviceMaintenance: {
                       managerUid: before.serviceManagerUid,
+                      windowsTaskAutoStartSuspended:
+                        originalInstallation.requiresInstallRootRefresh &&
+                        before.windowsTaskAutoStartRecovery !== undefined,
                       assertCurrent: assertInspectionCurrent,
                       assertReadCurrent: assertInspectionCurrent,
                       beforeMutation: async () => {
@@ -487,9 +501,7 @@ export async function restoreDoctorGatewayService(params: {
       const enabled = await settle(() => readEnabled({ env: current?.env ?? serviceEnv }));
       assertMaintenanceCurrent();
       if (!enabled) {
-        const warning = `Gateway Scheduled Task is disabled, so Doctor left the Gateway stopped. Start it with \`${formatCliCommand("openclaw gateway start", serviceEnv)}\` (this re-enables the task), then check \`${formatCliCommand("openclaw gateway status --deep", serviceEnv)}\`.`;
-        warnings.push(warning);
-        params.runtime.log(warning);
+        reportDisabledTask();
         return undefined;
       }
     }

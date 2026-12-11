@@ -2,6 +2,7 @@ import type { SessionMoveTarget } from "../../../packages/gateway-protocol/src/i
 import { assertRequiredWorkerMove } from "../../../src/config/required-worker-profile.js";
 import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionPlacementEnglish } from "../i18n/locales/en-session-placement.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -137,7 +138,9 @@ export async function moveSessionFromMenu(params: {
     params.publishError ??
     ((error) => showToast({ severity: "error", message: formatUiError(error) }));
   try {
-    const { changeSessionPlacement } = await import("./session-placement.runtime.ts");
+    const { changeSessionPlacement } = await retryControlUiImport(
+      () => import("./session-placement.runtime.ts"),
+    );
     await changeSessionPlacement({
       client,
       gatewaySnapshot: context.gateway.snapshot,
