@@ -46,13 +46,13 @@ struct ChatForwardedAttributionLine: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
+            .frame(minHeight: 44, alignment: .bottomLeading)
             Group {
                 if let link = source.link, let open {
                     Button { open(link) } label: {
                         label
                             .accessibilityHidden(true)
                             .foregroundStyle(.primary)
-                            .frame(minHeight: 44, alignment: .bottomLeading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
