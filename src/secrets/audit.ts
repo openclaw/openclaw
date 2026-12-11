@@ -609,7 +609,8 @@ export async function runSecretsAudit(
         severity: "error",
         file: source.path,
         jsonPath: "<root>",
-        message: "Cannot list config backups; plaintext audit is incomplete.",
+        message:
+          "Cannot list config backups; plaintext audit is incomplete. Restore access to the config directory, then rerun secrets audit.",
       });
       continue;
     }
@@ -637,7 +638,8 @@ export async function runSecretsAudit(
           severity: "error",
           file: backupPath,
           jsonPath: "<root>",
-          message: "Cannot safely read or parse config backup; plaintext audit is incomplete.",
+          message:
+            "Cannot safely read or parse config backup; plaintext audit is incomplete. Repair or restore the named backup, or securely move it outside the config backup set, then rerun secrets audit.",
         });
       }
     }
