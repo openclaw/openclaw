@@ -112,11 +112,10 @@ export function createChatPaneRunRecoveryActions(
           const currentModel = options.model();
           if (ownsFailure(runId) && currentModel[0] === provider && currentModel[1] === model) {
             options.cancelRetry?.();
-            // Continue with the existing history, rather than replaying a prompt
-            // whose tools may already have completed side effects.
-            void state.handleSendChat(t("chat.recovery.continuePrompt"), {
-              recoveryRunId: runId,
-            });
+            void state.handleSendChat(
+              "Continue from where you stopped. Check which actions already completed before retrying anything.",
+              { recoveryRunId: runId },
+            );
           }
         }
       : undefined,

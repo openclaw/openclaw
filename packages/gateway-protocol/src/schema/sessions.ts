@@ -363,7 +363,6 @@ export const SessionsSendParamsSchema = closedObject({
 
 export const SessionsMessagesSubscribeParamsSchema = closedObject({
   key: NonEmptyString,
-  retryArmId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   agentId: Type.Optional(NonEmptyString),
   /** Stable connection-local observer identity; omission replaces the legacy observer. */
   subscriptionId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
@@ -402,7 +401,6 @@ export const SessionsMessagesUnsubscribeParamsSchema = closedObject({
 
 export const SessionsAbortParamsSchema = closedObject({
   key: Type.Optional(NonEmptyString),
-  retryArmId: Type.Optional(NonEmptyString),
   runId: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
   /** Also discard followup and lane queues for a key-only non-global session abort. */

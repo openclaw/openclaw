@@ -470,15 +470,10 @@ export type SessionMessageSubscriberRegistry = {
       provisional?: boolean;
       mode?: "narration";
       subscriptionId?: string;
-      retryArmId?: string;
     },
   ) => SessionMessageSubscription | undefined;
   unsubscribe: (connId: string, sessionKey: string, subscriptionId?: string) => void;
   unsubscribeAll: (connId: string) => void;
-  captureRetryStop: (
-    sessionKey: string,
-    retryArmId?: string,
-  ) => (() => Array<{ connId: string; retryArmId: string }>) | undefined;
   get: (sessionKey: string) => ReadonlySet<string>;
   getApprovals: (sessionKey: string) => ReadonlySet<string>;
   getLiveToolOutput: (sessionKey: string) => ReadonlySet<string>;
@@ -491,7 +486,6 @@ export type SessionMessageSubscriberRegistry = {
 type SessionMessageSubscription = (() => void) & { commit: () => void };
 
 type SessionMessageSubscriptionMode = {
-  retryArmId?: string;
   includeApprovals: boolean;
   includeLiveToolOutput: boolean;
   mode?: "narration";
@@ -547,15 +541,6 @@ export function createSessionMessageSubscriberRegistry(
   const changeListeners = new Set<Parameters<SessionMessageSubscriberRegistry["onChange"]>[0]>();
   const empty = new Set<string>();
   let subscriptionSequence = 0;
-  const retryArmId = (state: ProvisionalSubscriptionState) => {
-    let latest = state.committed;
-    for (const [sequence, mode] of state.inflight) {
-      if (!latest || sequence > latest.sequence) {
-        latest = { sequence, mode };
-      }
-    }
-    return latest?.mode.retryArmId;
-  };
 
   const setMembership = (
     index: Map<string, Set<string>>,
@@ -644,13 +629,6 @@ export function createSessionMessageSubscriberRegistry(
       const owners: SessionMessageSubscriptionOwners =
         states.get(normalizedSessionKey) ?? new Map();
       const subscriptionId = opts?.subscriptionId;
-      if (opts?.retryArmId) {
-        for (const [id, owner] of owners) {
-          if (id !== subscriptionId && retryArmId(owner)) {
-            owners.delete(id);
-          }
-        }
-      }
       const state: ProvisionalSubscriptionState = owners.get(subscriptionId) ?? {
         inflight: new Map(),
       };
@@ -660,7 +638,6 @@ export function createSessionMessageSubscriberRegistry(
       subscriptionSequence += 1;
       const provisionalRecency = subscriptionSequence;
       const mode: SessionMessageSubscriptionMode = {
-        retryArmId: opts?.retryArmId,
         includeApprovals: opts?.includeApprovals === true,
         includeLiveToolOutput: opts?.includeLiveToolOutput === true,
         mode: opts?.mode,
@@ -739,37 +716,6 @@ export function createSessionMessageSubscriberRegistry(
       for (const sessionKey of states.keys()) {
         setSubscription(normalizedConnId, sessionKey);
       }
-    },
-    captureRetryStop: (sessionKey, expectedArmId) => {
-      const key = sessionKey.trim();
-      const targets: Array<{
-        connId: string;
-        subscriptionId: string | undefined;
-        state: ProvisionalSubscriptionState;
-        armId: string;
-      }> = [];
-      for (const [connId, sessions] of connections) {
-        for (const [subscriptionId, state] of sessions.get(key) ?? []) {
-          const armId = retryArmId(state);
-          if (armId && (expectedArmId === undefined || expectedArmId === armId)) {
-            targets.push({ connId, subscriptionId, state, armId });
-          }
-        }
-      }
-      if (targets.length === 0) {
-        return undefined;
-      }
-      return () => {
-        const cancelled: Array<{ connId: string; retryArmId: string }> = [];
-        for (const target of targets) {
-          const current = connections.get(target.connId)?.get(key)?.get(target.subscriptionId);
-          if (current === target.state && retryArmId(current) === target.armId) {
-            registry.unsubscribe(target.connId, key, target.subscriptionId);
-            cancelled.push({ connId: target.connId, retryArmId: target.armId });
-          }
-        }
-        return cancelled;
-      };
     },
     get: (sessionKey) => sessionToConnIds.get(sessionKey.trim()) ?? empty,
     getApprovals: (sessionKey) => approvalSessionToConnIds.get(sessionKey.trim()) ?? empty,

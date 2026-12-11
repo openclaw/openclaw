@@ -29,7 +29,6 @@ export type GatewaySessionInitialHistoryResult =
 
 export type GatewaySessionMessageSubscriptionOptions = {
   agentId?: string | null;
-  retryArmId?: string;
   mode?: "narration";
   includeApprovals?: boolean;
   includeLiveToolOutput?: boolean;
@@ -49,7 +48,6 @@ type PendingSubscription = GatewaySessionMessageSubscriptionOptions & {
 
 type SessionMessageSubscriptionEntry = {
   subscriptionId: string;
-  retryArmId?: string;
   key: string;
   requestedKeys: Set<string>;
   agentId: string | null;
@@ -150,7 +148,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const existing = [...this.#entries].find((candidate) => {
         return (
           candidate.scopeAgentId === scopeAgentId &&
-          candidate.retryArmId === waiter.retryArmId &&
           ([...candidate.requestedKeys].some((requestedKey) =>
             this.#areKeysEquivalent(requestedKey, normalizedKey),
           ) ||
@@ -169,8 +166,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
           continue;
         }
         entry = {
-          subscriptionId: waiter.retryArmId ?? generateUUID(),
-          retryArmId: waiter.retryArmId,
+          subscriptionId: generateUUID(),
           key: normalizedKey,
           requestedKeys: new Set([normalizedKey]),
           agentId,
@@ -544,7 +540,6 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       subscription ? "sessions.messages.subscribe" : "sessions.messages.unsubscribe",
       {
         subscriptionId: entry.subscriptionId,
-        ...(subscription && entry.retryArmId ? { retryArmId: entry.retryArmId } : {}),
         key: entry.key,
         agentId: agentId || undefined,
         mode: subscription?.mode,

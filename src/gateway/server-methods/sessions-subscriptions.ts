@@ -144,7 +144,6 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
               provisional: true,
               mode: params.mode,
               subscriptionId: params.subscriptionId,
-              retryArmId: params.retryArmId,
             })
           : undefined;
         try {

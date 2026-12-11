@@ -44,7 +44,7 @@ export type ChatAbortRequestResult =
 
 export async function requestChatAbort(
   client: GatewayBrowserClient,
-  intent: { sessionKey: string; agentId?: string; userInitiated?: true; retryArmId?: string } & (
+  intent: { sessionKey: string; agentId?: string; userInitiated?: true } & (
     | { runId: string; sessionAbortable?: boolean; discardPendingInput?: true }
     | { runId: null }
   ),
@@ -57,7 +57,6 @@ export async function requestChatAbort(
         ...(sessionAbort ? { key: intent.sessionKey } : { sessionKey: intent.sessionKey }),
         ...(intent.agentId ? { agentId: intent.agentId } : {}),
         ...(intent.userInitiated ? { userInitiated: true } : {}),
-        ...(sessionAbort && intent.retryArmId ? { retryArmId: intent.retryArmId } : {}),
         ...(intent.runId !== null
           ? {
               runId: intent.runId,

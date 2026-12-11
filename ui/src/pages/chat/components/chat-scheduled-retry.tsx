@@ -1,5 +1,4 @@
-import { generateUUID } from "@openclaw/normalization-core/uuid";
-import { createMemo, createSignal, onCleanup } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import type { ChatProps } from "../chat-view-frame.ts";
 import { chatFailureRunId } from "../run-lifecycle.ts";
@@ -21,10 +20,7 @@ export function createChatRetryTimer(
         | "runError"
       > & { draftRevision: number })
     | undefined,
-  presented: () => boolean,
   connection: () => unknown,
-  register: (armId: string, signal: AbortSignal) => Promise<() => void>,
-  onError: (error: unknown) => void,
 ) {
   const readLifetime = () => {
     const props = read();
@@ -32,7 +28,6 @@ export function createChatRetryTimer(
       return [];
     }
     return [
-      presented(),
       connection(),
       props.connected,
       props.sessionKey,
@@ -59,7 +54,6 @@ export function createChatRetryTimer(
   const lifetime = createMemo(readLifetime, { equals: sameLifetime });
   const [armed, setArmed] = createSignal<
     | {
-        armId: string;
         runId: string;
         resetAt: number;
         lifetime: readonly unknown[];
@@ -70,46 +64,10 @@ export function createChatRetryTimer(
     lifetime();
     return undefined;
   });
-  const cancel = (armId?: string) => {
-    if (armId !== undefined && armed()?.armId !== armId) {
-      return;
-    }
+  const cancel = () => {
     timeout.cancel();
     setArmed(undefined);
   };
-  const registration = createMemo(() => {
-    const scheduled = armed();
-    if (!scheduled) {
-      return () => false;
-    }
-    const controller = new AbortController();
-    let release: (() => void) | undefined;
-    const dispose = () => {
-      controller.abort();
-      const stop = release;
-      release = undefined;
-      stop?.();
-    };
-    onCleanup(dispose);
-    const ready = register(scheduled.armId, controller.signal).then(
-      (stop) => {
-        release = stop;
-        if (controller.signal.aborted) {
-          dispose();
-          return false;
-        }
-        return true;
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted) {
-          cancel(scheduled.armId);
-          onError(error);
-        }
-        return false;
-      },
-    );
-    return createMemo(() => ready, { loadingValue: false });
-  });
   const timeout = createTimeout(
     () => {
       const scheduled = armed();
@@ -130,7 +88,7 @@ export function createChatRetryTimer(
     },
     () => {
       const scheduled = armed();
-      return scheduled && registration()()
+      return scheduled
         ? Math.min(2_147_483_647, Math.max(0, scheduled.resetAt - Date.now()))
         : undefined;
     },
@@ -139,7 +97,6 @@ export function createChatRetryTimer(
     const props = read();
     if (
       props &&
-      presented() &&
       props.ownsComposer === true &&
       props.connected &&
       !props.runActive &&
@@ -148,12 +105,11 @@ export function createChatRetryTimer(
       chatFailureRunId(props.runError, props.selectedSession) === runId &&
       resetAt > Date.now()
     ) {
-      setArmed({ armId: generateUUID(), runId, resetAt, lifetime: readLifetime(), retry });
+      setArmed({ runId, resetAt, lifetime: readLifetime(), retry });
     }
   };
   const timer = createMemo(() => ({
     runId: armed()?.runId,
-    armId: armed()?.armId,
     schedule,
     cancel,
   }));

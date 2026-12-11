@@ -35,7 +35,6 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { listRpcSourceEntries } from "../../sessions/session-controller.rpc-sources.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
 import { listOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.test-support.js";
-import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import {
@@ -250,10 +249,7 @@ it("leaves an ownerless session without yielded work unchanged", async () => {
   expect(loadSessionEntry(target)).toEqual(before);
 });
 
-it.each([
-  { scope: "parent", key: parentKey, abortedRunId: null },
-  { scope: "dormant child", key: childKey, abortedRunId: childRunId },
-])("Stop on the $scope retires its retry and paused child", async ({ key, abortedRunId }) => {
+it("Stop on an idle parent stops a child paused on sessions_yield", async () => {
   await seedYieldedParent();
   emitAgentEvent({
     runId: childRunId,
@@ -268,44 +264,13 @@ it.each([
   );
   const publications = observeChildPublications();
   const respond = vi.fn();
-  const subscribers = createSessionMessageSubscriberRegistry();
-  subscribers.subscribe("retry-observer", key, { subscriptionId: "arm", retryArmId: "arm" });
-  const broadcastToConnIds = vi.fn();
-  const context = Object.assign(abortContext(), {
-    captureSessionRetryStop: subscribers.captureRetryStop,
-    broadcastToConnIds,
-  });
   try {
-    await stopSession(
-      key,
-      respond,
-      context,
-      {},
-      key === childKey
-        ? {
-            connId: "operator",
-            connect: { scopes: ["operator.read", "operator.write", "operator.admin"] },
-          }
-        : undefined,
-    );
+    await stopSession(parentKey, respond, abortContext());
     await fixture.settle();
   } finally {
     publications.stop();
   }
-  expect(respond.mock.calls[0]?.slice(0, 2), JSON.stringify(respond.mock.calls[0])).toEqual([
-    true,
-    { ok: true, abortedRunId, status: "aborted" },
-  ]);
-  expect(
-    subscribers.captureRetryStop(key),
-    "Accepted Stop must retire its retry arm",
-  ).toBeUndefined();
-  expect(broadcastToConnIds).toHaveBeenCalledWith(
-    "sessions.changed",
-    { reason: "abort", retryArmId: "arm" },
-    new Set(["retry-observer"]),
-    expect.objectContaining({ dropIfSlow: false }),
-  );
+  expectStopResult(respond);
   const stopped = publications.entries.findLast((entry) => entry !== undefined);
   expect(stopped).toMatchObject({
     endedReason: "subagent-killed",

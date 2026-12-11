@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
@@ -20,15 +19,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
-import * as abortLifecycle from "../chat-abort-lifecycle-internal.js";
-import { createGatewayBroadcaster } from "../server-broadcast.js";
-import { createBroadcastPeer } from "../server-broadcast.test-support.js";
-import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
-import { GatewayClientRegistry } from "../server/client-registry.js";
-import { sessionEventPublicationRows } from "../session-event-prepared-row.js";
 import * as lifecyclePersistence from "../session-lifecycle-state.js";
-import { bindSessionRowProjection } from "../session-row-projection-access.js";
-import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import { testState } from "../test-helpers.js";
 import {
   directSessionReq,
@@ -36,7 +27,6 @@ import {
   setupGatewaySessionsHandlerTestHarness,
 } from "../test/server-sessions.test-helpers.js";
 import { createActiveRun, createChatAbortContext } from "./chat.abort.test-helpers.js";
-import type { GatewayRequestContext } from "./types.js";
 
 setupGatewaySessionsHandlerTestHarness();
 
@@ -247,149 +237,3 @@ test("sessions.abort does not provision a configured agent store when no run exi
   });
   expect(fs.existsSync(agentSqlitePath(agentId))).toBe(false);
 });
-
-async function retryCancellationFixture(
-  name: string,
-  broadcastToConnIds: GatewayRequestContext["broadcastToConnIds"],
-) {
-  const key = `agent:main:${name}`;
-  const entry = { sessionId: `${name}-session`, updatedAt: 1 };
-  const { getRuntimeConfig, captureRuntimeConfigAsyncReader } = await configureStore();
-  await captureRuntimeConfigAsyncReader()();
-  await replaceSessionEntry({ agentId: "main", sessionKey: key }, entry);
-  const projection = createSessionRowProjectionFixture({
-    cfg: getRuntimeConfig(),
-    agentId: "main",
-    store: { [key]: entry },
-  });
-  const subscribers = createSessionMessageSubscriberRegistry();
-  subscribers.subscribe("observer", key, { subscriptionId: "arm", retryArmId: "arm" });
-  const context = bindSessionRowProjection(
-    createChatAbortContext({
-      getRuntimeConfig,
-      getSessionEventSubscriberConnIds: () => new Set(["observer"]),
-      getSessionMessageSubscriberConnIds: subscribers.get,
-      captureSessionRetryStop: subscribers.captureRetryStop,
-      broadcastToConnIds,
-    }),
-    () => projection,
-  );
-  return { key, projection, subscribers, context };
-}
-
-test("publishes retry cancellation before Stop acknowledgement settles", async ({ signal }) => {
-  const broadcastToConnIds = vi.fn();
-  const { key, projection, subscribers, context } = await retryCancellationFixture(
-    "retry-cancellation",
-    broadcastToConnIds,
-  );
-  const entered = createDeferred();
-  const release = createDeferred();
-  const acknowledge = abortLifecycle.waitForChatAbortAcknowledgment;
-  const held = vi
-    .spyOn(abortLifecycle, "waitForChatAbortAcknowledgment")
-    .mockImplementation(async <T>(settlement: Promise<T>): Promise<T> => {
-      entered.resolve();
-      await release.promise;
-      return acknowledge(settlement);
-    });
-  let settled = false;
-  const stopping = directSessionReq(
-    "sessions.abort",
-    { key, userInitiated: true },
-    { context },
-  ).then((result) => {
-    settled = true;
-    return result;
-  });
-  try {
-    await withinTest(entered.promise, signal);
-    expect(settled).toBe(false);
-    expect(broadcastToConnIds).toHaveBeenCalledWith(
-      "sessions.changed",
-      { reason: "abort", retryArmId: "arm" },
-      new Set(["observer"]),
-      expect.objectContaining({ dropIfSlow: false }),
-    );
-    expect(subscribers.captureRetryStop(key)).toBeUndefined();
-    release.resolve();
-    await expect(withinTest(stopping, signal)).resolves.toMatchObject({
-      ok: true,
-      payload: { status: "no-active-run" },
-    });
-  } finally {
-    release.resolve();
-    await Promise.allSettled([stopping]);
-    held.mockRestore();
-    projection.dispose();
-  }
-});
-
-test.each(["event-preparation", "serialization"] as const)(
-  "keeps Stop effective when retry cancellation delivery fails: %s",
-  async (failure) => {
-    const observer = createBroadcastPeer("observer", true);
-    const unrelated = createBroadcastPeer("unrelated", true);
-    const clients = new GatewayClientRegistry([observer.client, unrelated.client]);
-    const { broadcastToConnIds } = createGatewayBroadcaster({ clients });
-    const { key, projection, subscribers, context } = await retryCancellationFixture(
-      "retry-delivery-failure",
-      broadcastToConnIds,
-    );
-    const prepare =
-      failure === "event-preparation"
-        ? vi
-            .spyOn(sessionEventPublicationRows(projection), "withPreparedExactRows")
-            .mockRejectedValue(new Error("Injected event row preparation failure"))
-        : undefined;
-    const originalStringify = JSON.stringify;
-    let serializationFailed = false;
-    const serialize =
-      failure === "serialization"
-        ? vi.spyOn(JSON, "stringify").mockImplementation((value: unknown) => {
-            const record = asOptionalRecord(value);
-            const payload = asOptionalRecord(record?.payload) ?? record;
-            if (payload?.retryArmId === "arm") {
-              serializationFailed = true;
-              throw new Error("Injected retry cancellation serialization failure");
-            }
-            return originalStringify(value);
-          })
-        : undefined;
-    try {
-      const result = await directSessionReq(
-        "sessions.abort",
-        { key, userInitiated: true },
-        { context },
-      );
-      expect(result, "Event publication failure must not prevent ordinary Stop").toMatchObject({
-        ok: true,
-        payload: { status: "no-active-run" },
-      });
-      expect(subscribers.captureRetryStop(key)).toBeUndefined();
-      if (failure === "serialization") {
-        expect(
-          serializationFailed,
-          "The actual cancellation serializer must receive the fault",
-        ).toBe(true);
-        expect(
-          observer.socket.terminate,
-          "A removed retry arm must not remain connected without its cancellation",
-        ).toHaveBeenCalledOnce();
-      } else {
-        expect(observer.frames).toContainEqual(
-          expect.objectContaining({
-            event: "sessions.changed",
-            payload: expect.objectContaining({ reason: "abort", retryArmId: "arm" }),
-          }),
-        );
-      }
-      expect(unrelated.socket.terminate).not.toHaveBeenCalled();
-      expect(unrelated.frames).toEqual([]);
-    } finally {
-      serialize?.mockRestore();
-      prepare?.mockRestore();
-      projection.dispose();
-    }
-  },
-);

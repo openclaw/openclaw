@@ -20,7 +20,6 @@ import { isExplicitRunStopSource } from "../../sessions/session-run-stopped.js";
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { errorShapeFromError } from "../error-shape.js";
-import { resolveSessionSubscriptionKey } from "../session-subscription-keys.js";
 import { canRequesterAbortChatRun, getChatRunAbortAuthority } from "./chat-abort-authorization.js";
 import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import { prepareChatSessionAbort } from "./chat-abort-session-plan.js";
@@ -31,30 +30,13 @@ import {
 } from "./chat-aborted-partial.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 
-function captureRetryStop(params: Omit<ChatSessionAbortParams, "ops">) {
-  if (params.retryStop) {
-    return params.retryStop;
-  }
-  const agentId = resolveChatRunOwnerAgentId(params);
-  const captured =
-    agentId &&
-    !params.runId &&
-    params.announceRunStopped &&
-    isExplicitRunStopSource(params.stopSource)
-      ? params.context.captureSessionRetryStop?.(
-          resolveSessionSubscriptionKey(params.sessionKey, agentId),
-        )
-      : undefined;
-  return captured ?? (() => []);
-}
-
 /** Stops registry-owned work that has no active executor to reach through ordinary abort. */
 export function abortDormantSubagentSession(
   initialParams: Omit<ChatSessionAbortParams, "ops">,
   dormant: NonNullable<ReturnType<typeof captureDormantSubagentStop>>,
   prepareSession?: () => Promise<ChatAbortSessionSnapshot>,
 ): Promise<QueuedCollectorAbortOutcome> {
-  let params = { ...initialParams, retryStop: captureRetryStop(initialParams) };
+  let params = initialParams;
   const cfg = params.session?.ok
     ? params.session.value.cfg
     : (params.context.getRuntimeConfig() ?? {});
@@ -281,7 +263,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
   initialParams: ChatSessionAbortParams,
   prepareSession?: () => Promise<ChatAbortSessionSnapshot>,
 ): Promise<ChatSessionAbortResult> {
-  let params = { ...initialParams, retryStop: captureRetryStop(initialParams) };
+  let params = initialParams;
   if (params.cascadeDescendants && !params.requester.participationOnly) {
     const dormant = captureDormantSubagentStop(params);
     if (dormant) {

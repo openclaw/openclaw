@@ -1,4 +1,3 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   createEffect,
   createMemo,
@@ -397,38 +396,20 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
             runError: current.chatRunError,
           };
         },
-        () => runtime.active && runtime.presented,
         () => {
           const current = gateway.read();
           return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
         },
-        async (retryArmId, signal) => {
-          const current = runtime.state;
-          if (!current) {
-            throw new Error("This chat is no longer open.");
-          }
-          const subscription = await context.sessions.subscribeMessages(current.sessionKey, {
-            agentId: resolveChatAgentId(current),
-            retryArmId,
-            signal,
-          });
-          return () => {
-            void context.sessions.unsubscribeMessages(subscription).catch(() => undefined);
-          };
-        },
-        (error) => runtime.publishHeaderError(formatUiError(error), undefined, true),
       );
-      onSettled(() =>
-        context.gateway.subscribeEvents((event) => {
-          if (event.event !== "sessions.changed") {
-            return;
-          }
-          const stopped = asOptionalRecord(event.payload);
-          if (stopped?.reason === "abort" && typeof stopped.retryArmId === "string") {
-            retry.cancel(stopped.retryArmId);
-          }
-        }),
-      );
+      onSettled(() => {
+        if (!state) {
+          return undefined;
+        }
+        state.cancelScheduledRetry = retry.cancel;
+        return () => {
+          state.cancelScheduledRetry = undefined;
+        };
+      });
       onSettled(() => installChatComposerPickerDismissal(runtime.element.ownerDocument));
       // Relative labels tick only while this retained pane is presented.
       const [relativeTime, setRelativeTime] = createSignal(Date.now());
@@ -455,7 +436,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           sources.forEach((source) => source?.read());
           composerCapabilities()?.read();
           prepareRender();
-          return runtime.render(providerReview, readRealtimeTalkConversation, retry);
+          return runtime.render(providerReview, readRealtimeTalkConversation, retry.retryTimer);
         },
         () => runtime.presented && runtime.presentation.documentVisible,
       );

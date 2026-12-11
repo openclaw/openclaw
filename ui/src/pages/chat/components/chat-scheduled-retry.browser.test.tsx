@@ -11,14 +11,11 @@ afterEach(() => vi.useRealTimers());
 
 it("retires a local wait when its scope changes without losing manual retry or details", async () => {
   const now = Date.now();
-  const [resetAt, setResetAt] = createSignal(now + 30 * 24 * 60 * 60 * 1_000);
+  const [resetAt, setResetAt] = createSignal(now + 120_000);
   const retry = vi.fn();
-  const register = async () => () => undefined;
-  const onError = vi.fn();
   const [draft, setDraft] = createSignal("");
   const [snapshot, setSnapshot] = createSignal(0);
   const [draftRevision, setDraftRevision] = createSignal(0);
-  const [active, setActive] = createSignal(true);
   const [presented, setPresented] = createSignal(true);
   const [connection, setConnection] = createSignal(1);
   const [model, setModel] = createSignal("original");
@@ -32,7 +29,7 @@ it("retires a local wait when its scope changes without losing manual retry or d
       currentAgentId: "main",
       draft: draft(),
       draftRevision: draftRevision(),
-      ownsComposer: active(),
+      ownsComposer: presented(),
       modelSwitching: switching(),
       sending: false,
       selectedSession: {
@@ -45,7 +42,7 @@ it("retires a local wait when its scope changes without losing manual retry or d
     };
   };
   const view = mountSolid(() => {
-    const timer = createChatRetryTimer(props, presented, connection, register, onError);
+    const timer = createChatRetryTimer(props, connection);
     return (
       <ChatNotice
         item={{
@@ -88,22 +85,10 @@ it("retires a local wait when its scope changes without losing manual retry or d
   await userEvent.keyboard("{Escape}");
   await phase(panel, "hidden");
 
-  view.getByRole("button", { name: /^Try at / }).click();
-  flush();
-  await new Promise<void>((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-  });
-  expect(view.queryByRole("button", { name: "Cancel" })).not.toBeNull();
-  expect(retry).not.toHaveBeenCalled();
-  view.getByRole("button", { name: "Cancel" }).click();
-  setResetAt(now + 120_000);
-  flush();
-
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const changes: Array<readonly [() => void, () => void]> = [
     [() => setDraft("edited"), () => setDraft("")],
     [() => setDraftRevision(1), () => setDraftRevision(2)],
-    [() => setActive(false), () => setActive(true)],
     [() => setPresented(false), () => setPresented(true)],
     [() => setConnection(2), () => setConnection(1)],
     [() => setModel("replacement"), () => setModel("original")],
@@ -156,5 +141,4 @@ it("retires a local wait when its scope changes without losing manual retry or d
   retry.mockClear();
   view.getByRole("button", { name: "Try again" }).click();
   expect(retry).toHaveBeenCalledExactlyOnceWith("failed-run");
-  expect(onError).not.toHaveBeenCalled();
 });

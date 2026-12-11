@@ -37,6 +37,7 @@ export type ChatHost = ToolStreamHost &
     chatSubmissions: ApplicationChatSubmissions;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
+    cancelScheduledRetry?: () => void;
     /** Captures this composer's identity while its presentation may hand ownership off. */
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;
     /** Captured once at submit; queued delivery never re-reads the current page. */

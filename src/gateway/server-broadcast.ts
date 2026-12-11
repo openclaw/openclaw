@@ -33,7 +33,6 @@ import {
   isPublicationTransportEventAllowed,
   isPlainEventPayload,
   isSessionReadInvalidation,
-  isRetryArmCancellation,
   isTargetedTranscriptionEvent,
   metadataInvalidationFragment,
   resolveBroadcastSessionScope,
@@ -208,11 +207,10 @@ export function createGatewayBroadcaster(params: {
       publication?: LiveTextPublication;
     },
   ) => {
-    const retryCancellation = isRetryArmCancellation(event, payload, Boolean(targetConnIds));
-    if (!retained && !retryCancellation) {
+    if (!retained) {
       invalidateSharedReadResponses(broadcast, event);
     }
-    if (!retained && !retryCancellation && event === "sessions.changed") {
+    if (!retained && event === "sessions.changed") {
       // Delivery is queued here so process-local handlers run after websocket fanout returns.
       queuePluginSessionsChanged(payload);
     }
@@ -592,17 +590,15 @@ export function createGatewayBroadcaster(params: {
           if (!canSkipSourcePayload) {
             getDeliveryFrameBase();
           }
-          if (!retryCancellation) {
-            projectSession = params.prepareSessionEventProjection?.(event, payload, {
-              sessionKeys,
-              agentId,
-              singleRecipient:
-                (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
-              ...(opts?.prepareSessionProjection
-                ? { prepareSessionProjection: opts.prepareSessionProjection }
-                : {}),
-            });
-          }
+          projectSession = params.prepareSessionEventProjection?.(event, payload, {
+            sessionKeys,
+            agentId,
+            singleRecipient:
+              (Array.isArray(recipients) ? recipients.length : recipients.size) === 1,
+            ...(opts?.prepareSessionProjection
+              ? { prepareSessionProjection: opts.prepareSessionProjection }
+              : {}),
+          });
           skipSourcePayload = canSkipSourcePayload && projectSession !== undefined;
           sessionProjectionPrepared = true;
         }
@@ -661,7 +657,7 @@ export function createGatewayBroadcaster(params: {
           sequenceFrames.set(nextSeq, frame);
         }
         // Preserve frame snapshots before metrics inspect getter-backed payloads.
-        if (!retryCancellation && sessionEventMetrics === null) {
+        if (sessionEventMetrics === null) {
           sessionEventMetrics = prepareSessionEventMetrics(
             event,
             payload,
@@ -672,11 +668,6 @@ export function createGatewayBroadcaster(params: {
       } catch (err) {
         deliveryLost(c);
         log.error(`broadcast serialization failed for event ${event}: ${formatErrorMessage(err)}`);
-        if (retryCancellation) {
-          delivery.retireDelivery(state);
-          state.socket.terminate();
-          continue;
-        }
         return;
       }
       // Targeted frames ride the same per-client sequence as fanout frames:
@@ -744,22 +735,8 @@ export function createGatewayBroadcaster(params: {
     broadcastInternal(event, payload, opts);
   };
 
-  const broadcastToConnIds: GatewayBroadcastToConnIdsFn = (event, payload, connIds, opts) => {
-    try {
-      broadcastInternal(event, payload, opts, connIds);
-    } catch (error) {
-      if (!isRetryArmCancellation(event, payload, true)) {
-        throw error;
-      }
-      for (const client of params.clients.getByConnectionIds(connIds)) {
-        deliveryLost(client);
-        const state = delivery.deliveryFor(client);
-        delivery.retireDelivery(state);
-        state.socket.terminate();
-      }
-      log.error(`retry cancellation delivery failed: ${formatErrorMessage(error)}`);
-    }
-  };
+  const broadcastToConnIds: GatewayBroadcastToConnIdsFn = (event, payload, connIds, opts) =>
+    broadcastInternal(event, payload, opts, connIds);
 
   const getBufferedAmount: GatewayBufferedAmountFn = (connId) => {
     const client = params.clients.getByConnectionId(connId);

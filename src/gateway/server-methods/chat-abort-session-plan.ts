@@ -423,14 +423,6 @@ export function prepareChatSessionAbort(
     // Accepted Stop with confirmed authority. The notification never precedes this gate, so a
     // rejected Stop announces nothing.
     if (params.announceRunStopped === true && isExplicitRunStopSource(params.stopSource)) {
-      for (const { connId, retryArmId } of params.retryStop?.() ?? []) {
-        params.context.broadcastToConnIds(
-          "sessions.changed",
-          { reason: "abort", retryArmId },
-          new Set([connId]),
-          { dropIfSlow: false },
-        );
-      }
       notifySessionRunStopped({
         source: params.stopSource,
         sessions: [{ agentId: params.agentId, sessionKey: params.sessionKey }],

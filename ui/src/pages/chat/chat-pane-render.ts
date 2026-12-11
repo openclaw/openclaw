@@ -62,7 +62,6 @@ import { readChatSessionCommands, refreshChatCommands } from "./chat-session-com
 import { readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import type { createChatRetryTimer } from "./components/chat-scheduled-retry.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
@@ -82,7 +81,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
   render(
     readProviderReview?: () => ChatProviderReviewOwner | undefined,
     readRealtimeTalkConversation?: ChatProps["readRealtimeTalkConversation"],
-    retry?: ReturnType<typeof createChatRetryTimer>,
+    retryTimer?: ChatProps["retryTimer"],
   ) {
     const state = this.state;
     if (!state) {
@@ -211,16 +210,15 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
+    const canAbortRun =
+      Boolean(state.chatRunId) || (cachedSession?.runActive ?? hasAbortableSessionRun(state));
+    const localRetry = !canAbortRun && retryTimer?.runId ? retryTimer : undefined;
     const sessionActionCallbacks = createChatPaneSessionActionCallbacks({
       getSnapshot: () => this.context.gateway.snapshot,
       state,
       sessionParticipationBlocked,
       onDenied: (reason) => this.publishHeaderError(reason, undefined, true),
-      onAbort: () => {
-        const retryArmId = retry?.retryTimer.armId;
-        retry?.cancel();
-        void state.handleAbortChat({ preserveDraft: true, retryArmId });
-      },
+      onAbort: () => void state.handleAbortChat({ preserveDraft: true }),
       onRewind: (entryId) => this.rewindToMessage(entryId),
       onFork: (entryId) => this.forkFromMessage(entryId),
     });
@@ -417,11 +415,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDiscardSessionPlacementStartup: placementStartup?.initialTurn
         ? this.discardSessionPlacementStartup
         : undefined,
-      canAbort: sessionParticipationBlocked
-        ? false
-        : Boolean(state.chatRunId) || (cachedSession?.runActive ?? hasAbortableSessionRun(state)),
+      canAbort: Boolean(localRetry) || (!sessionParticipationBlocked && canAbortRun),
       runActive,
-      runStatus: state.chatRunStatus,
+      runStatus: localRetry ? null : state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
       environmentStartStatus:
         placement?.state === "provisioning" ? placement.startStatus : undefined,
@@ -625,10 +621,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...this.chatState.attachmentInputProps(state),
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
-      retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retry?.retryTimer,
+      retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
       ...this.runRecoveryActions(state, {
         canSend: composerAvailability.canSend && !catalogKey && !suggestionViewer,
-        cancelRetry: retry?.cancel,
+        cancelRetry: retryTimer?.cancel,
         model: () => {
           const selected = selectedChatSessionRow(state);
           return [selected?.modelProvider, selected?.model];
@@ -648,6 +644,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDismissRealtimeTalkInputNotice: () =>
         state.realtimeTalk.update({ realtimeTalkInputNotice: null }),
       ...sessionActionCallbacks,
+      onAbort: localRetry?.cancel ?? sessionActionCallbacks.onAbort,
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
       queuePaused: isChatQueuePaused(state),

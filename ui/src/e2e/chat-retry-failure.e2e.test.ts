@@ -65,6 +65,48 @@ async function receipt(
 }
 
 suite.define(() => {
+  it("stops a scheduled retry in its pane before a pending subscription can settle", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const now = Date.now();
+      const runId = "quota-limited-run";
+      const resetAt = now + 120_000;
+      await page.clock.install({ time: now });
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [
+          { key: sessionKey, kind: "direct", updatedAt: now, status: "failed", lastRunId: runId },
+        ],
+        historyMessages: [
+          message("user", prompt, now - 1, ["input", 1, runId]),
+          message("custom", summary, now, ["failure", 2, runId], {
+            customType: "run-failed-before-reply",
+            openclawRunError: {
+              runId,
+              summary,
+              cause: {
+                provider: "fixture",
+                failoverReason: "rate_limit",
+                rateLimitResetAt: resetAt,
+              },
+            },
+          }),
+        ],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const offer = page.getByRole("button", { name: /^Try at / });
+      await offer.waitFor();
+      await gateway.setMethodDelay("sessions.messages.subscribe", "forever");
+      await offer.click();
+      await page.getByText(/^Trying again at /).waitFor();
+      await page.locator(".agent-chat__input textarea").press("Escape");
+      await gateway.setMethodDelay("sessions.messages.subscribe", null);
+      await page.clock.fastForward(121_000);
+      await page.clock.runFor(250);
+      expect(await gateway.getRequests("chat.send"), "continuations after Stop").toHaveLength(0);
+      await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
+    });
+  });
+
   it("preserves restart partials and the ordinary resume input through reload", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       // Synthetic Gateway I/O: this proves the UI contract, not an actual Gateway restart.

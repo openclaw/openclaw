@@ -20,7 +20,6 @@ export type ChatSessionAbortParams = {
   agentId?: string;
   sessionId?: string;
   runId?: string;
-  retryStop?: () => Array<{ connId: string; retryArmId: string }>;
   /** Supplied only by narrow admission, from its original materialized target. */
   requiredSessionId?: string;
   session?: ChatAbortSessionSnapshot;
@@ -60,7 +59,6 @@ export type ChatSessionAbortResult = {
 };
 
 export type ChatAbortLifecycle = {
-  retryStop?: ChatSessionAbortParams["retryStop"];
   /** Internal composition may advance only after this exact run was cancelled. */
   onExactRunAborted?: (runId: string) => void;
   onDescendantsCancelled?: (

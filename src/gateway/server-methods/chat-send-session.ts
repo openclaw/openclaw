@@ -43,8 +43,6 @@ import {
   resolveRequestedSessionAgentId,
 } from "../session-request-agent.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
-import { resolveSessionStoreKey } from "../session-store-key.js";
-import { resolveSessionSubscriptionKey } from "../session-subscription-keys.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import {
   withGatewaySessionEntry,
@@ -129,18 +127,6 @@ async function loadChatSendSessionContext(params: {
   }
   const requestedAgentId = requestedAgent.agentId;
   const sessionLoadKey = resolveChatSendSessionKey(runtimeConfig, rawSessionKey, requestedAgentId);
-  const retryStop = request.stopCommand
-    ? (context.captureSessionRetryStop?.(
-        resolveSessionSubscriptionKey(
-          resolveSessionStoreKey({
-            cfg: runtimeConfig,
-            sessionKey: sessionLoadKey,
-            storeAgentId: requestedAgentId,
-          }),
-          requestedAgentId,
-        ),
-      ) ?? (() => []))
-    : undefined;
   const sessionLoadOptions = { agentId: requestedAgentId };
   const assertRoutingCurrent = captureSessionMutationRouting(runtimeConfig, undefined, [
     { sessionKey: rawSessionKey, agentId: requestedAgentId },
@@ -209,7 +195,6 @@ async function loadChatSendSessionContext(params: {
       clientRunId,
       pendingChatSendKey,
       sessionLoadOptions,
-      ...(retryStop ? { retryStop } : {}),
       sessionLoadMs: roundedChatSendTimingMs(performance.now() - sessionLoadStartedAtMs),
       cfg,
       agentId,

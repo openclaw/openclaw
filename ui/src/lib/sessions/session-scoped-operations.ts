@@ -230,21 +230,27 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       }
       const normalizedKey = key.trim();
       const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
-      const intent = { ...options, agentId, retainFailedCleanup };
+      const { mode, includeApprovals, includeLiveToolOutput, initialHistory, signal } = options;
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
         throw new Error("Session message subscription completed on a replaced Gateway connection");
       }
-      const early = intent.retryArmId
-        ? undefined
-        : takeEarlyGatewaySubscription(client, normalizedKey, intent);
+      const early = takeEarlyGatewaySubscription(client, normalizedKey, options);
       const subscription =
         (early ? await early : null) ??
         (await runtime
           .getGatewaySessionMessageSubscriptionCoordinator(client, {
             keysEquivalent: areUiSessionKeysEquivalent,
           })
-          .acquire(normalizedKey, intent));
+          .acquire(normalizedKey, {
+            agentId,
+            includeApprovals,
+            includeLiveToolOutput,
+            mode,
+            initialHistory,
+            signal,
+            retainFailedCleanup,
+          }));
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
         // Retire admission before hello can reuse it; the coordinator retains pending cleanup.

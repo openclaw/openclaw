@@ -29,12 +29,10 @@ import * as agentWriteAdmission from "../../state/openclaw-agent-write-admission
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { pendingChatSendDedupeKey } from "../server-shared.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
-import * as sessionStoreReaders from "../session-utils-store-worker.js";
 import { admitChatSend } from "./chat-send-admission.js";
 import { prepareChatAdmission } from "./chat-send-admission.test-support.js";
 import { runChatSendPreAdmission } from "./chat-send-pre-admission.js";
@@ -231,110 +229,6 @@ it.each(["absent", "admitted", "cold-registration"] as const)(
       rolePolicyConfig(),
     ),
 );
-
-it("literal Stop through the main alias retires the canonical global retry arm", async () =>
-  withAdmissionTest(
-    "chat-stop-retry-alias",
-    async (f) => {
-      const sessionKey = "global";
-      const subscriptionKey = "agent:main:global";
-      replaceSessionEntrySync(
-        { agentId: "main", sessionKey },
-        { sessionId: f.runId, updatedAt: 1 },
-      );
-      const subscribers = createSessionMessageSubscriberRegistry();
-      subscribers.subscribe("observer", subscriptionKey, {
-        subscriptionId: "arm-a",
-        retryArmId: "arm-a",
-      });
-      f.context.captureSessionRetryStop = subscribers.captureRetryStop;
-      const prepared = await f.prepare({
-        params: { agentId: "main", sessionKey: "main", message: "/stop" },
-      });
-      const respond = vi.fn();
-      expect(
-        await runChatSendPreAdmission({
-          request: prepared.request,
-          session: prepared.prepared,
-          client: null,
-          context: f.context,
-          respond,
-        }),
-      ).toBe(false);
-      expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
-        true,
-        { ok: true, aborted: false, runIds: [] },
-      ]);
-      expect(subscribers.captureRetryStop(subscriptionKey, "arm-a")).toBeUndefined();
-    },
-    { session: { scope: "global" } },
-  ));
-
-it("literal Stop keeps its original retry target through session preparation", async ({ signal }) =>
-  withAdmissionTest("chat-stop-retry-capture", async (f) => {
-    f.seed();
-    const subscribers = createSessionMessageSubscriberRegistry();
-    subscribers.subscribe("observer", f.scope.sessionKey, {
-      subscriptionId: "arm-a",
-      retryArmId: "arm-a",
-    });
-    f.context.captureSessionRetryStop = subscribers.captureRetryStop;
-    const entered = createDeferred();
-    const release = createDeferred();
-    const original = sessionStoreReaders.loadGatewaySessionEntryReadOnlyInWorker;
-    const held = vi
-      .spyOn(sessionStoreReaders, "loadGatewaySessionEntryReadOnlyInWorker")
-      .mockImplementation(async (...args) => {
-        const result = await original(...args);
-        if (args[0].key === f.scope.sessionKey) {
-          entered.resolve();
-          await withinTest(release.promise, signal);
-        }
-        return result;
-      });
-    const request = await normalizeChatSendRequest({
-      client: null,
-      params: { ...f.scope, message: "/stop", idempotencyKey: f.runId },
-    });
-    assert(request.ok, "Stop normalization failed");
-    const preparing = prepareChatSendSession({
-      request: request.value,
-      context: f.context,
-      client: null,
-    });
-    try {
-      await withinTest(entered.promise, signal);
-      subscribers.unsubscribe("observer", f.scope.sessionKey, "arm-a");
-      subscribers.subscribe("observer", f.scope.sessionKey, {
-        subscriptionId: "arm-b",
-        retryArmId: "arm-b",
-      });
-      release.resolve();
-      const prepared = await withinTest(preparing, signal);
-      assert(prepared.ok, "Stop preparation failed");
-      const respond = vi.fn();
-      expect(
-        await runChatSendPreAdmission({
-          request: request.value,
-          session: prepared.value,
-          client: null,
-          context: f.context,
-          respond,
-        }),
-      ).toBe(false);
-      expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
-        true,
-        { ok: true, aborted: false, runIds: [] },
-      ]);
-      expect(subscribers.captureRetryStop(f.scope.sessionKey, "arm-b")?.()).toEqual([
-        { connId: "observer", retryArmId: "arm-b" },
-      ]);
-    } finally {
-      release.resolve();
-      await Promise.allSettled([preparing]);
-      held.mockRestore();
-    }
-  }));
 
 it.each([
   ["canonical free ACP", "acp:canonical", true],
