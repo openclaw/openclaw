@@ -22,6 +22,7 @@ import {
 } from "./test-support.js";
 import { COMPACT_SNIPPET_CHARS } from "./tool-result-contract.js";
 import { leanToolResults } from "./tool-results.js";
+import { VaultScanner } from "./vault-scan.js";
 import { SampleVault } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
@@ -323,14 +324,12 @@ it.each(["search", "lookup"] as const)(
         }
       },
     };
-    const scan = Object.getOwnPropertyDescriptor(SampleVault.prototype, "scan")
-      ?.value as SampleVault["scan"];
     const scanning = vi.spyOn(SampleVault.prototype, "scan").mockImplementationOnce(function (
       this: SampleVault,
       ...args
     ) {
       current = false;
-      return Reflect.apply(scan, this, args);
+      return VaultScanner.prototype.scan.apply(this, args);
     });
     try {
       const read = async () => storage[operation]({ query: "PRIVATE SENTINEL" }, access);
