@@ -108,6 +108,7 @@ function makeRuntime(
   return {
     ensureSession: vi.fn(async () => ({ sessionKey: "native" })),
     advertisesHttpMcp: vi.fn(async () => false),
+    getCapabilities: vi.fn(async () => ({ controls: [], steer: false })),
     findSession: vi.fn(async () => ({ sessionKey: "native" })),
     getStatus: vi.fn(async () => ({
       models: { currentModelId: "test-model" },

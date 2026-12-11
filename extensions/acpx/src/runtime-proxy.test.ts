@@ -28,6 +28,7 @@ function createCompleteRuntime(promptStarted: Promise<void> = Promise.resolve())
     startTurn,
     async *runTurn() {},
     getCapabilities: vi.fn(async () => ({ controls: ["session/status" as const] })),
+    steerTurn: vi.fn(async () => {}),
     getStatus: vi.fn(async () => ({ summary: "live" })),
     setMode: vi.fn(async () => {}),
     setConfigOption: vi.fn(async () => {}),
