@@ -215,7 +215,7 @@ export class CodexToolTranscriptProjection {
     if (!name) {
       return;
     }
-    const status = itemStatus(item);
+    const status = itemStatus(item, this.progress.outputTextByItem);
     const approvalTimeoutExplanation = this.progress.approvalTimeoutExplanation(item.id, status);
     this.recordToolResult({
       id: item.id,
@@ -506,7 +506,9 @@ export class CodexToolTranscriptProjection {
       this.progress.approvalTimeoutExplanation(params.item.id, params.status) ??
       itemOutputText(params.item, this.progress.outputTextByItem);
     const status =
-      params.status === "running" ? "running" : auditNativeToolTerminalStatus(params.item);
+      params.status === "running"
+        ? "running"
+        : auditNativeToolTerminalStatus(params.item, this.progress.outputTextByItem);
     this.options.trajectoryRecorder.recordEvent("tool.result", {
       threadId: this.threadId,
       turnId: this.turnId,
@@ -530,7 +532,7 @@ export class CodexToolTranscriptProjection {
       return;
     }
     const name = itemName(item);
-    const status = itemStatus(item);
+    const status = itemStatus(item, this.progress.outputTextByItem);
     if (!name || status === "running") {
       return;
     }

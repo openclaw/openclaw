@@ -1,3 +1,4 @@
+import { isConfirmedNoMatchShellSearch } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import { readStringField as readItemString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexThreadItem } from "./protocol.js";
 
@@ -72,8 +73,39 @@ export function itemTitle(item: CodexThreadItem): string {
   return itemMetadata.get(item.type)?.title ?? item.type;
 }
 
-export function itemStatus(item: CodexThreadItem): CodexItemStatus {
-  return itemStatuses.get(readItemString(item, "status") ?? "") ?? "completed";
+export function isConfirmedNoMatchCodexCommand(
+  item: CodexThreadItem,
+  outputTextByItem?: ReadonlyMap<string, string>,
+): boolean {
+  return (
+    item.type === "commandExecution" &&
+    item.error == null &&
+    isConfirmedNoMatchShellSearch({
+      command: item.command,
+      exitCode: item.exitCode,
+      output: item.aggregatedOutput?.trim()
+        ? item.aggregatedOutput
+        : outputTextByItem?.get(item.id),
+    })
+  );
+}
+
+function normalizeNativeItemStatus(
+  item: CodexThreadItem,
+  status: CodexItemStatus | undefined,
+  outputTextByItem?: ReadonlyMap<string, string>,
+): CodexItemStatus | undefined {
+  return status === "failed" && isConfirmedNoMatchCodexCommand(item, outputTextByItem)
+    ? "completed"
+    : status;
+}
+
+export function itemStatus(
+  item: CodexThreadItem,
+  outputTextByItem?: ReadonlyMap<string, string>,
+): CodexItemStatus {
+  const status = itemStatuses.get(readItemString(item, "status") ?? "") ?? "completed";
+  return normalizeNativeItemStatus(item, status, outputTextByItem) ?? "completed";
 }
 
 export function unknownItemStatus(item: CodexThreadItem): string | undefined {
@@ -81,11 +113,18 @@ export function unknownItemStatus(item: CodexThreadItem): string | undefined {
   return status === undefined || itemStatuses.has(status) ? undefined : status;
 }
 
-export function auditNativeToolTerminalStatus(item: CodexThreadItem): CodexNativeToolAuditStatus {
+export function auditNativeToolTerminalStatus(
+  item: CodexThreadItem,
+  outputTextByItem?: ReadonlyMap<string, string>,
+): CodexNativeToolAuditStatus {
   if (item.type === "imageView" || item.type === "sleep") {
     return "completed";
   }
-  const status = itemStatuses.get(readItemString(item, "status") ?? "");
+  const status = normalizeNativeItemStatus(
+    item,
+    itemStatuses.get(readItemString(item, "status") ?? ""),
+    outputTextByItem,
+  );
   // A completed notification with a missing, active, or new status does not
   // prove success. Preserve that ambiguity at the durable audit boundary.
   return status === undefined || status === "running" ? "unknown" : status;

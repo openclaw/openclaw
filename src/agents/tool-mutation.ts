@@ -5,6 +5,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { resolveCoreToolFacts } from "./tool-catalog.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 import { isComputerObservationAction } from "./tools/computer-tool-shared.js";
@@ -87,6 +88,8 @@ const READ_ONLY_GH_ISSUE_SUBCOMMANDS = new Set(["list", "status", "view"]);
 
 const UNSAFE_RG_FLAGS = new Set(["--hostname-bin", "--pre", "--pre-glob", "--search-zip", "-z"]);
 const UNSAFE_RG_VALUE_FLAGS = ["--hostname-bin", "--pre", "--pre-glob"] as const;
+const NO_MATCH_SEARCH_PROGRAMS = new Set(["rg", "grep", "egrep", "fgrep"]);
+const NO_MATCH_SHELL_WRAPPERS = new Set(["bash", "sh", "zsh"]);
 const SHELL_EXPANSION_CHARS = new Set(["$", "*", "?", "[", "]", "{", "}", "~"]);
 
 type ToolMutationState = {
@@ -206,13 +209,62 @@ function isReadOnlySedCommand(tokens: readonly string[]): boolean {
 }
 
 function hasUnsafeRipgrepFlag(tokens: readonly string[]): boolean {
-  return tokens.some((token) => {
+  const stop = tokens.indexOf("--", 1);
+  return tokens.slice(1, stop === -1 ? undefined : stop).some((token) => {
     const normalized = normalizeLowercaseStringOrEmpty(token);
     return (
       UNSAFE_RG_FLAGS.has(normalized) ||
-      UNSAFE_RG_VALUE_FLAGS.some((flag) => normalized.startsWith(`${flag}=`))
+      UNSAFE_RG_VALUE_FLAGS.some((flag) => normalized.startsWith(`${flag}=`)) ||
+      (/^-[^-]+$/u.test(token) && token.includes("z"))
     );
   });
+}
+
+function plainShellProgram(token: string | undefined, allowed: ReadonlySet<string>) {
+  if (!token) {
+    return undefined;
+  }
+  const hasSep = /[\\/]/u.test(token);
+  if (hasSep && !token.startsWith("/") && !/^[a-zA-Z]:[\\/]/u.test(token)) {
+    return undefined;
+  }
+  const base = normalizeLowercaseStringOrEmpty(
+    token.slice(Math.max(token.lastIndexOf("/"), token.lastIndexOf("\\")) + 1),
+  );
+  const name = base.endsWith(".exe") ? base.slice(0, -4) : base;
+  return allowed.has(name) ? name : undefined;
+}
+
+/** True only for a single plain rg/grep command exiting 1 with empty output (no match). */
+export function isConfirmedNoMatchShellSearch(params: {
+  command: unknown;
+  exitCode: unknown;
+  output?: unknown;
+}): boolean {
+  if (
+    params.exitCode !== 1 ||
+    typeof params.command !== "string" ||
+    (params.output != null && (typeof params.output !== "string" || params.output.trim() !== ""))
+  ) {
+    return false;
+  }
+  let argv = splitShellArgs(params.command, { rejectShellSyntax: true });
+  if (!argv?.length) {
+    return false;
+  }
+  if (
+    argv.length === 3 &&
+    plainShellProgram(argv[0], NO_MATCH_SHELL_WRAPPERS) &&
+    /^-(?:c|lc|cl)$/u.test(argv[1] ?? "")
+  ) {
+    argv = splitShellArgs(argv[2] ?? "", { rejectShellSyntax: true });
+    if (!argv?.length) {
+      return false;
+    }
+  }
+  const program =
+    argv.length >= 2 ? plainShellProgram(argv[0], NO_MATCH_SEARCH_PROGRAMS) : undefined;
+  return program !== undefined && (program !== "rg" || !hasUnsafeRipgrepFlag(argv));
 }
 
 function isReadOnlyGhCommand(tokens: readonly string[]): boolean {

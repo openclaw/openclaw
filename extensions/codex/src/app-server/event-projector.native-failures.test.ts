@@ -7,6 +7,7 @@ import { createNativeCommandItem } from "./event-projector-command.test-support.
 import { CodexToolProgressProjection } from "./event-projector-tool-progress.js";
 import { CodexToolTranscriptProjection } from "./event-projector-tool-transcript.js";
 import { readItem } from "./event-projector-values.js";
+import * as answer from "./event-projector.compact.test-support.js";
 import {
   registerCodexEventProjectorTestLifecycle,
   onInternalDiagnosticEvent,
@@ -434,5 +435,160 @@ it.each([
         toolCallId: "search-observed",
       });
     }
+  },
+);
+
+it.each([
+  {
+    command: `/bin/bash -lc "rg -n 'LIVE QC|silent' JOBS.md"`,
+    exitCode: 1,
+    output: "",
+    fails: false,
+  },
+  {
+    command: `/bin/bash -lc 'rg -n '\\''LIVE QC|silent'\\'' JOBS.md'`,
+    exitCode: 1,
+    output: null,
+    fails: false,
+  },
+  { command: "grep -q pending /workspace/queue.txt", exitCode: 1, output: "", fails: false },
+  { command: "/usr/bin/egrep -i 'err|warn' app.log", exitCode: 1, output: "", fails: false },
+  { command: `sh -c "fgrep -q needle haystack.txt"`, exitCode: 1, output: "", fails: false },
+  {
+    command: `"C:\\\\Program Files\\\\Git\\\\usr\\\\bin\\\\bash.exe" -c 'grep -n nomatch JOBS.md'`,
+    exitCode: 1,
+    output: null,
+    fails: false,
+  },
+  {
+    command: "rg -n pattern missing.md",
+    exitCode: 2,
+    output: "missing.md: No such file",
+    fails: true,
+  },
+  { command: "rg -n pattern notes.md", exitCode: 1, output: "rg: warning", fails: true },
+  {
+    command: "rg -n pattern notes.md",
+    exitCode: 1,
+    output: "",
+    streamedOutput: "rg: warning",
+    fails: true,
+  },
+  { command: "rg --pre=touch pattern notes.md", exitCode: 1, output: "", fails: true },
+  { command: "rg -nz pattern notes.md", exitCode: 1, output: "", fails: true },
+  { command: `'./rg' -n pattern notes.md`, exitCode: 1, output: "", fails: true },
+  { command: `'.\\rg.exe' -n pattern notes.md`, exitCode: 1, output: "", fails: true },
+  { command: `/bin/bash -lc "rg -l xero jobs | head -5"`, exitCode: 1, output: "", fails: true },
+  { command: "grep -c pending queue.txt; true", exitCode: 1, output: "", fails: true },
+  { command: `/bin/bash -lc "rg x $(cat list)"`, exitCode: 1, output: "", fails: true },
+  { command: "rm missing.txt", exitCode: 1, output: "", fails: true },
+  {
+    command: "rg -n pattern notes.md",
+    status: "declined",
+    exitCode: 1,
+    output: "",
+    fails: true,
+  },
+])(
+  "classifies $command exiting $exitCode (status=$status, streamed=$streamedOutput) as failed=$fails",
+  async ({ command: commandText, status = "failed", exitCode, output, streamedOutput, fails }) => {
+    const params = await createParams();
+    params.observeToolTerminal = createContractToolTerminalObserver(params.runId);
+    const onAgentEvent = vi.fn();
+    params.onAgentEvent = onAgentEvent;
+    const projector = await createProjector(params);
+    const item = createNativeCommandItem({ id: "search", command: commandText });
+    await notify(projector, { ...item, status: "inProgress", exitCode: null }, true);
+    if (streamedOutput) {
+      await projector.handleNotification(
+        forCurrentTurn("item/commandExecution/outputDelta", {
+          itemId: "search",
+          delta: streamedOutput,
+        }),
+      );
+    }
+    await notify(projector, { ...item, status, exitCode, aggregatedOutput: output });
+
+    const attempt = projector.buildResult(buildEmptyToolTelemetry());
+    const toolEvent = findAgentEvent(onAgentEvent, {
+      stream: "tool",
+      phase: "result",
+      itemId: "search",
+      name: "bash",
+    }).data;
+    const toolResult = attempt.messagesSnapshot.find(
+      (message) => message.role === "toolResult" && message.toolCallId === "search",
+    );
+    expect(toolEvent).toMatchObject({ isError: fails });
+    expect(attempt.toolMetas).toContainEqual(
+      expect.objectContaining({ toolName: "bash", isError: fails }),
+    );
+    expect(toolResult).toMatchObject({
+      role: "toolResult",
+      toolCallId: "search",
+      isError: fails,
+      details: expect.objectContaining({ exitCode }),
+    });
+    if (fails) {
+      expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
+    } else {
+      expect(attempt.lastToolError).toBeUndefined();
+    }
+  },
+);
+
+it.each([
+  {
+    command: `/bin/bash -lc "rg -n 'LIVE QC|silent' JOBS.md"`,
+    exitCode: 1,
+    output: "",
+    fails: false,
+  },
+  {
+    command: `/bin/bash -lc 'rg -n '\\''LIVE QC|silent'\\'' JOBS.md'`,
+    exitCode: 1,
+    output: null,
+    fails: false,
+  },
+  {
+    command: "rg -n pattern missing.md",
+    exitCode: 2,
+    output: "missing.md: No such file",
+    fails: true,
+  },
+  { command: "rg --pre=touch pattern notes.md", exitCode: 1, output: "", fails: true },
+  { command: `/bin/bash -lc "rg -l xero jobs | head -5"`, exitCode: 1, output: "", fails: true },
+  { command: "rm missing.txt", exitCode: 1, output: "", fails: true },
+])(
+  "a quiet cron run after $command exiting $exitCode reports failed=$fails",
+  async ({ command: commandText, exitCode, output, fails }) => {
+    const params = await createParams();
+    params.trigger = "cron";
+    params.observeToolTerminal = createContractToolTerminalObserver(params.runId);
+    const projector = await createProjector(params);
+    const item = createNativeCommandItem({ id: "search", command: commandText });
+    await notify(projector, { ...item, status: "inProgress", exitCode: null }, true);
+    await notify(projector, { ...item, status: "failed", exitCode, aggregatedOutput: output });
+    const final = answer.finalMessage("answer", "NO_REPLY");
+    await answer.start(projector, answer.finalMessage("answer", ""));
+    await answer.delta(projector, "NO_REPLY", "answer");
+    await answer.complete(projector, final);
+    await answer.finish(projector, [final]);
+
+    const payloads = buildContractReplyPayloads({
+      attempt: projector.buildResult(buildEmptyToolTelemetry()),
+      runParams: {
+        sessionId: params.sessionId,
+        runId: params.runId,
+        workspaceDir: params.workspaceDir,
+        prompt: params.prompt,
+        timeoutMs: params.timeoutMs,
+        config: params.config,
+        provider: params.provider,
+        model: params.modelId,
+        trigger: "cron",
+      },
+    });
+    expect(payloads).toEqual(fails ? [{ text: "⚠️ Bash failed", isError: true }] : []);
   },
 );
