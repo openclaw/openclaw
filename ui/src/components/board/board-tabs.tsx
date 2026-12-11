@@ -9,6 +9,9 @@ import { Tabs } from "../solid/tabs.tsx";
 
 registerEnglishCatalog(registerBoardDocumentEnglish);
 
+const MORE_WIDTH = 34;
+const tabStyle = { "white-space": "nowrap" } as const;
+
 export function orderedBoardTabs(tabs: readonly BoardTab[]): BoardTab[] {
   return tabs.toSorted(
     (left, right) => left.position - right.position || left.tabId.localeCompare(right.tabId),
@@ -27,16 +30,12 @@ export function BoardTabs(props: {
   const [sizing, setSizing] = createSignal<HTMLDivElement>();
   const [layout, setLayout] = createSignal<{
     width: number;
-    more: number;
     tabs: ReadonlyMap<string, number>;
   }>();
-  // Measure all intrinsic widths independently of which tabs currently fit.
-  // Observing each label also handles renames and font changes without a resize.
   createResizeObserver(
     () => {
       const bar = row();
       const strip = sizing();
-      // Read the tab list so replacing its children also replaces the targets.
       return props.tabs.length > 1 && bar && strip ? [bar, ...strip.children] : [];
     },
     () => {
@@ -46,23 +45,18 @@ export function BoardTabs(props: {
         return;
       }
       const { paddingLeft, paddingRight } = getComputedStyle(bar);
-      const [more, ...tabs] = strip.children;
-      if (!more) {
-        return;
-      }
       const width =
         bar.getBoundingClientRect().width -
         Number.parseFloat(paddingLeft) -
         Number.parseFloat(paddingRight);
       const widths = new Map(
-        tabs.map((tab) => [
+        Array.from(strip.children, (tab) => [
           tab.getAttribute("data-measure-tab")!,
           tab.getBoundingClientRect().width,
         ]),
       );
       setLayout({
         width,
-        more: more.getBoundingClientRect().width,
         tabs: widths,
       });
     },
@@ -84,12 +78,11 @@ export function BoardTabs(props: {
     if (total <= measured.width) {
       return tabs;
     }
-    // Reserve the active tab first, then fit other tabs in their saved order.
     const active = tabs.find((tab) => tab.tabId === props.activeTabId) ?? tabs[0];
     if (!active) {
       return tabs;
     }
-    let remaining = measured.width - measured.more - measured.tabs.get(active.tabId)!;
+    let remaining = measured.width - MORE_WIDTH - measured.tabs.get(active.tabId)!;
     const fitted = new Set([active]);
     for (const tab of tabs) {
       if (tab === active) {
@@ -148,16 +141,22 @@ export function BoardTabs(props: {
       <nav ref={(element) => setRow(element)} class="board-tabs" aria-label={t("board.tabsLabel")}>
         <div
           ref={(element) => setSizing(element)}
-          class="board-tabs__sizing"
+          style={{
+            display: "flex",
+            position: "absolute",
+            visibility: "hidden",
+            overflow: "hidden",
+            width: "0",
+          }}
           aria-hidden="true"
           inert
         >
-          <span class="board-tabs__sizing-more" />
           <For each={props.tabs} keyed={(tab) => tab.tabId}>
             {(tab) => (
               <button
                 type="button"
-                class="oc-tab board-tabs__sizing-tab"
+                class="oc-tab board-tabs__tab"
+                style={tabStyle}
                 data-measure-tab={tab().tabId}
               >
                 {tab().title}
@@ -181,7 +180,7 @@ export function BoardTabs(props: {
               "board-tabs__tab--active": tab.tabId === props.activeTabId,
               "board-tabs__tab--drop": tab.tabId === props.hoverTabId,
             },
-            attributes: { "data-board-tab-id": tab.tabId },
+            attributes: { "data-board-tab-id": tab.tabId, style: tabStyle },
           }))}
           onSelect={(tabId) => props.onSelect(tabId)}
         />
@@ -207,7 +206,10 @@ export function BoardTabs(props: {
                   triggerClass="board-tabs__overflow-trigger"
                   label={t("board.moreTabs")}
                   trigger="•••"
-                  triggerAttributes={{ title: t("board.moreTabs") }}
+                  triggerAttributes={{
+                    title: t("board.moreTabs"),
+                    style: { width: `${MORE_WIDTH}px` },
+                  }}
                   placement="bottom-end"
                   items={overflow().map((tab) => ({
                     id: tab.tabId,
