@@ -22,7 +22,10 @@ import {
   getModelCompletionTransport,
   getModelLlmRuntime,
 } from "../llm/model-runtime-binding.js";
-import { getModelTransportContext } from "../llm/model-transport-context.js";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../llm/model-transport-context.js";
 import { completeSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model, SimpleStreamOptions } from "../llm/types.js";
 import {
@@ -71,25 +74,44 @@ type PreparedCompletionParams = {
   options?: SimpleCompletionModelOptions;
 };
 
-export async function completeWithPreparedSimpleCompletionModel(
+type PreparedCompletionTransportContext = Omit<
+  Parameters<typeof withModelTransportContext>[0],
+  "onRateLimitWait"
+>;
+
+// The SDK re-exports only this entry, not the host attribution argument.
+export function completeWithPreparedSimpleCompletionModel(
   params: PreparedCompletionParams,
+): Promise<AssistantMessage> {
+  return executePreparedSimpleCompletionModel(params);
+}
+
+export async function executePreparedSimpleCompletionModel(
+  params: PreparedCompletionParams,
+  transportContext?: PreparedCompletionTransportContext,
 ): Promise<AssistantMessage> {
   const owner = getModelCompletionOwner(params.model);
   if (!owner) {
-    return await completePreparedModel(params);
+    return await completePreparedModel(params, transportContext);
   }
   return await owner.run(() =>
-    completePreparedModel({
-      ...params,
-      assertCurrent: () => {
-        owner.assertCurrent();
-        params.assertCurrent?.();
+    completePreparedModel(
+      {
+        ...params,
+        assertCurrent: () => {
+          owner.assertCurrent();
+          params.assertCurrent?.();
+        },
       },
-    }),
+      transportContext,
+    ),
   );
 }
 
-async function completePreparedModel(params: PreparedCompletionParams): Promise<AssistantMessage> {
+async function completePreparedModel(
+  params: PreparedCompletionParams,
+  transportContext?: PreparedCompletionTransportContext,
+): Promise<AssistantMessage> {
   // Direct SDK calls prepare transport hooks before entering the stream facade.
   const { configureAiTransportRuntimeHost } = await import("./ai-transport-runtime-host.js");
   configureAiTransportRuntimeHost();
@@ -138,12 +160,11 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
     !isDiagnosticsTimelineEnabled({ config: params.cfg }) &&
     (!areDiagnosticsEnabledForProcess() || !hasInternalDiagnosticEventListeners())
   ) {
-    return await completeSimple(
-      completionModel,
-      params.context,
-      completionOptions,
-      params.assertCurrent,
-    );
+    const complete = () =>
+      completeSimple(completionModel, params.context, completionOptions, params.assertCurrent);
+    return await (transportContext
+      ? withModelTransportContext(transportContext, complete)
+      : complete());
   }
   const [{ createModelLifecycle }, { createModelObserver }] = await Promise.all([
     import("./embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.js"),
@@ -154,12 +175,13 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
 
   // The prepared completion boundary is shared by metadata and plugin requests.
   // Usage remains owned by their callers; this lifecycle records only the request.
-  const callId = randomUUID();
+  const callId = transportContext?.requestId ?? randomUUID();
   const lifecycle = createModelLifecycle({
     modelReasoning: completionModel.reasoning,
     ctx: {
       config: params.cfg,
-      runId: callId,
+      sessionKey: transportContext?.sessionKey,
+      runId: transportContext?.runId ?? callId,
       provider: params.model.provider,
       model: params.model.id,
       api: params.model.api,
@@ -168,7 +190,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       nextCallId: () => callId,
       suppressPluginHooks: true,
       // Keep admission priority, not the caller's request or wait-status identity.
-      priority: getModelTransportContext()?.priority,
+      priority: transportContext ? transportContext.priority : getModelTransportContext()?.priority,
     },
     options: completionOptions,
     createObserver: (capturePromptStats, captureByteStats) =>

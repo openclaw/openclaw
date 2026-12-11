@@ -1,6 +1,8 @@
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { configureAiTransportHost, getDefaultAiTransportHost } from "@openclaw/ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { configureAiTransportRuntimeHost } from "../../agents/ai-transport-runtime-host.js";
 import * as modelsConfigState from "../../agents/models-config-state.js";
 import {
   publishModelsJsonCostSource,
@@ -12,10 +14,16 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
+  setDiagnosticsEnabledForProcess,
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../../llm/model-transport-context.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
+import * as runtimeLogging from "./runtime-logging.js";
 
 const hoisted = vi.hoisted(() => ({
   acquireSimpleCompletionModelForAgent:
@@ -379,4 +387,81 @@ describe("runtime.llm.complete diagnostics", () => {
 
     expect(usageEvents.events).toHaveLength(0);
   });
+
+  it.each([true, false])(
+    "correlates terminal transport failures (diagnostics: %s)",
+    async (enabled) => {
+      const { executePreparedSimpleCompletionModel } =
+        await import("../../agents/simple-completion-execution.js");
+      hoisted.completeWithPreparedSimpleCompletionModel.mockImplementation(
+        executePreparedSimpleCompletionModel,
+      );
+      const usageEvents = captureUsageEvents();
+      setDiagnosticsEnabledForProcess(enabled);
+      configureAiTransportRuntimeHost();
+      using log = vi.spyOn(runtimeLogging, "writeRuntimeLog");
+      const transportLog = vi.fn(() => getModelTransportContext());
+      const fetchFailure = vi.fn<typeof fetch>(async () => {
+        throw Object.assign(new Error("fixture provider prose"), { code: "UND_ERR_SOCKET" });
+      });
+      const host = getDefaultAiTransportHost();
+      configureAiTransportHost({
+        ...host,
+        buildModelFetch: () => fetchFailure,
+        isLogEnabled: () => true,
+        logWarn: transportLog,
+      });
+      const foreground = {
+        sessionKey: "foreground",
+        runId: "parent",
+        requestId: "parent",
+        onRateLimitWait: vi.fn(),
+      };
+      const sessionKey = "agent:main:fixture-session";
+      const llm = createRuntimeLlm({
+        getConfig: () => cfg,
+        authority: { allowComplete: true, sessionKey },
+      });
+      try {
+        const result = await withModelTransportContext(foreground, async () => {
+          const completed = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+          expect(getModelTransportContext()).toBe(foreground);
+          return completed;
+        });
+        expect(result.stopReason).toBe("error");
+        expect(fetchFailure).toHaveBeenCalledTimes(1);
+        expect(transportLog).toHaveBeenCalledExactlyOnceWith(
+          "provider-error",
+          "Model request failed",
+          expect.objectContaining({ provider: "openai" }),
+        );
+        const context = transportLog.mock.results[0]?.value;
+        const terminal = log.mock.calls
+          .filter((call) => call[2] === "plugin llm completion")
+          .map((call) => call[3]);
+        expect.soft(context).toMatchObject({
+          sessionKey,
+          runId: expect.any(String),
+          requestId: expect.any(String),
+          priority: "background",
+        });
+        expect.soft(context?.runId).not.toBe(foreground.runId);
+        expect.soft(context?.onRateLimitWait).not.toBe(foreground.onRateLimitWait);
+        expect(terminal).toEqual([
+          expect.objectContaining({
+            sessionKey,
+            runId: context?.runId,
+            stopReason: "error",
+            failureKind: "provider_transport_failure",
+          }),
+        ]);
+        expect(JSON.stringify(terminal)).not.toContain("fixture provider prose");
+        expect(usageEvents.events).toEqual([]);
+      } finally {
+        configureAiTransportHost(host);
+        usageEvents.stop();
+        setDiagnosticsEnabledForProcess(true);
+      }
+    },
+  );
 });
