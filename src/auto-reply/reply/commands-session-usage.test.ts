@@ -1,13 +1,21 @@
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import {
+  buildTranscriptReplyTextFromInputs,
+  selectChatSendFinalReplyInputs,
+} from "../../gateway/server-methods/chat-send-command-replies.js";
+import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
 import type {
   CostUsageSummary,
   CostUsageTotals,
   SessionCostSummary,
 } from "../../infra/session-cost-usage.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
+import { createCommandTurnContext } from "../command-turn-context.js";
+import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
+import type { ReplyPayload } from "../reply-payload.js";
 import { buildSessionCommandTestParams } from "./commands-session-params.test-support.js";
 import { handleFastCommand, handleUsageCommand } from "./commands-session.js";
 import type { HandleCommandsParams } from "./commands-types.js";
@@ -95,21 +103,7 @@ function setTarget(params: HandleCommandsParams, target: SessionEntry) {
 }
 
 function buildCostTotals(overrides: Partial<CostUsageTotals> = {}): CostUsageTotals {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    totalCost: 0,
-    inputCost: 0,
-    outputCost: 0,
-    cacheReadCost: 0,
-    cacheWriteCost: 0,
-    missingCostEntries: 0,
-    cacheUnmeasuredInput: 0,
-    ...overrides,
-  };
+  return { ...createEmptyCostUsageTotals(), ...overrides };
 }
 
 function expectArgs(mock: { mock: { calls: unknown[][] } }, expected: object) {
@@ -145,6 +139,16 @@ describe("handleUsageCommand", () => {
     );
   });
 
+  it("lets cost lookups release reply order while footer changes keep their place", () => {
+    const canRunAlongside = (body: string) =>
+      isActiveRunSafeCommandTurn({
+        cfg: {},
+        commandTurn: createCommandTurnContext("text", { authorized: true, body }),
+      });
+    expect(canRunAlongside("/usage cost")).toBe(true);
+    expect(canRunAlongside("/usage full")).toBe(false);
+  });
+
   it.each(["fresh", "failed"] as const)(
     "shows partial costs while the refresh runs and handles a %s reread",
     async (outcome) => {
@@ -165,7 +169,7 @@ describe("handleUsageCommand", () => {
             cacheStatus: { status: "fresh", cachedFiles: 2, pendingFiles: 0, staleFiles: 0 },
           });
         }
-        const onBlockReply = vi.fn();
+        const onBlockReply = vi.fn<(payload: ReplyPayload) => void>();
         const answer = handleUsageCommand(
           buildUsageParams(undefined, { opts: { onBlockReply } }),
           true,
@@ -178,7 +182,22 @@ describe("handleUsageCommand", () => {
         await vi.runAllTimersAsync();
         const correction = (await answer)?.reply;
         if (outcome === "fresh") {
-          expect(correction?.text).toContain("Last 30d $3.00");
+          const partial = onBlockReply.mock.lastCall?.[0];
+          assert(partial?.text && correction?.text);
+          const savedText = (final: ReplyPayload) =>
+            buildTranscriptReplyTextFromInputs(
+              selectChatSendFinalReplyInputs({
+                deliveredReplies: [
+                  { kind: "block", input: { kind: "raw", payload: partial } },
+                  { kind: "final", input: { kind: "raw", payload: final } },
+                ],
+                foldCommandBlocks: true,
+                suppressReplies: false,
+              }),
+            );
+          expect(correction.text).toContain("Last 30d $3.00");
+          expect(savedText(correction)).toBe(correction.text);
+          expect(savedText({ text: correction.text })).toContain(partial.text);
         } else {
           expect(correction).toBeUndefined();
         }
