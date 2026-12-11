@@ -35,6 +35,7 @@ Pick a provider, authenticate, then set the default model as `provider/model`.
 - [fal](/providers/fal)
 - [Fireworks](/providers/fireworks)
 - [Kie AI](/providers/kie)
+- [Malibu](/providers/malibu)
 - [MiniMax](/providers/minimax)
 - [Mistral](/providers/mistral)
 - [Moonshot AI (Kimi + Kimi Coding)](/providers/moonshot)

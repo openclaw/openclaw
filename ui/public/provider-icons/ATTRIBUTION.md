@@ -71,6 +71,16 @@ contributed by the LongCat team at Meituan with permission to use it here:
   `currentColor` so the mark renders on both light and dark themes; the
   geometry otherwise matches the cited source.
 
+## Malibu icon
+
+`ProviderIcon-malibu.svg` is a single-path `currentColor` copy of Malibu's
+official radiating sunburst mark:
+
+- Source: https://malibu.tech
+- The mark uses a single monochrome `<path fill="currentColor" .../>` matching
+  the official vector geometry; the Malibu name and mark remain the property of
+  Malibu AI.
+
 ## Requesty icon
 
 `ProviderIcon-requesty.svg` is the official Requesty brand mark, contributed by

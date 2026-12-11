@@ -216,7 +216,7 @@ Each entry lists the package, distribution route, and description.
 
 ## Official external packages
 
-104 plugins
+105 plugins
 
 - **[abliteration](/plugins/reference/abliteration)** (`@openclaw/abliteration-provider`) - npm or ClawHub: `@openclaw/abliteration-provider`. OpenClaw Abliteration provider plugin.
 
@@ -317,6 +317,8 @@ Each entry lists the package, distribution route, and description.
 - **[lobster](/plugins/reference/lobster)** (`@openclaw/lobster`) - npm or ClawHub: `@openclaw/lobster`. Lobster workflow tool plugin for typed pipelines and resumable approvals.
 
 - **[longcat](/plugins/reference/longcat)** (`@openclaw/longcat-provider`) - npm or ClawHub: `@openclaw/longcat-provider`. OpenClaw LongCat provider plugin.
+
+- **[malibu](/plugins/reference/malibu)** (`@openclaw/malibu-provider`) - npm or ClawHub: `@openclaw/malibu-provider`. OpenClaw Malibu provider plugin.
 
 - **[matrix](/plugins/reference/matrix)** (`@openclaw/matrix`) - npm or ClawHub: `@openclaw/matrix`. OpenClaw Matrix channel plugin for rooms and direct messages.
 

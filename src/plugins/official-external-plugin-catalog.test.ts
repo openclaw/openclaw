@@ -25,6 +25,10 @@ it("routes Abliteration and either credential variable to its official package",
   for (const name of ["ABLITERATION_API_KEY", "ABLIT_KEY"]) {
     expect(providerEnvOwners({ [name]: "synthetic-key" })).toEqual(["abliteration"]);
   }
+  const malibuEntry = findPackage("@openclaw/malibu-provider");
+  expect(findEntry("malibu")).toBe(malibuEntry);
+  expect(resolveInstall(malibuEntry!)?.npmSpec).toBe("@openclaw/malibu-provider");
+  expect(providerEnvOwners({ MALIBU_API_KEY: "synthetic-key" })).toEqual(["malibu"]);
 });
 
 it("keeps Fish Audio's legacy id migration-only across npm and ClawHub routes", () => {

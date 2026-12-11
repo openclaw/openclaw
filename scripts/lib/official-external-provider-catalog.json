@@ -1020,6 +1020,50 @@
       }
     },
     {
+      "name": "@openclaw/malibu-provider",
+      "description": "OpenClaw Malibu provider plugin.",
+      "source": "official",
+      "kind": "provider",
+      "openclaw": {
+        "plugin": {
+          "id": "malibu",
+          "label": "Malibu"
+        },
+        "providers": [
+          {
+            "id": "malibu",
+            "name": "Malibu",
+            "docs": "/providers/malibu",
+            "categories": ["cloud", "llm"],
+            "envVars": ["MALIBU_API_KEY"],
+            "authChoices": [
+              {
+                "method": "api-key",
+                "choiceId": "malibu-api-key",
+                "appGuidedSecret": true,
+                "choiceLabel": "Malibu API key",
+                "choiceHint": "Uncensored and frontier coding models via api.malibu.tech/v1",
+                "groupId": "malibu",
+                "groupLabel": "Malibu",
+                "groupHint": "Uncensored and frontier models via api.malibu.tech/v1",
+                "optionKey": "malibuApiKey",
+                "cliFlag": "--malibu-api-key",
+                "cliOption": "--malibu-api-key <key>",
+                "cliDescription": "Malibu API key",
+                "onboardingScopes": ["text-inference"]
+              }
+            ]
+          }
+        ],
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/malibu-provider",
+          "npmSpec": "@openclaw/malibu-provider",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.10.6"
+        }
+      }
+    },
+    {
       "name": "@openclaw/meta-provider",
       "description": "OpenClaw Meta provider plugin.",
       "source": "official",
