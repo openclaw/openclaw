@@ -230,6 +230,10 @@ export function createCombinedSessionMcpRuntime(params: {
         part.markUsed();
       }
     },
+    async awaitExpiredStartupRecovery() {
+      await Promise.allSettled(parts.map((part) => part.awaitExpiredStartupRecovery?.()));
+      return loadCatalog();
+    },
     async callTool(serverName, toolName, input, options) {
       return await (
         await ownerForServer(serverName)

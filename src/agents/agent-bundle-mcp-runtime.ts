@@ -747,6 +747,13 @@ function createServerMcpRuntime(
         invalidateCatalog();
       }
     },
+    awaitExpiredStartupRecovery() {
+      const backoff = startup.get();
+      if (backoff && monotonicNow() >= backoff.retryAfterMs && !lastListedCatalog) {
+        return loadCatalog();
+      }
+      return getCatalog();
+    },
     // Provenance travels with the transport; a later explicit definition cannot relabel it.
     pluginOwned:
       !Object.hasOwn(params.cfg?.mcp?.servers ?? {}, serverName) ||

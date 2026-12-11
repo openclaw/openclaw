@@ -88,3 +88,71 @@ it("starts the failure cooldown when the failed MCP request settles", async () =
     clock.mockRestore();
   }
 });
+
+it("recovers an expired startup backoff in a fresh short-lived run", async () => {
+  let healthy = false;
+  const server = await startMcpHttpFixture(async (request, response) => {
+    if (request.method !== "POST") {
+      response.writeHead(405).end();
+      return;
+    }
+    const message = await readMcpFixtureMessage(request);
+    if (message.method === "initialize") {
+      if (!healthy) {
+        response.writeHead(500).end("startup failure");
+        return;
+      }
+      replyMcpFixtureResult(response, message, {
+        protocolVersion: message.params?.protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: { name: "expired-backoff-proof", version: "1" },
+      });
+    } else if (message.method === "tools/list") {
+      replyMcpFixtureResult(response, message, {
+        tools: [{ name: "probe", inputSchema: { type: "object" } }],
+      });
+    } else {
+      response.writeHead(202).end();
+    }
+  });
+  const workspaceDir = useAutoCleanupTempDirTracker(onTestFinished).make("mcp-expired-backoff-");
+  const makeRuntime = (sessionId: string) =>
+    createSessionMcpRuntime({
+      sessionId,
+      workspaceDir,
+      cfg: {
+        mcp: {
+          servers: {
+            flaky: { transport: "streamable-http", url: server.url, requestTimeoutMs: 120_000 },
+          },
+        },
+      },
+    });
+  const first = makeRuntime("expired-backoff-first");
+  let second: ReturnType<typeof makeRuntime> | undefined;
+  onTestFinished(async () => {
+    try {
+      await second?.dispose();
+      await first.dispose();
+    } finally {
+      await server.close();
+    }
+  });
+  const failed = await first.getCatalog();
+  expect(failed.diagnostics).toHaveLength(1);
+  expect(failed.tools).toHaveLength(0);
+  await first.dispose();
+  healthy = true;
+  let elapsed = 0;
+  const realNow = performance.now.bind(performance);
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => realNow() + elapsed);
+  try {
+    elapsed += 30_001;
+    second = makeRuntime("expired-backoff-second");
+    const catalog = await second.awaitExpiredStartupRecovery?.();
+    expect(catalog?.diagnostics).toBeUndefined();
+    expect(catalog?.tools.map((tool) => tool.toolName)).toContain("probe");
+  } finally {
+    clock.mockRestore();
+  }
+});
