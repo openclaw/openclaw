@@ -218,7 +218,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     onReplaced: typeof this.onContextReplaced,
     messages = this.sessionManager.buildSessionContext().messages,
   ) {
-    this.agent.state.messages = sanitizeCompactionReplayMessages(messages);
+    this.agent.state.messages = sanitizeCompactionReplayMessages(messages, {
+      preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction,
+    });
     const tokensAfter = estimate(this.agent.state.messages);
     onReplaced?.(tokensAfter, result.tokensBefore, result.details);
     return tokensAfter;
@@ -606,6 +608,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
       const replacementMessages = sanitizeCompactionReplayMessages(
         projectReplacement(completedCompaction, completedCompaction.summary),
+        { preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction },
       );
       const estimateTokensAfter = (messages: AgentMessage[]) =>
         requestBudget
