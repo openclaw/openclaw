@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { replaceSlashCommands, SLASH_COMMANDS } from "../../lib/chat/commands.ts";
@@ -48,6 +49,19 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+function pendingSteerFixture(requestHandlers: Record<string, unknown> = {}) {
+  const queued = { ...input, state: "queued" as const, queued: true as const };
+  const page = { items: [queued], total: 1, queuedCount: 1 };
+  const host = makeChatPageHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    chatMessage: "Unsent draft",
+    requestHandlers: { "chat.history": { sessionId, pendingInputs: page }, ...requestHandlers },
+  });
+  applyChatPendingInputs(host, page);
+  return { queued, host, view: getChatPendingInputs(host)! };
+}
 
 describe("chat composer steering queue", () => {
   it("highlights selected people and known skills without promoting plain tokens", async () => {
@@ -164,6 +178,72 @@ describe("chat composer steering queue", () => {
     expect(rows.map((row) => row.getAttribute("data-chat-queue-item"))).toEqual(["failed", "held"]);
     expect(rows[0]?.classList.contains("chat-queue__item--failed")).toBe(true);
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
+  });
+
+  it("shows a plain Steer load failure without module details", async () => {
+    const { host, view } = pendingSteerFixture();
+    vi.spyOn(chunkImports, "retryControlUiImport").mockRejectedValueOnce(
+      new TypeError(
+        "Failed to fetch dynamically imported module: https://example.test/assets/action.js",
+      ),
+    );
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(view.error).toContain("Couldn’t load Steer.");
+    expect(view.error).toContain("still queued");
+    expect(view.error).not.toMatch(/https?:|assets\/|module|TypeError/);
+  });
+
+  it("shows busy without refreshing while Send now holds the message", async () => {
+    const { host } = pendingSteerFixture({
+      "chat.steerNow": { status: "queued", reason: "busy" },
+    });
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(host.chatError).toBe(t("chat.pendingInputs.steerRefused.busy"));
+    expect(host.request.mock.calls.map(([method]) => method)).toEqual(["chat.steerNow"]);
+  });
+
+  it("keeps the original message queued when Steer is refused", async () => {
+    const steer = vi.fn(async () => ({ status: "queued", reason: "incompatible" }));
+    const refused = {
+      ...input,
+      state: "queued" as const,
+      queued: true as const,
+      steerOutcome: { status: "queued" as const, reason: "incompatible" as const },
+    };
+    const { host, view } = pendingSteerFixture({
+      "chat.steerNow": steer,
+      "chat.history": { sessionId, pendingInputs: { items: [refused], total: 1, queuedCount: 1 } },
+    });
+    const props = () => ({
+      queue: [],
+      canAbort: true,
+      connected: true,
+      displayQueue: buildPendingInputQueueItems(view.queuedInputs, view.cancelling),
+      onQueueSteer: host.steerQueuedChatMessage,
+    });
+    const container = renderQueue(props());
+    const button = find(container, "steer");
+    expect(button, "original queued input offers Steer").not.toBeNull();
+    button?.click();
+    await waitForSolid(() =>
+      expect(buildPendingInputQueueItems(view.queuedInputs)[0]?.sendError).toContain(
+        "Message stays queued.",
+      ),
+    );
+    expect(host.chatError).toBeNull();
+    expect(steer).toHaveBeenCalledWith({
+      sessionKey,
+      agentId: "main",
+      sessionId,
+      runId: input.runId,
+      retryQueued: true,
+    });
+    renderQueue(props(), container);
+    expect(view.queuedInputs).toEqual([refused]);
+    expect(text(container, "error")).toContain("Message stays queued.");
+    expect(find(container, "steer")!.hasAttribute("disabled")).toBe(false);
+    expect(host.chatMessage).toBe("Unsent draft");
+    expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
   });
 });
 
