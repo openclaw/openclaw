@@ -9,10 +9,10 @@ import {
   isSilentAssistantTranscriptMessage,
 } from "../shared/chat-message-content.js";
 import {
+  isHiddenChatMessage,
   stripAssistantMediaDirectivesForDisplay,
   takeAssistantManagedMediaUrlsForDisplay,
 } from "./chat-display-projection.helpers.js";
-import { isHiddenChatMessage } from "./chat-display-projection.history.js";
 import { prepareAssistantHistoryMessage } from "./chat-display-projection.sanitize.js";
 
 const SESSION_LAST_MESSAGE_PREVIEW_DEFAULT_CHARS = 240;
