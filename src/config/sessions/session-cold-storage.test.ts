@@ -1074,20 +1074,15 @@ describe("cold transcript storage workers", () => {
     const database = fixture.database();
     const failure = new Error("later maintenance step failed");
     const progress: Array<{ archivedTranscripts: number; externalizedTranscripts: number }> = [];
-    const archivedCount = () =>
-      Number(
-        (
-          database
-            .prepare("SELECT count(*) AS n FROM session_transcript_cold_archives WHERE session_id = ?")
-            .get(historicalId) as { n: number }
-        ).n,
-      );
+    const findArchive = database.prepare(
+      "SELECT 1 AS present FROM session_transcript_cold_archives WHERE session_id = ? LIMIT 1",
+    );
 
     await expect(
       runSessionColdStorageMaintenance({
         config: maintenanceConfig(fixture.scope.storePath),
         assertCurrent: () => {
-          if (archivedCount() > 0) {
+          if (findArchive.get(historicalId)) {
             throw failure;
           }
         },
@@ -1095,7 +1090,7 @@ describe("cold transcript storage workers", () => {
       }),
     ).rejects.toThrow(failure);
 
-    expect(archivedCount()).toBeGreaterThan(0);
+    expect(findArchive.get(historicalId)).toMatchObject({ present: 1 });
     expect(progress).toContainEqual({ archivedTranscripts: 1, externalizedTranscripts: 0 });
   });
 });
