@@ -286,7 +286,6 @@ async function generateDashboardSessionTitle(params: {
     entry: params.entry,
     cfg: params.cfg,
   });
-  const { preferredProfile, primaryModelRef: regularModelRef } = primary;
   // A role that refuses every utility model skips the utility pass without an attempt;
   // the regular pass below is the session's own permitted model.
   const utility = resolveUtilityModelSelectionForAgent({
@@ -309,9 +308,8 @@ async function generateDashboardSessionTitle(params: {
         agentId: params.agentId,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
         ...(utilityModelRef ? { utilityModelRef } : {}),
-        regularModelRef,
+        regularModelRef: primary.primaryModelRef,
         sessionPrimary: primary,
-        ...(preferredProfile ? { preferredProfile } : {}),
         normalizeLabel: normalizeDashboardSessionTitle,
         maxLength: DASHBOARD_SESSION_TITLE_MAX_CHARS,
         abortSignal: params.abortSignal,

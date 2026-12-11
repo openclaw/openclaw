@@ -29,7 +29,6 @@ const params = {
   agentId: "billing",
   utilityModelRef: "openai/gpt-mini@work",
   regularModelRef: "openai/gpt-main@work",
-  preferredProfile: "work",
 };
 const generate = (overrides: Partial<ConversationLabelParams>) =>
   generateConversationLabel({ ...baseParams, ...overrides });

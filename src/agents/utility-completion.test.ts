@@ -34,6 +34,28 @@ beforeEach(() => {
 });
 
 describe("prepareUtilityCompletionForAgent", () => {
+  it.each(["local/small", { fallbacks: ["local/small"] }])(
+    "does not apply a caller profile hint to a configured utility route: %j",
+    async (utilityModel) => {
+      const prepared = await prepareUtilityCompletionForAgent({
+        cfg: { agents: { defaults: { model: "primary/chat", utilityModel } } },
+        agentId: "main",
+        useUtilityModel: "required",
+        preferredProfile: "local:session",
+        sessionPrimary: {
+          primaryProvider: "local",
+          primaryModelId: "chat",
+          primaryModelRef: "local/chat@local:session",
+        },
+      });
+      expect(prepared).toMatchObject({
+        provider: "local",
+        model: "small",
+        authProfileId: undefined,
+      });
+    },
+  );
+
   it.each([
     { hasAuth: false, modelRef: undefined },
     { hasAuth: true, modelRef: undefined },

@@ -5,7 +5,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { resolveNativeModelPrimary } from "./agent-scope.js";
+import { resolveNativeModelPrimary, tryResolveDefaultAgentId } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
@@ -122,7 +122,7 @@ export function resolveAutomaticUtilityModel(
 ):
   | { modelRef: string; source: "declared" | "fallback" | "primary" }
   | { disabled: UtilityModelDisabledReason } {
-  const provider = params.primaryProvider.trim().toLowerCase();
+  const provider = normalizeProviderId(params.primaryProvider);
   if (!provider) {
     return { disabled: "config" };
   }
@@ -226,15 +226,18 @@ export function resolveAutomaticUtilityModel(
   if (roleRefused) {
     return { disabled: "role-policy" };
   }
+  const agentId = params.agentId ?? tryResolveDefaultAgentId(params.cfg);
   const sessionProviderDiffers =
-    params.agentId &&
+    agentId &&
     primary &&
     provider !==
-      resolveDefaultModelForAgent({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        manifestPlugins: snapshot?.plugins,
-      })?.provider;
+      normalizeProviderId(
+        resolveDefaultModelForAgent({
+          cfg: params.cfg,
+          agentId,
+          manifestPlugins: snapshot?.plugins,
+        })?.provider ?? "",
+      );
   if (
     !routed &&
     primaryModelId &&

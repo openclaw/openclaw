@@ -61,7 +61,8 @@ function resolveUtilityCompletionForAgent(
     config: params.cfg,
     provider: selection.provider,
     model: selection.modelId,
-    authProfileId: selection.profileId ?? params.preferredProfile,
+    authProfileId:
+      selection.profileId ?? (params.useUtilityModel ? undefined : params.preferredProfile),
     outputTextPolicy: "strict-visible" as const,
     thinkLevel: "off" as const,
     agentId: params.agentId,

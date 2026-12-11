@@ -36,6 +36,5 @@ export function sessionUtilityPrimaryForModel(
     primaryProvider: model.provider,
     primaryModelId: model.model,
     primaryModelRef: model.provider + "/" + model.model + (profile ? "@" + profile : ""),
-    preferredProfile: profile,
   };
 }

@@ -28,7 +28,6 @@ type LabelModelPhase = "utility" | "primary fallback";
 type ConversationLabelAttempt = {
   modelRef?: string;
   useUtilityModel?: boolean;
-  preferredProfile?: string;
   phase: LabelModelPhase;
 };
 
@@ -55,7 +54,6 @@ type RoutedLabelParams = ConversationLabelParams & {
 type ConversationLabelFallbackParams = RoutedLabelParams & {
   utilityModelRef?: string;
   regularModelRef: string;
-  preferredProfile?: string;
   normalizeLabel?: (label: string) => string | null;
   /** Speculative callers use only the utility chain, without regular-model recovery. */
   utilityOnly?: boolean;
@@ -114,10 +112,10 @@ function resolveAttemptPlan(
         selection.provider,
         selection.runtimeProvider ?? "",
         selection.modelId,
-        selection.profileId ?? attempt.preferredProfile ?? "",
+        selection.profileId ?? dispatched?.authProfileId ?? "",
         runtime ?? "",
       ].join("\0")
-    : ["raw", rawRef.model, rawRef.profile ?? attempt.preferredProfile ?? "", runtime ?? ""].join(
+    : ["raw", rawRef.model, rawRef.profile ?? dispatched?.authProfileId ?? "", runtime ?? ""].join(
         "\0",
       );
   return { selection, runtime, key };
@@ -168,7 +166,7 @@ async function runLabelAttempts(
         config: params.cfg,
         provider: selection.runtimeProvider ?? selection.provider,
         model: selection.modelId,
-        authProfileId: selection.profileId ?? attempt.preferredProfile,
+        authProfileId: selection.profileId,
         agentId: params.agentId,
         agentDir: params.agentDir ?? selection.agentDir,
         useUtilityModel: attempt.phase === "utility",
@@ -179,7 +177,6 @@ async function runLabelAttempts(
               params,
               {
                 modelRef: `${candidate.provider}/${candidate.model}`,
-                preferredProfile: candidate.authProfileId,
                 phase: attempt.phase,
               },
               candidate,
@@ -264,7 +261,6 @@ export async function generateConversationLabelWithFallback(
   const agentId = params.agentId ?? resolveDefaultAgentId(params.cfg);
   const regularAttempt: ConversationLabelAttempt = {
     modelRef: params.regularModelRef,
-    ...(params.preferredProfile ? { preferredProfile: params.preferredProfile } : {}),
     phase: "primary fallback",
   };
   const utilityRef = params.utilityModelRef?.trim();

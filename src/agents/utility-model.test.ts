@@ -11,6 +11,7 @@ import * as preparedCatalog from "./prepared-model-catalog.js";
 import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
 import { makeProviderModelsConfigFixture } from "./test-helpers/provider-model-fixture.js";
 import {
+  resolveAutomaticUtilityModelRef,
   resolveAutomaticUtilityRuntimeOverride,
   resolveConfiguredSetupModelForAgent,
   resolveUtilityModelRefForAgent,
@@ -242,6 +243,51 @@ describe("resolveUtilityModelRefForAgent", () => {
   ])("resolves $name", ({ expected, agentId = "main", ...params }) => {
     expect(resolveUtilityModelRefForAgent({ ...params, agentId, metadataSnapshot })).toBe(expected);
   });
+});
+
+it.each([
+  { configured: "local/main", expected: undefined },
+  { configured: "LOCAL/main", expected: undefined },
+  { configured: "other/main", expected: "local/chat" },
+])(
+  "compares the pin with the default agent's normalized provider when agentId is omitted: $configured",
+  ({ configured, expected }) => {
+    expect(
+      resolveAutomaticUtilityModelRef({
+        cfg: {
+          agents: {
+            ownership: "explicit",
+            defaults: { model: "global/chat" },
+            entries: { worker: { model: configured } },
+          },
+        },
+        primaryProvider: "Local",
+        primaryModelId: "chat",
+        primaryModelRef: "local/chat",
+        catalog: { entries: [{ provider: "local", id: "chat" }] },
+        metadataSnapshot: snapshotWithDefaults({}),
+      }),
+    ).toBe(expected);
+  },
+);
+
+it("does not guess a provider for an ownerless global utility preview", () => {
+  expect(
+    resolveAutomaticUtilityModelRef({
+      cfg: {
+        agents: {
+          ownership: "explicit",
+          defaults: { model: "local/chat" },
+          entries: { one: {}, two: {} },
+        },
+      },
+      primaryProvider: "local",
+      primaryModelId: "chat",
+      primaryModelRef: "local/chat",
+      catalog: { entries: [{ provider: "local", id: "chat" }] },
+      metadataSnapshot: snapshotWithDefaults({}),
+    }),
+  ).toBeUndefined();
 });
 
 it("retains automatic ownership when a lazy catalog read fails", () => {

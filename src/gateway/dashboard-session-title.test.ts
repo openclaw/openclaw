@@ -174,7 +174,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       {
         utilityModelRef: "anthropic/claude-haiku-4-5@work",
         regularModelRef: "anthropic/claude-fable-5@work",
-        preferredProfile: "work",
       },
       {
         ...baseEntry,
@@ -202,7 +201,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       {
         utilityModelRef: "openai/gpt-5.6-luna",
         regularModelRef: "openai/gpt-5.5@personal",
-        preferredProfile: "personal",
       },
       baseEntry,
       {

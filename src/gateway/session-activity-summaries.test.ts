@@ -267,12 +267,24 @@ describe("Activity recap lifecycle with the canonical session store", () => {
   });
 
   it.each([
-    [undefined, "local", "chat", "local:session"],
-    ["chosen/small@chosen:operator", "chosen", "small", "chosen:operator"],
-  ] as const)(
-    "routes a pinned session's recap with utility setting %s",
-    async (utilityModel, provider, model, authProfileId) => {
-      mockPublishedUtilityModel("local", "chat", "local:session");
+    { utilityModel: undefined, provider: "local", model: "chat", authProfileId: "local:session" },
+    { utilityModel: "local/small", provider: "local", model: "small", authProfileId: undefined },
+    {
+      utilityModel: { fallbacks: ["local/small"] },
+      provider: "local",
+      model: "small",
+      authProfileId: undefined,
+    },
+    {
+      utilityModel: "chosen/small@chosen:operator",
+      provider: "chosen",
+      model: "small",
+      authProfileId: "chosen:operator",
+    },
+  ])(
+    "routes a pinned session's recap with utility setting $utilityModel",
+    async ({ utilityModel, provider, model, authProfileId }) => {
+      mockPublishedUtilityModel("local", model, "local:session");
       cfg = { agents: { defaults: { model: "primary/chat", utilityModel } } };
       setRuntimeConfigSnapshot(cfg);
       prepare.mockImplementation(utilityCompletion.prepareUtilityCompletionForAgent);
