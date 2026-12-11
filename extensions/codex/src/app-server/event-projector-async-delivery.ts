@@ -27,9 +27,7 @@ export class CodexAsyncDeliveryProjection {
       this.params.disableTools !== true &&
       (this.options.asyncUserMessageAllowed ??
         (this.params.toolsAllow === undefined ||
-          (this.params.exactToolGrant?.allow ?? this.params.toolsAllow).some(
-            (name) => name === "*" || name === "message",
-          )));
+          this.params.toolsAllow.some((name) => name === "*" || name === "message")));
     if (!allowed && reportUnauthorized) {
       embeddedAgentLog.warn("blocked unauthorized codex async user message", {
         itemId: item.id,

@@ -2,6 +2,7 @@ import * as sourceTurn from "../../../auto-reply/reply/source-turn-id.js";
 import { captureSessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import { attachModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { projectToolGrant } from "../../../shared/tool-grant.js";
 import { copyExplicitSkillSelectionFileHost } from "../../../skills/discovery/skill-command-provenance.js";
 import * as runAdmission from "../../admitted-run-context.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
@@ -18,6 +19,7 @@ import { resolveReplyExpectation } from "../../reply-completion.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
 import { createStableSkillAuthoring } from "../../stable-skill-authoring.js";
+import { copyToolGrant } from "../../tool-policy-shared.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
 import { createToolTerminalObserver } from "../../tool-terminal-outcome.js";
 import { preparePluginHarnessWorkspace, resolveHarnessWorkspace } from "../../workspace-sandbox.js";
@@ -645,7 +647,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     jobId: params.jobId,
     scheduledRuntimeAuthority: params.scheduledRuntimeAuthority,
     scheduledRuntimeAuthorityRecoveryRequired: params.scheduledRuntimeAuthorityRecoveryRequired,
-    toolsAllow: params.toolsAllow,
+    ...projectToolGrant(copyToolGrant(params.toolsAllow)),
     toolExecutionAllow: params.toolExecutionAllow,
     sessionForkRequest: params.sessionForkRequest,
     // Authorized prompt enrichment needs the exact prepared turn policy identity.

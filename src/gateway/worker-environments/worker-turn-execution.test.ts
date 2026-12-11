@@ -774,8 +774,7 @@ describe("worker turn execution", () => {
         await expect(
           execute(provider, {
             ...input,
-            toolsAllow: exact ? [] : ["=read"],
-            ...(exact && { exactToolGrant: { mode: "exact" as const, allow: ["read"] } }),
+            toolsAllow: exact ? { mode: "exact", allow: ["read"] } : ["=read"],
           }),
         ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
         expect(authorize.mock.calls[0]?.[1]).toEqual(exact ? ["read"] : []);

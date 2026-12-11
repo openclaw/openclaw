@@ -4,6 +4,7 @@ import type { ConversationReadInvocationOrigin } from "../channels/plugins/conve
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
@@ -103,7 +104,7 @@ export type OpenClawSharedToolsOptions = {
   hasRepliedRef?: { value: boolean };
   /** Allow plugin tools for this tool set to late-bind the gateway subagent. */
   allowGatewaySubagentBinding?: boolean;
-  runtimeToolAllowlist?: string[];
+  runtimeToolAllowlist?: ToolGrant;
   /** The session lists one fixed set: the run allowlist gates calls, never construction. */
   fixedToolListing?: boolean;
   /** Session-owned Gateway publication surface; the broker checks current identity and authority. */

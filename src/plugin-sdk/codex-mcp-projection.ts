@@ -15,7 +15,6 @@ import type {
   CronToolsAllowCaptureRef,
 } from "../agents/tools/cron-tool.types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import { harnessRuntimeToolList, type HarnessToolGrant } from "../shared/runtime-tool-allowlist.js";
 
 export { pinExecToolTarget };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
@@ -68,15 +67,11 @@ export {
 export async function materializeStaticMcpToolsForHarnessRun(
   params: Parameters<
     typeof import("../agents/agent-bundle-mcp-harness.js").materializeStaticMcpToolsForHarnessRunCore
-  >[0] &
-    HarnessToolGrant,
+  >[0],
 ) {
   const { materializeStaticMcpToolsForHarnessRunCore: materialize } =
     await import("../agents/agent-bundle-mcp-harness.js");
-  return materialize({
-    ...params,
-    toolsAllow: harnessRuntimeToolList(params.toolsAllow, params.exactToolGrant),
-  });
+  return materialize(params);
 }
 
 /** Capture the final Codex dynamic-tool surface for cron creator authority. */

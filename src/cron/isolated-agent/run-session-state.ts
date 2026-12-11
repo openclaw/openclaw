@@ -2,11 +2,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import type { LiveSessionModelSelection } from "../../agents/live-model-switch.js";
-import {
-  exactToolAllowlist,
-  exactToolAllowlistNames,
-  isExactToolAllowlist,
-} from "../../agents/tool-policy-shared.js";
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -29,6 +24,12 @@ import {
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
 import { isCronSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  type ToolGrant,
+  toolGrantNames,
+  exactToolGrant,
+  isExactToolGrant,
+} from "../../shared/tool-grant.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
@@ -322,7 +323,7 @@ export function createCronRunContinuationSession(params: {
   createdActor?: SessionCreatedActor;
   sandbox?: "required";
   thinkingLevel?: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   toolsAllowIsDefault?: boolean;
   scheduledToolPolicy?: CronScheduledToolPolicy;
   scheduledToolCallerOrigin?: CronScheduledToolCallerOrigin;
@@ -350,18 +351,16 @@ export function createCronRunContinuationSession(params: {
       ? undefined
       : normalizeCronToolsAllowExecTargetRequirement(params.toolsAllowExecTargetRequirement);
   const storedToolsAllow = stripCronPinnedExecGrant({
-    toolsAllow: params.toolsAllow && exactToolAllowlistNames(params.toolsAllow),
+    toolsAllow: toolGrantNames(params.toolsAllow),
     requirement: toolsAllowExecTargetRequirement,
   });
   const continuation: NonNullable<SessionEntry["cronRunContinuation"]> = {
     lifecycleRevision: params.cronSession.lifecycleRevision,
     phase: "running" as const,
     ...(storedToolsAllow !== undefined
-      ? {
-          toolsAllow: isExactToolAllowlist(params.toolsAllow)
-            ? exactToolAllowlist(storedToolsAllow)
-            : storedToolsAllow,
-        }
+      ? isExactToolGrant(params.toolsAllow)
+        ? { toolsAllow: [], exactToolGrant: exactToolGrant(storedToolsAllow) }
+        : { toolsAllow: storedToolsAllow }
       : {}),
     ...(params.toolsAllowIsDefault === true ? { toolsAllowIsDefault: true } : {}),
     ...(scheduledToolPolicy ? { scheduledToolPolicy } : {}),

@@ -1,6 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
-import { exactToolAllowlist, ordinaryRuntimeToolList } from "../shared/runtime-tool-allowlist.js";
+import { exactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -57,7 +57,7 @@ export function parseCronAgentTurnCommandPrompt(value: unknown): CronAgentTurnCo
 }
 
 /** Returns whether an agent-turn cap explicitly permits a shell/process tool. */
-function allowsShell(cap: readonly string[] | undefined) {
+function allowsShell(cap: ToolGrant<readonly string[]> | undefined) {
   return isRuntimeToolAllowed("exec", cap) || isRuntimeToolAllowed("process", cap);
 }
 
@@ -74,14 +74,13 @@ export function hasCronShellToolAccess(toolsAllow: unknown, exact = false): bool
   if (toolsAllow.some((tool) => tool.trim().length === 0)) {
     return false;
   }
-  const cap = exact ? exactToolAllowlist(toolsAllow) : ordinaryRuntimeToolList(toolsAllow);
-  return allowsShell(cap);
+  return allowsShell(exact ? exactToolGrant(toolsAllow) : toolsAllow);
 }
 
 /** Classifies only command-like agent turns that need cron operator attention. */
 export function classifyCronAgentTurnShellPrompt(
   payload: UnknownRecord,
-  resolvedTools?: readonly string[],
+  resolvedTools?: ToolGrant<readonly string[]>,
 ): CronAgentTurnShellPromptKind | null {
   if (payload.kind !== "agentTurn") {
     return null;

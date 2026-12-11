@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
-import { exactToolAllowlistNames } from "../shared/runtime-tool-allowlist.js";
+import { type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { filterLocalModelLeanTools } from "./local-model-lean.js";
 import { resolveNativeWebSearchRoute } from "./native-web-search.js";
@@ -22,7 +22,7 @@ export function applyModelProviderToolPolicy(
     preparedModelRuntime?: Pick<PreparedModelRuntimeSnapshot, "metadataSnapshot">;
     modelCompat?: ModelCompatConfig;
     suppressManagedWebSearch?: boolean;
-    runtimeToolAllowlist?: string[];
+    runtimeToolAllowlist?: ToolGrant;
     preparedRequesterPolicy?: WebSearchToolPolicyParams["preparedRequesterPolicy"];
     localModelLeanPreserveToolNames?: string[];
   },
@@ -33,8 +33,7 @@ export function applyModelProviderToolPolicy(
     agentId: params?.agentId,
     sessionKey: params?.sessionKey,
     preserveToolNames:
-      params?.localModelLeanPreserveToolNames ??
-      (params?.runtimeToolAllowlist && exactToolAllowlistNames(params.runtimeToolAllowlist)),
+      params?.localModelLeanPreserveToolNames ?? toolGrantNames(params?.runtimeToolAllowlist),
   });
 
   if (

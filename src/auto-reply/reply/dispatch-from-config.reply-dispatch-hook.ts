@@ -1,4 +1,3 @@
-import { isExactToolAllowlist } from "../../agents/tool-policy-shared.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
@@ -19,7 +18,7 @@ export function runReplyDispatchHook(
   const { hookRunner, params } = state;
   if (
     !state.allowInboundHandlers ||
-    isExactToolAllowlist(params.replyOptions?.toolsAllow) ||
+    params.replyOptions?.exactToolGrant !== undefined ||
     admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings) ||
     !hookRunner?.hasHooks("reply_dispatch", { dispatchKind: state.dispatchKind })
   ) {

@@ -1,4 +1,9 @@
-import { ordinaryToolPolicyNames } from "../shared/runtime-tool-allowlist.js";
+import {
+  exactToolGrant,
+  isExactToolGrant,
+  toolGrantNames,
+  type ToolGrant,
+} from "../shared/tool-grant.js";
 import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
@@ -8,9 +13,6 @@ import type { SandboxToolPolicy } from "./sandbox/types.js";
  */
 import {
   expandToolGroups,
-  isExactToolAllowlist,
-  exactToolAllowlistNames,
-  exactToolAllowlist,
   attachToolAllowlistIntersection,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
@@ -116,58 +118,54 @@ export function isToolAllowedByPolicyName(name: string, policy?: SandboxToolPoli
 
 /** Runtime caps deny empty lists and preserve every independently merged restriction. */
 export function createRuntimeToolMatcher(
-  toolsAllow?: readonly string[],
+  toolsAllow?: ToolGrant<readonly string[]>,
   writeAllowsApplyPatch = true,
 ) {
-  if (!toolsAllow) {
-    return () => true;
+  if (isExactToolGrant(toolsAllow)) {
+    return matchExactToolNames(toolsAllow.allow);
   }
-  const restrictions = readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow];
-  const matchers = restrictions.map((allow) => {
-    if (isExactToolAllowlist(allow)) {
-      return matchExactToolNames(exactToolAllowlistNames(allow));
-    }
-    return allow.length
-      ? createToolPolicyMatcher(
-          { allow: ordinaryToolPolicyNames(allow.slice()) },
-          writeAllowsApplyPatch,
-        )
-      : () => false;
-  });
+  const matchers = (
+    toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [[...toolsAllow]])
+  ).map((allow) =>
+    allow.length > 0 ? createToolPolicyMatcher({ allow }, writeAllowsApplyPatch) : () => false,
+  );
   return (name: string) => matchers.every((matches) => matches(name));
 }
 
-export function intersectSessionEventToolsAllow(
-  ...allowlists: Array<readonly string[] | undefined>
-): string[] | undefined {
-  const restrictions = allowlists.flatMap((allow) =>
-    allow === undefined
-      ? []
-      : (readToolAllowlistIntersection(allow) ?? [allow]).map((restriction) => restriction.slice()),
-  );
-  if (restrictions.length === 0) {
+export function intersectRuntimeToolGrants(
+  ...grants: (ToolGrant<readonly string[]> | undefined)[]
+): ToolGrant | undefined {
+  const present = grants.filter((grant) => grant !== undefined);
+  if (present.length === 0) {
     return undefined;
   }
-  const matchers = restrictions.map((restriction) => createRuntimeToolMatcher(restriction));
-  const exact = restrictions.find(isExactToolAllowlist);
+  const exact = present.find(isExactToolGrant);
   if (exact) {
-    return exactToolAllowlist(
-      exactToolAllowlistNames(exact).filter((name) => matchers.every((matches) => matches(name))),
-    );
+    const matchers = present
+      .filter((grant) => grant !== exact)
+      .map((grant) => createRuntimeToolMatcher(grant));
+    return exactToolGrant(exact.allow.filter((name) => matchers.every((matches) => matches(name))));
   }
+  const restrictions = present.flatMap((grant) =>
+    (readToolAllowlistIntersection(grant) ?? [toolGrantNames(grant)]).map((list) => list.slice()),
+  );
+  const matchers = restrictions.map((list) => createRuntimeToolMatcher(list));
   const candidates = [
     ...new Set(
       restrictions
         .flat()
-        .flatMap((entry) =>
-          normalizeToolPolicyName(entry).startsWith("group:") ? expandToolGroups([entry]) : [entry],
+        .flatMap((name) =>
+          normalizeToolPolicyName(name).startsWith("group:") ? expandToolGroups([name]) : [name],
         ),
     ),
   ].filter((name) => matchers.every((matches) => matches(name)));
   return attachToolAllowlistIntersection(candidates, restrictions);
 }
 
-export function isRuntimeToolAllowed(name: string, toolsAllow?: readonly string[]): boolean {
+export function isRuntimeToolAllowed(
+  name: string,
+  toolsAllow?: ToolGrant<readonly string[]>,
+): boolean {
   return createRuntimeToolMatcher(toolsAllow)(name);
 }
 
