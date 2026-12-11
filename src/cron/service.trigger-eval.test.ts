@@ -8,6 +8,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import type { CronEvent } from "./service.js";
 import { CronService } from "./service.js";
 import {
@@ -75,6 +76,7 @@ function expectUnevaluated(job: ReturnType<CronService["getJob"]>) {
 async function createHarness(
   params: {
     evaluateCronTrigger?: Evaluator;
+    admitScheduledOccurrence?: CronServiceDeps["admitScheduledOccurrence"];
     decideProactiveCheck?: CronServiceDeps["decideProactiveCheck"];
     resolveSessionEventTarget?: CronServiceDeps["resolveSessionEventTarget"];
     runIsolatedAgentJob?: CronServiceDeps["runIsolatedAgentJob"];
@@ -1164,7 +1166,11 @@ describe("cron webhook optional output", () => {
     const decideProactiveCheck = vi.fn<NonNullable<CronServiceDeps["decideProactiveCheck"]>>(
       async () => "skip",
     );
-    const h = await createHarness({ runIsolatedAgentJob, decideProactiveCheck });
+    const h = await createHarness({
+      admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
+      runIsolatedAgentJob,
+      decideProactiveCheck,
+    });
     const job = await h.cron.add(
       watcher({
         agentId: "ops",
@@ -1205,53 +1211,67 @@ describe("cron webhook optional output", () => {
 
   it.each([
     { name: "a removed owner", patch: { ownerProfileId: "deleted-profile" }, runs: false },
+    { name: "a refused requester", refused: true },
     { name: "a condition trigger", patch: { trigger: { script: "json({ fire: true })" } } },
     { name: "a saved operator source", patch: { requiresOperatorSource: true as const } },
     { name: "stream input", options: { streamBatch: "new item" } },
     { name: "a manual run", options: { manualRun: true } },
-  ])("does not ask the decision model for $name", async ({ patch, options, runs = true }) => {
-    const { storePath } = await makeStorePath();
-    const decideProactiveCheck = vi.fn<NonNullable<CronServiceDeps["decideProactiveCheck"]>>(
-      async () => "skip",
-    );
-    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
-    const { cron, state } = createCronServiceWithStateForTest({
-      scheduler: createTestGatewayScheduler(),
-      nowMs: () => Date.now(),
-      storePath,
-      cronEnabled: true,
-      log: logger,
-      cronConfig: { triggers: { enabled: true } },
-      enqueueSystemEvent: vi.fn(),
-      runSessionEvent: vi.fn(async () => ({ status: "ok" as const })),
-      runIsolatedAgentJob,
-      decideProactiveCheck,
-      evaluateCronTrigger: async () => evaluated(true),
-    });
-    await cron.start();
-    try {
-      const job = await cron.add(
-        watcher({
-          agentId: "ops",
-          trigger: undefined,
-          payload: { kind: "agentTurn", message: "Check the scratch", skipIfScratchEmpty: true },
-        }),
+  ])(
+    "does not ask the decision model for $name",
+    async ({ patch, options, refused, runs = true }) => {
+      const { storePath } = await makeStorePath();
+      const decideProactiveCheck = vi.fn<NonNullable<CronServiceDeps["decideProactiveCheck"]>>(
+        async () => "skip",
       );
-      await cron.writeScratch(job.id, { content: "Idle: nothing pending." });
-      const stored = await readStoredJob(storePath, job.id);
-      if (!stored) {
-        throw new Error("test job was not stored");
+      const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+      const { cron, state } = createCronServiceWithStateForTest({
+        scheduler: createTestGatewayScheduler(),
+        nowMs: () => Date.now(),
+        storePath,
+        cronEnabled: true,
+        log: logger,
+        cronConfig: { triggers: { enabled: true } },
+        enqueueSystemEvent: vi.fn(),
+        runSessionEvent: vi.fn(async () => ({ status: "ok" as const })),
+        runIsolatedAgentJob,
+        decideProactiveCheck,
+        evaluateCronTrigger: async () => evaluated(true),
+        admitScheduledOccurrence: async () => ({
+          ...TEST_SCHEDULED_OCCURRENCE,
+          ...(refused
+            ? {
+                admitRequester: async () => {
+                  throw new Error("The requester's role does not allow this agent.");
+                },
+              }
+            : {}),
+        }),
+      });
+      await cron.start();
+      try {
+        const job = await cron.add(
+          watcher({
+            agentId: "ops",
+            trigger: undefined,
+            payload: { kind: "agentTurn", message: "Check the scratch", skipIfScratchEmpty: true },
+          }),
+        );
+        await cron.writeScratch(job.id, { content: "Idle: nothing pending." });
+        const stored = await readStoredJob(storePath, job.id);
+        if (!stored) {
+          throw new Error("test job was not stored");
+        }
+
+        const result = await executeJobCore(state, { ...stored, ...patch }, undefined, options);
+
+        expect(decideProactiveCheck).not.toHaveBeenCalled();
+        expect(result.status).toBe(runs ? "ok" : "error");
+        expect(runIsolatedAgentJob).toHaveBeenCalledTimes(runs ? 1 : 0);
+      } finally {
+        cron.stop();
       }
-
-      const result = await executeJobCore(state, { ...stored, ...patch }, undefined, options);
-
-      expect(decideProactiveCheck).not.toHaveBeenCalled();
-      expect(result.status).toBe(runs ? "ok" : "error");
-      expect(runIsolatedAgentJob).toHaveBeenCalledTimes(runs ? 1 : 0);
-    } finally {
-      cron.stop();
-    }
-  });
+    },
+  );
 
   it("does not ask the decision model while the job has a pending notice", async () => {
     const sessionKey = "agent:ops:main";
@@ -1259,6 +1279,7 @@ describe("cron webhook optional output", () => {
       async () => "skip",
     );
     const h = await createHarness({
+      admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
       decideProactiveCheck,
       resolveSessionEventTarget: () => ({ agentId: "ops", sessionKey }),
     });

@@ -268,9 +268,23 @@ export async function admitScheduledOccurrence(
   }
   const operatorSourceRequester =
     params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
+  const admitStoredRequester = async (agentId: string) =>
+    !operatorSourceRequester && (requester?.kind === "channel" || requester?.kind === "profile")
+      ? await admitScheduledRequesterGrant(
+          await captureRuntimeConfigAsyncReader()(),
+          agentId,
+          requester,
+        )
+      : undefined;
   return {
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
+    async admitRequester(agentId) {
+      if ("error" in principal) {
+        throw new Error(principal.error);
+      }
+      await admitStoredRequester(agentId);
+    },
     async mint(run) {
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
@@ -278,15 +292,7 @@ export async function admitScheduledOccurrence(
       try {
         // Stored operator sources carry the owner from their run admission's grant.
         // Other requesters are admitted now: run settings can predate a slot wait.
-        const requesterAdmission =
-          !operatorSourceRequester &&
-          (requester?.kind === "channel" || requester?.kind === "profile")
-            ? await admitScheduledRequesterGrant(
-                await captureRuntimeConfigAsyncReader()(),
-                run.agentId,
-                requester,
-              )
-            : undefined;
+        const requesterAdmission = await admitStoredRequester(run.agentId);
         if (
           requesterAdmission?.ceiling &&
           (job.payload.kind === "script" || job.trigger !== undefined)

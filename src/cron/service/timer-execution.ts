@@ -295,8 +295,13 @@ export async function executeJobCore(
       !job.operatorSource &&
       !job.requiresOperatorSource &&
       !options?.manualRun &&
-      options?.streamBatch === undefined
+      options?.streamBatch === undefined &&
+      (await occurrence.admitRequester(agentId).then(
+        () => true,
+        () => false,
+      ))
     ) {
+      assertCurrent();
       const decision = await state.deps.decideProactiveCheck({
         job,
         agentId,
