@@ -228,15 +228,15 @@ to a verified main revision that may advance before dispatch, never the qualific
 Pass --pin-admission-workflow with an exact P SHA to require that main remain unchanged;
 protected publication tags are always pinned. Missing C/Q or P
 contracts require a deliberate backport/tooling repair; there is no main fallback.
-Explicit main/protected qualification tooling retains the historical diagnostic
-route. Scheduled main qualification selects that route explicitly.
+Explicit main/protected qualification tooling retains the historical cross-revision
+nonpublish route. Scheduled main qualification selects that route explicitly.
 
 Retains a private request artifact before remote mutations. An existing --request-file
 always performs read-only reconciliation. --reconcile-request refuses a missing file.
 --resume-request continues an admitted candidate request before its first Q workflow
 POST, reusing an exact existing Q ref after interrupted creation. After a
 qualification POST it is observation-only, never a redispatch.
-Fresh validation checks committed mock exports before dispatch. For diagnostics or
+Fresh validation checks committed mock exports before dispatch. For older tooling or
 historical candidates, --skip-local-mock-preflight logs and skips only this local check.
 Build-only and retained requests are unchanged.
 Retain the artifact until operator cleanup; its loss never proves non-execution.
@@ -1695,7 +1695,9 @@ async function reopenDispatch(path: string, args: ReturnType<typeof parseArgs>, 
       args.specifiedInputs.every((key) =>
         key === "publication_selection_json" && retainedIntent
           ? publicationIntentInputs(
-              normalizePublicationIntent(retainedIntent.validationPurpose, args.inputs[key]),
+              normalizePublicationIntent(retainedIntent.validationPurpose, args.inputs[key], {
+                retained: true,
+              }),
             ).publicationSelectionJson === retainedIntent.publicationSelectionJson
           : key === "extension_test_exclude_patterns_json"
             ? normalizePublicationLaneInputs({ [key]: args.inputs[key] })[key] ===
@@ -2269,6 +2271,10 @@ async function main() {
     const retainedIntent = decodePublicationDispatchEnvelope(
       retained.request.inputs.trusted_workflow_json,
     );
+    requireDispatch(
+      retainedIntent.validationPurpose !== "diagnostic",
+      "Diagnostic qualification is retired; reconcile an existing run or prepare a new request with a supported purpose.",
+    );
     preflightPublicationRoute(retained.request.targetVersion, retainedIntent.publicationSelection);
     args.trustedWorkflowRef = "candidate";
     args.admissionWorkflowRef = retained.admission!.workflowRef;
@@ -2313,16 +2319,16 @@ async function main() {
   }
   requireDispatch(
     args.trustedWorkflowRef === "candidate" || args.inputs.validation_purpose !== "publish",
-    "Fresh publication qualification must use admitted candidate qualification; explicit main/protected routes are diagnostic only. Reconcile historical requests by their retained file.",
+    "Fresh publication qualification must use admitted candidate qualification; explicit main/protected routes are nonpublish only. Reconcile historical requests by their retained file.",
+  );
+  const publicationIntent = normalizePublicationIntent(
+    args.inputs.validation_purpose,
+    args.inputs.publication_selection_json,
   );
   const targetSha = resolveTargetSha(args.sha, args.targetRef);
   preflightTargetShaFetch(targetSha);
   const targetVersion = targetVersionForTarget(targetSha);
   const targetProfile = releaseProfileForVersion(targetVersion);
-  const publicationIntent = normalizePublicationIntent(
-    args.inputs.validation_purpose,
-    args.inputs.publication_selection_json,
-  );
   preflightPublicationRoute(targetVersion, publicationIntent.publicationSelection);
   args.inputs.release_profile ??= targetProfile;
   args.inputs.allow_unreleased_changelog ??= args.targetRef ? "false" : "true";

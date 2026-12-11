@@ -3,11 +3,7 @@ import type { ClawHubPackageObservation } from "./lib/plugin-clawhub-release.ts"
 import type { observeNpmPackage } from "./lib/plugin-npm-release.ts";
 export const FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "1";
 export const FULL_RELEASE_PUBLICATION_ADMISSION_CONTRACT: "1";
-export type ValidationPurpose =
-  | "publish"
-  | "diagnostic"
-  | "main-qualification"
-  | "postpublish-confidence";
+export type ValidationPurpose = "publish" | "main-qualification" | "postpublish-confidence";
 export interface PublicationSelection {
   route: "normal" | "prepared" | "extended-stable";
   npmDistTag: "beta" | "latest" | "extended-stable";
@@ -25,7 +21,10 @@ export interface PublicationIntent {
   validationPurpose: ValidationPurpose;
   publicationSelection: PublicationSelection | null;
 }
-export interface PublicationDispatchEnvelope extends PublicationIntent {
+interface RecordedPublicationIntent extends Omit<PublicationIntent, "validationPurpose"> {
+  validationPurpose: ValidationPurpose | "diagnostic";
+}
+export interface PublicationDispatchEnvelope extends RecordedPublicationIntent {
   qualificationAdmission?: Record<string, unknown>;
   trustedWorkflow: { ref: string; fullRef: string; sha: string } | null;
   laneInputs?: {
@@ -35,7 +34,7 @@ export interface PublicationDispatchEnvelope extends PublicationIntent {
     preflight_first?: string;
   };
 }
-export interface PublicationSourceRequest extends PublicationIntent {
+export interface PublicationSourceRequest extends RecordedPublicationIntent {
   qualificationAdmission?: Record<string, unknown>;
   qualificationInputs?: Record<string, string | boolean | number>;
   repository: string;
@@ -65,8 +64,13 @@ export function normalizePublicationIntent(
   purpose: unknown,
   selectionJson?: unknown,
 ): PublicationIntent;
-export function publicationIntentInputs(intent: PublicationIntent): {
-  validationPurpose: ValidationPurpose;
+export function normalizePublicationIntent(
+  purpose: unknown,
+  selectionJson: unknown,
+  options: { retained: true },
+): RecordedPublicationIntent;
+export function publicationIntentInputs(intent: RecordedPublicationIntent): {
+  validationPurpose: RecordedPublicationIntent["validationPurpose"];
   publicationSelectionJson: string;
 };
 export function decodePublicationDispatchEnvelope(raw: unknown): PublicationDispatchEnvelope;

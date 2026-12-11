@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { buildFrozenTargetWorkflowRequest } from "../../scripts/lib/frozen-target-workflow-request.mjs";
 import {
   decodePublicationDispatchEnvelope,
+  dispatchEnvelopeFromInputs,
+  normalizePublicationIntent,
   publicationDispatchEnvelope,
+  publicationIntentInputs,
 } from "../../scripts/lib/full-release-publication-inputs.mjs";
 
 const baselines = {
@@ -11,6 +14,21 @@ const baselines = {
 };
 
 describe("publication dispatch frozen lane inputs", () => {
+  it("rejects new diagnostic dispatches without relabeling retained evidence", () => {
+    const intent = { validationPurpose: "diagnostic", publicationSelection: null };
+    const raw = JSON.stringify({ trustedWorkflow: null, ...intent });
+    const retained = decodePublicationDispatchEnvelope(raw);
+    expect(retained).toEqual({ trustedWorkflow: null, ...intent });
+    expect(publicationIntentInputs(retained)).toEqual({
+      validationPurpose: "diagnostic",
+      publicationSelectionJson: "",
+    });
+    expect(() => normalizePublicationIntent("diagnostic")).toThrow("validation_purpose");
+    expect(() => dispatchEnvelopeFromInputs({ trusted_workflow_json: raw })).toThrow(
+      "validation_purpose",
+    );
+  });
+
   it.each(["parent", "release-checks"])(
     "uses captured baselines for %s source admission",
     (workflow) => {
@@ -20,7 +38,7 @@ describe("publication dispatch frozen lane inputs", () => {
           ? {
               trusted_workflow_json: publicationDispatchEnvelope(
                 null,
-                { validationPurpose: "diagnostic", publicationSelection: null },
+                { validationPurpose: "main-qualification", publicationSelection: null },
                 { qualification_baselines_json: raw },
               ),
             }
@@ -56,7 +74,7 @@ describe("publication dispatch frozen lane inputs", () => {
       extension_test_exclude_patterns_json: "[]",
       qualification_baselines_json: JSON.stringify(baselines),
     };
-    const intent = { validationPurpose: "diagnostic", publicationSelection: null };
+    const intent = { validationPurpose: "main-qualification", publicationSelection: null };
     expect(
       decodePublicationDispatchEnvelope(publicationDispatchEnvelope(identity, intent, inputs)),
     ).toEqual({ trustedWorkflow: identity, ...intent, laneInputs: inputs });
@@ -71,7 +89,7 @@ describe("publication dispatch frozen lane inputs", () => {
     expect(() =>
       publicationDispatchEnvelope(
         null,
-        { validationPurpose: "diagnostic", publicationSelection: null },
+        { validationPurpose: "main-qualification", publicationSelection: null },
         { qualification_baselines_json: JSON.stringify(value) },
       ),
     ).toThrow();
