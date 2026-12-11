@@ -265,14 +265,12 @@ export async function prepareEmbeddedAccessProgramGuard(
     { ...attempt, auth: attempt.runtimePlan?.auth, runtimeId: "openclaw" },
     selected === "standard" ? undefined : selected,
   );
-  const program =
-    selected === undefined && extraParams?.accessPrograms !== undefined
-      ? undefined
-      : resolveOperatorCompatibleCyberAccessProgram(
-          readRunOperatorAuthority(attempt),
-          readPrograms(),
-          selected,
-        );
+  const initialPrograms = readPrograms();
+  const program = resolveOperatorCompatibleCyberAccessProgram(
+    readRunOperatorAuthority(attempt),
+    initialPrograms,
+    selected,
+  );
   if (program !== selected && extraParams) {
     extraParams.accessPrograms = { cyber: program };
     if (selected !== undefined && program !== undefined) {
@@ -282,12 +280,21 @@ export async function prepareEmbeddedAccessProgramGuard(
   const assertRole = () =>
     assertOperatorAccessProgramAllowed(readRunOperatorAuthority(attempt), program);
   assertRole();
-  if (program === undefined || program === "standard") {
+  if (
+    program === undefined ||
+    (program === "standard" &&
+      (initialPrograms === undefined ||
+        initialPrograms.length === 0 ||
+        initialPrograms.includes("standard")))
+  ) {
     return assertRole;
   }
   const check = () => {
     assertRole();
     const programs = readPrograms();
+    if (program === "standard" && (programs === undefined || programs.length === 0)) {
+      return;
+    }
     if (!programs?.includes(program)) {
       const supported = programs?.map((value) => accessProgramLabels[value]);
       const daybreak = programs?.find((value) => value !== "standard");

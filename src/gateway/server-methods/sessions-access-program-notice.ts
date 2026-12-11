@@ -11,6 +11,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
 import type { GatewayModelCatalogContext } from "./models-list-context.js";
 
 const log = createSubsystemLogger("gateway/access-program");
@@ -80,8 +81,10 @@ export async function publishSessionPatchAccessProgramNotice(params: {
         : row?.runtimeChoices?.find((candidate) => candidate.agentRuntime.id === runtimeId);
     const advertised = choice?.availableAccessPrograms?.cyber;
     const previous = configured ?? choice?.cyberAccessProgramDefault ?? "standard";
-    const supported = advertised?.length === 0 ? ["standard"] : advertised;
-    if (!supported || supported.includes(previous) || !supported.includes(program)) {
+    if (
+      previous === program ||
+      resolveCompatibleCyberAccessProgram(advertised, previous) !== program
+    ) {
       return;
     }
     await persistAccessProgramFallbackNotice({
