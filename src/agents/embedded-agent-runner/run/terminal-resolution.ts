@@ -560,17 +560,17 @@ async function completeEmbeddedRun(
     input.runParams.onSuccessfulAuthProfile?.(input.authProfileId);
   }
   const continuationPending = !error && input.continuationPending;
-  if (!continuationPending && !input.attempt.yieldDetected) {
-    const failed =
-      Boolean(error) ||
+  const pending = !error && (continuationPending || input.attempt.yieldDetected);
+  const failed =
+    !pending &&
+    (Boolean(error) ||
       terminalTimedOut ||
-      (!terminalAborted && !stopReason && !input.intentionalTerminalCompletion);
-    recordResolvedSessionTurn(
-      input.runParams.runId,
-      failed,
-      failed || terminalAborted ? undefined : Date.now() - input.startedAtMs,
-    );
-  }
+      (!terminalAborted && !stopReason && !input.intentionalTerminalCompletion));
+  recordResolvedSessionTurn(
+    input.runParams.runId,
+    failed,
+    failed || pending || terminalAborted ? undefined : Date.now() - input.startedAtMs,
+  );
   // Label only partial assistant prose: terminal tool output already completes
   // the reply, and a silent cron result must not gain a visible notice.
   const hasPartialAssistantText =

@@ -10,6 +10,7 @@ import { createTestFollowupRun } from "../../../auto-reply/reply/agent-runner.te
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { classifyAgentExecResult } from "../../../commands/agent-exec-result.js";
 import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
+import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import { decodePostgresError } from "../../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
@@ -681,30 +682,52 @@ describe("terminal resolution", () => {
     expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
   });
 
-  it("keeps an empty visible parent alive for accepted completion children", async () => {
-    const attempt = makeEmbeddedRunnerAttempt({
-      acceptedSessionSpawns: [
-        {
-          runId: "child-run",
-          childSessionKey: "agent:main:subagent:child",
-          expectsCompletionMessage: true,
-        },
-      ],
-    });
-
-    const resolved = await resolveTerminal({
-      attempt,
-      runParams: { replyOperation: { turnKind: "visible" } as never },
-    });
-
-    expect(resolved).toMatchObject({
-      result: {
-        payloads: undefined,
-        meta: { continuationPending: true },
-        acceptedSessionSpawns: attempt.acceptedSessionSpawns,
-      },
-    });
-  });
+  it.each(["child handoff", "yield"] as const)(
+    "keeps an empty visible parent pending without sampling latency on %s",
+    async (kind) => {
+      const handoff = kind === "child handoff";
+      const attempt = makeEmbeddedRunnerAttempt(
+        handoff
+          ? {
+              acceptedSessionSpawns: [
+                {
+                  runId: "child-run",
+                  childSessionKey: "agent:main:subagent:child",
+                  expectsCompletionMessage: true,
+                },
+              ],
+            }
+          : { yieldDetected: true },
+      );
+      const runId = "pending-parent";
+      using cleanup = new DisposableStack();
+      startSessionTurnHealth();
+      cleanup.defer(stopSessionTurnHealth);
+      emitTrustedDiagnosticEvent({
+        type: "run.completed",
+        runId,
+        outcome: "completed",
+        durationMs: 125,
+      });
+      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 125, sampleCount: 1 });
+      const resolved = await resolveTerminal({
+        attempt,
+        runParams: { runId, replyOperation: { turnKind: "visible" } as never },
+      });
+      expectComplete(resolved);
+      expect(resolved.result.meta).toMatchObject(
+        handoff ? { continuationPending: true } : { yielded: true },
+      );
+      if (handoff) {
+        expect(resolved.result.payloads).toBeUndefined();
+        expect(resolved.result.acceptedSessionSpawns).toEqual(attempt.acceptedSessionSpawns);
+      }
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: 0,
+        replyLatency: { p95Ms: null, sampleCount: 0 },
+      });
+    },
+  );
 
   it("waits for an accepted child instead of reporting a missing result-required answer", async () => {
     const assistant = textAssistant(SILENT_REPLY_TOKEN);

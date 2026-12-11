@@ -201,9 +201,11 @@ describe("system.info", () => {
   it("serves integer ages for public stuck samples only to admins, and counts both sessions for readers", async () => {
     const publicKey = "agent:demo:dashboard:public";
     const privateKey = "agent:demo:dashboard:incognito-private";
+    const now = sampleTime;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     try {
       for (const sessionKey of [publicKey, privateKey]) {
-        getDiagnosticSessionState({ sessionKey }).stuckSince = Date.now() - 150_000.75;
+        getDiagnosticSessionState({ sessionKey }).stuckSince = now - 150_000.75;
       }
       for (const scopes of [["operator.admin"], ["operator.read"]]) {
         const respond = vi.fn();
@@ -223,6 +225,7 @@ describe("system.info", () => {
         }
       }
     } finally {
+      clock.mockRestore();
       resetDiagnosticSessionStateForTest();
     }
   });
