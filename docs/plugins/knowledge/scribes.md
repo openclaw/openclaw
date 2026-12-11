@@ -105,8 +105,10 @@ checks.
   **Saved memories** also includes the agent’s rows from an installed and allowed
   [Memory (LanceDB) plugin](/plugins/memory-lancedb). Older tables need its existing
   Doctor migration. Workspace files can still be imported when the reader is unavailable.
-  Each saved row is retained byte for byte as one private source. Its text is searchable
-  in claims citing that original. Long rows are indexed in source-aligned passages so a lookup can return the relevant text. Facts, preferences and decisions
+  Knowledge saves each row byte for byte. Each searchable claim cites its private original.
+  A row larger than the [bulk writer’s original-file limit](/plugins/knowledge/local-history)
+  is retained in numbered files whose contents, in order, reproduce the whole row.
+  A lookup can return the relevant passage from a long row. Facts, preferences and decisions
   keep their kinds. The source attribution includes the row’s saved time. Workspace claims
   keep an occurrence, deadline, or validity date only when their cited passage supports it. Long IDs and categories
   may appear as SHA-256 digests in citations. Importance scores and embedding vectors stay

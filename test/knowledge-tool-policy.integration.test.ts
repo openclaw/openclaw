@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -411,6 +412,12 @@ it("copies whole saved rows on the first import and leaves published rows alone 
     nextAction: expect.stringContaining("Scribe status: done"),
   });
   expect(await hits("Solarrow")).toHaveLength(1);
+  expect(
+    execFileSync("git", ["rev-list", "--count", "HEAD", "--", "private/claims"], {
+      cwd: f.f.root,
+      encoding: "utf8",
+    }).trim(),
+  ).toBe("1");
   const before = (await f.ui("history", {})).entries;
   await expect(run(copy)).resolves.toMatchObject({
     completed: ["lancedb"],

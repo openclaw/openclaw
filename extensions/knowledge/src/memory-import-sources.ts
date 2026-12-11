@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { ATTACHMENT_CHUNK_BYTES, type AttachOutput } from "./attachment-contract.js";
+import { CLAIM_GROUP_ORIGINAL_BYTES } from "./git-history.js";
 import { TEXT_PAGE_DEFAULT_CHARS } from "./limits.js";
 import {
   MemoryImportPath,
@@ -18,6 +19,7 @@ import {
   MEMORY_IMPORT_CHECK_LIMIT,
   type LanceDbMemorySource,
 } from "./memory-import-progress-contract.js";
+import type { ClaimInput } from "./mutation-contract.js";
 import { publicationRequestId } from "./publication-request-id.js";
 import {
   RememberInput,
@@ -288,27 +290,175 @@ function* savedMemoryParts(text: string) {
   yield* passage(start, text.length, firstLine, line - 1);
 }
 
-async function savedMemoryPublication(
+// A batch of this many short memories still leaves room for the larger originals' outbox chunks.
+const IMPORT_GROUP_LIMIT = 2048;
+
+type SavedMemoryOriginal = { requestId: string; filename: string; text: string; sha256: string };
+
+function* savedMemoryOriginals(row: LanceDbMemorySource, requestId: string) {
+  for (let offset = 0, number = 1; offset < row.text.length; number++) {
+    const window = truncateUtf16Safe(
+      row.text.slice(offset, offset + CLAIM_GROUP_ORIGINAL_BYTES + 1),
+      CLAIM_GROUP_ORIGINAL_BYTES,
+    );
+    const text = truncateUtf8Prefix(window, CLAIM_GROUP_ORIGINAL_BYTES);
+    const whole = text.length === row.text.length;
+    yield {
+      offset,
+      text,
+      requestId: whole
+        ? requestId
+        : publicationRequestId(JSON.stringify([requestId, "original", offset])),
+      filename: whole ? "memory.txt" : `memory-${number}.txt`,
+      sha256: whole ? row.textSha256 : createHash("sha256").update(text).digest("hex"),
+    };
+    offset += text.length;
+  }
+}
+
+async function attachSavedMemory(
   runtime: StoreRuntime,
   access: VaultAccess,
-  requestId: string,
+  source: SavedMemoryOriginal,
+  attribution: string,
+  signal?: AbortSignal,
 ) {
-  const { receipt } = await runtime.client.call("mutation", access, {
-    requestId,
-    includeFiles: false,
-  });
-  if (!receipt) {
-    return undefined;
+  const bytes = Buffer.from(source.text);
+  let original: AttachOutput | undefined;
+  for (let offset = 0; offset < bytes.length; offset += ATTACHMENT_CHUNK_BYTES) {
+    signal?.throwIfAborted();
+    const chunk = bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES);
+    original = await runtime.client.call("attach", access, {
+      requestId: source.requestId,
+      expectedVaultId: runtime.vaultId,
+      filename: source.filename,
+      mediaType: "text/plain",
+      attribution,
+      offset,
+      data: chunk.toString("base64"),
+      final: offset + chunk.length === bytes.length,
+    });
   }
-  if (receipt.state === "published") {
-    return "published";
+  if (
+    original?.state !== "complete" ||
+    original.receivedBytes !== bytes.length ||
+    original.evidence?.sha256 !== source.sha256
+  ) {
+    throw new Error("Knowledge has not retained the complete original memory.");
   }
-  if ((await runtime.client.call("resume", access, { requestId })).state !== "published") {
-    throw new Error(
-      `Knowledge could not finish saving the original memory. Check request ${requestId}.`,
+  return original.evidence;
+}
+
+async function publishSavedMemoryRows(
+  rows: LanceDbMemorySource[],
+  runtime: StoreRuntime,
+  access: VaultAccess,
+  signal?: AbortSignal,
+) {
+  let ontologyFingerprint: string | undefined;
+  const completed = [];
+  const fresh = [];
+  const pending = new Set<string>();
+  async function publicationState(requestId: string) {
+    signal?.throwIfAborted();
+    const { receipt } = await runtime.client.call("mutation", access, {
+      requestId,
+      includeFiles: false,
+    });
+    if (receipt && receipt.state !== "published") {
+      pending.add(requestId);
+    }
+    return receipt?.state;
+  }
+  for (const row of rows) {
+    const requestId = publicationRequestId(
+      JSON.stringify(["lancedb", runtime.vaultId, access.agentId, row.path, row.sha256]),
     );
+    const prior = await publicationState(requestId);
+    completed.push({ row, unchanged: prior === "published" });
+    if (prior) {
+      continue;
+    }
+    const attribution = lanceDbImportAttribution(
+      row.path,
+      row.category,
+      new Date(row.createdAt).toISOString(),
+    );
+    for (const source of savedMemoryOriginals(row, requestId)) {
+      const parts = [];
+      for (const part of savedMemoryParts(source.text)) {
+        const offset = source.offset + part.offset;
+        const id =
+          offset + part.body.length === row.text.length
+            ? requestId
+            : publicationRequestId(JSON.stringify([requestId, offset]));
+        if (id === requestId || !(await publicationState(id))) {
+          parts.push({ ...part, id });
+        }
+      }
+      if (parts.length) {
+        fresh.push({ source, parts, attribution, category: row.category });
+      }
+    }
   }
-  return "resumed";
+  // A group can finish several sources. Observe all their states before recovery.
+  for (const requestId of pending) {
+    signal?.throwIfAborted();
+    if ((await runtime.client.call("resume", access, { requestId })).state !== "published") {
+      throw new Error(
+        `Knowledge could not finish saving the original memory. Check request ${requestId}.`,
+      );
+    }
+  }
+  const values: ClaimInput[] = [];
+  let claimBytes = 0;
+  async function publishClaims() {
+    if (!values.length) {
+      return;
+    }
+    signal?.throwIfAborted();
+    const receipts = await runtime.client.call("createClaims", access, {
+      values,
+      actor: "agent",
+    });
+    if (receipts.length !== values.length || receipts.some((r) => r.state !== "published")) {
+      throw new Error("Knowledge has not confirmed every saved memory in this group.");
+    }
+    values.length = 0;
+    claimBytes = 0;
+  }
+  for (const { source, parts, attribution, category } of fresh) {
+    if (source.offset > 0) {
+      await publishClaims();
+    }
+    const original = await attachSavedMemory(runtime, access, source, attribution, signal);
+    ontologyFingerprint ??= (await runtime.client.call("catalog", access)).ontologyFingerprint;
+    for (const { id, body, range } of parts) {
+      signal?.throwIfAborted();
+      const claim: ClaimInput = {
+        requestId: id,
+        expectedVaultId: runtime.vaultId,
+        expectedOntologyFingerprint: ontologyFingerprint,
+        title: truncateUtf16Safe(body.trim().replace(/\s+/gu, " "), 200) || "Saved memory",
+        body,
+        claim_kind: category === "preference" || category === "decision" ? category : "fact",
+        assertion_origin: "source",
+        attribution,
+        evidence: [{ ...original, ...range }],
+      };
+      const inputBytes = Buffer.byteLength(JSON.stringify({ operation: "claim", input: claim }));
+      if (
+        values.length === IMPORT_GROUP_LIMIT ||
+        claimBytes + inputBytes > CLAIM_GROUP_ORIGINAL_BYTES
+      ) {
+        await publishClaims();
+      }
+      values.push(claim);
+      claimBytes += inputBytes;
+    }
+  }
+  await publishClaims();
+  return completed;
 }
 
 export async function importLanceDbMemories(
@@ -320,88 +470,19 @@ export async function importLanceDbMemories(
   let saved = 0;
   let alreadyKnown = 0;
   let cursor: string | undefined;
-  let ontologyFingerprint: string | undefined;
   const observe = tool.toolBindings?.knowledge_memory_import_progress;
-  do {
-    signal?.throwIfAborted();
-    const page = await listLanceDbImportSources(tool, cursor, signal);
-    if (page.lanceDbStatus) {
-      return { completed: [], saved, alreadyKnown, lanceDbStatus: page.lanceDbStatus };
+  // Read pages stay small. Publication spans pages and yields the shared store between groups.
+  const rows: LanceDbMemorySource[] = [];
+  let sourceBytes = 0;
+
+  async function publishRows() {
+    if (!rows.length) {
+      return;
     }
-    for (const row of page.files) {
-      signal?.throwIfAborted();
-      const requestId = publicationRequestId(
-        JSON.stringify(["lancedb", runtime.vaultId, access.agentId, row.path, row.sha256]),
-      );
-      const unchanged = await runtime.enqueue(access.assertCurrent, async () => {
-        const previous = await savedMemoryPublication(runtime, access, requestId);
-        if (previous) {
-          return previous === "published";
-        }
-        const attribution = lanceDbImportAttribution(
-          row.path,
-          row.category,
-          new Date(row.createdAt).toISOString(),
-        );
-        const bytes = Buffer.from(row.text);
-        let original: AttachOutput | undefined;
-        for (let offset = 0; offset < bytes.length; offset += ATTACHMENT_CHUNK_BYTES) {
-          signal?.throwIfAborted();
-          const chunk = bytes.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES);
-          original = await runtime.client.call("attach", access, {
-            requestId,
-            expectedVaultId: runtime.vaultId,
-            filename: "memory.txt",
-            mediaType: "text/plain",
-            attribution,
-            offset,
-            data: chunk.toString("base64"),
-            final: offset + chunk.length === bytes.length,
-          });
-        }
-        if (
-          original?.state !== "complete" ||
-          original.receivedBytes !== bytes.length ||
-          original.evidence?.sha256 !== row.textSha256
-        ) {
-          throw new Error("Knowledge has not retained the complete original memory.");
-        }
-        ontologyFingerprint ??= (await runtime.client.call("catalog", access)).ontologyFingerprint;
-        for (const { offset, body, range } of savedMemoryParts(row.text)) {
-          signal?.throwIfAborted();
-          const end = offset + body.length;
-          const partId =
-            end === row.text.length
-              ? requestId
-              : publicationRequestId(JSON.stringify([requestId, offset]));
-          if (partId !== requestId && (await savedMemoryPublication(runtime, access, partId))) {
-            continue;
-          }
-          const publication = await runtime.client.call("createClaim", access, {
-            actor: "agent",
-            value: {
-              requestId: partId,
-              expectedVaultId: runtime.vaultId,
-              expectedOntologyFingerprint: ontologyFingerprint,
-              title: truncateUtf16Safe(body.trim().replace(/\s+/gu, " "), 200) || "Saved memory",
-              body,
-              claim_kind:
-                row.category === "preference" || row.category === "decision"
-                  ? row.category
-                  : "fact",
-              assertion_origin: "source",
-              attribution,
-              evidence: [{ ...original.evidence, ...range }],
-            },
-          });
-          if (publication.state !== "published") {
-            throw new Error(
-              `Knowledge has not confirmed the original memory. Check request ${partId}.`,
-            );
-          }
-        }
-        return false;
-      });
+    const outcomes = await runtime.enqueue(access.assertCurrent, () =>
+      publishSavedMemoryRows(rows, runtime, access, signal),
+    );
+    for (const { row, unchanged } of outcomes) {
       if (unchanged) {
         alreadyKnown++;
       } else {
@@ -411,11 +492,32 @@ export async function importLanceDbMemories(
         await observe({ completed: [row.path], unchanged }, { path: row.path, sha256: row.sha256 });
       }
     }
+    rows.length = 0;
+    sourceBytes = 0;
+  }
+
+  do {
+    signal?.throwIfAborted();
+    const page = await listLanceDbImportSources(tool, cursor, signal);
+    if (page.lanceDbStatus) {
+      await publishRows();
+      return { completed: [], saved, alreadyKnown, lanceDbStatus: page.lanceDbStatus };
+    }
+    for (const row of page.files) {
+      const bytes =
+        Buffer.byteLength(row.text) + Buffer.byteLength(row.path) + Buffer.byteLength(row.category);
+      if (rows.length === IMPORT_GROUP_LIMIT || sourceBytes + bytes > CLAIM_GROUP_ORIGINAL_BYTES) {
+        await publishRows();
+      }
+      rows.push(row);
+      sourceBytes += bytes;
+    }
     if (page.nextCursor !== undefined && cursor !== undefined && page.nextCursor === cursor) {
       throw new Error("The saved-memory reader did not advance its cursor.");
     }
     cursor = page.nextCursor;
   } while (cursor !== undefined);
+  await publishRows();
   return { completed: ["lancedb"], saved, alreadyKnown };
 }
 

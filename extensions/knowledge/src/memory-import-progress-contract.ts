@@ -31,7 +31,7 @@ export const LanceDbImportPage = Type.Object({
   entries: Type.Array(
     Type.Object({
       id: cursor,
-      text: Type.String(),
+      text: Type.String({ minLength: 1 }),
       createdAt: Type.Number(),
       category: Type.String(),
     }),
