@@ -60,7 +60,7 @@ import { cronHistoryHandler } from "./cron-history.js";
 import {
   assertHumanCronJobAccess,
   assertHumanCronExecutionAccess,
-  prepareHumanCronTargetAccess,
+  assertHumanCronTargetAccess,
   canHumanManageCronJob,
   cronTransferRecipient,
   prepareCronOwnerChange,
@@ -329,7 +329,6 @@ export const cronHandlers: GatewayRequestHandlers = {
       | Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">
       | undefined;
     let deliveryPreview: CronDeliveryPreview | undefined;
-    let targetAccess: Awaited<ReturnType<typeof prepareHumanCronTargetAccess>>;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
       assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
@@ -351,11 +350,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         clearCronOwnerAccountPins(nextJob);
       }
-      targetAccess?.release();
-      targetAccess = undefined;
-      targetAccess = await prepareHumanCronTargetAccess(
+      await assertHumanCronTargetAccess(
         client,
-        () => context.getRuntimeConfig(),
+        cfg,
         jobToUpdate,
         nextJob,
         context.cron.getDefaultAgentId(),
@@ -545,7 +542,6 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
-      targetAccess?.release();
       respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
       return;
     }
@@ -557,7 +553,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         sessionMutationCommitGuard: () => {
           sessionMutationCommitGuard?.();
           assertOwnerSelectionCurrent?.();
-          targetAccess?.assertCurrent();
           capture?.assertCurrent();
           assertPersonalModelSelectionCurrent?.();
           operatorCapture?.assertOperatorSourceCurrent?.();
@@ -725,7 +720,6 @@ export const cronHandlers: GatewayRequestHandlers = {
       return;
     } finally {
       operatorCapture?.disposeOperatorSource?.();
-      targetAccess?.release();
     }
     context.logGateway.info("cron: job updated", { jobId });
     respond(
