@@ -25,7 +25,7 @@ import {
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatSendHoldReason } from "./chat-send-support.ts";
-import { adoptStartedChatRun, hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
@@ -279,13 +279,12 @@ export async function confirmChatGoalReplacement(
   objective: string,
   capture: {
     goal: SessionGoal;
-    expectedRunId: string | undefined;
     scopeIsCurrent: () => boolean;
     sessionKey: string;
     agentId: string | undefined;
   },
 ): Promise<boolean | { id: string; updatedAt: number }> {
-  const { goal, expectedRunId, scopeIsCurrent, sessionKey, agentId } = capture;
+  const { goal, scopeIsCurrent, sessionKey, agentId } = capture;
   const { id: goalId, objective: previousObjective, status, updatedAt } = goal;
   const { showConfirmDialog } = await retryControlUiImport(
     () => import("../../components/confirm-dialog.ts"),
@@ -308,17 +307,12 @@ export async function confirmChatGoalReplacement(
     if (recovery) {
       return t(recovery.pending ? "chat.goals.actionPending" : "chat.goals.outcomeUnknown");
     }
-    if ((isChatBusy(host) || hasDirectSessionRun(host)) && !expectedRunId) {
-      return t("chat.goals.busy");
-    }
-    const row = currentChatGoalSession(host);
-    const latest = row?.goal;
+    const latest = currentChatGoalSession(host)?.goal;
     if (
       latest?.id !== goalId ||
       latest.objective !== previousObjective ||
       latest.status !== status ||
-      latest.updatedAt !== updatedAt ||
-      (host.chatRunId ?? row?.activeRunIds?.[0]) !== expectedRunId
+      latest.updatedAt !== updatedAt
     ) {
       return t("chat.goals.goalChanged");
     }
@@ -331,11 +325,7 @@ export async function confirmChatGoalReplacement(
   const confirmed = await showConfirmDialog({
     title: t("chat.goals.replaceTitle"),
     message: t(
-      status === "complete"
-        ? "chat.goals.replaceCompletedMessage"
-        : expectedRunId
-          ? "chat.goals.replaceRunningMessage"
-          : "chat.goals.replaceMessage",
+      status === "complete" ? "chat.goals.replaceCompletedMessage" : "chat.goals.replaceMessage",
     ),
     details: objective,
     confirmLabel: t("chat.goals.replace"),
@@ -350,10 +340,17 @@ export async function confirmChatGoalReplacement(
   if (status === "complete") {
     return { id: goalId, updatedAt };
   }
+  const runId = host.chatRunId ?? currentChatGoalSession(host)?.activeRunIds?.[0];
   return await mutateChatGoal(
     host,
-    expectedRunId
-      ? { action: "replace", goalId, objective, expectedRunId, expectedGoalUpdatedAt: updatedAt }
+    runId
+      ? {
+          action: "replace",
+          goalId,
+          objective,
+          expectedRunId: runId,
+          expectedGoalUpdatedAt: updatedAt,
+        }
       : { action: "edit", goalId, objective },
   );
 }

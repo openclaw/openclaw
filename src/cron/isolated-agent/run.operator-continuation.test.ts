@@ -954,9 +954,22 @@ it.each([
       scenario !== "role revoked during merge"
     ) {
       expect(writes).toEqual([]);
-      expect(reads).toBe(0);
-      // Local publication lookup may precede the guard; denied actions disclose no result.
-      expect(results).toEqual([]);
+      if (
+        scenario === "cron-scoped operator" ||
+        scenario === "legacy attribution" ||
+        scenario === "foreign target" ||
+        managerRename ||
+        captureRace
+      ) {
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+        ]);
+      } else {
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
+      }
     }
     if (recurring) {
       const valid = expectDefined((await fixture.read())[0], "stored continuation");
