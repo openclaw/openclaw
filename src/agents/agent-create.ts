@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { applyInitialMemoryDefaults } from "../cli/fresh-install-config.js";
+import { prepareFirstAgentMemory } from "../cli/fresh-install-config.js";
 import { applyAgentBindings, parseBindingSpecs } from "../commands/agents.bindings.js";
 import {
   applyAgentConfig,
@@ -13,10 +13,6 @@ import {
   transformConfigFileWithRetry,
   withConfigMutationExclusive,
 } from "../config/config.js";
-import {
-  readPendingFirstAgentMemory,
-  enrollFirstMemoryAgent,
-} from "../config/initial-memory-enrollment.js";
 import type { ReadConfigFileSnapshotForWriteResult } from "../config/io.js";
 import type { LegacyMainSessionMigrationOutcome } from "../config/sessions/legacy-main-session-migration.contract.js";
 import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
@@ -542,17 +538,8 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             ? applyAgentBindings(nextConfig, bindingParse.bindings)
             : undefined;
           nextConfig = bindingResult?.config ?? nextConfig;
-          const withMemory =
-            bootstrappingFirstAgent || !context.snapshot.exists
-              ? await applyInitialMemoryDefaults(context.snapshot, nextConfig)
-              : nextConfig;
-          nextConfig = await enrollFirstMemoryAgent(
-            withMemory,
-            agentId,
-            withMemory !== nextConfig
-              ? withMemory
-              : await readPendingFirstAgentMemory(context.snapshot),
-          );
+          const enroll = await prepareFirstAgentMemory(context.snapshot, nextConfig);
+          nextConfig = enroll?.(agentId) ?? nextConfig;
 
           await assertRetainedPostgresAgentStores({
             config: nextConfig,

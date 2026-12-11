@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { listAgentEntries, toAgentEntriesRecord } from "../agents/agent-scope-config.js";
+import { prepareFirstAgentMemory } from "../cli/fresh-install-config.js";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
 import {
   resolveOnboardingAgentTarget,
@@ -13,10 +14,6 @@ import {
   resolveConfigSnapshotHash,
   validateConfigObjectWithPlugins,
 } from "../config/config.js";
-import {
-  readPendingFirstAgentMemory,
-  enrollFirstMemoryAgent,
-} from "../config/initial-memory-enrollment.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatExternalSupervisorActionRequired } from "../infra/gateway-supervision.js";
@@ -255,7 +252,9 @@ export async function applySystemAgentSetup(
 
   let expectedWriteHash = expectedConfigHash;
   if (startedWithoutAuthoredRoster) {
-    const pendingMemory = verifiedRoute && (await readPendingFirstAgentMemory(snapshot));
+    const enroll =
+      verifiedRoute &&
+      (await prepareFirstAgentMemory(snapshot, { plugins: verifiedRoute.plugins }));
     const { ensureOnboardingAgent } = await import("../commands/onboard-agent.js");
     beforePersistentApply?.();
     const created = await ensureOnboardingAgent({
@@ -287,17 +286,8 @@ export async function applySystemAgentSetup(
     }
     coordinatorId = params.firstAgent?.team ? created.agentId : undefined;
     const expectedRoute =
-      verifiedRoute && pendingMemory
-        ? {
-            ...verifiedRoute,
-            plugins: (
-              await enrollFirstMemoryAgent(
-                { plugins: verifiedRoute.plugins },
-                created.agentId,
-                pendingMemory,
-              )
-            ).plugins,
-          }
+      verifiedRoute && enroll
+        ? { ...verifiedRoute, plugins: enroll(created.agentId).plugins }
         : verifiedRoute;
     const rebasedRoute = await assertVerifiedRoute(snapshot, expectedRoute, "after", true);
     verifiedRoute = rebasedRoute ?? verifiedRoute;

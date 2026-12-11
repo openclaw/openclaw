@@ -24,19 +24,17 @@ is a separate owner contract: a data receipt alone never grants permission.
 
 ## First-agent memory enrollment
 
-Fresh setup can choose Knowledge and Active Memory before the first agent has a
-name. OpenClaw records this unfinished selection in the existing
-`config_machine_state` table. The key is `onboarding.pendingFirstMemoryAgent.<sha256>`,
-where the digest identifies the absolute config path.
+Local setup stores an optional `pendingFirstAgentMemory: true` field in its
+existing `onboarding.local.<sha256>` row in `config_machine_state`. The digest
+identifies the absolute config path. The field can exist by itself when sign-in
+precedes the first wizard run. Starting the wizard preserves it.
 
-The JSON value contains the pending config revision hash, including resolved
-include-file identities when present. While the
-config writer replaces one pending revision with another, it can contain both
-hashes so a restart can recover either side of the file rename. First-agent
-enrollment consumes the receipt. An explicit agent list, a change of memory
-provider, or disabling either memory plugin also retires it. Existing settings without a matching receipt retain
-their enrollment. Older releases ignore the key. The SQLite schema and its
-version stay the same.
+Setup writes the Knowledge selection and Active Memory enrollment together when
+the first agent or default model is chosen. Reformatting the config or changing
+unrelated settings leaves the pending choice valid. Choosing a memory provider,
+setting an enrollment list, or disabling either plugin retires it. A failed
+activation restores the pending choice for retry. Older releases ignore the
+optional field. The table and schema version stay the same.
 
 ## Agent JSON predicate columns
 

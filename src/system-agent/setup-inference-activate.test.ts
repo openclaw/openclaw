@@ -76,18 +76,24 @@ describe("setup activation credentials and configuration", () => {
   it("verifies the first model with the memory selection that setup saves", async () => {
     const setup = await fixture({ fresh: true, authMethod: "api_key" });
     using _ = vi
-      .spyOn(initialMemory, "applyInitialMemoryDefaults")
-      .mockImplementation(async (_snapshot, config) => ({
+      .spyOn(initialMemory, "prepareFirstAgentMemory")
+      .mockImplementation(async (_snapshot, config) => (agentId) => ({
         ...config,
         plugins: {
           ...config.plugins,
-          entries: { ...config.plugins?.entries, "active-memory": { enabled: true } },
+          entries: {
+            ...config.plugins?.entries,
+            "active-memory": { enabled: true, config: { agents: [agentId] } },
+          },
         },
       }));
-    const result = await setup.activate("api-key", true, { apiKey: "fixture-first-model" });
+    const result = await setup.activate("api-key", true, {
+      apiKey: "fixture-first-model",
+      agentId: "main",
+    });
     expect(result).toMatchObject({ ok: true });
     const saved = JSON.parse(await fs.readFile(setup.configPath, "utf8"));
-    expect(saved.plugins.entries["active-memory"].enabled).toBe(true);
+    expect(saved.plugins.entries["active-memory"].config.agents).toEqual(["main"]);
   });
 
   it("restores a first config write when its activation is not applied", async () => {

@@ -552,7 +552,6 @@ export async function writeConfigFileFromContext(
       prepareFirstMemoryAgentReceipt({
         snapshot,
         nextConfig: publishedAuthoredConfig,
-        nextRevision: committedRevision,
         initialize: initializeMemory,
         env: deps.env,
       }),

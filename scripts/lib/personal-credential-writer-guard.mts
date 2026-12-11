@@ -348,7 +348,10 @@ const genericCredentialCallers = new Map<string, readonly string[]>([
     key(machineState, "updateConfigMachineStateInDatabase"),
     [
       key(machineState, "updateConfigMachineState"),
-      key("src/state/config-machine-state.worker.ts", "machineState.setFirstMemoryAgentReceipt"),
+      key(
+        "src/state/local-onboarding-state.worker.ts",
+        "localOnboarding.setPendingFirstAgentMemory",
+      ),
       // Deletes only the exact run/transaction-bound update recovery pair.
       key("src/infra/update-run-recovery-store.ts", "deletePluginCohortRecovery"),
       // Both receipt writers construct only automation-default: keys in their kernel.

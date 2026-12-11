@@ -35,10 +35,7 @@ import {
   type IncludeWriteBoundary,
 } from "./include-write-boundary.js";
 import { hashConfigIncludeRaw, isInternalIncludeWriteTarget } from "./includes.js";
-import {
-  awaitsFirstMemoryAgent,
-  prepareFirstMemoryAgentReceipt,
-} from "./initial-memory-enrollment.js";
+import { prepareFirstMemoryAgentReceipt } from "./initial-memory-enrollment.js";
 import { createInvalidConfigError, formatInvalidConfigDetails } from "./io.invalid-config.js";
 import {
   resolveConfigSnapshotHash,
@@ -47,12 +44,7 @@ import {
   type ConfigWriteResult,
 } from "./io.js";
 import { hasWebhookMigrationProgress } from "./io.meta.js";
-import {
-  coerceConfig,
-  containsConfigIncludeDirective,
-  hashConfigRaw,
-  hashConfigRevision,
-} from "./io.read-helpers.js";
+import { coerceConfig, containsConfigIncludeDirective, hashConfigRaw } from "./io.read-helpers.js";
 import {
   assertManagedRuntimeEnvPublicationCurrent,
   resolveManagedRuntimeEnvBaseline,
@@ -641,15 +633,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               await params.writeOptions?.beforeCommit?.();
               const snapshot = params.snapshot;
               const initialize = params.writeOptions?.initializesFirstMemoryAgent?.() === true;
-              if (
-                params.writeOptions?.databaseAccess !== "none" &&
-                snapshot.raw != null &&
-                snapshot.hash &&
-                (initialize ||
-                  awaitsFirstMemoryAgent(
-                    snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-                  ))
-              ) {
+              if (params.writeOptions?.databaseAccess !== "none") {
                 receipt = await prepareFirstMemoryAgentReceipt({
                   snapshot,
                   nextConfig: coerceConfig(
@@ -657,14 +641,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
                       createMergePatch(snapshot.sourceConfig, nextConfig),
                     ),
-                  ),
-                  nextRevision: hashConfigRevision(
-                    snapshot.raw,
-                    {
-                      ...params.writeOptions?.includeFileHashesForWrite,
-                      [includePath]: committedIncludeHash,
-                    },
-                    params.writeOptions?.includeFileTargetsForWrite ?? {},
                   ),
                   initialize,
                   env: writeEnv,

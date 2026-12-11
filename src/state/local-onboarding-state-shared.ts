@@ -13,11 +13,8 @@ export type LocalOnboardingState = {
   securityAcknowledgedAt: string;
   startedAtMs: number;
   completedAtMs?: number;
+  pendingFirstAgentMemory?: true;
 };
-
-export function firstMemoryAgentReceiptKey(configPath: string): string {
-  return `onboarding.pendingFirstMemoryAgent.${sha256Hex(path.resolve(configPath))}`;
-}
 
 export function localOnboardingStateKey(configPath: string): string {
   return `onboarding.local.${sha256Hex(path.resolve(configPath))}`;

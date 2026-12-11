@@ -279,7 +279,7 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         await fs.rm(path.join(configDir, "agents"), { recursive: true });
         const initialConfig = {
           agents: { defaults: { model: { primary: "fixture/baseline" } } },
-          ...(memoryOrigin !== "none"
+          ...(memoryOrigin === "authored"
             ? {
                 plugins: {
                   slots: { memory: "knowledge" },
@@ -303,7 +303,8 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
               },
             });
           }
-          initialRaw = await fs.readFile(configPath, "utf8");
+          initialRaw = JSON.stringify(JSON.parse(await fs.readFile(configPath, "utf8")), null, 4);
+          await fs.writeFile(configPath, initialRaw);
         } else if (initialRaw) {
           await fs.writeFile(configPath, initialRaw);
         }
@@ -374,12 +375,17 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
           });
           expect(Object.keys(persisted.agents.entries)).toEqual([agentId]);
           expect(persisted.plugins?.slots?.memory).toBe(
-            !existing || memoryOrigin !== "none" ? "knowledge" : undefined,
+            !existing || memoryOrigin === "authored" || memoryOrigin === "setup"
+              ? "knowledge"
+              : undefined,
           );
           if (!existing || memoryOrigin === "setup") {
             expect(persisted.plugins.entries["active-memory"].config.agents).toEqual([agentId]);
-          } else if (memoryOrigin !== "none") {
+          } else if (memoryOrigin === "authored") {
             expect(persisted.plugins.entries["active-memory"]).toEqual({ enabled: true });
+          } else if (memoryOrigin === "disabled") {
+            expect(persisted.plugins.entries.knowledge.enabled).toBe(false);
+            expect(persisted.plugins.entries["active-memory"]).toBeUndefined();
           }
         }
       });

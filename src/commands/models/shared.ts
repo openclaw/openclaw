@@ -13,6 +13,7 @@ import {
 } from "../../agents/model-selection.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
+import { prepareFirstAgentMemory } from "../../cli/fresh-install-config.js";
 import {
   type OpenClawConfig,
   type ConfigFileSnapshot,
@@ -31,7 +32,7 @@ import {
 import { resolveIncludeRoots } from "../../config/paths.js";
 import { copyRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { DEFAULT_AGENT_ID, normalizeAgentId } from "../../routing/session-key.js";
 import { inspectModelReference } from "./model-reference-validation.js";
 import { createModelCatalogProviderAliasCanonicalizer } from "./provider-aliases.js";
 
@@ -63,6 +64,7 @@ export async function loadValidConfigSnapshotOrThrow(): Promise<ConfigFileSnapsh
 }
 
 type UpdateConfigContext = {
+  snapshot: ConfigFileSnapshot;
   runtimeConfig: OpenClawConfig;
   providerRegistryAvailable?: boolean;
   canonicalModelKeys?: ReadonlyMap<string, string | undefined>;
@@ -106,6 +108,7 @@ export async function updateConfig(
       const sourceConfig = structuredClone(currentConfig);
       let authoredModels: Record<string, unknown> | undefined;
       const context: UpdateConfigContext = {
+        snapshot,
         runtimeConfig: snapshot.runtimeConfig,
         restoreSourceEntry: (from, to, entry) => {
           // Equal runtime values can still move an authored key; record that write intent.
@@ -385,7 +388,7 @@ export async function updateDefaultModelPrimaryConfig(params: {
 }): Promise<{ updated: OpenClawConfig; warning?: string }> {
   let warning: string | undefined;
   const updated = await updateConfig(
-    (cfg, context) => {
+    async (cfg, context) => {
       const resolvedTarget = resolveDefaultModelPrimaryTarget({
         cfg,
         resolveCfg: context.runtimeConfig,
@@ -402,7 +405,7 @@ export async function updateDefaultModelPrimaryConfig(params: {
       } else if (inspection.status === "uncatalogued-provider") {
         warning = `Note: Provider "${inspection.provider}" has no local model catalog, so "${inspection.ref}" could not be checked offline. The selection was saved.`;
       }
-      return applyDefaultModelPrimaryUpdate({
+      const next = applyDefaultModelPrimaryUpdate({
         cfg,
         resolveCfg: context.runtimeConfig,
         modelEntryMerge: context,
@@ -410,6 +413,11 @@ export async function updateDefaultModelPrimaryConfig(params: {
         field: params.field,
         resolvedTarget,
       });
+      const enroll =
+        params.field === "model"
+          ? await prepareFirstAgentMemory(context.snapshot, next)
+          : undefined;
+      return enroll?.(DEFAULT_AGENT_ID) ?? next;
     },
     (cfg, context) => [
       resolveDefaultModelPrimaryTarget({

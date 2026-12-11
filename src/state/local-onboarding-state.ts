@@ -83,7 +83,10 @@ export function beginLocalOnboarding(params: {
       if (current && (!params.replace || current.runId !== params.expectedRunId)) {
         return current;
       }
-      return pending;
+      return value?.pendingFirstAgentMemory &&
+        (!current || current.securityAcknowledgedAt === securityAcknowledgedAt)
+        ? { ...pending, pendingFirstAgentMemory: true }
+        : pending;
     },
     params.database,
   );
@@ -119,5 +122,26 @@ export async function completeLocalOnboarding(params: {
       (scope) => scope.execute({ type: "localOnboarding.complete", input: params }),
       { existingOnly: true },
     )) ?? false
+  );
+}
+
+export async function hasPendingFirstAgentMemory(configPath: string, env?: NodeJS.ProcessEnv) {
+  const state = await readConfigMachineStateAsync<
+    Pick<LocalOnboardingState, "pendingFirstAgentMemory">
+  >(localOnboardingStateKey(configPath), { env }, { artifactPreservingReadOnly: true });
+  return state?.pendingFirstAgentMemory === true;
+}
+
+export async function setPendingFirstAgentMemory(
+  configPath: string,
+  pending: boolean,
+  env: NodeJS.ProcessEnv,
+) {
+  const context = captureOpenClawStateWorkerContext({ env });
+  await runOpenClawStateWorkerOperation(context, (scope) =>
+    scope.execute({
+      type: "localOnboarding.setPendingFirstAgentMemory",
+      input: { configPath, pending },
+    }),
   );
 }

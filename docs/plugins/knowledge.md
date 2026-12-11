@@ -15,8 +15,9 @@ relationship keeps its supporting source excerpt, every change is journaled with
 automatic local Git checkpoints, and you can inspect everything in a read-only
 **Knowledge** explorer and project **Timeline** inside the Control UI.
 
-Fresh local setup selects Knowledge and enables Active Memory for the first
-agent. Existing installations keep their memory settings when they update.
+Fresh local setup selects Knowledge and enrolls the first agent in Active Memory
+when you create the agent or save its default model. Existing installations keep
+their memory settings when they update.
 
 ## What Knowledge does
 
@@ -116,8 +117,8 @@ Knowledge is a `kind: "memory"` plugin. Only one plugin owns
 | [`memory-lancedb`](/plugins/memory-lancedb) | External memory provider with LanceDB vector search and auto-capture.                                                                            |
 | `knowledge`                                 | Memory provider with typed records, mandatory evidence on claims, keyword retrieval, journaled writes, local Git history, and a native explorer. |
 
-Knowledge does not use embeddings. Retrieval is keyword (SQLite FTS5) plus exact
-identity lookup and structured date queries. Selecting Knowledge does not migrate,
+Knowledge uses keyword search (SQLite FTS5), exact identity lookup, and structured
+date queries. Setup skips the embedding-provider question when Knowledge owns search. Selecting Knowledge does not migrate,
 change, or delete `memory-core` data. Switching back leaves the vault intact.
 
 ## Enable Knowledge

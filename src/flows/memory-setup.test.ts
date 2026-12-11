@@ -495,3 +495,9 @@ it("pins the previous adapter default model and absence of a remote endpoint", a
     remote: { baseUrl: "", apiKey: "***", headers: {} },
   });
 });
+
+it("skips the embedding prompt when Knowledge owns search", async () => {
+  const prompter = createWizardPrompter();
+  await runMemorySetupFlow({ plugins: { slots: { memory: "knowledge" } } }, prompter);
+  expect(prompter.confirm).not.toHaveBeenCalled();
+});

@@ -1,5 +1,8 @@
 import { readConfigMachineStateRowInDatabase } from "./config-machine-state-row.js";
-import { writeConfigMachineStateInDatabase } from "./config-machine-state-write.js";
+import {
+  updateConfigMachineStateInDatabase,
+  writeConfigMachineStateInDatabase,
+} from "./config-machine-state-write.js";
 import {
   localOnboardingStateKey,
   normalizeLocalOnboardingState,
@@ -8,6 +11,27 @@ import {
 import type { WorkerOperations, WorkerWriteOperationContext } from "./worker-operation-registry.js";
 
 export const localOnboardingOperations = {
+  "localOnboarding.setPendingFirstAgentMemory": (
+    input: { configPath: string; pending: boolean },
+    context: WorkerWriteOperationContext,
+  ) =>
+    context.write(
+      ({ db }) => {
+        updateConfigMachineStateInDatabase<Partial<LocalOnboardingState>>(
+          db,
+          localOnboardingStateKey(input.configPath),
+          (value) => {
+            if (input.pending) {
+              return { ...value, pendingFirstAgentMemory: true };
+            }
+            const { pendingFirstAgentMemory: _pending, ...state } = value ?? {};
+            return Object.keys(state).length ? state : undefined;
+          },
+          Date.now(),
+        );
+      },
+      { operationLabel: "localOnboarding.setPendingFirstAgentMemory" },
+    ),
   "localOnboarding.complete": (
     input: { configPath: string; runId: string; nowMs?: number },
     context: WorkerWriteOperationContext,

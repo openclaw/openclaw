@@ -11,7 +11,8 @@ import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { loadManifestModelCatalog } from "../agents/model-catalog.js";
 import {
-  applyInitialMemoryDefaults,
+  isFreshLocalSetup,
+  prepareFirstAgentMemory,
   isUnconfiguredConfigSource,
 } from "../cli/fresh-install-config.js";
 import {
@@ -23,10 +24,7 @@ import {
 } from "../commands/onboard-inference.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { applyUnsetPathsForWrite } from "../config/config-path-mutation.js";
-import {
-  readPendingFirstAgentMemory,
-  enrollFirstMemoryAgent,
-} from "../config/initial-memory-enrollment.js";
+import { readPendingFirstAgentMemory } from "../config/initial-memory-enrollment.js";
 import { hashConfigRaw, resolveConfigSnapshotHash } from "../config/io.read-helpers.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import { applyMergePatch, createMergePatch, mergePatchConflicts } from "../config/merge-patch.js";
@@ -380,19 +378,14 @@ async function verifyAndActivateCandidate(
           onlyUnset: params.automaticSetup === true,
           workspaceDir: ctx.workspace,
         });
-  const withInitialMemory = await applyInitialMemoryDefaults(snapshot, prepared);
-  const initializesMemory = withInitialMemory !== prepared;
+  const fresh = isFreshLocalSetup(snapshot);
   const selectsAgent =
     params.agentId && params.selectModel !== false && params.kind !== "existing-model";
-  const pendingEnrollment =
-    selectsAgent && !initializesMemory ? await readPendingFirstAgentMemory(snapshot) : undefined;
-  const configured = selectsAgent
-    ? await enrollFirstMemoryAgent(
-        withInitialMemory,
-        routeAgentId,
-        initializesMemory ? withInitialMemory : pendingEnrollment,
-      )
-    : withInitialMemory;
+  const enroll =
+    fresh || selectsAgent ? await prepareFirstAgentMemory(snapshot, prepared) : undefined;
+  const pendingEnrollment = Boolean(selectsAgent && enroll && !fresh);
+  const initializesMemory = Boolean(!selectsAgent && fresh && enroll);
+  const configured = selectsAgent ? (enroll?.(routeAgentId) ?? prepared) : prepared;
   const patchOptions = {
     mergeObjectArraysById: Object.entries(prepared.models?.providers ?? {}).every(
       ([id, provider]) =>
@@ -619,7 +612,7 @@ async function verifyAndActivateCandidate(
     if (
       (resolveConfigSnapshotHash(currentSnapshot) !== resolveConfigSnapshotHash(snapshot) &&
         ((pendingEnrollment && !(await readPendingFirstAgentMemory(currentSnapshot))) ||
-          (initializesMemory &&
+          ((initializesMemory || (enroll && fresh)) &&
             currentSnapshot.exists &&
             !isUnconfiguredConfigSource(
               currentSnapshot.sourceConfigBeforeMigrations ?? sourceConfig,

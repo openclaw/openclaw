@@ -2,11 +2,7 @@ import { loadOrCreateConfigRevisionKeyInDatabase } from "../gateway/config-revis
 import { sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import { normalizeConfigMachineStateKey } from "./config-machine-state-row.js";
-import {
-  updateConfigMachineStateInDatabase,
-  writeConfigMachineStateInDatabase,
-} from "./config-machine-state-write.js";
-import { firstMemoryAgentReceiptKey } from "./local-onboarding-state-shared.js";
+import { writeConfigMachineStateInDatabase } from "./config-machine-state-write.js";
 import { authProfileCredentialPublication } from "./user-model-account-authority.js";
 import type { WorkerOperations, WorkerWriteOperationContext } from "./worker-operation-registry.js";
 
@@ -19,20 +15,6 @@ export const machineStateOperations = {
       context.open(),
       input.candidateKey,
       context.stateOptions(),
-    ),
-  "machineState.setFirstMemoryAgentReceipt": (
-    input: { configPath: string; hashes: string[] | null },
-    context: WorkerWriteOperationContext,
-  ) =>
-    context.write(
-      ({ db }) =>
-        updateConfigMachineStateInDatabase<string[]>(
-          db,
-          firstMemoryAgentReceiptKey(input.configPath),
-          () => input.hashes ?? undefined,
-          Date.now(),
-        ),
-      { operationLabel: "onboarding.firstMemoryAgentReceipt" },
     ),
   "machineState.write": (
     input: { key: string; value: unknown },

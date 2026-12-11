@@ -1,4 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  hasInitialMemoryChoice,
+  readPendingFirstAgentMemory,
+} from "../config/initial-memory-enrollment.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { isNativeSessionCatalogOptOutOnly } from "../plugins/native-session-catalog-config.js";
 
@@ -63,35 +67,38 @@ export async function shouldStartLocalOnboarding(
   );
 }
 
-export async function applyInitialMemoryDefaults(
+export function isFreshLocalSetup(snapshot: ConfigFileSnapshot): boolean {
+  return (
+    !snapshot.exists ||
+    (snapshot.valid &&
+      isUnconfiguredConfigSource(snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig))
+  );
+}
+
+export async function prepareFirstAgentMemory(
   snapshot: ConfigFileSnapshot,
   config: OpenClawConfig,
-): Promise<OpenClawConfig> {
-  const plugins = config.plugins;
+) {
   if (
-    plugins?.slots?.memory !== undefined ||
-    (snapshot.exists &&
-      (!snapshot.valid ||
-        !isUnconfiguredConfigSource(
-          snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-        )))
+    hasInitialMemoryChoice(config) ||
+    (!isFreshLocalSetup(snapshot) && !(await readPendingFirstAgentMemory(snapshot)))
   ) {
-    return config;
+    return undefined;
   }
   const { loadPluginManifestRegistryCore } = await import("../plugins/manifest-registry.js");
   const { plugins: installed } = loadPluginManifestRegistryCore({ config });
   if (!["knowledge", "active-memory"].every((id) => installed.some((plugin) => plugin.id === id))) {
-    return config;
+    return undefined;
   }
-  return {
+  return (agentId: string): OpenClawConfig => ({
     ...config,
     plugins: {
-      ...plugins,
-      slots: { ...plugins?.slots, memory: "knowledge" },
+      ...config.plugins,
+      slots: { ...config.plugins?.slots, memory: "knowledge" },
       entries: {
-        "active-memory": { enabled: true },
-        ...plugins?.entries,
+        ...config.plugins?.entries,
+        "active-memory": { enabled: true, config: { agents: [agentId] } },
       },
     },
-  };
+  });
 }
