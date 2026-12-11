@@ -37,6 +37,7 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
         activationAllowed: false,
         captionsOffSince: undefined,
         lastEnableCheckAt: undefined,
+        lastEnableClickAt: undefined,
         lastToggleClickAt: undefined,
         observerInstalled: false,
         observer: undefined,
@@ -230,6 +231,7 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
     if (!target) return;
     captionState.enabledAttempted = true;
     captionState.enableClicks += 1;
+    captionState.lastEnableClickAt = now;
     if (toggle) captionState.lastToggleClickAt = now;
     captionState.enableSettled = Boolean(toggle && panel);
     target.click();
@@ -262,7 +264,9 @@ export const GOOGLE_MEET_CAPTION_OBSERVER_SOURCE = `
     const lines = [...captionState.lines, ...captionState.visible];
     const last = lines[lines.length - 1];
     captioning = document.querySelector(captionSelector) !== null || lines.length > 0;
-    if (captionState.enableClicks >= ${GOOGLE_MEET_CAPTION_ENABLE_MAX_CLICKS} && !captioning) {
+    // The last click gets the same retry window as the earlier ones before it counts as failed.
+    if (captionState.enableClicks >= ${GOOGLE_MEET_CAPTION_ENABLE_MAX_CLICKS} && !captioning && !captionsShowing() &&
+      Date.now() - captionState.lastEnableClickAt >= ${GOOGLE_MEET_CAPTION_ENABLE_RETRY_MS}) {
       notes.push("Meet captions did not turn on after ${GOOGLE_MEET_CAPTION_ENABLE_MAX_CLICKS} clicks; turn them on in the Meet tab.");
     }
     transcriptLines = (captionState.droppedLines || 0) + lines.length;

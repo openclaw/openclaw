@@ -248,6 +248,8 @@ it("reads each speaker block in Meet's captions region as its own turn", async (
 });
 
 const writable = { readOnly: false };
+const captionsStayedOff =
+  "Meet captions did not turn on after 6 clicks; turn them on in the Meet tab.";
 
 it("turns captions on through Meet's Captions and translation panel", async () => {
   const panel = new CaptionNode("", {
@@ -306,9 +308,31 @@ it("retries a captions toggle that still reads Turn on captions, within a budget
     return { clicks, status: await page.poll("session-1", writable) };
   };
   expect((await clicksUntil((click) => click === 2)).clicks).toBe(2);
+  const lastClickWorks = await clicksUntil((click) => click === 6);
+  expect(lastClickWorks.clicks).toBe(6);
+  expect(lastClickWorks.status.notes).not.toContain(captionsStayedOff);
   const exhausted = await clicksUntil(() => false);
   expect(exhausted.clicks).toBe(6);
-  expect(exhausted.status.notes).toContain(
-    "Meet captions did not turn on after 6 clicks; turn them on in the Meet tab.",
-  );
+  expect(exhausted.status.notes).toContain(captionsStayedOff);
+});
+
+it("waits out the last captions click before reporting that captions stayed off", async () => {
+  const toggle = new CaptionNode("", { "aria-label": "Turn on captions" });
+  const page = createCaptionPage([], [toggle]);
+  let clicks = 0;
+  toggle.click = () => {
+    clicks += 1;
+  };
+  await page.poll("session-1", writable);
+  for (let check = 0; check < 5; check += 1) {
+    page.advance(10_000);
+    page.show([]);
+  }
+  expect(clicks).toBe(5);
+  page.advance(10_000);
+  const lastClick = await page.poll("session-1", writable);
+  expect(clicks).toBe(6);
+  expect(lastClick.notes).not.toContain(captionsStayedOff);
+  page.advance(10_000);
+  expect((await page.poll("session-1", writable)).notes).toContain(captionsStayedOff);
 });
