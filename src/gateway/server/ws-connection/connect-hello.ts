@@ -217,7 +217,7 @@ export async function sendGatewayHello(
       controlUiBuildSource,
       connId,
     },
-    features: projectHelloFeatures(connectParams.caps, {
+    features: projectHelloFeatures(context.helloFeatureCatalogRevision, {
       methods: gatewayMethods.filter(
         (method) =>
           isOpenClawIdEnabled(context.configSnapshot.gateway?.openclawId) ||
