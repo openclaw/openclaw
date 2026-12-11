@@ -229,7 +229,7 @@ export function createBrowserTool(
   const { binding, capabilities, metadata } = createBrowserToolDefinition(opts, getConfig);
   return {
     ...metadata,
-    execute: async (_toolCallId, args, signal) => {
+    execute: async (_toolCallId, args, signal, onUpdate) => {
       // Host guards resolve their caller from the async context they run in. Shared CDP
       // connections deliver navigation events in whichever call's context created them, so
       // every host check for this request runs in the context this call was admitted in.
@@ -597,6 +597,7 @@ export function createBrowserTool(
         }
       }
       let tabIdentity: BrowserTabIdentity | undefined;
+      let loginCompletion: Promise<"signed_in" | "cancelled"> | undefined;
       if (browserDashboard) {
         const { assertBrowserDashboardTargetCurrent } = await import("./browser-dashboard.js");
         await assertBrowserDashboardTargetCurrent(browserDashboard, opts?.agentId, { signal });
@@ -671,6 +672,16 @@ export function createBrowserTool(
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
             observed,
+            ...(action === "requestLogin" &&
+              opts?.agentSessionKey && {
+                login: {
+                  sessionKey: opts.agentSessionKey,
+                  signal,
+                  wait: (completion) => {
+                    loginCompletion = completion;
+                  },
+                },
+              }),
             ...(assertInvocationCurrent
               ? {
                   assertInvocationCurrent,
@@ -704,6 +715,12 @@ export function createBrowserTool(
       } catch (error) {
         return userHasControlResult(error);
       }
+      if (loginCompletion) {
+        onUpdate?.(withBrowserTabDetails(result, tabIdentity));
+        const status = await loginCompletion;
+        signal?.throwIfAborted();
+        result = jsonResult({ status, targetId: tabIdentity?.targetId });
+      }
       if (!baseUrl && !proxyRequest) {
         // Host-local routes share operator-control state with the Browser panel.
         result = await withOperatorControlNote(result, profile ?? resolvedBrowser.defaultProfile);
@@ -713,6 +730,7 @@ export function createBrowserTool(
         return { ...result, details: { ...asNullableRecord(result.details), browserDashboard } };
       }
       const output = [
+        "requestLogin",
         "open",
         "focus",
         "navigate",

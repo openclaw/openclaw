@@ -5,10 +5,13 @@ import { getCurrentHistoryUrlViaCdp } from "../cdp.js";
 import { toBrowserErrorResponse } from "../errors.js";
 import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
 import { resolveBrowserNavigationPolicy } from "../navigation-policy.js";
+import { browserControlPages } from "../operator-control.js";
+import type { PrivateBrowserPage } from "../private-sign-in.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { PwAiModule } from "../pw-ai-module.js";
 import { getPwAiModule } from "../pw-ai-module.js";
 import type { InteractionTargetOptions } from "../pw-tools-core.interactions.navigation.js";
+import { getBrowserRequestScope, withBrowserRequestScope } from "../request-scope.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
 import { isProfileRestartRequiredError } from "../server-context.lifecycle.js";
 import type { BrowserRequest, BrowserResponse } from "./types.js";
@@ -97,6 +100,7 @@ export async function requirePwAi(
 
 export type RouteTabContext = {
   profileCtx: ProfileContext;
+  privatePage?: PrivateBrowserPage;
   tab: Awaited<ReturnType<ProfileContext["ensureTabAvailable"]>>;
   cdpUrl: string;
   /** The profile's CDP policy; every Playwright read in the route connects under it. */
@@ -157,6 +161,7 @@ type RouteWithTabParams<T> = {
   profileCtx?: ProfileContext;
   targetId?: string;
   preserveWarmup?: boolean;
+  snapshotSelection?: { allowPlaywrightFallback: boolean; timeoutMs?: number };
   /**
    * Set for routes that read from or return data scoped to the selected tab.
    * Leave false only for routes that navigate, activate, close, or otherwise manage the tab.
@@ -183,14 +188,74 @@ export async function withRouteTabContext<T>(
       assertCurrent: params.req.assertCurrent,
       run: async (signal) => {
         // Agent routes can address local-managed tabs through Playwright when per-tab WS discovery lags.
-        const operatorPages = operatorPagesOption(params.req);
-        const tab = await profileCtx.ensureTabAvailable(params.targetId, {
-          allowPlaywrightFallback: true,
+        const operatorPages = params.snapshotSelection ? {} : operatorPagesOption(params.req);
+        const pages = browserControlPages(params.ctx.state(), profileCtx.profile);
+        const requested = params.targetId;
+        const entering =
+          requested && pages?.privateSignIn?.privateTargetId === requested
+            ? pages.privateSignIn
+            : undefined;
+        if (
+          requested?.startsWith("private-sign-in-") &&
+          (!entering?.view ||
+            !operatorPages.includeOperatorPages ||
+            params.req.requester?.connId !== pages?.controller?.connId)
+        ) {
+          jsonError(params.res, 409, "Private sign-in has ended.");
+          return;
+        }
+        const source = await profileCtx.ensureTabAvailable(entering?.sourceTargetId ?? requested, {
+          allowPlaywrightFallback: params.snapshotSelection?.allowPlaywrightFallback ?? true,
           signal,
-          timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+          timeoutMs: params.snapshotSelection
+            ? params.snapshotSelection.timeoutMs
+            : params.ctx.state().resolved.actionTimeoutMs,
           ...(params.preserveWarmup ? { preserveWarmup: true } : {}),
           ...operatorPages,
         });
+        const route = params.req.registeredPath;
+        const privatePage =
+          entering?.view ??
+          (route === "/control" ? undefined : pages?.signedPages?.get(source.targetId));
+        const kind = readBody(params.req).kind;
+        if (privatePage) {
+          const panel = operatorPages.includeOperatorPages === true;
+          const allowed = entering
+            ? route === "/screencast" ||
+              route === "/operator/input" ||
+              (route === "/act" && kind === "resize")
+            : route === "/snapshot" ||
+              route === "/text" ||
+              route === "/screenshot" ||
+              route === "/screencast" ||
+              route === "/navigate" ||
+              (panel && route === "/operator/input") ||
+              (route === "/act" &&
+                (panel ||
+                  [
+                    "click",
+                    "clickCoords",
+                    "type",
+                    "fill",
+                    "press",
+                    "hover",
+                    "scrollIntoView",
+                    "select",
+                    "resize",
+                  ].includes(String(kind))));
+          if (!allowed) {
+            jsonError(params.res, 403, "This action is unavailable on a private sign-in page.");
+            return;
+          }
+        }
+        const tab = privatePage
+          ? {
+              targetId: entering?.privateTargetId ?? source.targetId,
+              title: "",
+              type: "page",
+              url: privatePage.page.url(),
+            }
+          : source;
         const navigationPolicy = browserNavigationPolicyForProfile(params.ctx, profileCtx);
         const cdpPolicy = resolveCdpControlPolicy(
           profileCtx.profile,
@@ -204,41 +269,69 @@ export async function withRouteTabContext<T>(
                 ...navigationPolicy,
               })
           : undefined;
-        await assertCurrentUrlAllowed?.(tab.url);
-        await assertRouteCurrentDocumentAllowed({
-          profileCtx,
-          tab,
-          cdpPolicy,
-          signal,
-          assertCurrentUrlAllowed,
-          timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
-        });
-        if (assertCurrent) {
-          await assertCurrent();
-        }
-        return await params.run({
-          profileCtx,
-          tab,
-          cdpUrl: profileCtx.profile.cdpUrl,
-          cdpPolicy,
-          signal,
-          ...(assertCurrent ? { assertCurrent } : {}),
-          ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}),
-          resolveTabUrl: (fallbackUrl?: string) =>
-            resolveSafeRouteTabUrl({
-              ctx: params.ctx,
-              profileCtx,
-              targetId: tab.targetId,
-              fallbackUrl,
-              signal,
-              timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
-              ...operatorPages,
-            }),
-        });
+        const run = async () => {
+          await assertCurrentUrlAllowed?.(tab.url);
+          await assertRouteCurrentDocumentAllowed({
+            profileCtx,
+            tab,
+            cdpPolicy,
+            signal,
+            assertCurrentUrlAllowed,
+            timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+          });
+          if (assertCurrent) {
+            await assertCurrent();
+          }
+          return await params.run({
+            profileCtx,
+            privatePage,
+            tab,
+            cdpUrl: profileCtx.profile.cdpUrl,
+            cdpPolicy,
+            signal,
+            ...(assertCurrent ? { assertCurrent } : {}),
+            ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}),
+            resolveTabUrl: privatePage
+              ? async () => {
+                  const url = privatePage.page.url();
+                  await assertBrowserNavigationResultAllowed({ url, signal, ...navigationPolicy });
+                  return url;
+                }
+              : (fallbackUrl?: string) =>
+                  resolveSafeRouteTabUrl({
+                    ctx: params.ctx,
+                    profileCtx,
+                    targetId: tab.targetId,
+                    fallbackUrl,
+                    signal,
+                    timeoutMs:
+                      params.snapshotSelection?.timeoutMs ??
+                      params.ctx.state().resolved.actionTimeoutMs,
+                    ...operatorPages,
+                  }),
+          });
+        };
+        return privatePage
+          ? await withBrowserRequestScope(
+              {
+                ...getBrowserRequestScope(),
+                privatePage: {
+                  cdpUrl: profileCtx.profile.cdpUrl,
+                  targetId: tab.targetId,
+                  view: privatePage,
+                },
+              },
+              run,
+            )
+          : await run();
       },
     });
   } catch (err) {
-    handleRouteError(params.res, err);
+    if (params.targetId?.startsWith("private-sign-in-")) {
+      jsonError(params.res, 409, "Couldn’t use the private window. Try again or cancel sign-in.");
+    } else {
+      handleRouteError(params.res, err);
+    }
     return undefined;
   }
 }

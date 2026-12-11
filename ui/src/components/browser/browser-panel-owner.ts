@@ -146,6 +146,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     resetBrowserState(): void {
+      panel.setState("login", null);
       invalidateViewOperations();
       panel.setState("running", null);
       panel.setState("canAutoResizeViewport", false);
@@ -194,6 +195,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     async refreshAll(): Promise<void> {
+      if (panel.login) {
+        return;
+      }
       native.presentation.update();
       const client = operations.captureClient();
       if (!client) {
@@ -219,9 +223,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
-        if (active) {
-          control.probe(client);
-        }
         panel.setState(
           "tabs",
           native.mergeRemoteTabs(operations.retainTabSnapshot(client, snapshot.tabs)),
@@ -261,7 +262,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    refreshView: (targetId: string, epoch = operations.epoch) => snapshots.capture(targetId, epoch),
+    refreshView(targetId: string, epoch = operations.epoch) {
+      const client = operations.captureClient();
+      if (client) {
+        control.probe(client);
+      }
+      return snapshots.capture(targetId, epoch);
+    },
 
     async runAction(
       action: (client: BrowserRequestClient) => Promise<void>,
@@ -421,6 +428,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       route?: BrowserRoute,
       options?: { focusBrowserTab?: boolean },
     ): Promise<void> {
+      if (panel.login) {
+        return;
+      }
       const fixed = host.fixedTab;
       if (
         fixed &&
@@ -500,8 +510,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (!selectedTargetId) {
           return;
         }
-        // Following an agent's tab skips refreshAll; ask about takeover for this route here too.
-        control.probe(actionClient);
         if (options?.focusBrowserTab !== false) {
           await focusBrowserTab(actionClient, selectedTargetId);
         }
@@ -587,7 +595,88 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       await host.updateComplete;
     },
 
-    /** Take control from the agent, or hand it back. */
+    checkLoginRequest(client: BrowserRequestClient): void {
+      control.probe(client, true);
+    },
+
+    async acceptLoginRequest(client: BrowserRequestClient, sourceTargetId: string): Promise<void> {
+      if (panel.login || !host.sessionKey || host.dashboardTarget) {
+        return;
+      }
+      invalidateViewOperations();
+      input.resetCaptureState();
+      panel.exitCaptureModes();
+      panel.setState("view", null);
+      panel.setState("activeTargetId", null);
+      panel.setState("errorText", null);
+      panel.setState("noticeText", null);
+      panel.setState("loading", true);
+      const login = { sourceTargetId };
+      panel.setState("login", login);
+      try {
+        const status = await requestBrowserOperatorControl(client, "claimLogin", sourceTargetId);
+        if (panel.login !== login || operations.captureClient() !== client) {
+          if (status.byYou) {
+            await requestBrowserOperatorControl(client, "release");
+          }
+          return;
+        }
+        if (!status.byYou || !status.privateTargetId) {
+          throw new Error(t("browser.privateWindowUnavailable"));
+        }
+        panel.setState("controlling", true);
+        panel.setState("login", { sourceTargetId, privateTargetId: status.privateTargetId });
+        panel.setState("activeTargetId", status.privateTargetId);
+        control.watch();
+        await panel.refreshView(status.privateTargetId);
+      } catch (error) {
+        if (panel.login === login) {
+          panel.endLoginView();
+          panel.reportError(error);
+        }
+      }
+    },
+
+    endLoginView(): void {
+      const login = panel.login;
+      if (!login) {
+        return;
+      }
+      input.resetCaptureState();
+      invalidateViewOperations();
+      panel.setState("view", null);
+      panel.setState("login", null);
+      panel.setState("controlling", false);
+      panel.setState("activeTargetId", login.sourceTargetId);
+      panel.setState("loading", false);
+      panel.setState("urlDraft", "");
+      void panel.refreshView(login.sourceTargetId);
+    },
+
+    async handBackLogin(cancel = false): Promise<void> {
+      const client = operations.captureClient();
+      const login = panel.login;
+      if (!client || !login?.privateTargetId) {
+        return;
+      }
+      try {
+        await requestBrowserOperatorControl(
+          client,
+          cancel ? "release" : "finishLogin",
+          login.privateTargetId,
+        );
+        if (panel.login === login) {
+          panel.endLoginView();
+          panel.setState(
+            "noticeText",
+            t(cancel ? "browser.signInCancelled" : "browser.signInHandedBack"),
+          );
+        }
+      } catch (error) {
+        panel.reportError(error);
+      }
+    },
+
     toggleControl(): void {
       const take = !panel.controlling;
       panel.setState("noticeText", null);

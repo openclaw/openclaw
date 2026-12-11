@@ -670,6 +670,7 @@ export async function handleBrowserGatewayRequest({
           ? AbortSignal.any([timeoutSignal, requestSignal])
           : (timeoutSignal ?? requestSignal),
       ...(requester ? { requester } : {}),
+      ...(requester?.operatorUi && tabScope && { panelSessionKey: tabScope.sessionKey }),
       assertCurrent,
     });
   let result;

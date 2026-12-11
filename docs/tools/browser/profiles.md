@@ -70,6 +70,31 @@ a workflow hits a step you want to handle yourself, use **Take control** to
 pause agent input on that browser profile without losing the session or closing
 the tab.
 
+### When your agent asks you to sign in
+
+Open the **Browser** panel in the conversation that asked for the login. Wait for
+**Private sign-in** and check the site name above the form. Type your login details
+into the site. Choose **Hand back to agent** after you see the signed-in page.
+The waiting browser call returns and the agent can continue on its working tab.
+Choose **Cancel** to discard the sign-in.
+
+OpenClaw opens the form in a temporary Chrome process that only the paired panel
+can drive. The agent’s browser reads and actions pause while you type. Earlier
+screenshots, streams, and recordings of the working tab cannot capture the
+private window. Closing the connection or leaving the sign-in idle for five
+minutes discards it.
+
+Handback reopens the original address using the site's HTTP-only cookies. The
+agent can read and interact with the page you hand back. The login form, its
+history, and its browser storage stay behind. Cookie export, JavaScript execution,
+and network diagnostics are unavailable to the agent on the signed-in tab.
+Sites that need other browser storage or a sign-in popup may require a different
+login method.
+
+Private sign-in requires a locally managed Chromium browser with a direct connection. It protects
+OpenClaw’s browser tools. The website controls what it displays on the page you hand back. An agent with shell access on the computer running
+Chrome has independent access to that computer.
+
 ### When to use it
 
 - **Sign-ins and 2FA:** Log into an account, complete a passkey or one-time

@@ -53,7 +53,6 @@ import { appendSnapshotUrls } from "../snapshot-urls.js";
 import { normalizeBrowserTimerDelayMs } from "../timer-delay.js";
 import {
   browserNavigationPolicyForProfile,
-  assertRouteCurrentDocumentAllowed,
   handleRouteError,
   readBody,
   requirePwAi,
@@ -66,7 +65,7 @@ import { resolveSnapshotPlan } from "./agent.snapshot.plan.js";
 import { EXISTING_SESSION_LIMITS } from "./existing-session-limits.js";
 import { readRoutePositiveInteger, readRouteTimerTimeoutMs } from "./route-numeric.js";
 import type { BrowserRouteRegistrar } from "./types.js";
-import { jsonError, runProfileRouteOperation, toBoolean, toStringOrEmpty } from "./utils.js";
+import { jsonError, toBoolean, toStringOrEmpty } from "./utils.js";
 
 async function saveBrowserMedia(buffer: Buffer, contentType: string, maxBytes: number) {
   await ensureMediaDir();
@@ -387,36 +386,16 @@ export function registerBrowserAgentSnapshotRoutes(
     }
 
     try {
-      await runProfileRouteOperation({
+      await withRouteTabContext({
+        req,
+        res,
+        ctx,
         profileCtx,
-        signal: req.signal,
-        assertCurrent: req.assertCurrent,
-        run: async (signal) => {
-          const tab = await profileCtx.ensureTabAvailable(targetId || undefined, {
-            allowPlaywrightFallback: hasPlaywright,
-            signal,
-            timeoutMs: plan.timeoutMs,
-          });
+        targetId: targetId || undefined,
+        enforceCurrentUrlAllowed: true,
+        snapshotSelection: { allowPlaywrightFallback: hasPlaywright, timeoutMs: plan.timeoutMs },
+        run: async ({ tab, signal, assertCurrentUrlAllowed }) => {
           const ssrfPolicyOpts = browserNavigationPolicyForProfile(ctx, profileCtx);
-          const assertCurrentUrlAllowed =
-            ssrfPolicyOpts.ssrfPolicy || ssrfPolicyOpts.browserProxyMode
-              ? (url: string, operationSignal = signal) =>
-                  assertBrowserNavigationResultAllowed({
-                    url,
-                    signal: operationSignal,
-                    ...ssrfPolicyOpts,
-                  })
-              : undefined;
-          await assertCurrentUrlAllowed?.(tab.url);
-          await assertRouteCurrentDocumentAllowed({
-            profileCtx,
-            tab,
-            signal,
-            assertCurrentUrlAllowed,
-            cdpPolicy: resolveCdpControlPolicy(profileCtx.profile, ctx.state().resolved.ssrfPolicy),
-            timeoutMs: plan.timeoutMs ?? ctx.state().resolved.actionTimeoutMs,
-          });
-          await req.assertCurrent?.(profileCtx.profile);
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
           const jsonSnapshot = (snapshot: Record<string, unknown>) => {
             // Labels write an image.
@@ -733,8 +712,8 @@ export function registerBrowserAgentSnapshotRoutes(
           return await publishSnapshot(() => resolved);
         },
       });
-    } catch (err) {
-      handleRouteError(res, err);
+    } catch (error) {
+      handleRouteError(res, error);
     }
   });
 }

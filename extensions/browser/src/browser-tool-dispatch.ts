@@ -46,6 +46,7 @@ import {
   browserDownload,
   browserWaitForDownload,
 } from "./browser/client-actions.js";
+import { postBrowserJson } from "./browser/client-request.js";
 import {
   browserCloseTab,
   browserFocusTab,
@@ -497,6 +498,20 @@ export async function executeBrowserTabAction(context: {
     return await finishActResult(dispatched.result, dispatched.targetId);
   }
   switch (action) {
+    case "requestLogin": {
+      if (target || context.boundTargetId) {
+        throw new Error("Private sign-in needs the working tab in a locally managed browser.");
+      }
+      const targetId = readStringParam(params, "targetId", { required: true });
+      const result = await postBrowserJson<BrowserActionOk & { targetId: string }>(
+        target,
+        "/control",
+        { action: "requestLogin", targetId },
+        toolTimeoutMs,
+        { profile, signal },
+      );
+      return await trackedTabResult(result);
+    }
     case "tabs":
       return await executeTabsAction();
     case "open": {

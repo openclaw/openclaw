@@ -1,4 +1,5 @@
 /** Playwright-backed browser helpers loaded as one optional runtime object. */
+import { openPrivateSignIn } from "./private-sign-in.js";
 import * as session from "./pw-session.js";
 import * as activity from "./pw-tools-core.activity.js";
 import * as downloads from "./pw-tools-core.downloads.js";
@@ -13,6 +14,7 @@ import * as storage from "./pw-tools-core.storage.js";
 import * as trace from "./pw-tools-core.trace.js";
 
 export const pwAi = {
+  openPrivateSignIn,
   downloadCurrentDocumentViaPlaywright: downloads.downloadCurrentDocumentViaPlaywright,
   closePageByTargetIdViaPlaywright: session.closePageByTargetIdViaPlaywright,
   closePlaywrightBrowserConnection: session.closePlaywrightBrowserConnection,

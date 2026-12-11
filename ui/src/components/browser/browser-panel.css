@@ -475,3 +475,17 @@ openclaw-browser-panel {
     transform: rotate(360deg);
   }
 }
+
+.bp-private-signin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.bp-private-signin [role="status"] {
+  display: grid;
+  flex: 1 1 170px;
+  gap: 2px;
+}

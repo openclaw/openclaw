@@ -10,8 +10,10 @@ registerBrowserEnglish();
 const CONTROL_CHECK_INTERVAL_MS = 30_000;
 
 interface BrowserPanelControlHost extends BrowserPanelStateWriter<
-  "controlling" | "controlAvailable" | "noticeText"
+  "controlling" | "controlAvailable" | "noticeText" | "login"
 > {
+  acceptLoginRequest(client: BrowserRequestClient, sourceTargetId: string): Promise<void>;
+  endLoginView(): void;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
 }
 
@@ -24,9 +26,9 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
      * Default routing can resolve to a browser node, where takeover is unavailable; only the
      * Gateway knows the execution target, so ask it once per route and connection.
      */
-    probe(client: BrowserRequestClient): void {
+    probe(client: BrowserRequestClient, force = false): void {
       const routeKey = browserRouteKey(host.operations.route);
-      if (probed?.client === client && probed.routeKey === routeKey) {
+      if (!force && probed?.client === client && probed.routeKey === routeKey) {
         return;
       }
       const probe = { client, routeKey };
@@ -35,6 +37,9 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
         (control) => {
           if (probed === probe) {
             host.setState("controlAvailable", control.available);
+            if (control.loginTargetId && !host.login && (!control.controlled || control.byYou)) {
+              void host.acceptLoginRequest(client, control.loginTargetId);
+            }
           }
         },
         () => {
@@ -67,6 +72,9 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
           try {
             const control = await requestBrowserOperatorControl(client, "read");
             if (live() && !control.byYou) {
+              if (host.login) {
+                host.endLoginView();
+              }
               host.setState("controlling", false);
               host.setState("noticeText", t("browser.controlReleased"));
             }

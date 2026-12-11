@@ -59,6 +59,9 @@ export function createBrowserToolDefinition(
           "When existing logins/cookies matter, use action=profiles to inspect selected-route profiles and read-only nodeRoutes candidates. Attach/permission failures are route-local: follow the browser-automation skill to verify authorized alternatives before login/permission handoff. Never silently reroute actions or assume accounts match. Do not assume a profile name.",
         ]
       : []),
+    actions.has("requestLogin")
+      ? "When the working page requires a login, ask the user to open the Browser panel and use requestLogin on that tab. The tool waits until they finish. Never ask for a password in chat."
+      : undefined,
     actions.has("importprofile")
       ? "Use action=importprofile on macOS to copy cookies from an authorized Chrome-family system profile into a fresh managed profile; this may show a Keychain consent prompt."
       : undefined,

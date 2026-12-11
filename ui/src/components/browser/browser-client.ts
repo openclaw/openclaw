@@ -260,15 +260,30 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
   };
 }
 
-export type BrowserOperatorControl = { available: boolean; controlled: boolean; byYou: boolean };
+export type BrowserOperatorControl = {
+  available: boolean;
+  controlled: boolean;
+  byYou: boolean;
+  loginTargetId?: string;
+  privateTargetId?: string;
+};
 
 /** Read, take or release operator control; while this connection holds it, other input waits. */
 export async function requestBrowserOperatorControl(
   client: BrowserRequestClient,
-  action: "read" | "take" | "release",
+  action: "read" | "take" | "release" | "claimLogin" | "finishLogin",
+  targetId?: string,
 ): Promise<BrowserOperatorControl> {
-  const method = action === "read" ? "GET" : action === "take" ? "POST" : "DELETE";
-  const result = asRecord(await browserRequest(client, { method, path: "/control" }));
+  const method = action === "read" ? "GET" : action === "release" ? "DELETE" : "POST";
+  const result = asRecord(
+    await browserRequest(client, {
+      method,
+      path: "/control",
+      ...(action === "claimLogin" || action === "finishLogin"
+        ? { body: { action, targetId } }
+        : {}),
+    }),
+  );
   if (
     typeof result?.available !== "boolean" ||
     typeof result.controlled !== "boolean" ||
@@ -276,7 +291,13 @@ export async function requestBrowserOperatorControl(
   ) {
     throw new Error(t("browser.controlInvalidReply"));
   }
-  return { available: result.available, controlled: result.controlled, byYou: result.byYou };
+  return {
+    available: result.available,
+    controlled: result.controlled,
+    byYou: result.byYou,
+    ...(typeof result.loginTargetId === "string" && { loginTargetId: result.loginTargetId }),
+    ...(typeof result.privateTargetId === "string" && { privateTargetId: result.privateTargetId }),
+  };
 }
 
 export async function startBrowser(

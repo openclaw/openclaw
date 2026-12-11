@@ -524,17 +524,43 @@ export function BrowserPanelChrome(
       aria-label={t("browser.title")}
     >
       {!props.embedded ? props.resizer : null}
-      {rendersTabStrip() ? (
+      {rendersTabStrip() && !props.controller.login ? (
         <header class="rail-header bp-header">
           <BrowserTabs />
           {!props.embedded ? <HeaderActions /> : null}
         </header>
       ) : null}
-      <BrowserToolbar
-        controller={props.controller}
-        mobilePresentation={props.mobilePresentation}
-        fetchFavicon={props.fetchFavicon}
-      />
+      {props.controller.login ? (
+        <div class="bp-private-signin" role="region" aria-label={t("browser.privateSignIn")}>
+          <div role="status">
+            <strong>{t("browser.privateSignIn")}</strong>
+            <span>{props.controller.view?.url && URL.parse(props.controller.view.url)?.host}</span>
+            <span>
+              {t(props.controller.view ? "browser.onlyYouCanSee" : "browser.openingPrivateWindow")}
+            </span>
+          </div>
+          <button
+            class="btn"
+            disabled={!props.controller.login.privateTargetId}
+            onClick={() => void props.controller.handBackLogin(true)}
+          >
+            {t("browser.cancelSignIn")}
+          </button>
+          <button
+            class="btn primary"
+            disabled={!props.controller.view}
+            onClick={() => void props.controller.handBackLogin()}
+          >
+            {t("browser.handBack")}
+          </button>
+        </div>
+      ) : (
+        <BrowserToolbar
+          controller={props.controller}
+          mobilePresentation={props.mobilePresentation}
+          fetchFavicon={props.fetchFavicon}
+        />
+      )}
       {props.controller.mode === "annotate" ? <AnnotateBar controller={props.controller} /> : null}
       {props.controller.errorText ? (
         emptyError() ? null : (

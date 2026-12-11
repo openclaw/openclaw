@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { PrivateBrowserPage } from "./private-sign-in.js";
 import type { BrowserRequest } from "./routes/types.js";
 
 /** Result identity stays inside the browser runtime; serialized results cannot attest a read. */
@@ -6,6 +7,12 @@ export const completedPageReads = new WeakSet<object>();
 
 type BrowserRequestScope = {
   managedOnly?: true;
+  privatePage?: { cdpUrl: string; targetId: string; view: PrivateBrowserPage };
+  login?: {
+    sessionKey: string;
+    signal?: AbortSignal;
+    wait: (completion: Promise<"signed_in" | "cancelled">) => void;
+  };
   /** Host-prepared local execution parity, never read from tool arguments. */
   allowLocalLoopback?: boolean;
   assertLocalLoopbackCurrent?: () => void;

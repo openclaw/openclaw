@@ -2,6 +2,9 @@ import { resolveBrowserEngine } from "../engines/registry.js";
 import {
   admitBrowserInput,
   BROWSER_OPERATOR_CONTROL_MESSAGE,
+  BROWSER_PRIVATE_SIGN_IN_MESSAGE,
+  browserControlPages,
+  browserObservationSignal,
   isBrowserInputRoute,
   recordBrowserOperatorInput,
 } from "../operator-control.js";
@@ -35,10 +38,37 @@ export function withBrowserProfileCapabilities(
     ) =>
     async (...args: Parameters<typeof handler>) => {
       const [req, res] = args;
+      req.registeredPath = path;
       if (!PROFILE_MANAGEMENT_ROUTES.has(path)) {
         const profileCtx = getProfileContext(req, ctx);
         if ("error" in profileCtx) {
           return jsonError(res, profileCtx.status, profileCtx.error);
+        }
+        const control = browserControlPages(ctx.state(), profileCtx.profile);
+        if (
+          path !== "/control" &&
+          control?.privateSignIn &&
+          !(
+            req.requester?.operatorUi &&
+            req.requester.isCurrent() &&
+            admitBrowserInput(ctx.state(), profileCtx.profile, req.requester.connId)
+          )
+        ) {
+          return jsonError(res, 409, BROWSER_PRIVATE_SIGN_IN_MESSAGE);
+        }
+        const pending = control?.loginRequest;
+        if (
+          pending &&
+          (path === "/operator/input" || path === "/act") &&
+          (!control?.privateSignIn?.view ||
+            (req.body as { targetId?: unknown } | null)?.targetId !==
+              control.privateSignIn.privateTargetId)
+        ) {
+          return jsonError(res, 409, "Wait for the private sign-in window.");
+        }
+        if (!req.requester?.operatorUi && path !== "/control") {
+          const observation = browserObservationSignal(ctx.state(), profileCtx.profile);
+          req.signal = req.signal ? AbortSignal.any([req.signal, observation]) : observation;
         }
         const engine = resolveBrowserEngine(profileCtx.profile.engine);
         const body =

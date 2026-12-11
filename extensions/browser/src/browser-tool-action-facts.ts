@@ -22,6 +22,7 @@ const definitions = {
   snapshot: { tabBoundOrder: 13 },
   screenshot: { tabBoundOrder: 12, capability: "supportsScreenshots", path: true },
   navigate: { tabBoundOrder: 10 },
+  requestLogin: {},
   console: { tabBoundOrder: 2, capability: "supportsConsole" },
   requests: { tabBoundOrder: 3, capability: "supportsRequests" },
   errors: { tabBoundOrder: 4, capability: "supportsErrors" },

@@ -8,6 +8,8 @@ user-invocable: false
 
 Use this skill when you need the `browser` tool for anything beyond a single page check.
 
+When the working page requires a login, ask the user to open the Browser panel in this conversation and call `browser` with `action="requestLogin"` and the working tab's `targetId`. The call waits for the user. After `signed_in`, take a fresh snapshot of that tab and continue. If the user cancels, stop the login step. Never collect login details in chat.
+
 ## Operating Loop
 
 1. Check browser state before acting:

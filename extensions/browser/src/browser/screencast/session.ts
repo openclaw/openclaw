@@ -132,11 +132,13 @@ class BrowserScreencastSession {
         await this.close(4005, "unsupported");
         return;
       }
-      const page = await pw.getPageForTargetId({
-        cdpUrl: this.params.cdpUrl,
-        targetId: this.params.targetId,
-        cdpPolicy: this.params.cdpPolicy,
-      });
+      const page =
+        this.params.privatePage?.page ??
+        (await pw.getPageForTargetId({
+          cdpUrl: this.params.cdpUrl,
+          targetId: this.params.targetId,
+          cdpPolicy: this.params.cdpPolicy,
+        }));
       if (!this.isCurrent() || page.isClosed()) {
         this.onTargetClosed();
         return;
@@ -278,6 +280,12 @@ class BrowserScreencastSession {
     this.sendReady();
   }
 
+  notifyLoginRequested(): void {
+    for (const ws of this.readyViewers) {
+      this.send(ws, JSON.stringify({ type: "loginRequested" }));
+    }
+  }
+
   private sendReady(): void {
     if (
       !this.isCurrent() ||
@@ -302,6 +310,9 @@ class BrowserScreencastSession {
         )
       ) {
         this.readyViewers.add(ws);
+        if (this.params.hasPendingLogin?.()) {
+          this.send(ws, JSON.stringify({ type: "loginRequested" }));
+        }
         joined = true;
       }
     }
@@ -481,7 +492,7 @@ export function attachBrowserScreencastViewer(
     ws.close(4004, "target_closed");
     return;
   }
-  const key = `${params.profileName}:${params.targetId}`;
+  const key = `${params.profileName}:${params.targetId}:${params.privatePage?.id ?? ""}`;
   const requester = {
     signal: ingress?.signal
       ? params.requesterSignal
@@ -516,4 +527,12 @@ export function stopBrowserScreencasts(): Promise<void> {
     session.close(1012, "gateway shutting down"),
   );
   return Promise.allSettled(drains).then(() => {});
+}
+
+export function notifyBrowserLoginRequested(cdpUrl: string, targetId: string) {
+  for (const session of sessions.values()) {
+    if (session.params.cdpUrl === cdpUrl && session.params.targetId === targetId) {
+      session.notifyLoginRequested();
+    }
+  }
 }
