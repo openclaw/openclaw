@@ -20,6 +20,7 @@ import {
   type RedactionMessage,
   type RedactionCapture,
   type RedactionField,
+  type RedactionPatternGroup,
 } from "./redact-json.js";
 import { LINEAR_MATCHER_SOURCES } from "./redact-linear-matchers.js";
 import {
@@ -1045,6 +1046,8 @@ const preparationPatterns: ResolvedRedactPattern[] = [
       }
     },
   },
+];
+const scalarPreparationPatterns: ResolvedRedactPattern[] = [
   {
     source: "URL query assignments",
     *exec(input) {
@@ -1063,6 +1066,10 @@ const preparationPatterns: ResolvedRedactPattern[] = [
       yield* redactionEditMatches(input, edits);
     },
   },
+];
+const preparationPatternGroups: RedactionPatternGroup[] = [
+  { patterns: preparationPatterns },
+  { patterns: scalarPreparationPatterns, scalarOnly: true },
 ];
 const CONSOLE_STRUCTURAL_FIELDS = new Set(["time", "level"]);
 
@@ -1090,7 +1097,7 @@ export function redactLogRecordForTransport(
         [
           [{ patterns: resolved.patterns }],
           [
-            { patterns: preparationPatterns },
+            ...preparationPatternGroups,
             {
               patterns: resolved.patterns,
               ...(resolved.patterns === defaultResolvedPatterns ? { couldMatch } : {}),
@@ -1164,7 +1171,7 @@ export function redactSensitiveLines(
       })
       .join("\n"),
     { value: { structured: false, primitiveMask: false }, children: new Map() },
-    [[], [{ patterns: [...preparationPatterns, ...resolved.patterns] }]],
+    [[], [...preparationPatternGroups, { patterns: resolved.patterns }]],
     prepareRedactionCapture,
     () => [],
     () => [],

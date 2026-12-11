@@ -331,8 +331,9 @@ function projectedStringEnd(
     : token.currentValue.length;
 }
 
-type RedactionPatternGroup = {
+export type RedactionPatternGroup = {
   patterns: ResolvedRedactPattern[];
+  scalarOnly?: boolean;
   couldMatch?: (input: string) => boolean;
   visitMatches?: typeof visitRedactMatches;
 };
@@ -456,13 +457,15 @@ export function redactJsonRecord(
             if (batch && tokens.length === 0) {
               tokens = readBatchTokens(input, origins, batch.preserveLines);
             }
-            for (
-              let index = firstIntersectingToken(tokens, capture.start);
-              index < tokens.length;
-              index += 1
-            ) {
+            const firstIndex = firstIntersectingToken(tokens, capture.start);
+            // A serialized URL or form capture can include JSON syntax past its value.
+            // Only the scalar where that capture starts may receive its edit.
+            const limit = group.scalarOnly
+              ? Math.min(firstIndex + 1, tokens.length)
+              : tokens.length;
+            for (let index = firstIndex; index < limit; index += 1) {
               const token = expectDefined(tokens[index], "serialized capture token");
-              if (token.currentStart >= capture.end) {
+              if (token.currentStart >= capture.end || (group.scalarOnly && token.isKey)) {
                 break;
               }
               const unquoted = token.raw || token.deferEncoding;

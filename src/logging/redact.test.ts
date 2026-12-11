@@ -770,6 +770,29 @@ describe("redactSecrets", () => {
 });
 
 describe("redactSensitiveLines", () => {
+  it("masks URL credentials without changing log metadata or neighboring records", () => {
+    const record = {
+      message:
+        "gateway connect failed wss://fixture-user:fixture-pass@gw.example.test/?token=fixture-token",
+      _meta: { logLevelName: "ERROR", name: JSON.stringify({ subsystem: "gateway" }) },
+      time: "2026-12-11T00:00:00.000Z",
+    };
+    const ordinary = '{ "message": "ordinary record", "_meta": { "logLevelName": "INFO" } }';
+    expect(
+      redactSensitiveLines(
+        [JSON.stringify(record), ordinary],
+        resolveRedactOptions({ mode: "tools" }),
+        [true, true],
+      ),
+    ).toEqual([
+      JSON.stringify({
+        ...record,
+        message: "gateway connect failed wss://fixture-user:***@gw.example.test/?token=***",
+      }),
+      ordinary,
+    ]);
+  });
+
   it("redacts line batches without changing safe lines or inventing empty lines", () => {
     const cases: { lines: string[]; expected: string[]; patterns?: string[] }[] = [
       {
