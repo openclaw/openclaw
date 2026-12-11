@@ -73,10 +73,10 @@ export function findMarkdownFileLinkSpans(markdown: string): Array<{
       const labelEnd = node.children?.at(-1)?.position?.end?.offset;
       if (start !== undefined && end !== undefined) {
         const linkEnd = node.position?.end?.offset ?? end;
+        const hasImage = (child: PositionedMarkdownNode): boolean =>
+          child.type === "image" || (child.children ?? []).some(hasImage);
         const label =
-          labelStart === undefined ||
-          labelEnd === undefined ||
-          node.children?.some((child) => child.type === "image")
+          labelStart === undefined || labelEnd === undefined || hasImage(node)
             ? ""
             : markdown.slice(start, node.position?.start?.offset ?? start) +
               markdown.slice(labelStart, labelEnd) +

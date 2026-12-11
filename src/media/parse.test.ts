@@ -986,11 +986,11 @@ describe("explicit Markdown file attachments", () => {
   });
 });
 
-it("lets a Markdown file link own its nested image without overlapping extraction", () => {
-  const parsed = splitMediaFromOutput(
-    "[![preview](https://example.com/preview.png)](file:///workspace/report.zip)",
-    { extractMarkdownImages: true },
-  );
+it.each([
+  "[![preview](https://example.com/preview.png)](file:///workspace/report.zip)",
+  "[**![preview](https://example.com/preview.png)**](file:///workspace/report.zip)",
+])("lets a Markdown file link own its nested image without overlapping extraction: %s", (raw) => {
+  const parsed = splitMediaFromOutput(raw, { extractMarkdownImages: true });
   expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
   expect(parsed.text).toBe("");
 });
