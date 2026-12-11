@@ -57,7 +57,6 @@ function config(
 describe("sessions_spawn published model owner", () => {
   beforeEach(() => {
     mocks.configuredAgentIds = ["default", "worker"];
-    // Model resolution reads the auth-bound registry fork, so keep its lookup surface.
     mocks.modelRegistry.fork.mockImplementation((authStorage) =>
       Object.assign(Object.create(mocks.modelRegistry), { authStorage }),
     );
@@ -73,7 +72,6 @@ describe("sessions_spawn published model owner", () => {
       catalogMode: "static",
     });
 
-    // A reload republishes runtime config without advancing the owner's config generation.
     const current = config(false, 8192, "openai-completions");
     setRuntimeConfigSnapshot(current, current);
 
@@ -98,7 +96,6 @@ describe("sessions_spawn published model owner", () => {
       model: { provider: "custom", id: "model", api: "openai-responses", maxTokens: 4096 },
     });
 
-    // Only the published owner carries the transport this harness selects.
     setActivePluginRegistry(createEmptyPluginRegistry(), "published-owner-test", "default");
     registerAgentHarness({
       id: "responses-native",
