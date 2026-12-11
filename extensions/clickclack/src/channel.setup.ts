@@ -1,5 +1,5 @@
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
-import { clickClackConfigAdapter, clickClackMeta } from "./channel-config.js";
+import { clickClackConfigAdapter, clickClackMeta, clickClackSecurity } from "./channel-config.js";
 import { clickClackConfigSchema } from "./config-schema.js";
 import { clickClackSetupContract } from "./setup-core.js";
 import { clickClackSetupWizard } from "./setup-surface.js";
@@ -16,6 +16,7 @@ export const clickClackSetupPlugin: ChannelPlugin<ResolvedClickClackAccount> = {
   reload: { configPrefixes: ["channels.clickclack"] },
   configSchema: clickClackConfigSchema,
   config: clickClackConfigAdapter,
+  security: clickClackSecurity,
   setupContract: clickClackSetupContract,
   setupWizard: clickClackSetupWizard,
 };

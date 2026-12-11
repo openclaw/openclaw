@@ -4,6 +4,7 @@ import {
   normalizeAccountId,
   resolveNormalizedAccountEntry,
 } from "openclaw/plugin-sdk/account-resolution";
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTwitchToken } from "./token.js";
 import type { TwitchAccountConfig } from "./types.js";
@@ -12,6 +13,31 @@ import { isAccountConfigured } from "./utils/twitch.js";
 export { DEFAULT_ACCOUNT_ID };
 
 export type ResolvedTwitchAccount = TwitchAccountConfig & { accountId: string };
+
+export function resolveTwitchGroupAccess(account: TwitchAccountConfig) {
+  const usesRoles = account.allowFrom === undefined && Boolean(account.allowedRoles?.length);
+  const allowFrom = usesRoles
+    ? account.allowedRoles?.map((role) => (role === "all" ? "*" : role))
+    : account.allowFrom;
+  return { usesRoles, allowFrom };
+}
+
+export const twitchSecurity = {
+  resolveOpenGroupAccess: ({ account }) => {
+    const { allowFrom } = resolveTwitchGroupAccess(account);
+    if (allowFrom !== undefined && !allowFrom.includes("*")) {
+      return null;
+    }
+    return {
+      detail:
+        account.requireMention === false
+          ? "Any chatter can trigger the bot without a mention."
+          : "Any chatter who mentions the bot can trigger it.",
+      remediation:
+        "Set allowFrom to trusted Twitch user IDs, or restrict allowedRoles if allowFrom is unset.",
+    };
+  },
+} satisfies NonNullable<ChannelPlugin<ResolvedTwitchAccount>["security"]>;
 
 const { listAccountIds, resolveDefaultAccountId: resolveDefaultTwitchAccountId } =
   createAccountListHelpers("twitch", {

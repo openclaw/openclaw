@@ -1,2 +1,2 @@
 // Runtime boundary for collecting channel security audit findings.
-export { collectChannelSecurityFindingsCore as collectChannelSecurityFindings } from "./audit-channel.js";
+export { collectChannelSecurityAuditCore as collectChannelSecurityAudit } from "./audit-channel.js";
