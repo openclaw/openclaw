@@ -100,22 +100,37 @@ function missingPathOrThrow(error: unknown): undefined {
 
 /**
  * Snapshots capture HEAD even after a rename, switch or detach. Restore re-creates the
- * recorded branch at that HEAD, so it must not hold commits HEAD lacks.
+ * recorded branch at that HEAD, so a remaining recorded branch must be free and hold no
+ * commits HEAD lacks.
  */
 export async function requireManagedWorktreeHead(
   record: ManagedWorktreeRecord,
   options: GitOptions,
 ): Promise<string> {
-  const head = await requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], options);
   const branchRef = `refs/heads/${record.branch}`;
+  const symbolic = await runGit(record.path, ["symbolic-ref", "--quiet", "HEAD"], options);
+  if (symbolic.code !== 0 && symbolic.code !== 1) {
+    throw commandError("git symbolic-ref --quiet HEAD", symbolic);
+  }
+  const head = await requireGit(record.path, ["rev-parse", "--verify", "HEAD^{commit}"], options);
+  if (symbolic.code === 0 && symbolic.stdout.trim() === branchRef) {
+    return head;
+  }
+  const occupied = await requireGit(
+    record.repoRoot,
+    ["for-each-ref", "--format=%(worktreepath)", branchRef],
+    options,
+  );
   const diverged = await requireGit(
     record.repoRoot,
     ["for-each-ref", `--no-merged=${head}`, "--format=%(refname)", branchRef],
     options,
   );
-  if (diverged === branchRef) {
+  if (occupied || diverged) {
     throw new WorktreeBranchMovedError(
-      `${record.branch} has commits the checkout HEAD lacks; checkout and branch preserved.`,
+      occupied
+        ? `${record.branch} is checked out at ${occupied}; checkout and branch preserved.`
+        : `${record.branch} has commits the checkout HEAD lacks; checkout and branch preserved.`,
     );
   }
   return head;

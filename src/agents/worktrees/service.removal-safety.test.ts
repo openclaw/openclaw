@@ -119,6 +119,16 @@ describe("managed removal custody", () => {
     }
   });
 
+  it("preserves a detached checkout whose recorded branch is checked out elsewhere", async () => {
+    const created = await materialize("occupied");
+    await git(created.path, "checkout", "--detach");
+    const other = path.join(path.dirname(created.path), "occupied-elsewhere");
+    await git(repo, "worktree", "add", other, created.branch);
+    await expect(remove(created.id)).rejects.toThrow("is checked out at");
+    await expect(fs.stat(created.path)).resolves.toBeDefined();
+    expect(registry(created.id)?.removedAt).toBeUndefined();
+  });
+
   it("preserves retired files through a yielded pass while releasing the checkout name", async () => {
     const created = await materialize("background-delete");
     const queued = await materialize("queued-delete");
