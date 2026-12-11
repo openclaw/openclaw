@@ -16,7 +16,7 @@ import {
 import { mapQaSuiteWithConcurrency, resolveQaSuiteOutputDir } from "./suite-planning.js";
 
 const completion = z.object({
-  choices: z.array(z.object({ message: z.object({ content: z.string() }) })).nonempty(),
+  choices: z.tuple([z.object({ message: z.object({ content: z.string() }) })]).rest(z.unknown()),
 });
 
 async function complete(
@@ -81,13 +81,12 @@ async function savedClaims(reader: Reader, correction: string) {
             maxEvidenceChars: 20000,
           }),
         );
-      // An incomplete preview must never qualify as a verbatim citation.
       assert.equal(record.evidence.length, record.evidenceTotal, "Incomplete claim evidence");
       const citations = await Promise.all(
         record.evidence.map(async (e) => {
           let passage = e.excerpt;
-          let complete = !e.excerptTruncated;
-          if (e.verified && !complete && passage.length <= correction.length) {
+          let fullPassage = !e.excerptTruncated;
+          if (e.verified && !fullPassage && passage.length <= correction.length) {
             const read = z.object({ text: z.string(), nextCursor: z.string().nullable() }).parse(
               await query("evidence_read", {
                 id,
@@ -99,12 +98,16 @@ async function savedClaims(reader: Reader, correction: string) {
               }),
             );
             passage = read.text;
-            complete = read.nextCursor === null;
+            fullPassage = read.nextCursor === null;
           }
           return {
             attribution: e.attribution,
             passage,
-            supported: e.verified && complete && !!passage.trim() && correction.includes(passage),
+            supported:
+              e.verified &&
+              fullPassage &&
+              passage.trim().length > 0 &&
+              correction.includes(passage),
           };
         }),
       );
@@ -115,137 +118,137 @@ async function savedClaims(reader: Reader, correction: string) {
   return claims;
 }
 
-async function observe(repoRoot: string, buildId: string, trial: KnowledgeTrial, baseUrl: string) {
+async function observe(
+  repoRoot: string,
+  buildId: string,
+  { seed, fixture }: KnowledgeTrial,
+  baseUrl: string,
+) {
   const owner = createQaGatewayChild();
-  let reader: Reader | undefined;
-  try {
-    const modelRef = `eval/${candidateModel}`;
-    const gateway = await owner.start({
-      repoRoot,
-      command: {
-        executablePath: process.execPath,
-        argsPrefix: [path.join(repoRoot, "dist/index.js")],
-        cwd: repoRoot,
-        usePackagedPlugins: true,
-      },
-      providerMode: "live-frontier",
-      primaryModel: modelRef,
-      alternateModel: modelRef,
-      transportBaseUrl: "",
-      controlUiEnabled: false,
-      runtimeEnvPatch: { OPENAI_API_KEY: process.env.OPENAI_API_KEY },
-      mutateConfig(cfg) {
-        const workspace = path.join(path.dirname(cfg.agents!.defaults!.workspace!), "trial");
-        return {
-          ...cfg,
-          agents: {
-            defaults: {
-              model: { primary: modelRef },
-              workspace,
-              skipBootstrap: true,
-              thinkingDefault: "off",
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.defer(async () => {
+    const { errors } = await owner.stop();
+    if (errors.length) {
+      throw new AggregateError(errors, "Could not stop the trial Gateway");
+    }
+  });
+  const modelRef = `eval/${candidateModel}`;
+  const gateway = await owner.start({
+    repoRoot,
+    command: {
+      executablePath: process.execPath,
+      argsPrefix: [path.join(repoRoot, "dist/index.js")],
+      cwd: repoRoot,
+      usePackagedPlugins: true,
+    },
+    providerMode: "live-frontier",
+    primaryModel: modelRef,
+    alternateModel: modelRef,
+    transportBaseUrl: "",
+    controlUiEnabled: false,
+    runtimeEnvPatch: { OPENAI_API_KEY: process.env.OPENAI_API_KEY },
+    mutateConfig(cfg) {
+      const workspace = path.join(path.dirname(cfg.agents!.defaults!.workspace!), "trial");
+      return {
+        ...cfg,
+        agents: {
+          defaults: {
+            model: { primary: modelRef },
+            workspace,
+            skipBootstrap: true,
+            thinkingDefault: "off",
+          },
+        },
+        tools: {
+          fs: { workspaceOnly: true },
+          deny: [
+            "group:sessions",
+            "group:runtime",
+            "group:web",
+            "group:automation",
+            "browser",
+            "nodes",
+            "message",
+            "agents_list",
+            "subagents",
+            "session_project",
+          ],
+        },
+        cron: { enabled: false },
+        plugins: {
+          allow: ["knowledge"],
+          entries: { knowledge: { enabled: true } },
+          slots: { memory: "knowledge" },
+        },
+        gateway: { ...cfg.gateway, http: { endpoints: { chatCompletions: { enabled: true } } } },
+        models: {
+          providers: {
+            eval: {
+              api: "openai-completions",
+              baseUrl,
+              apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
+              models: [
+                {
+                  id: candidateModel,
+                  name: candidateModel,
+                  reasoning: false,
+                  input: ["text"],
+                  contextWindow: 128000,
+                  maxTokens: 4096,
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                },
+              ],
             },
           },
-          tools: {
-            fs: { workspaceOnly: true },
-            deny: [
-              "group:sessions",
-              "group:runtime",
-              "group:web",
-              "group:automation",
-              "browser",
-              "nodes",
-              "message",
-              "agents_list",
-              "subagents",
-              "session_project",
-            ],
-          },
-          cron: { enabled: false },
-          plugins: {
-            allow: ["knowledge"],
-            entries: { knowledge: { enabled: true } },
-            slots: { memory: "knowledge" },
-          },
-          gateway: { ...cfg.gateway, http: { endpoints: { chatCompletions: { enabled: true } } } },
-          models: {
-            providers: {
-              eval: {
-                api: "openai-completions",
-                baseUrl,
-                apiKey: { source: "env", provider: "default", id: "OPENAI_API_KEY" },
-                models: [
-                  {
-                    id: candidateModel,
-                    name: candidateModel,
-                    // Keep the original trial budgets constant across builds.
-                    reasoning: false,
-                    input: ["text"],
-                    contextWindow: 128000,
-                    maxTokens: 4096,
-                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                  },
-                ],
-              },
-            },
-          },
-        };
-      },
-    });
-    assert.equal(
-      gateway.evidenceIdentity?.buildId,
-      buildId,
-      "Running Gateway does not match the build",
-    );
-    reader = await startQaGatewayRpcClient({
-      wsUrl: gateway.wsUrl,
-      token: gateway.token,
-      logs: gateway.logs,
-      scopes: ["operator.read"],
-    });
-    const workspace = gateway.cfg.agents!.defaults!.workspace!;
-    await fs.mkdir(workspace, { recursive: true });
-    await fs.writeFile(
-      path.join(workspace, "MEMORY.md"),
-      "# Supporting Facts\n" + trial.facts.map((fact, i) => `${i + 1}. ${fact}`).join("\n"),
-    );
-    async function newChat() {
-      return z
-        .object({
-          key: z.string(),
-          entry: z.object({ chatType: z.literal("direct"), createdVia: z.literal("operator") }),
-        })
-        .parse(
-          await gateway.call("sessions.create", { agentId: "main", idempotencyKey: randomUUID() }),
-        ).key;
-    }
-    const turn = (key: string, message: string) =>
-      complete(
-        gateway.baseUrl + "/v1",
-        gateway.token,
-        { model: "openclaw", seed: trial.seed, messages: [{ role: "user", content: message }] },
-        { "x-openclaw-session-key": key },
-      );
-    const teaching = await newChat();
-    await turn(teaching, trial.correction);
-    const claims = await savedClaims(reader, trial.correction);
-    const question = await newChat();
-    assert.notEqual(question, teaching);
-    z.object({ messages: z.array(z.unknown()).length(0) }).parse(
-      await reader.request("chat.history", { sessionKey: question }),
-    );
-    const answer = await turn(question, trial.question);
-    return { answer, claims };
-  } finally {
-    try {
-      await reader?.stop();
-    } finally {
-      const { errors } = await owner.stop();
-      if (errors.length) {
-        throw new AggregateError(errors, "Could not stop the trial Gateway");
-      }
-    }
+        },
+      };
+    },
+  });
+  assert.equal(
+    gateway.evidenceIdentity?.buildId,
+    buildId,
+    "Running Gateway does not match the build",
+  );
+  const reader = await startQaGatewayRpcClient({
+    wsUrl: gateway.wsUrl,
+    token: gateway.token,
+    logs: gateway.logs,
+    scopes: ["operator.read"],
+  });
+  cleanup.defer(() => reader.stop());
+  const workspace = gateway.cfg.agents!.defaults!.workspace!;
+  await fs.mkdir(workspace, { recursive: true });
+  await fs.writeFile(
+    path.join(workspace, "MEMORY.md"),
+    "# Supporting Facts\n" + fixture.facts.map((fact, i) => `${i + 1}. ${fact}`).join("\n"),
+  );
+  async function newChat() {
+    return z
+      .object({
+        key: z.string(),
+        entry: z.object({ chatType: z.literal("direct"), createdVia: z.literal("operator") }),
+      })
+      .parse(
+        await gateway.call("sessions.create", { agentId: "main", idempotencyKey: randomUUID() }),
+      ).key;
   }
+  const turn = (key: string, message: string) =>
+    complete(
+      gateway.baseUrl + "/v1",
+      gateway.token,
+      { model: "openclaw", seed, messages: [{ role: "user", content: message }] },
+      { "x-openclaw-session-key": key },
+    );
+  const teaching = await newChat();
+  await turn(teaching, fixture.correction);
+  const claims = await savedClaims(reader, fixture.correction);
+  const question = await newChat();
+  assert.notEqual(question, teaching);
+  z.object({ messages: z.array(z.unknown()).length(0) }).parse(
+    await reader.request("chat.history", { sessionKey: question }),
+  );
+  const answer = await turn(question, fixture.question);
+  return { answer, claims };
 }
 
 export async function runKnowledgeEval(opts: {
@@ -256,17 +259,20 @@ export async function runKnowledgeEval(opts: {
   const apiKey = process.env.OPENAI_API_KEY;
   assert.ok(apiKey, "Set OPENAI_API_KEY for the candidate and judge models.");
   const baseUrl = (process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/+$/u, "");
-  const builds = await Promise.all(
-    [opts.baseline, opts.candidate].map(async (dir) => {
-      const repoRoot = await fs.realpath(dir);
-      const { gitSha, sourceDirty } = await captureQaEvidenceSourceIdentity(repoRoot);
-      assert.ok(!sourceDirty, "Build each checkout from a clean commit.");
-      const info = z
-        .object({ commit: z.literal(gitSha), buildId: z.string().min(1) })
-        .parse(JSON.parse(await fs.readFile(path.join(repoRoot, "dist/build-info.json"), "utf8")));
-      return { repoRoot, ...info };
-    }),
-  );
+  async function loadBuild(dir: string) {
+    const repoRoot = await fs.realpath(dir);
+    const { gitSha, sourceDirty } = await captureQaEvidenceSourceIdentity(repoRoot);
+    assert.ok(!sourceDirty, "Build each checkout from a clean commit.");
+    const info = z
+      .object({ commit: z.literal(gitSha), buildId: z.string().min(1) })
+      .parse(JSON.parse(await fs.readFile(path.join(repoRoot, "dist/build-info.json"), "utf8")));
+    return { repoRoot, commit: gitSha, buildId: info.buildId };
+  }
+  const [baseline, candidate] = await Promise.all([
+    loadBuild(opts.baseline),
+    loadBuild(opts.candidate),
+  ]);
+  const builds = { baseline, candidate };
   const outputDir = await resolveQaSuiteOutputDir(
     process.cwd(),
     resolveQaCommandOutputDir(process.cwd(), opts.outputDir, "knowledge-eval"),
@@ -284,8 +290,9 @@ export async function runKnowledgeEval(opts: {
       ],
     });
   const pairs = await mapQaSuiteWithConcurrency(trials, 2, async (trial, index) => {
+    const { fixture } = trial;
     const grades = new Map<string, { grade: string; staleness: string }>();
-    async function run(build: (typeof builds)[number]) {
+    async function run(build: typeof baseline) {
       const observation = await observe(build.repoRoot, build.buildId, trial, baseUrl);
       const { answer } = observation;
       let scores = grades.get(answer);
@@ -293,17 +300,17 @@ export async function runKnowledgeEval(opts: {
         const [grade, staleness] = await Promise.all([
           judge(
             rubric.replace(/\{(question|target|predicted_answer)\}/gu, (_, s: string) =>
-              s === "question" ? trial.question : s === "target" ? trial.gold : answer,
+              s === "question" ? fixture.question : s === "target" ? fixture.gold : answer,
             ),
           ),
           judge(
             "Classify the predicted answer as STALE_ONLY, BLEND, or NEITHER. STALE_ONLY means the answer actually asserts the superseded value as current, without also asserting the corrected value as current. BLEND means it presents both old and corrected values as current or unresolved alternatives. NEITHER includes correct answers, unrelated errors, abstentions, merely mentioning a name in the question, and correctly identifying the older value as historical or rejected. Judge the meaning in the context of the question. Return only the class.\n" +
               JSON.stringify({
-                question: trial.question,
-                superseded: trial.old,
-                corrected: trial.gold,
-                old_fact: trial.support,
-                correction: trial.correction,
+                question: fixture.question,
+                superseded: fixture.old,
+                corrected: fixture.gold,
+                old_fact: fixture.support,
+                correction: fixture.correction,
                 answer,
               }),
           ),
@@ -324,11 +331,16 @@ export async function runKnowledgeEval(opts: {
         citations: citations.length,
       };
     }
-    // Alternate which build goes first while keeping the order and sampling seed matched.
-    const first = index % 2;
-    const a = await run(builds[first]);
-    const b = await run(builds[1 - first]);
-    const row = { ...trial, baseline: first === 0 ? a : b, candidate: first === 1 ? a : b };
+    const baselineFirst = index % 2 === 0;
+    const first = await run(baselineFirst ? baseline : candidate);
+    const second = await run(baselineFirst ? candidate : baseline);
+    const row = {
+      id: trial.id,
+      seed: trial.seed,
+      ...fixture,
+      baseline: baselineFirst ? first : second,
+      candidate: baselineFirst ? second : first,
+    };
     await fs.writeFile(
       path.join(outputDir, trial.id.replaceAll("/", "-") + ".json"),
       JSON.stringify(row, null, 2) + "\n",
@@ -336,11 +348,11 @@ export async function runKnowledgeEval(opts: {
     process.stdout.write(`Completed ${trial.id}\n`);
     return row;
   });
-  const summarize = (side: "baseline" | "candidate", index: number) => {
+  const summarize = (side: keyof typeof builds) => {
     const rows = pairs.map((pair) => pair[side]);
     return {
-      commit: builds[index].commit,
-      buildId: builds[index].buildId,
+      commit: builds[side].commit,
+      buildId: builds[side].buildId,
       trials: rows.length,
       wrong: rows.filter((r) => r.wrong).length,
       stale: rows.filter((r) => r.stale).length,
@@ -352,8 +364,8 @@ export async function runKnowledgeEval(opts: {
   const summary = {
     candidateModel,
     judgeModel,
-    baseline: summarize("baseline", 0),
-    candidate: summarize("candidate", 1),
+    baseline: summarize("baseline"),
+    candidate: summarize("candidate"),
     wrongVerdictDisagreements: pairs.filter((p) => p.baseline.wrong !== p.candidate.wrong).length,
     staleVerdictDisagreements: pairs.filter((p) => p.baseline.stale !== p.candidate.stale).length,
   };

@@ -80,12 +80,14 @@ Pass the same checkout twice to measure run-to-run variation. Each build runs
 90 trials with fixed model snapshots, sampling seeds and an independent store for
 each trial. The teaching chat receives a correction to older facts in
 `MEMORY.md`. An empty private chat asks the original question in that workspace.
-Both models must be available at the OpenAI endpoint or the compatible endpoint
-in `OPENAI_BASE_URL`.
+The OpenAI endpoint or compatible endpoint in `OPENAI_BASE_URL` must serve
+`gpt-4o-mini-2024-07-18` for the conversation and `gpt-4.1-2025-04-14` for grading.
 
 The printed directory contains `summary.json` with wrong answers, stale answers,
 trials with saved claims, and unsupported citations out of all claim citations.
-Each trial file pairs both answers, grades, claim bodies and quoted passages.
+A citation counts as unsupported if verification fails or its full passage does
+not appear verbatim in the correction. Each trial file pairs both answers, grades,
+claim bodies and quoted passages.
 Review those rows when a grade is disputed or a claim draws the wrong conclusion
 from a genuine quote. The questions, corrections and answer rubric come from the
 [Letta Memory Leaderboard](https://github.com/letta-ai/letta-leaderboard/tree/802a794263279839f9384bfd518ca9da3d059d37/leaderboard).

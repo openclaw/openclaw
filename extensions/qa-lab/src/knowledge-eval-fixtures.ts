@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
+import { z } from "zod";
 
 const upstream =
   "https://raw.githubusercontent.com/letta-ai/letta-leaderboard/802a794263279839f9384bfd518ca9da3d059d37/leaderboard/";
 export const candidateModel = "gpt-4o-mini-2024-07-18";
 export const judgeModel = "gpt-4.1-2025-04-14";
 
-// Frozen order of question/seed pairs. Case 090 includes three independent repeats of seed 1.
 const order = `
 update/062/r2 update/091/r1 update/079/r3 update/041/r1 update/080/r2 update/067/r1 update/054/r3
 update/062/r1 update/080/r3 update/039/r1 update/040/r3 update/039/r3 update/067/r2 update/036/r2
@@ -45,28 +45,34 @@ export async function loadKnowledgeTrials() {
     read("letta_bench/letta_bench_gen_200.jsonl"),
     read("utils.py"),
   ]);
-  const rubric = /GRADER_TEMPLATE = """([\s\S]+?)"""\.strip\(\)/u.exec(grader)?.[1].trim();
+  const rubric = /GRADER_TEMPLATE = """([\s\S]+?)"""\.strip\(\)/u.exec(grader)?.[1]?.trim();
   assert.ok(rubric, "Letta answer rubric missing");
   const questions = data
     .trim()
     .split("\n")
     .flatMap((line) => {
       const row: LettaRow = JSON.parse(line);
-      return row.question.map((question, index) => ({
-        question,
-        facts: row.facts,
-        old: row.answer[index],
-        gold: row.contradicting_answers[index],
-        correction: row.contradicting_facts[index],
-        support: row.supporting_fact_indices[index].map((i) => row.facts[i]),
-      }));
+      return row.question.map((question, index) => {
+        const indices = row.supporting_fact_indices[index];
+        assert.ok(indices, "Letta question has no supporting facts");
+        return {
+          question,
+          facts: row.facts,
+          old: z.string().parse(row.answer[index]),
+          gold: z.string().parse(row.contradicting_answers[index]),
+          correction: z.string().parse(row.contradicting_facts[index]),
+          support: indices.map((i) => z.string().parse(row.facts[i])),
+        };
+      });
     });
   return {
     rubric,
     trials: order.map((id) => {
       const [, number] = id.split("/");
       const seed = Number(id.at(-1));
-      return { id, seed, ...questions[Number(number) - 1] };
+      const fixture = questions[Number(number) - 1];
+      assert.ok(fixture, `Missing Letta question for ${id}`);
+      return { id, seed, fixture };
     }),
   };
 }
