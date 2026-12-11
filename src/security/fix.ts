@@ -214,7 +214,6 @@ async function collectSecurityPermissionTargets(params: {
     targets.push({ path: agentRoot, mode: 0o700, require: "dir" });
     targets.push({ path: agentDir, mode: 0o700, require: "dir" });
 
-    // Do not reach a custom store's files through a symlinked agent directory.
     const customAgentDirIsSymlink =
       agentDir !== path.join(agentRoot, "agent") &&
       (await fs.lstat(agentDir).catch(() => null))?.isSymbolicLink();
