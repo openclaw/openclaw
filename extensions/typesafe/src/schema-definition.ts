@@ -112,7 +112,6 @@ const distribution = map(probability, {
   minProperties: 2,
   maxProperties: MAX_CHOICE_OPTIONS,
 });
-// System One implementations may add metadata fields to answers, e.g. Lemonade's `truncated`.
 const answerOptions = { additionalProperties: true };
 const Answer = Type.Union([
   Type.Object({ type: Type.Literal("noul"), noul: probability }, answerOptions),
@@ -139,7 +138,6 @@ const Answer = Type.Union([
     answerOptions,
   ),
 ]);
-// System One implementations may add response/usage metadata; required answer fields stay strict.
 export const VendorResult = Type.Object(
   {
     model,
