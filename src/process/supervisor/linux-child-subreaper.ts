@@ -165,6 +165,9 @@ export function acquireLinuxChildSubreaper(
           let reservation = reservations.get(pid);
           if (!reservation?.native) {
             const startTime = getProcessInstanceStartTime(pid) ?? undefined;
+            if (reservation && startTime === undefined) {
+              continue;
+            }
             if (!reservation || reservation.startTime !== startTime) {
               reservation = { startTime };
               reservations.set(pid, reservation);
