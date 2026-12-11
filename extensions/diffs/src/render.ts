@@ -3,7 +3,6 @@ import { parsePatchFiles } from "@pierre/diffs";
 import { preloadDiffHTML, type PreloadDiffOptions } from "@pierre/diffs/ssr";
 import { escapeHtml } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
-  collectDiffPayloadLanguageHints,
   isBaseDiffViewerLanguage,
   normalizeDiffViewerPayloadLanguages,
   normalizeSupportedLanguageHint,
@@ -258,7 +257,7 @@ async function renderSection(
       prerenderedHTML,
       ...input,
       options: preloadOptions,
-      langs: collectDiffPayloadLanguageHints(input),
+      langs: [],
     },
     { languagePackAvailable },
   );
