@@ -379,7 +379,8 @@ const catalog = {
       video: "Video",
     },
     privateDraftReload: {
-      blocked: "An unsent Incognito draft is keeping this tab open. Review it before refreshing.",
+      blocked:
+        "This page can’t refresh while you have an unsent Incognito draft. Review the draft first.",
       review: "Review private draft",
       title: "Unsent Incognito draft",
       description:
@@ -391,8 +392,7 @@ const catalog = {
         "Some attachments are still being read. Keep this tab open, then review the draft again when they finish.",
       changed:
         "The draft changed while you were reviewing it. It has not been discarded; review the current draft before refreshing.",
-      copyFailed:
-        "The text could not be copied. Select it in the draft field and copy it manually.",
+      copyFailed: "Couldn’t copy the text. Select it in the text field and copy it manually.",
       attachmentUnavailable:
         "This attachment is no longer available to download. Keep the draft open and recover the original file before discarding it.",
       download: "Download {name}",
