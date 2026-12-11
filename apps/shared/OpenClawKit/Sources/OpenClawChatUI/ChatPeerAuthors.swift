@@ -1,10 +1,20 @@
 import SwiftUI
 
-/// Someone else who wrote in a shared chat, as their messages show them.
-struct ChatPeerAuthor: Hashable {
-    let key: String
-    let name: String
-    let hue: Int
+enum ChatPeerAuthor: Hashable {
+    case person(ChatMessageSender, hue: Int)
+    case unattributed
+
+    var name: String {
+        switch self {
+        case let .person(sender, _): sender.name
+        case .unattributed: String(localized: "Message")
+        }
+    }
+
+    var key: String? {
+        guard case let .person(sender, _) = self else { return nil }
+        return sender.key
+    }
 }
 
 /// Where a person's message sits in their run of messages: their avatar and name top the run.
@@ -19,34 +29,37 @@ extension EnvironmentValues {
 }
 
 enum ChatPeerAuthorship {
-    /// Messages other people wrote, keyed by row (ui/src/pages/chat/components/chat-message-group-frame.ts:
-    /// a peer group has a recorded sender who is not you). Only on a Gateway several people sign in to,
-    /// and only once it names you: until then every message stays where it always was.
-    static func placements(in rows: [ChatTranscriptRow], viewerProfileID: String?) -> [UUID: ChatPeerPlacement] {
-        guard let viewerProfileID else { return [:] }
-        let you = "profile:\(viewerProfileID)"
-        var authors: [(UUID, ChatPeerAuthor?)] = []
+    static func placements(
+        in rows: [ChatTranscriptRow],
+        viewerProfileID: String?,
+        isLocalSend: (UUID) -> Bool = { _ in false }) -> [UUID: ChatPeerPlacement]
+    {
+        let viewerKey = viewerProfileID.map { "profile:\($0)" }
+        var previousKey: String?
+        var placements: [UUID: ChatPeerPlacement] = [:]
         for row in rows {
             guard case let .message(message) = row, message.role.lowercased() == "user" else {
-                authors.append((UUID(), nil))
+                previousKey = nil
                 continue
             }
-            guard let sender = message.chatSender, sender.key != you else {
-                authors.append((message.presentationID, nil))
+            guard let sender = message.chatSender else {
+                if !isLocalSend(message.id) {
+                    placements[message.presentationID] = ChatPeerPlacement(author: .unattributed, showsAuthor: false)
+                }
+                previousKey = nil
+                continue
+            }
+            guard sender.key != viewerKey else {
+                previousKey = nil
                 continue
             }
             let source = message.sourceMetadata
             let seed = ChatPayloadDecoding.trimmedNonEmptyString(source?.senderId)
                 ?? source?.senderIdentity?.dictionaryValue?["id"]?.stringValue ?? sender.name
-            authors.append((
-                message.presentationID,
-                ChatPeerAuthor(key: sender.key, name: sender.name, hue: OpenClawChatParticipantColors.hue(for: seed))))
-        }
-        var placements: [UUID: ChatPeerPlacement] = [:]
-        for (index, (id, author)) in authors.enumerated() {
-            guard let author else { continue }
-            let previous = index > 0 ? authors[index - 1].1 : nil
-            placements[id] = ChatPeerPlacement(author: author, showsAuthor: previous?.key != author.key)
+            placements[message.presentationID] = ChatPeerPlacement(
+                author: .person(sender, hue: OpenClawChatParticipantColors.hue(for: seed)),
+                showsAuthor: previousKey != sender.key)
+            previousKey = sender.key
         }
         return placements
     }
@@ -68,7 +81,9 @@ struct ChatRowSpacing {
             case nil, .tool?: return "agent"
             case let .row(.message(message))?:
                 switch message.role.lowercased() {
-                case "user": return peers[message.presentationID]?.author.key ?? "you"
+                case "user":
+                    if let placement = peers[message.presentationID] { return placement.author.key }
+                    return "you"
                 case "assistant": return "agent"
                 default: return nil
                 }
@@ -109,16 +124,16 @@ struct ChatPeerRow: ViewModifier {
     func body(content: Content) -> some View {
         if let placement {
             VStack(alignment: .leading, spacing: 4) {
-                if placement.showsAuthor {
+                if placement.showsAuthor, case let .person(sender, hue) = placement.author {
                     HStack(spacing: 6) {
                         OpenClawChatPersonInitials(
-                            name: placement.author.name,
-                            hue: placement.author.hue,
+                            name: sender.name,
+                            hue: hue,
                             size: self.avatarSize)
-                        Text(verbatim: placement.author.name)
+                        Text(verbatim: sender.name)
                             .font(OpenClawChatTypography.footnoteSemiBold)
                             .foregroundStyle(OpenClawChatParticipantColors.name(
-                                hue: placement.author.hue,
+                                hue: hue,
                                 scheme: self.colorScheme))
                             .lineLimit(1)
                             .accessibilityIdentifier("chat-peer-name")
@@ -147,12 +162,13 @@ extension ChatMessageBubble {
 }
 
 extension ChatPeerAuthorship {
-    /// The chat's peer messages, or none: a Gateway only one person signs in to keeps every message as yours.
     @MainActor
     static func placements(in rows: [ChatTranscriptRow], model: OpenClawChatViewModel) -> [UUID: ChatPeerPlacement] {
         #if os(iOS)
-        guard model.gatewayHasMultiplePeople else { return [:] }
-        return self.placements(in: rows, viewerProfileID: model.sessionPresence.viewerProfileID)
+        return self.placements(
+            in: rows,
+            viewerProfileID: model.sessionPresence.viewerProfileID,
+            isLocalSend: { model.isLocalChatSend($0) })
         #else
         [:]
         #endif
