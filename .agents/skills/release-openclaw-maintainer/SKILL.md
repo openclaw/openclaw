@@ -1,6 +1,6 @@
 ---
 name: release-openclaw-maintainer
-description: "Manage one OpenClaw release or orchestrate release owners across beta, stable, and extended-stable: preparation, fix-inclusion tracing, hotfix routing, publication, handoff, and closeout."
+description: "Manage one OpenClaw release or orchestrate release owners across beta, stable, and extended-stable: preparation, fix-inclusion tracing, backport routing, publication, handoff, and closeout."
 ---
 
 # OpenClaw Release Maintainer
@@ -16,7 +16,7 @@ credential operations use `$one-password`.
   preparation through verification, retrospective, and closeout. Start with
   [the owner lifecycle](references/release-owner.md), even for a short prompt.
 - **Release manager / orchestrator:** coordinate several release owners, draft
-  their kickoff or handoff briefs, and route hotfix opportunities. Start with
+  their kickoff or handoff briefs, and route backport opportunities. Start with
   [manager mode](references/release-manager.md). This role does not become a
   second writer of an owner's release branch or publication state.
 
@@ -68,16 +68,16 @@ proof and repair branch CI before freezing and qualifying the final candidate.
 Required release validation, intake approval, security disclosure, and exact-SHA
 evidence remain unchanged; direct backports do not authorize publication.
 
-## Hotfix ledger management
+## Backport ledger
 
-Prefer the [shared hotfix ledger](references/hotfix-ledger-management.md) for
+Prefer the [shared backport ledger](references/backport-ledger.md) for
 backport discovery, selection, and outcomes, including Tideclaw-owned releases.
 Reuse candidates, add discoveries from main/sibling releases, and update each
 release's assessments immediately after every backport adaptation, including
 new validation failures and their resolution. Parallel release owners may need
 the same fix or adaptation before this release finishes. If access is
 unavailable, keep each pending update in local evidence and sync later. The
-[scoped ledger review](references/hotfix-ledger-management.md#scoped-ledger-review)
+[scoped ledger review](references/backport-ledger.md#scoped-ledger-review)
 is required: decide the fixes from the last two same-line releases, the pinned
 main intake window before freeze.
 

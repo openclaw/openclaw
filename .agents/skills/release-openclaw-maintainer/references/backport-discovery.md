@@ -11,7 +11,7 @@ this inventory, not a second release-state store.
 
 ## Start from the shared ledger
 
-Start with [shared candidates and assessments](hotfix-ledger-management.md),
+Start with [shared candidates and assessments](backport-ledger.md),
 including carry-forward and sibling-release evidence; sync new findings and
 decisions back. Empty/incomplete records do not replace the pinned inventory
 or P0/P1 discovery below. Use local evidence when access is unavailable.
@@ -21,22 +21,22 @@ or P0/P1 discovery below. Use local evidence when access is unavailable.
 All release channels backport applicable release-tooling and validation changes,
 regardless of P0/P1/P2 severity: workflows, release scripts, release tests,
 qualification harnesses, release policy, and release-skill guidance. These are
-not subject to the product-hotfix thresholds below or to shipped-package filters.
+not subject to the product-backport thresholds below or to shipped-package filters.
 Use the shared [release-process improvement rules](../SKILL.md#shared-release-boundaries)
 for branch backports and independently pinned Q/P tooling; preserve intake
 approval, frozen-candidate identity, and required requalification.
 
-The required [bundled Codex update](preparation.md#update-and-pin-bundled-codex-required) is not subject to these optional hotfix thresholds.
+The required [bundled Codex update](preparation.md#update-and-pin-bundled-codex-required) is not subject to these optional backport thresholds.
 
-For product hotfixes:
+For product backports:
 
-- **Extended-stable:** generally take only P0 and P1 hotfixes.
+- **Extended-stable:** generally take only P0 and P1 backports.
 - **Stable:** also consider significant P2 fixes that are easy to port.
 - **Beta:** allow a broader P2 set when fixes are reasonably small, portable,
   and low risk.
 
 These thresholds choose which `needed` fixes are picked. They never limit
-which fixes in the [last-two-release review set](hotfix-ledger-management.md#scoped-ledger-review)
+which fixes in the [last-two-release review set](backport-ledger.md#scoped-ledger-review)
 need a decision. Record qualifying discoveries before selection, including
 sibling release-only fixes flagged by that review rule.
 
@@ -68,7 +68,7 @@ dependency groups, and carry-forward blocked items. Security rows in public
 evidence must remain opaque; retain private identifiers only in the approved
 security record. Keep scan bounds, counts, and the full commit inventory in the
 existing staging evidence, linked from the service assessments; they need not
-be separate API fields or one hotfix record per unrelated commit. The next
+be separate API fields or one ledger record per unrelated commit. The next
 accepted audit uses that evidence's `scan_end` as its cursor.
 
 ## Reconcile Stable-Maturity Issues
@@ -242,7 +242,7 @@ backport is a cherry-pick of a merged `main` commit onto the release branch;
 never re-cut the candidate from newer `main` to absorb one unless Peter
 explicitly asks for it in that release. After intake freezes, only confirmed release
 blockers qualify, each named in the handoff record, unless the operator explicitly
-reopens intake under the [owner lifecycle](release-owner.md#prepare-and-admit-hotfixes).
+reopens intake under the [owner lifecycle](release-owner.md#prepare-and-admit-backports).
 That decision invalidates affected evidence; it never authorizes publication of
 untested changes.
 
@@ -252,10 +252,10 @@ delegated. During open preparation, a maintainer may instead approve an exact,
 dependency-closed group while independent discovery continues. Record that
 approval and the unfinished audit scope; do not call the full inventory complete
 or advance its scan cursor until every entry is accounted for. Freezing requires a
-complete [last-two-release ledger review](hotfix-ledger-management.md#scoped-ledger-review);
-only operator waivers recorded on each named hotfix row allow an exception.
+complete [last-two-release ledger review](backport-ledger.md#scoped-ledger-review);
+only operator waivers recorded on each named candidate row allow an exception.
 Follow the
-[owner intake procedure](release-owner.md#prepare-and-admit-hotfixes) to integrate
+[owner intake procedure](release-owner.md#prepare-and-admit-backports) to integrate
 ready approved groups without waiting for unrelated audit lanes.
 
 After approval, apply each backport directly
@@ -276,7 +276,7 @@ launch or resume workers close to a session usage limit. A worker does not
 spawn its own agents unless its brief allows it. A 17-lane porting wave on
 2026.10.8 saturated the Mac and lost 16 lanes mid-port when the session limit
 hit. The lead watches every worker and pushes approved groups as they land.
-Follow the [release owner's intake decision](release-owner.md#prepare-and-admit-hotfixes)
+Follow the [release owner's intake decision](release-owner.md#prepare-and-admit-backports)
 for early diagnostics and the final qualification dispatch.
 
 Every porting brief contains these steps for each pick, in order:
@@ -290,7 +290,7 @@ Every porting brief contains these steps for each pick, in order:
    before porting.
 3. Cherry-pick with `-x`, resolve conflicts, and note any adaptation as
    `Release adaptation:` in the commit body. Immediately update the shared
-   [hotfix assessment](hotfix-ledger-management.md) after every adaptation;
+   [backport assessment](backport-ledger.md) after every adaptation;
    record newly discovered validation errors and subsequent repairs as they
    occur, not only when the pick or batch is finished.
 4. Run focused checks for the touched owners and [report what passed](validation.md#hand-off-a-release-fix).

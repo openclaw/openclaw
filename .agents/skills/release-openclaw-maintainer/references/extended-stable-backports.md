@@ -14,7 +14,7 @@ extended-stable package and publication constraints.
 
 ## Boundaries
 
-- Generally select only P0 and P1 product hotfixes, plus all applicable
+- Generally select only P0 and P1 product backports, plus all applicable
   release-tooling and validation changes regardless of severity; use the shared
   [release-track selection policy](backport-discovery.md#select-by-release-track).
 - Read `docs/reference/RELEASING.md`,
@@ -206,7 +206,7 @@ git cherry "<canonical-extended-stable-ref>" "$scan_end" "$scan_start"
 
 If no auditable start exists, stop rather than guessing from dates or titles.
 
-Use the [shared hotfix ledger](hotfix-ledger-management.md) for candidate
+Use the [shared backport ledger](backport-ledger.md) for candidate
 assessments and carry-forward decisions, retaining the complete staging inventory
 from `backport-discovery.md` with one row per non-equivalent commit. If ledger
 access is unavailable, keep the decisions with that local evidence. Process
@@ -256,7 +256,7 @@ backports and independently pinned Q/P tooling.
   Release-only product fixes as `skip` for this Gateway extended-stable line.
   Do not apply this exclusion to tooling or validation used by this line.
 - Include applicable GitHub Release automation changes as release tooling, not
-  product hotfixes. Keep independently pinned publishing tooling P on trusted
+  product backports. Keep independently pinned publishing tooling P on trusted
   `main`; backport branch-owned changes when the selected tooling route needs them.
 - Treat cross-repository or package-topology uncertainty as `blocked` until the
   shipped npm surface and release owner are proven.

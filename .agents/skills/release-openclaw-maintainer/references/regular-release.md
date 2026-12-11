@@ -88,7 +88,7 @@ merged `main` PRs cherry-picked before dispatch (pure-data model/catalog
 additions and bundled-runtime bumps require the approved selection scope);
 after dispatch admit only a fix for a required-lane defect unless the operator
 explicitly reopens intake through the
-[owner lifecycle](release-owner.md#prepare-and-admit-hotfixes).
+[owner lifecycle](release-owner.md#prepare-and-admit-backports).
 A second cut (re-basing the candidate on newer
 `main`) requires the approval specified in the parent skill's
 [release authority rules](../SKILL.md#shared-release-boundaries); otherwise cherry-pick

@@ -1,4 +1,8 @@
-# Hotfix ledger management
+# Backport ledger
+
+The ledger service keeps its historical `hotfix` naming in its host, API routes,
+and fields (`hotfix-ledger.openclaw.ai`, `/v1/hotfixes`, `hotfixId`). A ledger
+"hotfix" record is a backport candidate of any priority, not only an urgent P0.
 
 Prefer `https://hotfix-ledger.openclaw.ai` for shared candidates and per-release
 assessments. Keep scan inventories, approvals, and validation receipts in existing
@@ -19,7 +23,7 @@ Use Gateway-hosted execution (`gateway_exec` in Codex), with protected egress
 enabled and both bindings allowing `hotfix-ledger.openclaw.ai`. Its injected
 variables are opaque sentinels, not plaintext; pass them unchanged in headers.
 Native shell, sandbox, and remote-node commands do not inherit these bindings.
-Without bindings, use hotfix ledger credentials from the local credential
+Without bindings, use backport ledger credentials from the local credential
 manager. Keep values out of model context, logs, and artifacts. If stored as
 `Header-Name: value`, strip the matching prefix and whitespace inside the loader;
 do not alter managed sentinels. If credentials are unavailable, use the local
@@ -63,7 +67,7 @@ Send `Accept: application/json` and an identifying User-Agent, e.g.
 
 Beta, stable, and extended-stable releases often run at the same time in
 separate sessions that do not talk to each other. Each release owner works only
-from two things: the shared hotfix records, which describe fixes on `main` and
+from two things: the shared candidate records, which describe fixes on `main` and
 release-only fixes made on other lines, and
 its own release record and assessments, which say what this line did with each
 fix. Another release's assessment is useful evidence, never this release's
@@ -104,12 +108,12 @@ publication or handoff.
    unexplained stale in-scope assessment or unsynchronized decision. Before
    freezing, report the in-scope count, decided count, and any blocked decisions
    to the release operator. A candidate is not ready to freeze while any
-   in-scope hotfix is unassessed or `unknown`.
+   in-scope candidate is unassessed or `unknown`.
 
 ## Scoped ledger review
 
 Pin the two most recent earlier releases on the same line (P1 and P2),
-including any fast-track or hotfix release, regardless of channel. The baseline
+including any fast-track or patch release, regardless of channel. The baseline
 (B) is P1's shipped head. Record this release's head (H) and the main commit used
 to start preparation as the intake cutoff (K), unless the operator sets another.
 Start the intake window at P2's recorded cutoff; if it is unknown or there is
@@ -143,7 +147,7 @@ shortlist leaves eligible fixes undecided, and a whole-ledger review creates
 thousands of rows for fixes the baseline already contains.
 
 Freeze and closeout require zero missing or `unknown` in-scope assessments.
-Only the release operator can waive specific named hotfixes; record each
+Only the release operator can waive specific named candidates; record each
 waiver on its row.
 
 ## Final closeout integrity check
@@ -151,7 +155,7 @@ waiver on its row.
 At closeout, review branch history from the recorded baseline through the
 published release SHA—not just existing ledger rows. Confirm the
 [review set](#scoped-ledger-review) is complete using the same previous releases
-and intake window, with the published SHA as H. Reconcile all landed hotfixes,
+and intake window, with the published SHA as H. Reconcile all landed backports,
 including release blockers and release-first fixes, with source/destination
 commits, disposition, adaptations,
 dependencies/exclusions, and proof. Account for reverts and partial or
@@ -174,7 +178,7 @@ commits may have no PR. Use an explicit release-commit fallback only when no
 canonical main commit can be established; do not guess lineage from titles.
 
 1. Read current ledger records and deduplicate the commit or complete dependent
-   fix group. Create or revision-check the shared hotfix record with impact,
+   fix group. Create or revision-check the shared candidate record with impact,
    urgency, scope, dependencies, and evidence.
 2. Enumerate active releases and the manager's current owner/session map. For
    each plausibly affected active branch where the fix is in the
@@ -205,7 +209,7 @@ authorize publication.
 
 ### Per-release assessment fields
 
-Keep source commits on the shared hotfix; update application details on its
+Keep source commits on the shared candidate; update application details on its
 assessment for the target release:
 
 - `applicability`: `unknown`, `needed`, `already_present`, or `not_affected`.

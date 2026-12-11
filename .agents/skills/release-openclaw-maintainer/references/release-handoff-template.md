@@ -72,7 +72,7 @@ operator steering. Do not preserve superseded scope.
 - immutable successful children: `<run ids / artifacts or none>`
 - registry/provenance readback: `<artifact or command result>`
 
-## Hotfix tracking
+## Backport tracking
 
 When backports are in scope, include the ledger release ID, assessed head SHA,
 and a link to scan/selection evidence. Note unresolved or deferred fixes and any
