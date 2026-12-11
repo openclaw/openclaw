@@ -129,7 +129,7 @@ export class ManagerRuntimeHandleCache {
     sessionKey: string;
     runtime: AcpRuntime;
     handle: AcpRuntimeHandle;
-  }): Promise<boolean | AcpRuntimeStatus> {
+  }): Promise<boolean> {
     if (!params.runtime.getStatus) {
       return true;
     }
@@ -143,7 +143,8 @@ export class ManagerRuntimeHandleCache {
         );
         return false;
       }
-      return status;
+      params.handle.lastRequestId = status.lastRequestId?.trim() || null;
+      return true;
     } catch (error) {
       if (isAcpOwnerRepairRequired(error)) {
         throw error;

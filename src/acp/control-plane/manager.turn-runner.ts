@@ -318,8 +318,7 @@ export async function runManagerTurn(params: {
             );
           }
 
-          let resolveCurrentRecord = false;
-          let originalCursor: string | null | undefined;
+          let staleCursor: string | null | undefined;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             const resolution =
               backendIdx === 0 && attempt === 0
@@ -341,7 +340,7 @@ export async function runManagerTurn(params: {
             let promptStarted = false;
             let turnTerminal = false;
             let sawTurnOutput = false;
-            let retryFreshHandle = false;
+            let retryFreshHandle: boolean | "current-record" = false;
             let skipPostTurnCleanup = false;
             let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
             const onModelRevoked = () => abortController.abort(modelExecution?.signal.reason);
@@ -368,7 +367,6 @@ export async function runManagerTurn(params: {
                 agentId,
                 meta: resolvedMeta,
                 selectedBackend: currentBackend,
-                resolveCurrentRecord,
                 isCurrentActor: params.isCurrentActor,
               });
               assertActorCurrent();
@@ -387,15 +385,15 @@ export async function runManagerTurn(params: {
               // forced discard reaches this exact late handle.
               params.activeTurnBySession.set(actorKey, activeTurn);
               if (
-                resolveCurrentRecord &&
-                (originalCursor === undefined || ensured.lastRequestId !== originalCursor)
+                staleCursor !== undefined &&
+                (handle.lastRequestId?.trim() || null) !== staleCursor
               ) {
                 throw new AcpRuntimeError(
                   "ACP_TURN_FAILED",
                   "The conversation changed before your message was sent. Send your message again.",
+                  { detailCode: AcpRuntimeError.sessionChangedBeforeSend },
                 );
               }
-              originalCursor = ensured.lastRequestId;
               if (!signal.aborted) {
                 await applyManagerRuntimeControls({
                   sessionKey,
@@ -621,7 +619,15 @@ export async function runManagerTurn(params: {
                   : "Could not initialize ACP session runtime.",
               });
               assertActorCurrent();
-              const retry = await prepareFreshManagerRuntimeHandleRetry({
+              if (
+                !activeTurnStarted &&
+                acpError.detailCode === AcpRuntimeError.sessionChangedBeforeSend
+              ) {
+                skipPostTurnCleanup = true;
+                await recordTerminalState("error", signal.aborted);
+                throw acpError;
+              }
+              retryFreshHandle = await prepareFreshManagerRuntimeHandleRetry({
                 attempt,
                 cfg: input.cfg,
                 sessionKey,
@@ -636,9 +642,10 @@ export async function runManagerTurn(params: {
                 isCurrentActor: params.isCurrentActor,
               });
               assertActorCurrent();
-              retryFreshHandle = Boolean(retry);
-              if (retry) {
-                resolveCurrentRecord = retry === "current-record";
+              if (retryFreshHandle) {
+                if (retryFreshHandle === "current-record") {
+                  staleCursor = handle?.lastRequestId?.trim() || null;
+                }
                 continue;
               }
 

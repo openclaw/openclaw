@@ -982,7 +982,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         const handle = {
           ...resolved,
           ...(record && record.acpSessionId === resolved.backendSessionId
-            ? { lastRequestId: record.lastRequestId ?? null }
+            ? { lastRequestId: record.lastRequestId?.trim() || null }
             : {}),
           [acpxGenerationKey]: generation,
         };

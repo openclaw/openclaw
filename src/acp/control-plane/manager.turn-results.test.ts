@@ -47,7 +47,9 @@ describe("AcpSessionManager turn results", () => {
     });
   }
 
-  function setupPersistentRuntime() {
+  function setupPersistentRuntime(
+    cursors?: readonly [string | null | undefined, string | null | undefined],
+  ) {
     const sessionKey = "agent:claude:acp:binding:discord:default:retry-no-session";
     const state = setupRuntime(
       readySessionMeta({
@@ -60,6 +62,7 @@ describe("AcpSessionManager turn results", () => {
     state.ensureSession.mockImplementation(async (input) =>
       runtimeHandle(input.sessionKey, `${input.sessionKey}:${input.mode}:runtime`, {
         backendSessionId: input.resumeSessionId ? "acpx-sid-stale" : "acpx-sid-fresh",
+        lastRequestId: cursors?.[input.resumeSessionId ? 0 : 1],
       }),
     );
     state.getStatus.mockResolvedValue({
@@ -269,16 +272,16 @@ describe("AcpSessionManager turn results", () => {
     expect(states.at(-1)).toBe("error");
   });
 
-  it.each([false, true])(
-    "checks the rebound history before submission (advanced=%s)",
-    async (advanced) => {
-      const { state } = setupPersistentRuntime();
-      state.ensureSession.mockImplementation(async ({ sessionKey, resumeSessionId }) =>
-        runtimeHandle(sessionKey, sessionKey, {
-          backendSessionId: resumeSessionId ?? "acpx-sid-fresh",
-          lastRequestId: !resumeSessionId && advanced ? "newer" : "original",
-        }),
-      );
+  it.each([
+    [" original ", "original", false],
+    [undefined, "", false],
+    ["  ", null, false],
+    [null, "new", true],
+    ["original", "newer", true],
+  ] as const)(
+    "checks rebound cursor %j against %j (changed=%s)",
+    async (original, refreshed, advanced) => {
+      const { state } = setupPersistentRuntime([original, refreshed]);
       state.runTurn.mockImplementationOnce(async function* () {
         yield {
           type: "error",
@@ -288,7 +291,12 @@ describe("AcpSessionManager turn results", () => {
         };
       });
       if (advanced) {
-        await expect(state.run()).rejects.toThrow("before your message was sent");
+        await expect(state.run()).rejects.toMatchObject({
+          detailCode: "ACP_SESSION_CHANGED_BEFORE_SEND",
+          message: expect.stringContaining("before your message was sent"),
+        });
+        expect(extractStatesFromUpserts().at(-1)).toBe("idle");
+        expect(state.manager.getObservabilitySnapshot().turns.failed).toBe(0);
         expect(state.runTurn).toHaveBeenCalledTimes(1);
       } else {
         await state.run();

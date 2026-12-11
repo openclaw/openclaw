@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   AcpPermissionHandler,
+  AcpRuntimeOptions,
   AcpRuntimeEvent as AcpxRuntimeEvent,
   AcpRuntimeTurnInput as AcpxRuntimeTurnInput,
 } from "acpx/runtime";
@@ -136,7 +137,7 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
-  let acquired: AcpRuntimeHandle | undefined;
+  let staleRetried = false;
   let text = "";
   let streamedText = "";
   let segmentText = "";
@@ -172,6 +173,7 @@ export async function runAcpHarnessAttempt(params: {
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
+  let mcpServers: Extract<AcpRuntimeOptions["mcpServers"], unknown[]> | undefined;
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
   const activeRun = {
     kind: "embedded" as const,
@@ -197,7 +199,7 @@ export async function runAcpHarnessAttempt(params: {
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const prepareContext = async () => {
+  async function run() {
     assertActive();
     activeAttachment = setActiveEmbeddedRun(
       input.sessionId,
@@ -228,16 +230,17 @@ export async function runAcpHarnessAttempt(params: {
         ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
         : undefined;
     assertActive();
-    return { entries, contained };
-  };
-  const retryStaleHandle = async <T>(
-    run: () => Promise<T>,
+    await runPreparedTurn(entries, contained);
+  }
+  async function retryStaleHandle<T>(
+    operation: () => Promise<T>,
     refresh?: () => Promise<void>,
-  ): Promise<T> => {
+  ): Promise<T> {
     try {
-      return await run();
+      return await operation();
     } catch (error) {
       if (
+        staleRetried ||
         !replaySafe ||
         !(error instanceof AcpRuntimeError) ||
         error.detailCode !== ACPX_STALE_HANDLE
@@ -245,75 +248,96 @@ export async function runAcpHarnessAttempt(params: {
         throw error;
       }
       assertActive();
+      staleRetried = true;
       await refresh?.();
       assertActive();
-      return await run();
+      return await operation();
     }
-  };
-  const sessionChanged = () => {
+  }
+  function sessionChanged() {
+    replaySafe = false;
     const message = `${params.label}’s conversation or available tools changed before your message was sent. Send your message again.`;
-    return new AgentHarnessPreflightError(message, { userMessage: message });
-  };
-  const prepareSession = async (
+    return Object.assign(new AgentHarnessPreflightError(message, { userMessage: message }), {
+      detailCode: AcpRuntimeError.sessionChangedBeforeSend,
+    });
+  }
+  async function prepareSession(
     contained: Awaited<ReturnType<typeof prepareAgyContainedLaunch>> | undefined,
-  ) => {
+    expected?: { supportsToolAttachment: boolean; cursor?: string },
+  ) {
     const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
-    const target = {
+    const target = () => ({
       agentId,
       sessionKey: contained ? `${harnessSessionKey}:contained` : harnessSessionKey,
       agent: params.agent,
       agentCommand: contained?.command ?? params.command,
       mode: "persistent" as const,
-      bridgeSession: { agentId, sessionKey, native: true },
+      bridgeSession: { agentId, sessionKey, native: true, ...(mcpServers && { mcpServers }) },
       cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
-    };
-    const attachedTarget = () => ({
-      ...target,
-      bridgeSession: {
-        ...target.bridgeSession,
-        mcpServers: loopback
+    });
+    let handle: AcpRuntimeHandle | undefined;
+    try {
+      handle = await runtime.ensureSession(target());
+      assertActive();
+      const supportsToolAttachment = await runtime.advertisesHttpMcp({ handle });
+      if (
+        (!supportsToolAttachment && mcpServers) ||
+        (expected && supportsToolAttachment !== expected.supportsToolAttachment)
+      ) {
+        throw sessionChanged();
+      }
+      if (supportsToolAttachment && !mcpServers) {
+        assertActive();
+        loopback = await input.hostCapabilities.openToolLoopback?.({
+          ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+          excludedTools: ["sessions_yield"],
+        });
+        assertActive();
+        mcpServers = loopback
           ? [
               {
                 type: "http" as const,
                 name: "openclaw",
                 url: loopback.url,
-                headers: Object.entries(loopback.headers).map(([name, value]) => ({
-                  name,
-                  value,
-                })),
+                headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
               },
             ]
-          : [],
-      },
-    });
-
-    const attached = Boolean(loopback);
-    acquired = await runtime.ensureSession(attached ? attachedTarget() : target);
-    assertActive();
-    const supportsToolAttachment = await runtime.advertisesHttpMcp({ handle: acquired });
-    if (!supportsToolAttachment && attached) {
-      throw sessionChanged();
+          : [];
+        await runtime.close({
+          handle,
+          reason: "native-tools-reattach",
+          discardPersistentState: false,
+        });
+        handle = undefined;
+        assertActive();
+        handle = await runtime.ensureSession(target());
+        assertActive();
+      }
+      const status = await configureHandle(handle, Boolean(contained), expected);
+      return { handle, status, supportsToolAttachment };
+    } catch (error) {
+      if (
+        handle &&
+        replaySafe &&
+        !(error instanceof AcpRuntimeError && error.detailCode === ACPX_STALE_HANDLE)
+      ) {
+        await runtime
+          .close({ handle, reason: "native-preparation-failed", discardPersistentState: false })
+          .catch(() => {});
+      }
+      throw error;
     }
-    if (supportsToolAttachment && !attached) {
-      assertActive();
-      loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
-      });
-      assertActive();
-      await runtime.close({
-        handle: acquired,
-        reason: "native-tools-reattach",
-        discardPersistentState: false,
-      });
-      acquired = undefined;
-      assertActive();
-      acquired = await runtime.ensureSession(attachedTarget());
-      assertActive();
-    }
-    const handle = acquired;
+  }
+  async function configureHandle(
+    handle: AcpRuntimeHandle,
+    contained: boolean,
+    expected?: { cursor?: string },
+  ) {
     const status = await runtime.getStatus({ handle });
     assertActive();
+    if (expected && lastRecordedRequestId(status.lastRequestId) !== expected.cursor) {
+      throw sessionChanged();
+    }
     if (contained) {
       await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
     }
@@ -361,12 +385,13 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
-    return { handle, status, supportsToolAttachment };
-  };
-  try {
-    const { entries, contained } = await prepareContext();
+    return status;
+  }
+  async function runPreparedTurn(
+    entries: Parameters<typeof buildSessionContext>[0],
+    contained: Awaited<ReturnType<typeof prepareAgyContainedLaunch>> | undefined,
+  ) {
     const prepared = await retryStaleHandle(() => prepareSession(contained));
-    let handle = prepared.handle;
     const lastRequestId = lastRecordedRequestId(prepared.status.lastRequestId);
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
@@ -614,8 +639,9 @@ export async function runAcpHarnessAttempt(params: {
       await input.onPartialReply?.({ text: next });
     };
     // Prose labels keep file paths and literal user text out of native slash-command dispatch.
-    const turn: Omit<AcpRuntimeTurnInput, "handle"> &
+    const turn: AcpRuntimeTurnInput &
       Pick<AcpxRuntimeTurnInput, "onPermissionRequest" | "assertActive"> = {
+      handle: prepared.handle,
       text: promptParts.join("\n\n"),
       mode: "prompt",
       requestId,
@@ -635,7 +661,9 @@ export async function runAcpHarnessAttempt(params: {
           }
         : {}),
     };
-    const delivery: Omit<Parameters<typeof consumeAcpTurnStream>[0], "runtime" | "turn"> = {
+    const stream = {
+      runtime,
+      turn,
       eventGate,
       onBeforePrompt: assertActive,
       onEvent: (event) => {
@@ -720,18 +748,14 @@ export async function runAcpHarnessAttempt(params: {
           await input.onToolResult?.({ text: event.text });
         }
       },
-    };
+    } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     const outcome = await retryStaleHandle(
-      () => consumeAcpTurnStream({ runtime, turn: { ...turn, handle }, ...delivery }),
+      () => consumeAcpTurnStream(stream),
       async () => {
-        const current = await prepareSession(contained);
-        if (
-          lastRecordedRequestId(current.status.lastRequestId) !== lastRequestId ||
-          current.supportsToolAttachment !== prepared.supportsToolAttachment
-        ) {
-          throw sessionChanged();
-        }
-        handle = current.handle;
+        ({ handle: turn.handle } = await prepareSession(contained, {
+          supportsToolAttachment: prepared.supportsToolAttachment,
+          cursor: lastRequestId,
+        }));
       },
     );
     assertActive();
@@ -761,7 +785,7 @@ export async function runAcpHarnessAttempt(params: {
     ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
-    const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
+    const usage = (await runtime.getStatus({ handle: turn.handle })).usage?.perRequest?.[requestId];
     assertActive();
     assistant = {
       role: "assistant",
@@ -806,21 +830,15 @@ export async function runAcpHarnessAttempt(params: {
         through: written.result.anchor,
       })
     ).buildSessionContext().messages;
+  }
+  try {
+    await run();
   } catch (error) {
     failure = error;
   } finally {
     settled = true;
     clearTimeout(timer);
     toolFacts = (await loopback?.close().catch(() => undefined)) ?? toolFacts;
-    if (acquired && failure && replaySafe) {
-      await runtime
-        .close({
-          handle: acquired,
-          reason: "native-preparation-failed",
-          discardPersistentState: false,
-        })
-        .catch(() => {});
-    }
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
       clearActiveEmbeddedRun(
@@ -833,6 +851,7 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
+
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut

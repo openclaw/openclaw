@@ -237,15 +237,9 @@ export type EnsureManagerRuntimeHandle = (params: {
   sessionKey: string;
   agentId: string;
   meta: SessionAcpMeta;
-  resolveCurrentRecord?: boolean;
   selectedBackend?: string;
   isCurrentActor?: () => boolean;
-}) => Promise<{
-  runtime: AcpRuntime;
-  handle: AcpRuntimeHandle;
-  meta: SessionAcpMeta;
-  lastRequestId?: string | null;
-}>;
+}) => Promise<{ runtime: AcpRuntime; handle: AcpRuntimeHandle; meta: SessionAcpMeta }>;
 
 export type RevalidateManagerSessionControl = (
   phase?: "publication",
