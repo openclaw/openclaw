@@ -183,7 +183,7 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
     <>
       <Icon name="listFilter" />
       <Show when={!phone()}>
-        <span>{t("sessionsView.filters")}</span>
+        <span class="sessions-filter-popover__trigger-label">{t("sessionsView.filters")}</span>
       </Show>
       <Show when={activeCount() > 0}>
         <span class="sessions-filter-popover__count" aria-hidden="true">
