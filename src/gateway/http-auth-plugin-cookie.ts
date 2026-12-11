@@ -103,8 +103,7 @@ function resolveControlUiPluginCookieRequest(
   if (!selected) {
     return null;
   }
-  const { cfg, grants, profileId } = selected;
-  for (const grant of grants) {
+  for (const grant of selected.grants) {
     const access = grant.pairedDeviceAccess;
     if (!access) {
       continue;
@@ -114,15 +113,35 @@ function resolveControlUiPluginCookieRequest(
       selected.authGeneration,
       preparedCookieAccess.get(req)?.lookupPeer,
     );
-    if (!current || (current.person && current.person.profileId !== profileId)) {
+    if (!applyPairedDeviceCookieGrant(grant, current, selected.profileId)) {
       return null;
     }
-    grant.pairedDeviceAccess = {
-      identity: access.identity,
-      scopes: access.scopes,
-      ...(current.person ? { authPolicy: current.person.authPolicy } : {}),
-    };
   }
+  return resolveControlUiPluginCookieIngress(req, selected);
+}
+
+function applyPairedDeviceCookieGrant(
+  grant: ReturnType<typeof resolveControlUiPluginAuthCookieGrants>[number],
+  current: ReturnType<typeof resolvePairedDeviceAccessGrant>,
+  profileId: string | undefined,
+): boolean {
+  const access = grant.pairedDeviceAccess;
+  if (!access || !current || (current.person && current.person.profileId !== profileId)) {
+    return false;
+  }
+  grant.pairedDeviceAccess = {
+    identity: access.identity,
+    scopes: access.scopes,
+    ...(current.person ? { authPolicy: current.person.authPolicy } : {}),
+  };
+  return true;
+}
+
+function resolveControlUiPluginCookieIngress(
+  req: IncomingMessage,
+  selected: NonNullable<ReturnType<typeof readControlUiPluginCookieRequest>>,
+) {
+  const { cfg, grants } = selected;
   const personalIngress = grants.some((grant) => grant.pairedDeviceAccess?.authPolicy)
     ? prepareGatewayIngressAttribution({
         req,
@@ -139,24 +158,27 @@ export async function prepareControlUiPluginCookieRequest(
   params: ControlUiPluginCookieRequestParams & { res: ServerResponse },
 ) {
   const decoded = readControlUiPluginCookieRequest(req, params);
+  if (!decoded) {
+    return null;
+  }
   const prepared: NonNullable<ReturnType<typeof preparedCookieAccess.get>> = {};
   preparedCookieAccess.set(req, prepared);
-  if (decoded?.grants.some((grant) => grant.pairedDeviceAccess)) {
+  if (decoded.grants.some((grant) => grant.pairedDeviceAccess)) {
     prepared.lookupPeer = await prepareDeviceTokenBindingLookup();
   }
-  for (const grant of decoded?.grants ?? []) {
-    if (
-      grant.pairedDeviceAccess &&
-      !(await preparePairedDeviceAccess(
+  for (const grant of decoded.grants) {
+    if (grant.pairedDeviceAccess) {
+      const current = await preparePairedDeviceAccess(
         grant.pairedDeviceAccess,
         params.authGeneration,
         prepared.lookupPeer,
-      ))
-    ) {
-      return null;
+      );
+      if (!applyPairedDeviceCookieGrant(grant, current, decoded.profileId)) {
+        return null;
+      }
     }
   }
-  const selected = resolveControlUiPluginCookieRequest(req, decoded);
+  const selected = resolveControlUiPluginCookieIngress(req, decoded);
   if (selected?.personalIngress?.kind === "unattributable-proxy") {
     return null;
   }
