@@ -220,7 +220,9 @@ describe("Agent next-turn preparation", () => {
 
       await agent.prompt("run lookup");
       expect(requests).toHaveLength(abortContinuation ? 1 : 2);
-      expect(requests[0]?.at(-1)).toEqual(initial);
+      // Placed before the new prompt so the request never ends with an assistant turn.
+      expect(requests[0]?.at(-1)).toMatchObject({ role: "user" });
+      expect(requests[0]?.at(-2)).toEqual(initial);
       if (!abortContinuation) {
         expect(requests[1]?.at(-1)).toEqual(continuation);
       }
