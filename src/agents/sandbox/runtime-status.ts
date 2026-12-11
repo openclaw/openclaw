@@ -554,10 +554,8 @@ function resolveOwnedSandboxClassification(params: {
   classificationAgentId: string;
 }) {
   const { cfg, sessionKey, agentId, classificationSessionKey, classificationAgentId } = params;
-  const sandboxCfg = resolveSandboxRuntimeSettings(
-    cfg?.agents?.defaults?.sandbox,
-    cfg ? readAgentConfigEntry(cfg, classificationAgentId)?.sandbox : undefined,
-  );
+  const agentSandbox = cfg ? readAgentConfigEntry(cfg, classificationAgentId)?.sandbox : undefined;
+  const sandboxCfg = resolveSandboxRuntimeSettings(cfg?.agents?.defaults?.sandbox, agentSandbox);
   const mainSessionKey =
     cfg?.session?.scope === "global"
       ? "global"
@@ -574,6 +572,9 @@ function resolveOwnedSandboxClassification(params: {
     classificationAgentId,
     cfg,
     sandboxCfg,
+    modeConfigKey: agentSandbox?.mode
+      ? `agents.entries.${classificationAgentId}.sandbox.mode`
+      : "agents.defaults.sandbox.mode",
     mainSessionKey,
     comparableSessionKey,
   };
@@ -597,6 +598,7 @@ function resolveSandboxRuntimeStatusForClassification(
   classificationSessionKey: string;
   mainSessionKey: string;
   mode: SandboxConfig["mode"];
+  modeConfigKey: string;
   sandboxed: boolean;
   toolPolicy: SandboxToolPolicyResolved;
 } & SandboxRuntimeIsolation {
@@ -665,6 +667,7 @@ function resolveSandboxRuntimeStatusForClassification(
     classificationSessionKey,
     mainSessionKey,
     mode: sandboxCfg.mode,
+    modeConfigKey: classification.modeConfigKey,
     ...isolation,
     sandboxed: params.grant !== undefined || isSandboxed(classification, session?.existing),
     toolPolicy: resolveSandboxToolPolicyForAgent(cfg, classificationAgentId),
@@ -759,13 +762,14 @@ export function formatSandboxToolPolicyBlockedMessage(params: {
   lines.push(`Session: ${redactSessionKey(runtime.sessionKey)}`);
   lines.push(`Reason: ${reasons.join(" + ")}`);
   lines.push("Fix:");
-  lines.push(
-    runtime.sandboxRequired
-      ? "- This session requires a sandbox; create a new session under an authorized role."
-      : "- agents.defaults.sandbox.mode=off (disable sandbox)",
-  );
+  if (runtime.sandboxRequired) {
+    lines.push("- This session requires a sandbox; create a new session under an authorized role.");
+  }
   for (const fix of fixes) {
     lines.push(`- ${fix}`);
+  }
+  if (!runtime.sandboxRequired) {
+    lines.push(`- ${runtime.modeConfigKey}=off (disable sandbox)`);
   }
   if (runtime.mode === "non-main" && !runtime.sandboxRequired) {
     lines.push("- Use the agent main session instead of a non-main session.");
