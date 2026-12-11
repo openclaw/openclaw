@@ -212,8 +212,10 @@ so it cannot change a replacement goal by mistake. Resume keeps the same
 objective and accounting (including the usual fresh window for an exhausted
 budget). Pursuit continues in the current turn, not a second concurrent run.
 Clear removes the goal without marking it achieved or deleting the conversation.
-If you asked for a replacement, the agent can then create the new goal. An
-ordinary request to do work does not authorize restarting or discarding a goal.
+If you explicitly asked for a replacement, the agent can then create the new
+goal. An ordinary reply or approval of another task does not authorize restarting
+or discarding a goal. If the action is unclear, the agent asks you to confirm it
+and leaves the goal unchanged.
 
 `update_goal` should mark a goal `complete` only when the objective is
 verified against the full objective with no required work remaining. A nearly
@@ -278,8 +280,8 @@ cannot pursue a cleared, replaced, completed, blocked, paused, or limited goal.
 goal: the stopped turn does not continue, and the next turn that ends normally,
 such as your correction, continues the goal. Only `/goal pause` and the pause
 button pause a goal. Resuming a paused or limited goal requires an explicit
-request; an automatic continuation does not resume it on its own. Goals that an earlier
-version paused after an error or Stop stay paused until you resume them.
+request; an automatic continuation does not resume it on its own. Goals that an
+earlier version paused after an error or Stop stay paused until you resume them.
 
 Each settled automatic Goal turn increments `continuationTurns` once, including
 the turn that completes the Goal. Human Start and Resume turns do not increment it.

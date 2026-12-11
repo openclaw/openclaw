@@ -34,15 +34,31 @@ type CreateSessionGoalOptions = SessionGoalStoreOptions & {
   tokenBudget?: number;
 };
 
-type UpdateSessionGoalStatusOptions = SessionGoalStoreOptions & {
+type SessionGoalMutationTarget = SessionGoalStoreOptions & {
   expectedGoalId?: string;
+  priorAgentGoalUpdate?: Pick<SessionGoal, "id" | "updatedAt">;
+};
+
+type UpdateSessionGoalStatusOptions = SessionGoalMutationTarget & {
   status: Extract<SessionGoalStatus, "active" | "paused" | "blocked" | "complete">;
   note?: string;
 };
 
-function assertGoalTarget(entry: SessionEntry, expectedGoalId: string | undefined): void {
-  if (expectedGoalId !== undefined && entry.goal?.id !== expectedGoalId) {
+function assertGoalTarget(entry: SessionEntry, options: SessionGoalMutationTarget): void {
+  const goal = entry.goal;
+  if (options.expectedGoalId !== undefined && goal?.id !== options.expectedGoalId) {
     throw new SessionGoalTransitionError("Goal changed or was cleared; review the current goal.");
+  }
+  const prior = options.priorAgentGoalUpdate;
+  if (
+    options.actor?.type === "agent" &&
+    entry.startedAt !== undefined &&
+    entry.endedAt === undefined &&
+    goal &&
+    goal.updatedAt > Math.max(entry.startedAt, goal.createdAt) &&
+    (prior?.id !== goal.id || prior.updatedAt !== goal.updatedAt)
+  ) {
+    throw new SessionGoalTransitionError("goal changed after this turn started");
   }
 }
 
@@ -185,17 +201,7 @@ export async function updateSessionGoalStatus(
   return updateSessionGoal(
     options,
     (entry, now) => {
-      assertGoalTarget(entry, options.expectedGoalId);
-      const goal = entry.goal;
-      if (
-        options.actor?.type === "agent" &&
-        entry.startedAt !== undefined &&
-        entry.endedAt === undefined &&
-        goal &&
-        goal.updatedAt > Math.max(entry.startedAt, goal.createdAt)
-      ) {
-        throw new SessionGoalTransitionError("goal changed after this turn started");
-      }
+      assertGoalTarget(entry, options);
       return buildUpdatedSessionGoalStatus(entry, options, now);
     },
     (goal) => `goal status changed to ${goal.status}`,
@@ -239,9 +245,7 @@ async function updateSessionGoal(
   return { ...updated };
 }
 
-export async function clearSessionGoal(
-  options: SessionGoalStoreOptions & { expectedGoalId?: string },
-): Promise<boolean> {
+export async function clearSessionGoal(options: SessionGoalMutationTarget): Promise<boolean> {
   let removed = false;
   const result = await patchSessionEntryCore(
     { sessionKey: options.sessionKey, storePath: options.storePath },
@@ -249,7 +253,7 @@ export async function clearSessionGoal(
       if (!entry.goal) {
         return null;
       }
-      assertGoalTarget(entry, options.expectedGoalId);
+      assertGoalTarget(entry, options);
       removed = true;
       return { goal: undefined };
     },

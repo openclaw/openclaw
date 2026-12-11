@@ -182,15 +182,17 @@ function activeGoalReturnForTool(params: GoalToolContinuation): GoalReturn | und
 }
 
 /** A Goal created or resumed by this execution can use its admitted chat return, never another command's. */
-export function bindToolGoalContinuation(params: GoalToolContinuation): void {
+export function bindToolGoalContinuation(params: GoalToolContinuation & { created?: true }): void {
   const owner = activeGoalReturnForTool(params);
   if (!owner) {
     return;
   }
-  recordGoalStarter(
-    { sessionKey: params.sessionKey, goalId: params.goalId },
-    owner.params.base.controllerInput?.sourceAdapter?.initiatingPersonalOperator,
-  );
+  if (params.created) {
+    recordGoalStarter(
+      { sessionKey: params.sessionKey, goalId: params.goalId },
+      owner.params.base.controllerInput?.sourceAdapter?.initiatingPersonalOperator,
+    );
+  }
   if (!owner.continuation) {
     owner.continuation = { ...owner.params.expectedSession, goalId: params.goalId };
   }

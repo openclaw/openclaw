@@ -8,10 +8,8 @@ import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
 
-// Only the provider's choices are scripted. Resume must actually return to the Goal queue;
-// flipping the stored status without admitting a successor would stop at the first final.
 it(
-  "resumes a blocked goal from chat and stops after the requested clear",
+  "keeps ordinary chat independent, and resumes, clears, or finishes a goal on request",
   { timeout: 120_000 },
   async () => {
     await withOpenClawTestState(
@@ -44,23 +42,38 @@ it(
             }
             switch (++calls) {
               case 1:
-                writeToolCall(response, "get_goal", {});
-                return;
+                expect(body).toContain("What is two plus two?");
+                return "Four.";
               case 2:
+                writeToolCall(response, "get_goal", {});
+                return undefined;
+              case 3:
                 expect(body).toContain(goalId);
                 writeToolCall(response, "update_goal", { status: "resume", goal_id: goalId });
-                return;
-              case 3:
-                return "First check done; the second item still needs attention.";
+                return undefined;
               case 4:
+                return "First check done; the second item still needs attention.";
+              case 5:
                 expect(body).toContain("Advance the active goal");
                 expect(body).toContain("Active goal: " + objective);
                 writeToolCall(response, "update_goal", { status: "clear", goal_id: goalId });
-                return;
-              case 5:
+                return undefined;
+              case 6:
                 return "Second check done; goal cleared as requested.";
+              case 7:
+                writeToolCall(response, "get_goal", {});
+                return undefined;
+              case 8:
+                expect(body).toContain(goalId);
+                writeToolCall(response, "update_goal", { status: "resume", goal_id: goalId });
+                return undefined;
+              case 9:
+                writeToolCall(response, "update_goal", { status: "complete", goal_id: goalId });
+                return undefined;
+              case 10:
+                return "I verified the final item.";
               default:
-                throw new Error("Cleared goal started another turn");
+                throw new Error("An inactive goal started another turn");
             }
           },
         });
@@ -74,6 +87,16 @@ it(
             const scope = { sessionKey, agentId: "main" };
             goalId = (await createSessionGoal({ ...scope, objective })).id;
             await updateSessionGoalStatus({ ...scope, status: "blocked" });
+            await sendChatAndWait(fixture.client, sessionKey, "What is two plus two?");
+            expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+            expect(calls).toBe(1);
+            expect(loadSessionEntry(scope)?.goal).toMatchObject({
+              id: goalId,
+              status: "blocked",
+              objective,
+              continuationTurns: 0,
+            });
+
             await sendChatAndWait(
               fixture.client,
               sessionKey,
@@ -81,8 +104,24 @@ it(
             );
             expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
             expect(fixture.errors).toEqual([]);
-            expect(calls).toBe(5);
+            expect(calls).toBe(6);
             expect(loadSessionEntry(scope)?.goal).toBeUndefined();
+
+            goalId = (await createSessionGoal({ ...scope, objective: "Verify the final item" })).id;
+            await updateSessionGoalStatus({ ...scope, status: "blocked" });
+            await sendChatAndWait(
+              fixture.client,
+              sessionKey,
+              "Resume the current goal and verify the final item now.",
+            );
+            expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+            expect(fixture.errors).toEqual([]);
+            expect(calls).toBe(10);
+            expect(loadSessionEntry(scope)?.goal).toMatchObject({
+              id: goalId,
+              status: "complete",
+              continuationTurns: 0,
+            });
           },
           () => fixture.close(),
         );

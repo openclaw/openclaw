@@ -11,6 +11,7 @@ import {
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import type { SessionGoal } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { stringEnum } from "../schema/typebox.js";
@@ -119,19 +120,20 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         objective,
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
       });
-      bindToolGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
+      bindToolGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id, created: true });
       return jsonResult({ status: "created", goal });
     },
   };
 }
 
 export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
+  let priorAgentGoalUpdate: Pick<SessionGoal, "id" | "updatedAt"> | undefined;
   return {
     label: "Update Goal",
     name: "update_goal",
     displaySummary: "Complete, block, resume, or clear the current goal",
     description:
-      "Mark the session goal complete only when the full objective is verified and no required work remains. Keep working while you can make meaningful progress within the session's authorization. Mark the goal blocked immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. A failed capability check alone leaves authorization for the required action unknown. Follow the normal approval flow while an approval is pending. For other blockers, wait until the same blocker recurs on at least three consecutive goal turns and no meaningful progress is possible without user input or an external change. Count those turns from the most recent resume. Resume the same goal or clear it without marking it complete only on explicit request. Resume renews an exhausted budget; it does not start a parallel run. Difficulty, incomplete work, or a nearly exhausted budget do not justify completion or blocking. After updating the goal, give the requested visible final response. If blocked, explain what would unblock the goal.",
+      "Mark the session goal complete only when the full objective is verified and no required work remains. Keep working while you can make meaningful progress within the session's authorization. Mark the goal blocked immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. A failed capability check alone leaves authorization for the required action unknown. Follow the normal approval flow while an approval is pending. For other blockers, wait until the same blocker recurs on at least three consecutive goal turns and no meaningful progress is possible without user input or an external change. Count those turns from the most recent resume. Resume the same goal or clear it without marking it complete only on explicit user request. Asking to do other work does not authorize either action. If the intended action is unclear, ask and leave the goal unchanged until the user confirms. Resume renews an exhausted budget; it does not start a parallel run. Difficulty, incomplete work, or a nearly exhausted budget do not justify completion or blocking. After updating the goal, give the requested visible final response. If blocked, explain what would unblock the goal.",
     parameters: UpdateGoalToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
@@ -142,23 +144,28 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
       }
       const note = readToolStringParam(params, "note");
       const scope = resolveGoalSessionScope(options);
-      const actor = { type: "agent" as const, id: scope.sessionKey };
+      const mutation = {
+        ...scope,
+        actor: { type: "agent" as const, id: scope.sessionKey },
+        priorAgentGoalUpdate,
+      };
       try {
         if (status === "clear") {
           const expectedGoalId = readToolStringParam(params, "goal_id", { required: true });
-          const removed = await clearSessionGoal({ ...scope, actor, expectedGoalId });
+          const removed = await clearSessionGoal({ ...mutation, expectedGoalId });
           if (removed) {
+            priorAgentGoalUpdate = undefined;
             releaseToolGoalContinuation({ ...scope, runId: options.runId, goalId: expectedGoalId });
           }
           return jsonResult({ status: removed ? "cleared" : "missing" });
         }
         const goal = await updateSessionGoalStatus({
-          ...scope,
-          actor,
+          ...mutation,
           expectedGoalId: readToolStringParam(params, "goal_id", { required: status === "resume" }),
           status: status === "resume" ? "active" : status,
           ...(note ? { note } : {}),
         });
+        priorAgentGoalUpdate = { id: goal.id, updatedAt: goal.updatedAt };
         if (status === "resume") {
           bindToolGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
         } else if (goal.status === "complete") {
