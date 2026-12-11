@@ -9,6 +9,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
+import { rebindModelCatalogThinkingPolicies } from "../../plugins/provider-thinking.js";
 import {
   getInProcessGatewayRequestContext,
   getPluginRuntimeGatewayRequestScope,
@@ -243,6 +244,24 @@ export async function prepareReplyAgentTurn<TConfigured>(
       });
       assertAdmissionCurrent();
       run = { ...run, config };
+      if (claimQueuedFirst && run.thinkingCatalog?.length) {
+        const { getPublishedPreparedModelCatalogOwnerSnapshot } =
+          await import("../../agents/prepared-model-catalog.js");
+        const published = getPublishedPreparedModelCatalogOwnerSnapshot({
+          config,
+          agentId: run.agentId,
+          agentDir: run.agentDir,
+        });
+        if (published) {
+          run = {
+            ...run,
+            thinkingCatalog: rebindModelCatalogThinkingPolicies(
+              run.thinkingCatalog,
+              published.readFullModelCatalog?.() ?? published.modelCatalog,
+            ),
+          };
+        }
+      }
       principalAuthority = await prepareReplySystemPrincipalAuthority({
         followupRun: { ...params.queued, run },
         sessionKey: replySessionKey,
