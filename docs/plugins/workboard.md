@@ -683,6 +683,16 @@ card, clears the claim, records the run-start failure, and appends a worker
 log line - visible in the Control UI, CLI JSON, agent tools, and card
 diagnostics.
 
+A refusal before the claim works differently. When dispatch rejects a card's
+workspace or target policy, such as a restricted card whose target agent isn't
+sandboxed, the card stays `ready` and unclaimed, and no worker log line is
+written. The reason appears only in that pass's `startFailures` and dispatch
+summary, and every later pass selects the card again with the same result. An
+assigned card gets the `stranded_ready` diagnostic after an hour without
+updates. Give the target agent the sandbox the card needs, or move the card
+out of `ready`. An archived worker session is the exception: dispatch still
+refuses before the claim, but it writes recovery guidance to the worker log.
+
 ### Entry points
 
 - Control UI dispatch action

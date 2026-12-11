@@ -136,6 +136,8 @@ card's worker log and dispatch result. Run `openclaw sessions delete <worker key
 so the next dispatch starts a fresh worker, or restore the session to continue it.
 The diagnostic includes the exact worker key. Dispatch does not change the session.
 
+Other refusals before the claim don't write to the card's worker log. For example, dispatch refuses a card with restricted workspace access when the target agent isn't sandboxed for it. The card stays `ready` and unclaimed, and the reason appears only in that pass's dispatch result: the text output, `startFailures` in JSON output, and the dashboard summary. Every later dispatch selects the card again and fails the same way. Fix the reported cause, or move the card out of `ready` until you can.
+
 The CLI falls back to data-only dispatch against local Workboard state when both of these are true:
 
 - You give no explicit Gateway target.
