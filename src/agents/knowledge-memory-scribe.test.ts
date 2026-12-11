@@ -116,7 +116,7 @@ it.each(["host", "sandbox"] as const)(
     await page(3);
     expect(await canComplete()).not.toBe(true);
     await work.observe({ files: [{ path: file }], completed: [], sourceRoot });
-    for (const offset of [1, 2, 3]) {
+    for (const offset of [1, 2, 1, 3]) {
       await page(offset);
     }
     await work.observe({ files: [target], completed: [], sourceRoot });

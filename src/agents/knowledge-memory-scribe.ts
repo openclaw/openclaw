@@ -3,6 +3,7 @@ import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-sc
 import type { SourceReadPage } from "./sessions/tools/read.js";
 
 type ImportFile = { path: string; sha256?: string };
+type ReadPosition = NonNullable<SourceReadPage["next"]>;
 type ImportProgress = {
   sourceRoot?: string;
   files?: readonly ImportFile[];
@@ -12,6 +13,10 @@ type ImportProgress = {
   readPage?: SourceReadPage;
   requireRead?: ImportFile;
 };
+
+function compareReadPositions(left: ReadPosition, right: ReadPosition): number {
+  return left.offset - right.offset || (left.cursor ?? 0) - (right.cursor ?? 0);
+}
 
 export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
   if (isMemoryScribeSelection(scribe)) {
@@ -56,18 +61,19 @@ export class MemoryScribeWork {
     }
     if (progress.readPage) {
       const page = progress.readPage;
-      const previous = this.reads.get(page.path);
+      let previous = this.reads.get(page.path);
       if (previous && previous.version !== page.version) {
         this.reads.delete(page.path);
-      } else if (previous?.sha256 && !previous.next) {
-        return undefined;
+        previous = undefined;
       }
-      if (
+      const next = previous?.next;
+      const contiguous =
         (page.offset === 1 && page.cursor === 0) ||
-        (previous?.version === page.version &&
-          previous.next?.offset === page.offset &&
-          (previous.next.cursor ?? 0) === page.cursor)
-      ) {
+        (next !== undefined && compareReadPositions(page, next) === 0);
+      const advances = page.next
+        ? !previous || (next !== undefined && compareReadPositions(page.next, next) > 0)
+        : page.sha256 !== undefined;
+      if (contiguous && advances) {
         this.reads.set(page.path, page);
       }
       return undefined;
