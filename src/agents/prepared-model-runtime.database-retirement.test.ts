@@ -13,15 +13,29 @@ import {
 
 const fixture = usePreparedModelRuntimeHarness({ label: "model-database-retirement" });
 
+const abort = (message: string, cause?: unknown) => createAbortError(message, { cause });
+const cleanupFailure = (signal: AbortSignal) =>
+  new AggregateError([signal.reason, new Error("cleanup failed")], "build failed", {
+    cause: signal.reason,
+  });
+
 it.each([
-  ["retirement", (signal: AbortSignal) => signal.reason],
-  ["unrelated", (_signal: AbortSignal) => new Error("unrelated database failure")],
-  ["wrapped", (signal: AbortSignal) => createAbortError("aborted", { cause: signal.reason })],
-  ["bare", (_signal: AbortSignal) => new DOMException("aborted", "AbortError")],
+  ["retirement", (signal: AbortSignal) => signal.reason, true, ["default"]],
+  ["unrelated", () => new DOMException("unrelated cancellation", "AbortError"), false, ["default"]],
+  ["wrapped", (signal: AbortSignal) => abort("aborted", signal.reason), true, ["default"]],
+  [
+    "independent-cause",
+    () => abort("provider cancelled", new Error("independent")),
+    false,
+    ["default"],
+  ],
+  ["bare", () => new DOMException("aborted", "AbortError"), false, ["default"]],
+  ["mixed-cleanup", cleanupFailure, false, ["default"]],
+  ["two-agent-join", (signal: AbortSignal) => signal.reason, true, ["default", "second"]],
 ] as const)(
   "handles %s database cancellation during startup replacement",
-  async (failureSource, makeFailure) => {
-    fixture.mocks.configuredAgentIds = ["default"];
+  async (failureSource, makeFailure, recovers, configuredAgentIds) => {
+    fixture.mocks.configuredAgentIds = [...configuredAgentIds];
     const cfg = {};
     const entered = createDeferred<AbortSignal>();
     let failure!: Error;
@@ -61,15 +75,17 @@ it.each([
       });
       expect(retired.aborted).toBe(true);
       await replacement;
-      expect(await outcome).toBe(failureSource === "unrelated" ? failure : undefined);
-      expect(preparation).toHaveBeenCalledTimes(2);
-      expect(
-        getPreparedModelRuntimeSnapshot({
-          config: cfg,
-          agentId: "default",
-          agentDir: fixture.state.agentDir("default"),
-        })?.isCurrent(),
-      ).toBe(true);
+      expect(await outcome).toBe(recovers ? undefined : failure);
+      expect(preparation).toHaveBeenCalledTimes(configuredAgentIds.length + 1);
+      for (const agentId of configuredAgentIds) {
+        expect(
+          getPreparedModelRuntimeSnapshot({
+            config: cfg,
+            agentId,
+            agentDir: fixture.state.agentDir(agentId),
+          })?.isCurrent(),
+        ).toBe(true);
+      }
     } finally {
       await Promise.allSettled([startup, replacement]);
     }
