@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -419,3 +420,60 @@ it("throttles registry checks after a thrown schema preflight without offering t
   await runPackageCheck(beta);
   expect(resolveNpmChannelTag).toHaveBeenCalledTimes(1);
 });
+
+it.each(["throw", "indeterminate"])(
+  "cancels schema inspection on shutdown and joins reader cleanup: %s",
+  async (outcome) => {
+    mockPackageInstall();
+    const version = "2.0.0";
+    vi.mocked(resolveNpmChannelTag).mockResolvedValue({
+      tag: "beta",
+      version,
+      metadata: { version, nodeEngine: null, schemaVersions: supported },
+    });
+    const { runScopedSqliteInspection, withSqliteReadOnlyWorkerScope } =
+      await import("./sqlite-readonly-worker.js");
+    const entered = createDeferred<AbortSignal | undefined>();
+    const interrupted = createDeferred();
+    const cleaned = createDeferred();
+    vi.spyOn(
+      await import("../cli/update-cli/schema-preflight.js"),
+      "checkTargetDatabaseSchemasForContexts",
+    ).mockImplementationOnce(() =>
+      runScopedSqliteInspection(undefined, async (signal) => {
+        signal?.addEventListener("abort", () => interrupted.resolve(), { once: true });
+        entered.resolve(signal);
+        await interrupted.promise;
+        await cleaned.promise;
+        if (outcome === "throw") {
+          throw new Error("schema reader stopped");
+        }
+        return {
+          incompatible: [],
+          indeterminate: [{ kind: "state", path: state.stateDir, reason: "schema reader stopped" }],
+        };
+      }),
+    );
+    const info = vi.fn();
+    const checking = withSqliteReadOnlyWorkerScope(() => runPackageCheck(beta, info)).catch(
+      (err: unknown) => err,
+    );
+    const readerSignal = await entered.promise;
+    const stopped = vi.fn();
+    const stopping = lifecycle.stop().then(stopped);
+    try {
+      expect(readerSignal?.aborted).toBe(true);
+      expect(readerSignal?.reason).toBe(lifecycle.signal.reason);
+      await nextEventLoopTurn();
+      expect(stopped).not.toHaveBeenCalled();
+    } finally {
+      interrupted.resolve();
+      cleaned.resolve();
+      await stopping;
+    }
+    expect(await checking).toBe(lifecycle.signal.reason);
+    expect(info).not.toHaveBeenCalled();
+    expect(getUpdateAvailable()).toBeNull();
+    expect(readConfigMachineState("update.checkState")).toBeUndefined();
+  },
+);

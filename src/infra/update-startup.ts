@@ -534,11 +534,21 @@ async function runGatewayUpdateCheckOwned(
   const canOfferPackage = async (version: string, schemas: OpenClawSchemaVersions) => {
     const message = "skipping package update: database-schema-preflight";
     try {
-      const { checkTargetDatabaseSchemasForContexts, hasSchemaRefusal } =
-        await import("../cli/update-cli/schema-preflight.js");
-      const result = await checkTargetDatabaseSchemasForContexts(schemas, [
-        { config: cfg, env: process.env },
+      const [
+        { checkTargetDatabaseSchemasForContexts, hasSchemaRefusal },
+        { runScopedSqliteInspection, withSqliteReadOnlyWorkerScope },
+      ] = await Promise.all([
+        import("../cli/update-cli/schema-preflight.js"),
+        import("./sqlite-readonly-worker.js"),
       ]);
+      params.signal.throwIfAborted();
+      const result = await runScopedSqliteInspection(params.signal, (signal) =>
+        withSqliteReadOnlyWorkerScope(
+          () => checkTargetDatabaseSchemasForContexts(schemas, [{ config: cfg, env: process.env }]),
+          { signal: signal ?? params.signal, deadlineOwnedByCaller: false },
+        ),
+      );
+      params.signal.throwIfAborted();
       if (!hasSchemaRefusal(result)) {
         return true;
       }
@@ -548,6 +558,7 @@ async function runGatewayUpdateCheckOwned(
         indeterminate: result.indeterminate.length,
       });
     } catch (err) {
+      params.signal.throwIfAborted();
       params.log.info(message, { version, error: String(err) });
     }
     return false;
