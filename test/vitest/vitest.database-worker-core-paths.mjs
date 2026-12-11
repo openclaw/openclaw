@@ -975,6 +975,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner/compact.delegate-resources.test.ts",
   "src/agents/embedded-agent-runner/compact.foreground-resources.test.ts",
   "src/agents/embedded-agent-runner/compact.hooks.test.ts",
+  "src/agents/embedded-agent-runner/run-entry.fallback-transcript.test.ts",
   "src/agents/embedded-agent-runner/compact.sandbox-info.test.ts",
   "src/agents/embedded-agent-runner/compact.native-cli.test.ts",
   "src/agents/embedded-agent-runner/compact.queued-successor.test.ts",

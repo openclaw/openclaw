@@ -893,16 +893,17 @@ const daybreakCyber: ModelCatalogEntry = {
 };
 
 it.each([
-  { programs: { cyber: ["standard"] }, expected: undefined },
+  { programs: { cyber: ["standard"] }, expected: "standard" },
+  { programs: { cyber: [] }, expected: "standard" },
   { programs: undefined, expected: "daybreak_blue" },
 ] satisfies {
   programs: ModelCatalogEntry["availableAccessPrograms"];
   expected: CyberAccessProgram | undefined;
-}[])("submits a saved draft choice with advertised programs $programs", async (scenario) => {
+}[])("submits a compatible draft choice with advertised programs $programs", async (scenario) => {
   const model: ModelCatalogEntry = {
     ...sol,
     availableAccessPrograms: scenario.programs,
-    cyberAccessProgramDefault: "standard",
+    cyberAccessProgramDefault: "daybreak_blue",
   };
   const { context, control } = setup([daybreakMainline, model]);
   const agent = { id: "main", model: { primary: `openai/${model.id}` } };
