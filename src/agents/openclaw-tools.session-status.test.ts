@@ -532,6 +532,37 @@ describe("session_status tool", () => {
     }
   });
 
+  it("reports live background work and waiting without inventing idle facts", async () => {
+    resetSessionStore({ main: fixtureSession("s1") });
+    const activity = {
+      backgroundProcessCount: 1,
+      waitingForBackgroundProcess: true,
+      yieldWaitReasons: ["children", "background-command"],
+    };
+    let session: { sessionId: string } & Partial<typeof activity> = {
+      sessionId: "s1",
+      ...activity,
+    };
+    agentToolGatewayCallMock.mockImplementation((opts: { method?: string }) =>
+      opts.method === "sessions.describe" ? Promise.resolve({ session }) : callGatewayMock(opts),
+    );
+    const tool = getSessionStatusTool("main", { callGateway: agentToolGatewayCallMock });
+    const busy = await tool.execute("busy", {});
+    expect(busy.details).toMatchObject(activity);
+    expect(Value.Check(tool.outputSchema!, busy.details)).toBe(true);
+    expect((busy.content[0] as { text: string }).text).toContain("Background commands: 1");
+    expect((busy.content[0] as { text: string }).text).toContain(
+      "Waiting for child results, a command to finish.",
+    );
+
+    session = { sessionId: "s1" };
+    const idle = await tool.execute("idle", {});
+    expect(idle.details).not.toHaveProperty("backgroundProcessCount");
+    expect(idle.details).not.toHaveProperty("waitingForBackgroundProcess");
+    expect(idle.details).not.toHaveProperty("yieldWaitReasons");
+    expect((idle.content[0] as { text: string }).text).not.toContain("Background commands:");
+  });
+
   it("reports session capabilities from the Gateway tool inventory on request", async () => {
     resetSessionStore({ main: fixtureSession("s1") });
     agentToolGatewayCallMock.mockImplementation((opts: { method?: string }) =>

@@ -510,6 +510,15 @@ export function createSessionsListTool(opts?: {
           ...(contextTokens !== undefined ? { contextTokens } : {}),
           ...(totalTokens !== undefined ? { totalTokens } : {}),
           ...(status ? { status } : {}),
+          ...(entry.backgroundProcessCount !== undefined
+            ? { backgroundProcessCount: entry.backgroundProcessCount }
+            : {}),
+          ...(entry.waitingForBackgroundProcess !== undefined
+            ? { waitingForBackgroundProcess: entry.waitingForBackgroundProcess }
+            : {}),
+          ...(entry.yieldWaitReasons !== undefined
+            ? { yieldWaitReasons: entry.yieldWaitReasons }
+            : {}),
           ...(abortedLastRun !== undefined ? { abortedLastRun } : {}),
           ...(childSessions ? { childSessions } : {}),
         };

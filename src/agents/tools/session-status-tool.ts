@@ -7,6 +7,7 @@ import type {
 } from "../../auto-reply/thinking.js";
 import { resolveSessionStorePathCore, type SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { GatewaySessionRow } from "../../gateway/session-utils.types.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
   buildAgentMainSessionKey,
@@ -533,9 +534,9 @@ export function createSessionStatusTool(opts?: {
             normalizeVisibilityTargetSessionKey(scopedResolved.key, agentId) ===
               normalizeVisibilityTargetSessionKey(currentSessionKey, requesterAgentId))
         ) {
-          return;
+          return undefined;
         }
-        const described = await gatewayCall<{ session: { sessionId?: string } | null }>({
+        const described = await gatewayCall<{ session: GatewaySessionRow | null }>({
           method: "sessions.describe",
           params: { key: scopedResolved.key, agentId },
         });
@@ -543,6 +544,7 @@ export function createSessionStatusTool(opts?: {
         if (described.session?.sessionId !== scopedResolved.entry.sessionId) {
           throw new Error(`Session not visible from session tools: ${requestedKeyInput}`);
         }
+        return described.session;
       };
       await assertStatusVisible();
 
@@ -724,7 +726,47 @@ ${JSON.stringify(routeDetails)}
             stateChanges ? formatSessionStateChanges({ stateVersion, stateChanges }) : undefined,
             capabilities ? formatSessionCapabilities(capabilities) : undefined,
           ].filter((block): block is string => Boolean(block));
-          const visibleStatusText = [statusText, ...extraBlocks].join("\n\n");
+          const visibleSession = await assertStatusVisible();
+          const activityRow =
+            visibleSession ??
+            (gatewayScoped
+              ? (
+                  await gatewayCall<{ session: GatewaySessionRow | null }>({
+                    method: "sessions.describe",
+                    params: { key: scopedResolved.key, agentId },
+                  })
+                ).session
+              : undefined);
+          const activity = {
+            ...(activityRow?.backgroundProcessCount !== undefined
+              ? { backgroundProcessCount: activityRow.backgroundProcessCount }
+              : {}),
+            ...(activityRow?.waitingForBackgroundProcess !== undefined
+              ? { waitingForBackgroundProcess: activityRow.waitingForBackgroundProcess }
+              : {}),
+            ...(activityRow?.yieldWaitReasons !== undefined
+              ? { yieldWaitReasons: activityRow.yieldWaitReasons }
+              : {}),
+          };
+          const waitLabels = {
+            children: "child results",
+            "background-command": "a command to finish",
+            message: "a message",
+          };
+          const waitingFor = activity.yieldWaitReasons
+            ?.map((reason) => waitLabels[reason])
+            .join(", ");
+          const activityText = [
+            activity.backgroundProcessCount !== undefined
+              ? `Background commands: ${activity.backgroundProcessCount}`
+              : undefined,
+            waitingFor ? `Waiting for ${waitingFor}.` : undefined,
+          ]
+            .filter(Boolean)
+            .join("\n");
+          const visibleStatusText = [statusText, activityText, ...extraBlocks]
+            .filter(Boolean)
+            .join("\n\n");
           const modelOverrideForResult =
             modelRaw === undefined
               ? undefined
@@ -734,7 +776,6 @@ ${JSON.stringify(routeDetails)}
                   : resultOverrideModel
                 : null;
 
-          await assertStatusVisible();
           return textResult(visibleStatusText, {
             ok: true,
             sessionKey: scopedResolved.key,
@@ -752,6 +793,7 @@ ${JSON.stringify(routeDetails)}
                 }
               : {}),
             statusText: visibleStatusText,
+            ...activity,
             ...(capabilities ? { capabilities } : {}),
             ...routeDetails,
           });
