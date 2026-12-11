@@ -246,15 +246,49 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     );
   });
 
-  it.each(["", "NO_REPLY"])("rejects a result-required ordinary completion %j", async (text) => {
+  it("rejects a result-required ordinary empty completion", async () => {
     const context = buildPreparedContext(createContextEngine());
     context.params.terminalReplyExpectation = "result-required";
-    executeMock.mockResolvedValue({ text, rawText: text });
+    executeMock.mockResolvedValue({ text: "", rawText: "" });
 
     await expect(runPreparedCliAgent(context)).rejects.toMatchObject({
       reason: "empty_response",
     });
   });
+
+  it.each([
+    {
+      verdict: "missing result",
+      output: {},
+      expected: {
+        error: { kind: "incomplete_turn", fallbackSafe: false },
+        terminalReply: { disposition: "empty" },
+      },
+    },
+    {
+      verdict: "an interrupted turn",
+      output: { terminalInterruption: { reason: "aborted" as const } },
+      expected: { aborted: true, providerStarted: true, stopReason: "aborted" },
+    },
+    {
+      verdict: "a yielded turn",
+      output: { yielded: true as const },
+      expected: { yielded: true, livenessState: "paused", stopReason: "end_turn" },
+    },
+  ] satisfies Array<{ verdict: string; output: object; expected: Record<string, unknown> }>)(
+    "settles a result-required NO_REPLY as $verdict",
+    async ({ output, expected }) => {
+      const context = buildPreparedContext(createContextEngine());
+      context.params.terminalReplyExpectation = "result-required";
+      executeMock.mockResolvedValue({ text: "NO_REPLY", rawText: "NO_REPLY", ...output });
+
+      const result = await runPreparedCliAgent(context);
+      expect(result.meta).toMatchObject(expected);
+      if ("error" in expected) {
+        expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
+      }
+    },
+  );
 
   it("finalizes full post-bootstrap history with transcript turn text", async () => {
     const { bootstrap, afterTurn, maintain, dispose } = createLifecycle();
