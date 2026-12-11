@@ -462,21 +462,23 @@ it("uses Standard for a model's authoritative Standard-only capability without c
   }
 });
 
-it.each<[string[], Partial<FastState>]>([
-  [
-    ["default", "priority"],
-    { active: true, currentOverride: "on", label: "Fast", disabled: false },
-  ],
-  [
-    ["default"],
-    { active: false, currentOverride: "off", label: "Standard", disabled: true, supported: false },
-  ],
-])("recovers saved Ultrafast with tiers %j", (serviceTiers, expected) => {
-  expectFast(fastRoute({ supportsServiceTierRecovery: true, serviceTiers }), {
-    ...expected,
-    ultrafastSupported: false,
-  });
-});
+it.each([
+  { serviceTiers: ["default", "priority"] },
+  { serviceTiers: ["default"] },
+  { serviceTiers: [] },
+])(
+  "keeps blocked Ultrafast saved without claiming another speed is selected (%j)",
+  ({ serviceTiers }) => {
+    expectFast(fastRoute({ supportsServiceTierRecovery: true, serviceTiers }), {
+      active: false,
+      currentOverride: "",
+      persistedOverride: "ultrafast",
+      disabled: false,
+      supported: true,
+      ultrafastSupported: false,
+    });
+  },
+);
 
 it("preserves the wire preference without route recovery capability", () => {
   expectFast(

@@ -52,6 +52,7 @@ export type ChatFastModeSelectState = {
   currentOverride: ChatFastModeSelectValue;
   /** Saved session choice; an empty value still inherits the configured tier. */
   persistedOverride: ChatFastModeSelectValue;
+  selectionUnavailable?: boolean;
   disabled: boolean;
   /** Resolved speed label, separate from the saved preference. */
   label: string;
@@ -523,15 +524,20 @@ export function resolveChatFastModeSelectState(input: {
     ({ runtime }) =>
       runtime?.serviceTiers !== undefined && !runtime.serviceTiers.includes("ultrafast"),
   );
-  const effectiveMode = standardOnly
-    ? false
-    : savedMode === "ultrafast" &&
-        canRecoverRejectedTier &&
-        ultrafastUnavailable &&
-        requestSupported
-      ? true
-      : savedMode;
-  // Capability changes the effective choice without rewriting the saved session preference.
+  if (isOpenAI && canRecoverRejectedTier && savedMode === "ultrafast" && ultrafastUnavailable) {
+    return {
+      active: false,
+      currentOverride: "",
+      persistedOverride: configuredOverride,
+      selectionUnavailable: true,
+      disabled: !input.connected || input.loading || !input.gatewayAvailable,
+      label: t("chat.modelControls.ultrafastUnavailable"),
+      nextValue: requestSupported && !standardOnly ? "off" : "",
+      supported: true,
+      ultrafastSupported: false,
+    };
+  }
+  const effectiveMode = standardOnly ? false : savedMode;
   const currentOverride =
     isOpenAI || standardOnly
       ? effectiveMode === true

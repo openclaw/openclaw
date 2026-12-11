@@ -71,7 +71,9 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
         showReasoning
           ? props.fastMode.active
             ? `${label} · ${speedLabel}`
-            : label
+            : props.fastMode.selectionUnavailable
+              ? `${label} · ${props.fastMode.label}`
+              : label
           : `${label}: ${props.fastMode.label}`,
         props.fastMode.hint,
       ]
@@ -84,7 +86,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       : triggerTitle;
     const speedOptions: { value: ChatFastModeSelectValue; label: string; disabled?: boolean }[] = [
       {
-        value: props.fastMode.nextValue === "" ? "" : "off",
+        value: "off",
         label: t("chat.modelControls.standard"),
       },
       ...(props.fastMode.nextValue === ""
@@ -100,8 +102,9 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
           ]
         : []),
     ];
-    const selectedSpeed =
-      props.fastMode.currentOverride === "auto"
+    const selectedSpeed = props.fastMode.selectionUnavailable
+      ? undefined
+      : props.fastMode.currentOverride === "auto"
         ? "auto"
         : ultrafast
           ? "ultrafast"

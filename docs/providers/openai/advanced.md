@@ -183,8 +183,11 @@ fallback even with explicit `agentRuntime.id: "codex"`; see
     for the direct Responses route without updating OpenClaw. If both the model
     and the selected API account declare tiers, only tiers in both lists are
     available. Standard remains available. An incompatible Fast or Ultrafast
-    request stops locally; OpenClaw does not substitute another paid tier. A
-    model with no declaration keeps the existing route behavior. Custom endpoints
+    request stops locally; OpenClaw does not substitute another paid tier. If
+    your saved Ultrafast speed is unavailable, the picker leaves the choices
+    unselected. Choose Standard or an available Fast speed to update the chat,
+    or keep your preference until Ultrafast returns. A model with no declaration
+    keeps the existing route behavior. Custom endpoints
     and ChatGPT account catalogs retain their own tier policy.
 
     If a response to an Ultrafast request echoes a different `service_tier`,
