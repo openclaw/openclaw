@@ -890,3 +890,62 @@ it("backfills terminal fallback models and clears previews when the newest messa
     expect(cleared).not.toHaveProperty("lastAssistantMessage");
   });
 });
+
+it("adopts a newer catalog publication that arrives during projection renewal", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const key = "agent:main:catalog-overlap";
+    seedRow(key, {
+      sessionId: "catalog-overlap",
+      updatedAt: 1,
+      providerOverride: "unit-test",
+      modelOverride: "fixture",
+      visibility: "shared",
+    });
+    const catalog = (contextTokens: number) => [
+      {
+        id: "fixture",
+        name: "Fixture",
+        provider: "unit-test",
+        contextWindow: contextTokens,
+        contextTokens,
+      },
+    ];
+    let published = catalog(8_192);
+    const read = vi.fn(async () => published);
+    const captured = createDeferredCore();
+    const release = createDeferredCore();
+    const publish = (contextTokens: number) => {
+      published = catalog(contextTokens);
+      notifyPreparedModelRuntimePublication({
+        phase: "catalog-published",
+        modelFactsChanged: true,
+      });
+    };
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, getModelCatalog: read });
+    const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+    const client = identifiedClient("owner@example.com");
+    const list = () => listSessions({ context, client, request: {} });
+    expect((await list()).sessions).toMatchObject([{ key, contextTokens: 8_192 }]);
+    read.mockImplementationOnce(async () => {
+      const snapshot = published;
+      captured.resolve();
+      await release.promise;
+      return snapshot;
+    });
+    let materializing: Promise<void> | undefined;
+    try {
+      publish(16_384);
+      materializing = projection.ensureMaterialized();
+      await withinTest(captured.promise, signal);
+      publish(32_768);
+    } finally {
+      release.resolve();
+      await materializing;
+    }
+    expect((await list()).sessions).toMatchObject([{ key, contextTokens: 32_768 }]);
+  });
+});
