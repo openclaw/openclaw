@@ -365,13 +365,15 @@ export function* assembleOpenClawCodingTools(
     ? capabilityProfile.policy.sessionToolDenylist
     : capabilityProfile.policy.explicitToolDenylist;
   // Children inherit the turn's full denylist, including sender, group and run policy.
-  const requesterToolDenylist = capabilityProfile.policy.explicitToolDenylist.concat(
-    capabilityProfile.policy.inheritedToolPolicy?.deny ?? [],
-    ownerOnlyCoreToolDenylist,
+  const requesterToolDenylist = options?.requesterToolDenylistRef ?? [];
+  requesterToolDenylist.splice(
+    0,
+    requesterToolDenylist.length,
+    ...capabilityProfile.policy.explicitToolDenylist,
+    ...(capabilityProfile.policy.inheritedToolPolicy?.deny ?? []),
+    ...ownerOnlyCoreToolDenylist,
   );
-  const inheritedToolDenylist = requesterToolDenylist.concat(
-    capabilityProfile.policy.inheritedToolPolicyForSpawn?.deny ?? [],
-  );
+  const inheritedToolDenylist = options?.inheritedToolDenylistRef ?? [];
   const delegatedToolDenyFloor = prepareDelegatedToolDenyFloor(
     capabilityProfile,
     ownerOnlyCoreToolDenylist,
@@ -686,6 +688,8 @@ export function* assembleOpenClawCodingTools(
     tools: exportedTools,
     inheritedToolAllowlist,
     requesterToolAllowlist,
+    inheritedToolDenylist,
+    requesterToolDenylist,
     includeOpenClawTools,
     isMemoryFlushRun,
   });

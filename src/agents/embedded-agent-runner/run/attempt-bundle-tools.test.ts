@@ -96,6 +96,8 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         cronCreatorToolAllowlistCaptureRef: {},
         inheritedToolAllowlist,
         requesterToolAllowlist: [],
+        inheritedToolDenylist: [],
+        requesterToolDenylist: [],
         additionalInheritedToolNamesRef: [],
         localModelLeanPreserveToolNames: [],
         runtimeCapabilityProfile: resolveConversationCapabilityProfile({}),
@@ -166,6 +168,8 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       tools: input.preparedToolBase.toolsRaw,
       inheritedToolAllowlist: input.preparedToolBase.inheritedToolAllowlist,
       requesterToolAllowlist: input.preparedToolBase.requesterToolAllowlist,
+      inheritedToolDenylist: input.preparedToolBase.inheritedToolDenylist,
+      requesterToolDenylist: input.preparedToolBase.requesterToolDenylist,
       includeOpenClawTools: true,
       isMemoryFlushRun: false,
     });
@@ -174,7 +178,8 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       diagnostics: [],
     }));
     await prepare(input);
-    expect(input.preparedToolBase.inheritedToolAllowlist).toEqual(["sessions_create"]);
+    expect(input.preparedToolBase.inheritedToolAllowlist).toEqual([]);
+    expect(input.preparedToolBase.inheritedToolDenylist).toContain("*");
     expect(input.preparedToolBase.requesterToolAllowlist).toEqual(["sessions_spawn"]);
   });
 

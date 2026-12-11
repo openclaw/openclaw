@@ -15,6 +15,7 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import { captureEffectiveChildToolPolicy } from "../../agent-tools.inheritance.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
@@ -23,7 +24,6 @@ import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
   readToolAllowlistIntersection,
-  replaceWithEffectiveToolAllowlist,
 } from "../../tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../../tool-schema-projection.js";
 import {
@@ -60,6 +60,8 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     fixedListing,
     inheritedToolAllowlist,
     requesterToolAllowlist,
+    inheritedToolDenylist,
+    requesterToolDenylist,
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
     runtimeCapabilityProfile,
@@ -303,7 +305,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         executable,
         (tool) => getPluginToolMeta(tool),
       );
-      if (inheritedToolAllowlist?.length) {
+      if (inheritedToolAllowlist) {
         // Runtime availability limits this turn; independently approved workspace
         // capabilities remain delegable under the same final runtime cap.
         const inheritableTools = [
@@ -313,10 +315,14 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
             effectiveToolsAllow,
           ),
         ];
-        if (runtimeCapabilityProfile.policy.delegatedToolPolicy?.allow === undefined) {
-          replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, inheritableTools);
-        }
-        replaceWithEffectiveToolAllowlist(requesterToolAllowlist, inheritableTools);
+        captureEffectiveChildToolPolicy({
+          capabilityProfile: runtimeCapabilityProfile,
+          tools: inheritableTools,
+          inheritedToolAllowlist,
+          requesterToolAllowlist,
+          inheritedToolDenylist,
+          requesterToolDenylist,
+        });
       }
       recordQuarantine({
         diagnostics: schemaProjection.diagnostics,

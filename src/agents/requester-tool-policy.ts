@@ -130,12 +130,15 @@ function policyFromEnvelope(
   const deny = completion
     ? (envelope.delegatedToolPolicy?.requesterDeny ?? envelope.inheritedToolDeny)
     : envelope.inheritedToolDeny;
-  const allow = completion
-    ? (envelope.delegatedToolPolicy?.requesterAllow ?? envelope.inheritedToolAllow)
-    : envelope.inheritedToolAllow;
-  return allow.length > 0 || deny.length > 0
+  const requesterAllow = completion ? envelope.delegatedToolPolicy?.requesterAllow : undefined;
+  const allow =
+    requesterAllow !== undefined
+      ? attachToolAllowlistIntersection([...requesterAllow], [[...requesterAllow]])
+      : envelope.inheritedToolAllow;
+  const restrictAllow = requesterAllow !== undefined || allow.length > 0;
+  return restrictAllow || deny.length > 0
     ? {
-        ...(allow.length > 0 ? { allow } : {}),
+        ...(restrictAllow ? { allow } : {}),
         ...(deny.length > 0 ? { deny } : {}),
       }
     : undefined;

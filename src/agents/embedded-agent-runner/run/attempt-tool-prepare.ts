@@ -246,6 +246,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const cronCreatorToolAllowlistCaptureRef: CronToolsAllowCaptureRef = {};
   const inheritedToolAllowlist: string[] = [];
   const requesterToolAllowlist: string[] = [];
+  const inheritedToolDenylist: string[] = [];
+  const requesterToolDenylist: string[] = [];
   const additionalInheritedToolNamesRef: string[] = [];
   const generationCleanups: Array<(reason: string) => Promise<void>> = [];
   const retiringGenerations = new Set<Promise<void>>();
@@ -491,6 +493,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         forceMessageTool: attempt.forceMessageTool,
         inheritedToolAllowlistRef: inheritedToolAllowlist,
         requesterToolAllowlistRef: requesterToolAllowlist,
+        inheritedToolDenylistRef: inheritedToolDenylist,
+        requesterToolDenylistRef: requesterToolDenylist,
         additionalInheritedToolNamesRef,
         cronCreatorToolAllowlistRef: cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
@@ -636,6 +640,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       requireExplicitMessageTarget,
       inheritedToolAllowlist,
       requesterToolAllowlist,
+      inheritedToolDenylist,
+      requesterToolDenylist,
       additionalInheritedToolNamesRef,
       localModelLeanEnabled,
       localModelLeanPreserveToolNames,

@@ -133,6 +133,8 @@ async function plan(
       requireExplicitMessageTarget: false,
       inheritedToolAllowlist: [],
       requesterToolAllowlist: [],
+      inheritedToolDenylist: [],
+      requesterToolDenylist: [],
       additionalInheritedToolNamesRef: [],
       localModelLeanEnabled: false,
       localModelLeanPreserveToolNames: [],

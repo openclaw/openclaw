@@ -29,6 +29,11 @@ const parent = "agent:front:subagent:parent";
 function capture(capabilityProfile: ReturnType<typeof resolveProfile>, names: string[]) {
   const inheritedToolAllowlist: string[] = [];
   const requesterToolAllowlist: string[] = [];
+  const inheritedToolDenylist: string[] = [];
+  const requesterToolDenylist = [
+    ...capabilityProfile.policy.explicitToolDenylist,
+    ...(capabilityProfile.policy.inheritedToolPolicy?.deny ?? []),
+  ];
   captureChildToolAllowlist({
     capabilityProfile,
     tools: project(capabilityProfile, names).map((name) => ({
@@ -40,23 +45,31 @@ function capture(capabilityProfile: ReturnType<typeof resolveProfile>, names: st
     })),
     inheritedToolAllowlist,
     requesterToolAllowlist,
+    inheritedToolDenylist,
+    requesterToolDenylist,
     includeOpenClawTools: true,
     isMemoryFlushRun: false,
   });
-  return { inheritedToolAllowlist, requesterToolAllowlist };
+  return {
+    inheritedToolAllowlist,
+    requesterToolAllowlist,
+    inheritedToolDenylist,
+    requesterToolDenylist,
+  };
 }
 
-function capturedChain(rootAllow: string[]) {
+function capturedChain(rootAllow: string[], workerAllow = ["read", "sessions_spawn", "exec"]) {
   const cfg = config(undefined, rootAllow);
   cfg.agents!.entries!.front!.tools = { allow: rootAllow };
   cfg.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = true;
-  cfg.agents!.entries!.worker = { tools: { allow: ["read", "sessions_spawn", "exec"] } };
-  const names = ["read", "sessions_create", "sessions_spawn", "exec"];
+  cfg.agents!.entries!.worker = { tools: { allow: workerAllow } };
+  const names = ["read", "write", "sessions_create", "sessions_spawn", "exec"];
   const root = profile(cfg);
   const rootCapture = capture(root, names);
   const stored = {
     ...entry([]),
     inheritedToolAllow: rootCapture.inheritedToolAllowlist,
+    inheritedToolDeny: rootCapture.inheritedToolDenylist,
     delegatedToolPolicy: select({ config: cfg, floor: prepareFloor(root), ...rootCapture }),
   };
   const worker = profile(cfg, {
@@ -73,6 +86,7 @@ function capturedChain(rootAllow: string[]) {
     ...preserveSessionInheritedToolPolicy({
       inheritedToolPolicyVersion: 1,
       inheritedToolAllow: workerCapture.inheritedToolAllowlist,
+      inheritedToolDeny: workerCapture.inheritedToolDenylist,
       delegatedToolPolicy: selectChild(cfg, prepareFloor(worker), {
         targetAgentId: "worker",
         ...workerCapture,
@@ -97,12 +111,33 @@ it("retains disjoint captured ancestor ceilings through persistence and revocati
   expect(project(resumed(), ["exec"])).toEqual([]);
 });
 
+it("retains the immediate worker ceiling after its config broadens and the grant is revoked", () => {
+  const { cfg, helper, store, resumed } = capturedChain(
+    ["read", "write", "sessions_create", "sessions_spawn"],
+    ["read", "sessions_spawn"],
+  );
+  cfg.agents!.entries!.worker!.tools!.allow!.push("write");
+  expect(project(resumed(), ["read", "write"])).toEqual(["read"]);
+  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
+  expect(project(resumed(), ["read", "write"])).toEqual(["read"]);
+  store[helper]!.delegatedToolPolicy = undefined;
+  expect(project(resumed(), ["read", "write"])).toEqual(["read"]);
+});
+
 it("caps nested completion by the target's captured allow floor after revocation", () => {
   const { cfg, helper, store } = capturedChain(["read", "sessions_spawn"]);
   const completion = () => completionProfile(cfg, helper, child, "child-id", store);
   expect(project(completion(), ["read", "exec"])).toEqual(["read", "exec"]);
   cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
   expect(project(completion(), ["read", "exec"])).toEqual(["read"]);
+});
+
+it("keeps an empty captured requester ceiling on completion", () => {
+  const { cfg, helper, store } = capturedChain(["read", "sessions_spawn"]);
+  store[helper]!.delegatedToolPolicy!.requesterAllow = [];
+  expect(
+    project(completionProfile(cfg, helper, child, "child-id", store), ["read", "exec"]),
+  ).toEqual([]);
 });
 
 it("keeps a deny-only continuation when its worker enables local allowlist delegation", () => {
