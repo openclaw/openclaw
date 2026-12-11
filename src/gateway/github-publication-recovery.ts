@@ -196,7 +196,6 @@ async function recoverGitHubPublicationWorkspace(
   await recoverGitHubPublicationBranchAndIndex({
     cwd: worktree.path,
     requestId: row.request_id,
-    branch: worktree.branch,
     sourceHeadCommit: row.source_head_commit,
     workspaceTree: row.workspace_tree,
     assertCustody,
