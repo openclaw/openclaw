@@ -72,6 +72,34 @@ describe("models-config merge", () => {
     }
   });
 
+  it("keeps a discovered model route under metadata-only configured rows", () => {
+    const chatgptRoute = {
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    } as const;
+    const discovered: ExistingProviderConfig = {
+      baseUrl: "https://api.openai.com/v1",
+      api: "openai-chatgpt-responses",
+      auth: "oauth",
+      models: [model({ id: "gpt-6.1-sol", ...chatgptRoute })],
+    };
+    const configured = {
+      timeoutSeconds: 300,
+      models: [{ id: "gpt-6.1-sol", name: "GPT-6.1 Sol", contextTokens: 272_000, api: undefined }],
+    } as unknown as ExistingProviderConfig;
+    const discoveryPass = merge.mergeProviderModels(discovered, configured, {
+      providerId: "openai",
+    });
+    const planned = merge.mergeProviders({
+      implicit: { openai: discoveryPass },
+      explicit: { openai: configured },
+    }).openai;
+    expect(planned?.models[0]).toMatchObject({ ...chatgptRoute, contextTokens: 272_000 });
+
+    const routed = merge.mergeProviderModels(discovered, { ...configured, baseUrl: configUrl });
+    expect([routed.models[0]?.api, routed.models[0]?.baseUrl]).toEqual([undefined, undefined]);
+  });
+
   it("normalizes providers, retaining valid secrets and dropping invalid stale catalogs", () => {
     const merged = mergeSecrets(merge.mergeProviders({ explicit: { openai: provider() } }), {
       invalid: provider({ baseUrl: undefined }),
