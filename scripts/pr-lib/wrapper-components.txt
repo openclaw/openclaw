@@ -1430,6 +1430,7 @@ src/infra/sqlite-staging-token.ts
 src/infra/sqlite-store.worker.ts
 src/infra/sqlite-strict.ts
 src/infra/sqlite-terminal-open-latch.ts
+src/infra/sqlite-transaction-diagnostics.ts
 src/infra/sqlite-transaction.ts
 src/infra/sqlite-user-version.ts
 src/infra/sqlite-wal-checkpoint.ts
@@ -1898,6 +1899,7 @@ src/plugins/plugin-metadata-provider-facts.ts
 src/plugins/plugin-metadata-readers.runtime.ts
 src/plugins/plugin-metadata-snapshot-input.ts
 src/plugins/plugin-metadata-snapshot-readers.ts
+src/plugins/provider-endpoint-match.ts
 src/plugins/plugin-metadata-snapshot-required.ts
 src/plugins/plugin-metadata-snapshot.runtime.ts
 src/plugins/plugin-metadata-snapshot.ts
@@ -2116,6 +2118,7 @@ src/sessions/session-key-utils.ts
 src/sessions/session-row-changes.ts
 src/sessions/session-state-events.ambient-read.ts
 src/sessions/session-state-events.prune.ts
+src/sessions/session-state-notice-text.ts
 src/sessions/session-title-source.ts
 src/sessions/session-upstream-links-publication.ts
 src/sessions/session-upstream-links.kernel.ts
@@ -2305,6 +2308,7 @@ src/state/openclaw-agent-storage-migration.ts
 src/state/openclaw-agent-storage-schema.ts
 src/state/openclaw-agent-text-search-migration.ts
 src/state/openclaw-agent-tool-usage-schema.ts
+src/state/openclaw-agent-trajectory-archive-schema.ts
 src/state/openclaw-agent-trajectory-storage-migration.ts
 src/state/openclaw-agent-transcript-fts-schema-source.ts
 src/state/openclaw-agent-transcript-fts-schema.ts
@@ -2489,6 +2493,8 @@ src/system-agent/agent-id.ts
 src/test-utils/bun-process.ts
 src/test-utils/env.ts
 src/trajectory/paths.ts
+src/trajectory/runtime-archive.sqlite.ts
+src/trajectory/runtime-payload.ts
 src/trajectory/runtime-retention.sqlite.ts
 src/utils.ts
 src/utils/absolute-deadline.ts
@@ -2674,6 +2680,7 @@ src/config/sessions/session-accessor.sqlite-worker-coordination.ts
 src/config/sessions/session-accessor.sqlite-worker-transport.ts
 src/config/sessions/session-actor-replica.ts
 src/config/sessions/session-actor-replica-index.ts
+src/config/sessions/session-actor-replica-pool.ts
 src/config/sessions/session-actor-replica-receipts.ts
 src/config/sessions/session-actor-bounded-history.ts
 src/config/sessions/session-actor-transcript-anchors.ts

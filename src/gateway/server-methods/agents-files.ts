@@ -15,7 +15,10 @@ import {
   loadAgentIdentityFromWorkspaceAsync,
 } from "../../agents/identity-file.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
-import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../../agents/workspace-bootstrap-read.js";
+import {
+  MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+  workspaceBootstrapFileMaxBytes,
+} from "../../agents/workspace-bootstrap-read.js";
 import {
   DEFAULT_BOOTSTRAP_FILENAME,
   DEFAULT_IDENTITY_FILENAME,
@@ -107,7 +110,7 @@ export async function writeWorkspaceFileOrRespond(params: {
 }): Promise<boolean> {
   const access = getAgentWorkspaceAccess(params.workspaceDir);
   if (access) {
-    if (Buffer.byteLength(params.content) > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+    if (Buffer.byteLength(params.content) > workspaceBootstrapFileMaxBytes(params.name)) {
       throw new Error("Workspace document exceeds its write bound");
     }
     params.assertCurrent?.();
@@ -142,14 +145,12 @@ async function readWorkspaceFileContent(
   try {
     const access = getAgentWorkspaceAccess(workspaceDir);
     if (access) {
-      const data = await access.bridge.readFile({
-        filePath: name,
-        maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
-      });
+      const maxBytes = workspaceBootstrapFileMaxBytes(name);
+      const data = await access.bridge.readFile({ filePath: name, maxBytes });
       if (getAgentWorkspaceAccess(workspaceDir) !== access) {
         throw new Error("Workspace access changed while reading Agent identity");
       }
-      if (data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+      if (data.length > maxBytes) {
         throw new Error("Workspace document exceeds its read bound");
       }
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);

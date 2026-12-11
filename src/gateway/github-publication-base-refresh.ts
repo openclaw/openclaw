@@ -104,12 +104,6 @@ export async function integrateManagedWorkspaceSource(
       }
     : await prepareGitHubPublicationTarget({
         worktree: owner.worktree,
-        session: {
-          agentId: owner.agentId,
-          sessionKey: owner.sessionKey,
-          sessionId: owner.sessionId,
-          lifecycleRevision: owner.lifecycleRevision,
-        },
         identity,
         assertCurrent,
       });
@@ -193,12 +187,6 @@ export async function integrateManagedWorkspaceSource(
           const git = (args: string[], input?: string) =>
             policy.require(cwd, args, { env, input, beforeRun: check });
           const probe = (args: string[]) => policy.run(cwd, args, { env, beforeRun: check });
-          if (
-            integrationSource &&
-            (await git(["symbolic-ref", "--quiet", "--short", "HEAD"])) !== owner.worktree.branch
-          ) {
-            throw new Error("The managed workspace branch changed; existing work was preserved.");
-          }
           const stagedRef = localWorkspaceBaseRefreshRef(
             createHash("sha256").update(owner.worktree.id).digest("hex"),
           );
@@ -470,12 +458,7 @@ export async function integrateManagedWorkspaceSource(
                   "The workspace Git head changed during PR preparation; saved work was preserved.",
                 );
               }
-              await git([
-                "update-ref",
-                `refs/heads/${owner.worktree.branch}`,
-                baseCommit,
-                original,
-              ]);
+              await git(["update-ref", "HEAD", baseCommit, original]);
             }
             await git(["merge", "--quit"]);
           } else {

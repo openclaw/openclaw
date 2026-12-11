@@ -118,6 +118,23 @@ row as lost through the same completion path, then deletes it. The Gateway boot 
 tells it whether the previous Gateway shut down or crashed while the command ran. An older binary reads such a row as a durable process with a missing unit
 and reports it as lost, which remains accurate.
 
+### Session inbox
+
+`session_inbox` in the shared state database is the single record of work owed to
+a session: a subagent completion, a final reply, a scheduled-run notice or a
+cross-session message. Each row names the target agent and session key, its kind, a
+producer-derived `idempotency_key` (unique, so a repeated producer commit adds
+nothing), the payload as JSON, and its state: `pending`, `appended` (the content
+is in the target's history) or `delivered`. `send_started_at` is reserved to mark a
+channel send that may have reached the platform; `attempts`, `next_attempt_at` and
+`last_error` are reserved for retries.
+
+The owner installs the STRICT table and its open-row index on first write; reads of
+absent storage create nothing. This additive table leaves state schema version 42
+unchanged, and PostgreSQL receives the equivalent first-use fragment. Older binaries
+on the same version ignore the table. Producers insert in their own write
+transaction inside the shared state worker. No producer writes rows yet.
+
 ### Linux database page cache
 
 After readiness, the Gateway samples Linux file-cache residency and checks it again
@@ -893,6 +910,15 @@ rewritten by an older build) from the stored partitions without a transcript sca
 A port skips the tables; a SQLite destination rebuilds them on its next refresh. PostgreSQL agent stores have no
 usage tables: PostgreSQL admission requires the generated agent catalog, so a new table needs a schema step there,
 and PostgreSQL usage reports keep reading the stored quarter partitions.
+
+With the tables, the usage refresh creates one index on `session_nodes`: `session_nodes_usage_creator` on
+`session_key` and an expression over `entry_json` that holds the session ID, update time, created actor, delivery,
+model fields and family session IDs the Usage overview reads. The expression is NULL for an entry whose JSON or
+identity is invalid, so every write of `entry_json` succeeds, also from older builds, which keep the index current.
+The overview reads these fields from the index only, never the entry. Before the write transaction that creates the
+index, the refresh reads the same entries without holding a lock, so appends never wait for a cold build. The index
+adds no column and is not unique, so the schema check of current and older builds accepts it, and `min_reader` is
+unchanged. A port does not copy it; a SQLite destination creates it with the tables.
 
 ### Usage-ranked tool index
 

@@ -85,7 +85,7 @@ export async function runEmbeddedAttemptPromptPhase(
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { supportsTurnInstructionReferences },
+    transcriptPolicy: { supportsTurnInstructionReferences, preserveSignedThinkingBeforeCompaction },
     transport: { effectiveAgentTransport, effectiveExtraParams, streamStrategy },
   } = sessionRuntime;
   const { effectiveFsWorkspaceOnly, effectiveWorkspace, sandbox, sessionAgentId } = input.setup;
@@ -245,6 +245,7 @@ export async function runEmbeddedAttemptPromptPhase(
             );
             activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
               sessionManager.buildSessionContext().messages,
+              { preserveSignedThinking: preserveSignedThinkingBeforeCompaction },
             );
           } catch (err) {
             log.warn(
