@@ -667,15 +667,17 @@ it("saves paraphrases with their own verified date clauses and recovers an older
     ...(date_clause && { date_clause }),
   });
   const summary = event("The Orchard committee held its meeting.", "2022-03-02");
-  const incomplete = await run({
-    operation: "complete",
-    file,
-    result: { excerpt, items: [summary] },
-  });
-  expect(incomplete).toMatchObject({
-    completed: [],
-    nextAction: expect.stringContaining("date_clause"),
-  });
+  for (const date_clause of [undefined, "on March 2, 2022"]) {
+    const incomplete = await run({
+      operation: "complete",
+      file,
+      result: { excerpt, items: [{ ...summary, date_clause }] },
+    });
+    expect(incomplete).toMatchObject({
+      completed: [],
+      nextAction: expect.stringContaining("date_clause"),
+    });
+  }
   expect(await checkpoints.lookup(key(path))).toBeUndefined();
   expect(await hits("Orchard")).toHaveLength(0);
   const saved = await run({

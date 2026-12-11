@@ -125,11 +125,12 @@ completed path with the same hash is already covered. Leave all originals intact
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
-2. Read each pending file with `read`. For a dated claim, put the exact clause
-   about that claim in `date_clause`, copied from `result.excerpt`. Include the
-   date and the words that say what it dates. The claim may paraphrase that clause.
-   Keep the source’s precision and distinguish an event from a due date or a
-   validity period. Leave the date unset if only the filename or another event supplies it.
+2. Read each pending file with `read`. When the source dates an event, set
+   `occurred_at` at the stated precision. Use `due_at` for a commitment’s
+   deadline and `valid_from` or `expires_at` for validity. In each dated item,
+   copy the whole clause about that event from `result.excerpt` into `date_clause`.
+   Include what happened as well as the date, even if the claim paraphrases it.
+   Omit a date supplied only by a filename or a different event.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned file reference, and
    `result: {excerpt, items}`. Quote a verbatim passage from **that source** as

@@ -20,7 +20,7 @@ const claim = Type.Object(
       Type.String({
         minLength: 1,
         description:
-          "Exact clause from the excerpt that dates this claim. Include its subject, event, date and any deadline or validity wording.",
+          "Copy the whole clause from the excerpt: what happened, its date and any deadline or validity wording. A date phrase alone is incomplete.",
       }),
     ),
   },
@@ -147,10 +147,11 @@ function datedAssertion(
       continue;
     }
     const prefix = text.slice(0, match.index) + (g.qualifier ?? "");
+    const roleCue = field === "occurred_at" ? undefined : dateRoles[field].exec(prefix);
     if (
       field === "occurred_at"
         ? Object.values(dateRoles).some((role) => role.test(prefix))
-        : !dateRoles[field].test(prefix)
+        : !roleCue
     ) {
       continue;
     }
@@ -181,7 +182,7 @@ function datedAssertion(
       continue;
     }
     matched = true;
-    words.push(text.slice(offset, match.index));
+    words.push(text.slice(offset, Math.max(offset, roleCue?.index ?? match.index)));
     offset = match.index + match[0].length;
   }
   words.push(text.slice(offset, end));
@@ -221,8 +222,11 @@ function citedDate(
         start,
         end: start + witnessText.length,
       });
-      if (!witness.matched || witness.conflict || !/[\p{L}\p{N}]/u.test(witness.assertion)) {
+      if (!witness.matched || witness.conflict) {
         return false;
+      }
+      if (!/[\p{L}\p{N}]/u.test(witness.assertion)) {
+        return "need-clause";
       }
       start = excerpt.indexOf(witnessText, start + witnessText.length);
     } while (start >= 0);

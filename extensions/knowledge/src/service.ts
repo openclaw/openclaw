@@ -560,7 +560,7 @@ export function createKnowledgeService(
                   return {
                     completed: [],
                     nextAction:
-                      "A paraphrased claim has a date but no source clause linking it to that event. Retry with date_clause copied verbatim from result.excerpt for each such claim, including its date and role. Omit any date that belongs to a different event.",
+                      "Retry this file with the whole source clause in date_clause for each dated paraphrase. Copy the words that identify the event together with its date from result.excerpt. Keep any due or validity wording. Omit the date if it belongs to a different event.",
                   };
                 }
                 let counts;
