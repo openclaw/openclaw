@@ -18,7 +18,12 @@ import {
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
-import { getPrimaryIdentityId, getSelfIdentity, getSenderIdentity } from "../../identity.js";
+import {
+  getComparableIdentityValues,
+  getPrimaryIdentityId,
+  getSelfIdentity,
+  getSenderIdentity,
+} from "../../identity.js";
 import {
   resolveWhatsAppCommandAuthorized,
   resolveWhatsAppInboundPolicy,
@@ -529,7 +534,10 @@ export async function processMessage(params: {
                       if (
                         !row ||
                         (edit &&
-                          (!row.senderIds.some((id) => edit.senderIds.includes(id)) ||
+                          (!getComparableIdentityValues(
+                            { jid: row.entry.senderJid, e164: row.entry.senderE164 },
+                            historyVisibility.authDir,
+                          ).some((id) => edit.senderIds.includes(id)) ||
                             !editGroupHistoryEntry(row.entry, edit.messageId, edit.body)))
                       ) {
                         return undefined;

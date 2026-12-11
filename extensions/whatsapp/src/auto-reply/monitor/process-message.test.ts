@@ -1,4 +1,7 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 
@@ -326,6 +329,53 @@ describe("processMessage inbound context", () => {
     expect(inboundInfoMock).toHaveBeenCalledWith(
       expect.stringContaining(`${combinedBody.length} chars`),
     );
+  });
+
+  it("uses a late LID mapping for captured history without accepting another member's edit", async () => {
+    await withTempDir("whatsapp-captured-history-", async (authDir) => {
+      const policy = makePolicy();
+      resolvePolicyMock.mockReturnValue({
+        ...policy,
+        groupPolicy: "open",
+        account: { ...policy.account, authDir },
+      });
+      buildContextMock.mockImplementationOnce((_params, actual) => actual);
+      await callProcessMessage({
+        groupHistories: new Map([
+          [
+            "whatsapp:default:group:123@g.us",
+            [{ sender: "Alice", body: "Thursday", id: "history-1", senderJid: "88000000001@lid" }],
+          ],
+        ]),
+        dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+          const entry = ctx.InboundHistory?.[0];
+          const resolveBody = replyOptions?.pendingGroupHistory?.resolveBody;
+          if (!entry || !resolveBody) {
+            throw new Error("Expected captured group history");
+          }
+          await fs.writeFile(
+            path.join(authDir, "lid-mapping-88000000001_reverse.json"),
+            JSON.stringify("+15550002222"),
+          );
+          expect(
+            resolveBody(entry, {
+              messageId: "history-1",
+              body: "Wrong member's correction",
+              senderIds: ["+15550003333"],
+            }),
+          ).toBeUndefined();
+          expect(resolveBody(entry)).toBe("Thursday");
+          expect(
+            resolveBody(entry, {
+              messageId: "history-1",
+              body: "Friday",
+              senderIds: ["+15550002222"],
+            }),
+          ).toBe("Friday");
+          return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+        },
+      });
+    });
   });
 
   it("keeps only group messages received after the turn read its history", async () => {
