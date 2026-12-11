@@ -152,7 +152,7 @@ export async function runAcpAgentCommand(params: {
       agentId: params.sessionAgentId,
       runId: params.runId,
       delivery: {
-        deliver: async (_kind, payload) => {
+        onBlockReply: async (payload) => {
           if (!isElicitationActive()) {
             throw new Error("ACP input request is no longer active.");
           }
@@ -162,7 +162,6 @@ export async function runAcpAgentCommand(params: {
               event: { type: "status", text: payload.text, tag: "elicitation" },
             });
           }
-          return true;
         },
       },
       isActive: isElicitationActive,

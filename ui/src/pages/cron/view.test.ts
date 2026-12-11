@@ -237,7 +237,9 @@ describe("cron view editor", () => {
     });
     expect(findToggleByLabel(container, "Check a condition first")).toBeNull();
     expect(container.querySelector("#cron-trigger-script")).toBeNull();
-    expect(container.textContent).toContain("Clear the saved condition check");
+    expect(container.textContent).toContain(
+      "Script automations can’t use a separate condition check. Select “Clear check” before saving.",
+    );
     const payload = getElement(container, "#cron-payload-text", HTMLPreElement);
     expect(payload.textContent).toBe(script);
     await waitForSolid(() => expect(text(payload, ".hljs-keyword")).toBe("const"));
