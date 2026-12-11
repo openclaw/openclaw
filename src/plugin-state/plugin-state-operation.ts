@@ -41,6 +41,21 @@ type Binding = NonNullable<ReturnType<typeof capturePluginStateNativeBindingStor
 // Admit a full repairable namespace while bounding the work of a single native commit.
 const MAX_DELETE_KEYS = 50_000;
 
+export async function patchCorePluginStateEntries<T extends object>(
+  store: Pick<PluginStateKeyedStore<T>, "lookup" | "entries">,
+  keys: readonly string[],
+  fields: Partial<T>,
+  assertCurrent: () => void,
+): Promise<void> {
+  const operation = preparePluginStateOperation(
+    store,
+    [store],
+    () => ({ patchEntries: { keys, fields } }),
+    { assertCurrent },
+  );
+  await operation.execute({ type: "patchEntries", input: undefined }, { writeStores: [0] });
+}
+
 /** Deletes exact keys from one or two host-owned stores in one transaction. */
 export async function deletePluginStateKeys(
   owner: Store,
@@ -198,12 +213,11 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
       const missing = Object.hasOwn(options, "missingValue")
         ? { value: options.missingValue, validUntil: undefined }
         : undefined;
-      // Exact-key deletion joins the commit but returns no guard to its caller.
       const mutation = writes.length
         ? beginPluginStateMutation(
             context.admission.coordinationKey,
             writes,
-            "deleteKeys" in handler ? "command" : "receipt",
+            "module" in handler ? "receipt" : "command",
           )
         : undefined;
       const prior = capturePluginStateMutationSettlement(

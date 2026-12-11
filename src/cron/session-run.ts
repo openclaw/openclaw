@@ -249,7 +249,7 @@ export async function runCronSessionTurn(
       scheduledAutomation: {
         beforeNoticeExposure:
           job.schedule.kind === "at" && notices.events.length
-            ? () => (exposure ??= notices.markExposure(assertCurrent))
+            ? (assertInputCurrent) => (exposure ??= notices.markExposure(assertInputCurrent))
             : undefined,
         job,
         occurrence: params.occurrence,

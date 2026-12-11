@@ -581,7 +581,8 @@ export function enqueueSessionEventForHost(
                 options.scheduledAutomation?.beforeNoticeExposure &&
                 hasGlobalHooks("before_message_write")
               ) {
-                await options.scheduledAutomation.beforeNoticeExposure();
+                assertInputCurrent();
+                await options.scheduledAutomation.beforeNoticeExposure(assertInputCurrent);
               }
               await stageSessionEventInput(
                 recorder,
@@ -639,7 +640,10 @@ export function enqueueSessionEventForHost(
               failure ??= "Session event execution was aborted";
             }
           },
-          beforeStart: () => prepareStart(),
+          beforeStart: async () => {
+            await prepareStart();
+            await options.scheduledAutomation?.beforeNoticeExposure?.(assertCurrent);
+          },
           ...(options.scheduledAutomation ? { beforeScheduledStart: prepareStart } : {}),
           onStarted: start,
           onTerminalEvent: (event) => {
@@ -749,7 +753,6 @@ export function enqueueSessionEventForHost(
               generationLease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }));
             }
             await prepareCurrent();
-            await options.scheduledAutomation?.beforeNoticeExposure?.();
             await options.onAdopted?.();
             assertCurrent();
             accept();

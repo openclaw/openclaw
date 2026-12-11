@@ -44,6 +44,7 @@ import {
   withdrawAutomationSystemEvents,
 } from "../infra/system-events.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import { patchCorePluginStateEntries } from "../plugin-state/plugin-state-operation.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import type { PluginStateEntry } from "../plugin-state/plugin-state-store.types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -471,12 +472,13 @@ export function createGatewayCronTargetResolver(
               durableKey: id,
               markExposure:
                 notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff
-                  ? (assertCurrent) =>
+                  ? (keys, assertCurrent) =>
                       turns.enqueue(key, () =>
-                        store.register(
-                          id,
-                          { ...notice, custody: { kind: "scheduled" } },
-                          { assertCurrent },
+                        patchCorePluginStateEntries<Notice>(
+                          store,
+                          keys,
+                          { custody: { kind: "scheduled" } },
+                          assertCurrent,
                         ),
                       )
                   : undefined,

@@ -63,6 +63,7 @@ import {
   peekSystemEventEntries,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
+import * as globalHooks from "../../plugins/hook-runner-global.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -161,6 +162,72 @@ it("records operation-only Stop for a staged event before execution", async ({ s
     },
   );
 });
+
+it.for(["closed window", "cancelled mailbox"] as const)(
+  "keeps a scheduled notice unread after a %s",
+  (reason, { signal, onTestFinished }) =>
+    runEventFixture("scheduled-notice-exposure", onTestFinished, async (state) => {
+      await configureEventState(state);
+      const scope = { agentId: "main", sessionKey: "agent:main:notice" };
+      const sessionId = "notice";
+      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+      const expectedTarget = await captureSessionEventTargetForHost(
+        scope.agentId,
+        scope.sessionKey,
+      );
+      const target = captureSessionTarget({
+        ...scope,
+        storeScope: expectedTarget.storePath!,
+        incarnation: sessionId,
+      });
+      const cancel = reason === "cancelled mailbox";
+      using hook = vi.spyOn(globalHooks, "hasGlobalHooks");
+      hook.mockImplementation((name) => cancel && name === "before_message_write");
+      const active = cancel
+        ? createReplyOperation({ ...scope, sessionId, target, resetTriggered: false })
+        : undefined;
+      let exposed = false;
+      let stopped = false;
+      try {
+        const receipt = enqueueSessionEventForHost("Queued notice", {
+          ...scope,
+          expectedTarget,
+          source: "cron",
+          deliver: false,
+          abortSignal: signal,
+          scheduledAutomation: {
+            ...TEST_SCHEDULED_TURN,
+            job: makeCronJob({}),
+            beforeStart: () => "active-hours",
+            beforeNoticeExposure: (assertLive?: () => void) => {
+              if (active) {
+                const input = expectDefined(
+                  captureSessionControllerStop({ targets: [target] }).queuedInputs[0],
+                  "staging input",
+                );
+                stopped = abortSessionControllerInput(
+                  input,
+                  createAgentRunDirectAbortError("user-stop"),
+                );
+              }
+              assertLive?.();
+              exposed = true;
+              return Promise.resolve();
+            },
+          },
+        });
+        const outcome = await withinTest(receipt.settled, signal);
+        expect(stopped).toBe(cancel);
+        if (!cancel) {
+          expect(outcome.admissionDeferredReason).toBe("active-hours");
+        }
+        expect(exposed).toBe(false);
+      } finally {
+        active?.complete();
+        await active?.ownerSettlement;
+      }
+    }),
+);
 
 it("keeps a stopped event input in preparation through committed staging", ({
   signal,

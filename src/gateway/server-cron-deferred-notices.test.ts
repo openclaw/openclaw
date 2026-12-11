@@ -18,6 +18,7 @@ import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { prepareAutomationSystemEvents, resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
   installRequesterCronAuthorityTestHooks,
@@ -137,9 +138,9 @@ it("retains the notice until adoption, not preparation, and never replays it aft
   }
 });
 
-it.each([false, true])(
-  "retries a queued one-shot webhook after interruption only before handoff (handed off: %s)",
-  async (handedOff) => {
+it.each(["pending", "handed off", "batch refused"] as const)(
+  "retries a queued one-shot webhook after interruption only before handoff (%s)",
+  async (handoff) => {
     const due = Date.now();
     const job = cronTestJob({
       ...receiver,
@@ -147,11 +148,27 @@ it.each([false, true])(
       schedule: { kind: "at", at: new Date(due).toISOString() },
       state: { nextRunAtMs: due },
     });
-    await gateway().deferSessionEvent("Import finished", job, undefined, () => {}, due);
+    const texts = ["Import finished", "Report ready"];
+    const adapter = gateway();
+    for (const text of texts) {
+      await adapter.deferSessionEvent(text, job, undefined, () => {}, due);
+    }
     job.state.runningAtMs = due + 1;
-    if (handedOff) {
+    if (handoff !== "pending") {
       const notices = await prepareAutomationSystemEvents(SESSION, job.id, job.state.runningAtMs);
-      await notices.markExposure(notices.assertCurrent);
+      if (handoff === "batch refused") {
+        const db = openOpenClawStateDatabase().db;
+        db.exec(`CREATE TRIGGER refuse_second_notice BEFORE UPDATE ON plugin_state_entries
+          WHEN OLD.plugin_id = 'core:cron-deferred-notices' AND json_extract(OLD.value_json, '$.text') = 'Report ready'
+          BEGIN SELECT RAISE(ABORT, 'second notice refused'); END`);
+        try {
+          await expect(notices.markExposure(notices.assertCurrent)).rejects.toThrow();
+        } finally {
+          db.exec("DROP TRIGGER refuse_second_notice");
+        }
+      } else {
+        await notices.markExposure(notices.assertCurrent);
+      }
       notices.release();
     }
     resetSystemEventsForTest();
@@ -163,7 +180,7 @@ it.each([false, true])(
       restartRetryAtMs: due + 3,
     });
     expect(await occurrenceNotices(job, job.state.nextRunAtMs!)).toEqual(
-      handedOff ? [] : ["Import finished"],
+      handoff === "handed off" ? [] : texts,
     );
   },
 );
