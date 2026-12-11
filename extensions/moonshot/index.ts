@@ -18,7 +18,6 @@ import {
 import {
   isMoonshotAlwaysThinkingModelId,
   isMoonshotK3NativeVideoRoute,
-  isNativeMoonshotBaseUrl,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 import { createKimiWebSearchProvider } from "./src/kimi-web-search-provider.js";
@@ -76,39 +75,6 @@ export default defineSingleProviderPluginEntry({
       buildStaticProvider: buildMoonshotProvider,
       allowExplicitBaseUrl: true,
       liveModelDiscovery: true,
-    },
-    resolveDynamicModel: (ctx) => {
-      const baseUrl = ctx.providerConfig?.baseUrl;
-      if (
-        !baseUrl ||
-        !isNativeMoonshotBaseUrl(baseUrl) ||
-        (ctx.providerConfig?.api && ctx.providerConfig.api !== "openai-completions")
-      ) {
-        return undefined;
-      }
-      const model = ctx.modelRegistry.find(PROVIDER_ID, ctx.modelId);
-      if (model) {
-        return model.api === "openai-completions" && isNativeMoonshotBaseUrl(model.baseUrl)
-          ? { ...model, baseUrl }
-          : undefined;
-      }
-      if (
-        (baseUrl !== MOONSHOT_CN_BASE_URL && baseUrl !== `${MOONSHOT_CN_BASE_URL}/`) ||
-        ctx.config?.models?.mode === "replace"
-      ) {
-        return undefined;
-      }
-      // Cold CN preparation keeps known manifest models outside the runtime registry.
-      const definition = buildMoonshotProvider().models.find(({ id }) => id === ctx.modelId);
-      return definition
-        ? {
-            ...definition,
-            provider: PROVIDER_ID,
-            api: "openai-completions",
-            baseUrl,
-            input: definition.input.filter((type) => type === "text" || type === "image"),
-          }
-        : undefined;
     },
     normalizeResolvedModel: (ctx) =>
       ({
