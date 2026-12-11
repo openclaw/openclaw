@@ -40,6 +40,40 @@ function observeTargetRequests(onKind: (kind: unknown) => void | Promise<void>) 
   });
 }
 
+it("does not count the repetition guard's marker as an answer or suppress an explicit delivery", async () => {
+  await withOpenClawTestState({ label: "repetition-marker-delivery" }, async () => {
+    const { dispatch, append } = await createReplyTranscriptFixture();
+    dispatch.captureAgentTranscriptStart();
+    const stop = {
+      role: "assistant",
+      stopReason: "error",
+      errorCode: "openclaw_repetitive_output",
+      content: [{ type: "text", text: "[Repetitive output stopped]" }],
+    };
+    await append("guard-only", stop);
+    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+      source: "missing",
+      terminal: "missing",
+    });
+    await append("kept-answer", {
+      ...stop,
+      content: [{ type: "text", text: "The write is done." }, ...stop.content],
+    });
+    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+      source: "missing",
+      terminal: "delivered",
+    });
+    await append("source-reply", {
+      ...stop,
+      openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true },
+    });
+    expect(await dispatch.resolveReplyDeliveryFacts()).toEqual({
+      source: "delivered",
+      terminal: "delivered",
+    });
+  });
+});
+
 it("distinguishes committed source replies from terminal deliveries", async () => {
   await withOpenClawTestState({ label: "chat-delivery-one-snapshot" }, async () => {
     const { dispatch, append } = await createReplyTranscriptFixture();

@@ -32,6 +32,7 @@ it.for([
     const shouldContinue = kind === "blank" || optIn;
     const inputs: InputItem[][] = [];
     const toolEvents: unknown[] = [];
+    let followUp = false;
     const provider = createTrackedProvider(
       (raw, response, request) => {
         expect(request.url).toBe("/v1/responses");
@@ -40,6 +41,14 @@ it.for([
         expect(body.model).toBe("gpt-5.4");
         expect(body).not.toHaveProperty("repetitionRecovery");
         const step = inputs.push(body.input);
+        if (followUp) {
+          writeOpenAiResponsesText(response, {
+            text: "Follow-up complete.",
+            messageId: "msg_followup",
+            responseId: "resp_followup",
+          });
+          return;
+        }
         if (kind === "repetition" && step > 1 && (step === 2 || repeatRunaway)) {
           expect(step).toBeLessThanOrEqual(3);
           writeOpenAiResponsesText(response, {
@@ -202,6 +211,11 @@ it.for([
           expect(JSON.stringify(history.messages)).toContain(MARKER);
         }
         expect(inputs).toHaveLength(shouldContinue ? 3 : 2);
+        const reminder =
+          "Your previous response was stopped for repetition. Return to the user’s outstanding request. Use recorded results; do not repeat completed actions or the repeated passage. Take the next useful step, or give the final answer if finished.";
+        expect(inputs.map((input) => JSON.stringify(input).split(reminder).length - 1)).toEqual(
+          shouldContinue ? [0, 0, kind === "repetition" ? 1 : 0] : [0, 0],
+        );
         if (shouldContinue) {
           expect(tools[2]).toEqual(tools[1]);
           const replay = JSON.stringify(inputs[2]);
@@ -211,6 +225,23 @@ it.for([
             expect(replay).not.toContain(loopingLine.trim());
             expect(replay).toContain("Continue the current task from the existing transcript");
           }
+        }
+        if (kind === "repetition" && optIn && !repeatRunaway) {
+          followUp = true;
+          const next = await client.request<{ runId: string }>("chat.send", {
+            sessionKey,
+            message: "Thanks. Confirm the task is complete.",
+            deliver: false,
+            idempotencyKey: "repetition-followup",
+          });
+          const done = await client.request<{ status: string }>(
+            "agent.wait",
+            { runId: next.runId, timeoutMs: 30_000 },
+            { timeoutMs: 35_000 },
+          );
+          expect(done.status).toBe("ok");
+          expect(inputs).toHaveLength(4);
+          expect(JSON.stringify(inputs[3])).not.toContain(reminder);
         }
         const starts = toolEvents.filter((data) => (data as { phase?: string })?.phase === "start");
         expect(starts).toHaveLength(3);

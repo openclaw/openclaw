@@ -517,6 +517,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     sessionPromptState.continueFromCurrentTranscript({
       unsettledTail: true,
       includeToolFailureInstruction: Boolean(attempt.lastToolError),
+      ...(stoppedOutputCode === REPETITIVE_OUTPUT_ERROR_CODE ? { afterRepetition: true } : {}),
     });
     await emitRetryStatus({
       attempt: 1,

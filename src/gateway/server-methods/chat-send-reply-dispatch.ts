@@ -1,5 +1,7 @@
+import { REPETITIVE_OUTPUT_ERROR_CODE } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { REPETITIVE_OUTPUT_STOPPED_TEXT } from "../../../packages/agent-core/src/errors.js";
 import type {
   ReplyDeliveryFactsObserver,
   ReplyDeliveryState,
@@ -264,7 +266,19 @@ export function createChatSendReplyDispatch(params: {
             const answer = hasTools
               ? extractAssistantTextForPhase(message, { phase: "final_answer" })
               : extractAssistantPhaseText(message);
-            if (!answer || !extractAssistantPhaseText(projectChatDisplayMessage(message))) {
+            const guardMarkerOnly =
+              message.stopReason === "error" &&
+              message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE &&
+              !message.openclawDeliveryMirror &&
+              Array.isArray(message.content) &&
+              message.content.length === 1 &&
+              asOptionalRecord(message.content[0])?.type === "text" &&
+              answer === REPETITIVE_OUTPUT_STOPPED_TEXT;
+            if (
+              !answer ||
+              guardMarkerOnly ||
+              !extractAssistantPhaseText(projectChatDisplayMessage(message))
+            ) {
               continue;
             }
             const selected = resolveChatReplyDeliveryFromAnchors({
