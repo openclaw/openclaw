@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
@@ -202,7 +203,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
         backgroundUsedAt: options.backgroundUsedAt,
         backend: backend.id,
         reuseOnly: options.deferGitCheckout,
-        requireSpace: options.requireSpace,
+        requireSpace: () => options.requireSpace(),
         validate: async (existing, templateOptions) => {
           // --list includes this worktree's config.worktree when the extension is enabled.
           // A clean sparse template can otherwise look identical to a full checkout.
@@ -389,10 +390,10 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   }
   const rollbackGuard = input.rollbackGuard ?? input.commitGuard;
   const rollbackOptions = { beforeRun: rollbackGuard, killProcessTree: true };
-  // Capture rollback-owned metadata before cloning replaces .git; keep relative Git env paths anchored.
-  const absolute = await timeWorktreePreparationPhase("registrationMetadata", () =>
-    resolveGitMetadataPath(input.destination, ".", rollbackOptions),
-  );
+  const absolute = readGitMetadataDirectories(input.destination)?.gitDir;
+  if (!absolute) {
+    throw new Error("Worktree registration has no Git metadata; preserve it for recovery.");
+  }
   const relative = path.relative(input.repoRoot, absolute);
   const gitDir = Buffer.byteLength(relative) < Buffer.byteLength(absolute) ? relative : absolute;
   const readRegistration = (commandOptions: Parameters<typeof requireGit>[2]) =>

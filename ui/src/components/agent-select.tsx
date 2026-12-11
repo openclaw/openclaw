@@ -121,9 +121,6 @@ defineSolidBridge<AgentSelectProps>(
             .filter(Boolean)
             .join(", ")}
         >
-          <span class="oc-menu-item__check" aria-hidden="true">
-            {isSelected() ? "✓" : ""}
-          </span>
           <span class="oc-menu-item__icon">
             <Avatar option={row.option()} />
           </span>

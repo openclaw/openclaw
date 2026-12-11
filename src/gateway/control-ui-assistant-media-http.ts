@@ -313,7 +313,13 @@ export async function handleControlUiAssistantMediaRequest(
       return true;
     }
   }
-  const policyParams = { config: opts?.config ?? {}, sessionKey, agentId, messageId };
+  const policyParams = {
+    config: opts?.config ?? {},
+    auth: opts?.getResolvedAuth?.() ?? opts?.auth,
+    sessionKey,
+    agentId,
+    messageId,
+  };
   const policy = await resolveAssistantMediaPolicy({
     ...policyParams,
     requestAuth: requestAuth ?? undefined,
