@@ -567,11 +567,20 @@ export function createKnowledgeService(
                 if (learning && suppliedPassage !== undefined) {
                   let saved = 0;
                   let alreadyKnown = 0;
-                  for (const [excerpt, group] of Map.groupBy(
-                    learning,
-                    (claim) => claim.clause ?? suppliedPassage,
-                  )) {
-                    const items = group.map(({ item: { date_clause: _clause, ...item } }) => item);
+                  const groups = new Map<string, MemoryImportClaim[]>();
+                  for (const {
+                    clause,
+                    item: { date_clause: _clause, ...item },
+                  } of learning) {
+                    const excerpt = clause ?? suppliedPassage;
+                    const group = groups.get(excerpt);
+                    if (group) {
+                      group.push(item);
+                    } else {
+                      groups.set(excerpt, [item]);
+                    }
+                  }
+                  for (const [excerpt, items] of groups) {
                     const publication = { excerpt, items };
                     const requestId = publicationRequestId(
                       canonical(["memory-import", sourceKey, sha256, publication]),

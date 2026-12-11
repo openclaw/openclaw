@@ -256,6 +256,8 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
+const IMPORT_PASSAGE_CHARS = 500;
+
 function* savedMemoryParts(text: string) {
   if (
     text.length <= TEXT_PAGE_DEFAULT_CHARS &&
@@ -272,13 +274,11 @@ function* savedMemoryParts(text: string) {
       offset += body.length;
     }
   }
-  const passageChars =
-    RememberInput.properties.items.items.properties.text.maxLength ?? TEXT_PAGE_DEFAULT_CHARS;
   let start = 0,
     firstLine = 1,
     line = 1;
   for (const match of text.matchAll(/[^\n]*\n|[^\n]+$/gu)) {
-    if (match.index > start && match.index + match[0].length - start > passageChars) {
+    if (match.index > start && match.index + match[0].length - start > IMPORT_PASSAGE_CHARS) {
       yield* passage(start, match.index, firstLine, line - 1);
       start = match.index;
       firstLine = line;
