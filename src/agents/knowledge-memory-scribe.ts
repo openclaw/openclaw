@@ -54,7 +54,7 @@ export class MemoryScribeWork {
       if (previous && previous.version !== page.version) {
         this.reads.delete(page.path);
       } else if (previous?.sha256 && !previous.next) {
-        return;
+        return undefined;
       }
       if (
         (page.offset === 1 && page.cursor === 0) ||
@@ -64,7 +64,7 @@ export class MemoryScribeWork {
       ) {
         this.reads.set(page.path, page);
       }
-      return;
+      return undefined;
     }
     if (progress.requireRead) {
       return this.remainingRead(progress.requireRead) ?? true;
@@ -126,7 +126,7 @@ export class MemoryScribeWork {
   private remainingRead(file: ImportFile): string | undefined {
     const page = this.reads.get(file.path);
     if (page && !page.next && page.sha256 === file.sha256 && file.sha256) {
-      return;
+      return undefined;
     }
     const next = page?.next;
     return `Read ${file.path} through the end before completing it. Call OpenClaw’s read tool with ${JSON.stringify({ path: file.path, ...(next ? { offset: next.offset, cursor: next.cursor } : {}) })}.`;
