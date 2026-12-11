@@ -500,6 +500,13 @@ all of them before dispatch. Implicit selection uses OpenClaw if no plugin can
 own the full set; an explicit or persisted plugin selection blocks execution unless
 the plugin declares the lossless OpenClaw fallback.
 
+### Compact skill catalogs
+
+`compactCatalogForSkillRead` from `openclaw/plugin-sdk/agent-harness-runtime`
+keeps skill descriptions when you call it with just the catalog. Pass `false`
+as the second argument to show only skill names and any location notes, for
+example when the harness also offers `skills_search`.
+
 ### Per-turn temporal context
 
 Native harnesses that own their model prompt can use `buildTemporalContextText`
