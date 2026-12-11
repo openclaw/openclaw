@@ -259,7 +259,8 @@ export async function sessionsCommand(
       // bridge sessions and true ACP runtime sessions display differently.
       let modelRef = resolveSessionDisplayModelRef(cfg, row, classifyCliProvider, agentId);
       /** True ACP sessions use the child runtime's model, not the configured fallback. */
-      if (acpRuntime && isAcpSessionKey(acpSessionKey)) {
+      const acpDisplayRef = acpRuntime && isAcpSessionKey(acpSessionKey);
+      if (acpDisplayRef) {
         const acpAgentId = parseAgentSessionKey(acpSessionKey)?.agentId ?? "acp";
         modelRef = { provider: "acpx", model: `${acpAgentId}-acp` };
       }
@@ -286,9 +287,13 @@ export async function sessionsCommand(
         acpRuntime,
         acpBackend: acpMeta?.backend,
       });
-      const catalogKey = `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
-      let pendingCatalog = catalogs.get(catalogKey);
-      if (!pendingCatalog) {
+      // A synthetic ACP display identity owns no model catalog; asking an active
+      // Gateway for it only earns an "Unknown model catalog provider" rejection.
+      const catalogKey = acpDisplayRef
+        ? undefined
+        : `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
+      let pendingCatalog = catalogKey === undefined ? undefined : catalogs.get(catalogKey);
+      if (catalogKey !== undefined && !pendingCatalog) {
         const readSavedCatalog = () =>
           loadPreparedModelCatalogSnapshot({
             config: cfg,
