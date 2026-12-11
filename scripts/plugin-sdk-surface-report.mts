@@ -239,7 +239,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +2: reconcile the accepted public entrypoint inventory after the cron budget update.
       // +1: settled execution lifecycle classifiers for plugin subscribers (#192413).
       // +1: shared Decisions HTTP execution subpath (#195641), captured in the feature cut.
-      163,
+      // +1: approved vendor-model-row-runtime lookup for hosted vendor models.
+      164,
       env,
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
@@ -325,7 +326,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // Gateway person principal and access-refresh classifier: +2 (#196276, #176886).
       // +1: hasReplyRestartResume lets channels identify a restart-owned reply (#206839).
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
-      3890,
+      // +2: resolveVendorModelRow and VendorModelRow on vendor-model-row-runtime.
+      3892,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -384,7 +386,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // Harness +2, transcript replay +1, binding inspection +1, Decisions +1 net, Gateway +2.
       // +1: hasReplyRestartResume lets channels identify a restart-owned reply (#206839).
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
-      2245,
+      // +1: resolveVendorModelRow for hosted vendor models.
+      2246,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
