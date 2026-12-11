@@ -438,15 +438,15 @@ export class DiscordVoiceSessions {
       void stopEntry("audio worker stopped", "text-fallback");
     };
     audio.on("stopped", destroyedHandler);
+    entry.audio.enablePassthrough(
+      "post-join warmup",
+      DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS,
+    );
+    audio.on("speaking", speakingHandler);
     if (!entry.captureOnly && isDiscordRealtimeVoiceMode(voiceMode)) {
       const realtimeStartup = createDeferred<VoiceRealtimeSession | null>();
       resolveRealtimeStartup = realtimeStartup.resolve;
       entry.pendingRealtime = realtimeStartup.promise;
-      entry.audio.enablePassthrough(
-        "post-join warmup",
-        DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS,
-      );
-      audio.on("speaking", speakingHandler);
       let realtimeError: string | undefined;
       try {
         realtimeError = await this.attachRealtimeSession(entry, voiceMode, {
@@ -476,24 +476,13 @@ export class DiscordVoiceSessions {
       );
     }
 
-    if (!resolveRealtimeStartup) {
-      entry.audio.enablePassthrough(
-        "post-join warmup",
-        DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS,
-      );
-      audio.on("speaking", speakingHandler);
-    }
-
     this.params.sessions.set(guildId, entry);
     this.params.membership.activate(entry, this.params.botUserId);
-    const finishRealtimeStartup = resolveRealtimeStartup;
-    if (finishRealtimeStartup) {
-      entry.pendingRealtime = undefined;
-      resolveRealtimeStartup = undefined;
-      finishRealtimeStartup(
-        entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : null,
-      );
-    }
+    entry.pendingRealtime = undefined;
+    resolveRealtimeStartup?.(
+      entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : null,
+    );
+    resolveRealtimeStartup = undefined;
     logger.info(
       `discord voice: joined guild=${guildId} channel=${channelId} mode=${voiceMode} agent=${route.agentId} voiceSession=${voiceRoute.sessionKey} supervisorSession=${route.sessionKey} voiceModel=${voiceConfig?.model ?? "route-default"}`,
     );
