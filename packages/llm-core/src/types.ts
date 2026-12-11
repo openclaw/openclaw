@@ -770,6 +770,7 @@ export interface OpenAIResponsesCompat {
   reasoningEffortMap?: Record<string, string>;
   /** Whether the model accepts the `temperature` parameter. Default: true. */
   supportsTemperature?: boolean;
+  supportsTopP?: boolean;
   /** Whether to send the OpenAI `session_id` cache-affinity header from `options.sessionId` when caching is enabled. Default: true. */
   sendSessionIdHeader?: boolean;
   /** Whether to send `prompt_cache_key`. Default: true for Azure; endpoint-detected for OpenAI. */
