@@ -183,7 +183,8 @@ export async function runScheduledTaskOrThrow(params: {
   params.assertCurrent?.();
   const run = await execSchtasks(["/Run", "/TN", params.taskName]);
   if (run.code !== 0) {
-    throw new Error(`schtasks run failed: ${run.stderr || run.stdout}`.trim());
+    const detail = run.stderr.trim() || run.stdout.trim() || `exit code ${run.code} with no output`;
+    throw new Error(`schtasks run failed: ${detail}`);
   }
   params.onMutation?.();
   if (
