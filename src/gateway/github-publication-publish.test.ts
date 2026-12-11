@@ -13,6 +13,7 @@ const github = vi.hoisted(() => ({
   pulls: [] as Array<{ html_url: string; head: string; base: string }>,
   posts: 0,
   loseCreateResponse: false,
+  crashBeforeCreate: false,
 }));
 
 vi.mock("../agents/github-host.js", async (original) => ({
@@ -57,6 +58,11 @@ vi.mock("../process/exec.js", async (original) => {
       }
       if (endpoint === "repos/openclaw/openclaw/pulls" && argv.includes("POST")) {
         github.posts += 1;
+        if (github.crashBeforeCreate) {
+          // The Gateway died after the push; GitHub never saw the create request.
+          github.crashBeforeCreate = false;
+          return reply("gh: connection reset", 1);
+        }
         const input = JSON.parse(String(options?.input)) as { head: string; base: string };
         const pull = {
           html_url: `https://github.com/openclaw/openclaw/pull/${github.pulls.length + 1}`,
@@ -93,7 +99,10 @@ const git = (cwd: string, ...args: string[]) =>
 async function withPublication(
   run: (fixture: {
     cwd: string;
-    publish: (lastPublishedHead?: string | null) => ReturnType<typeof publishGitHubWorktree>;
+    publish: (
+      lastPublishedHead?: string | null,
+      confirmedWorkspaceTree?: string,
+    ) => ReturnType<typeof publishGitHubWorktree>;
     remoteHead: () => string;
   }) => Promise<void>,
 ) {
@@ -101,6 +110,7 @@ async function withPublication(
     github.pulls = [];
     github.posts = 0;
     github.loseCreateResponse = false;
+    github.crashBeforeCreate = false;
     setRuntimeConfigSnapshot({ agents: { entries: { main: { workspace: state.workspaceDir } } } });
     github.bare = state.path("origin.git");
     const cwd = state.path("worktree");
@@ -113,7 +123,7 @@ async function withPublication(
     git(cwd, "push", "-q", github.bare, "main");
     git(cwd, "switch", "-qc", "local-name-is-irrelevant");
     await fs.writeFile(path.join(cwd, "file.txt"), "change\n");
-    const publish = (lastPublishedHead?: string | null) =>
+    const publish = (lastPublishedHead?: string | null, confirmedWorkspaceTree?: string) =>
       publishGitHubWorktree({
         row: {
           request_id: "request-1",
@@ -144,6 +154,7 @@ async function withPublication(
           githubHost: "github.com",
         },
         lastPublishedHead,
+        confirmedWorkspaceTree,
         assertWorkflowChangesAllowed: () => {},
       });
     const remoteHead = () => git(github.bare, "rev-parse", `refs/heads/${BRANCH}`);
@@ -170,8 +181,8 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
 
 it("retries after a crash between push and PR creation without a duplicate PR", async () => {
   await withPublication(async ({ publish, remoteHead }) => {
-    github.loseCreateResponse = true;
-    await expect(publish()).rejects.toThrow("Bad Gateway");
+    github.crashBeforeCreate = true;
+    await expect(publish()).rejects.toThrow("connection reset");
     const pushed = remoteHead();
 
     const retried = await publish(pushed);
@@ -180,8 +191,36 @@ it("retries after a crash between push and PR creation without a duplicate PR", 
       url: "https://github.com/openclaw/openclaw/pull/1",
       headCommit: pushed,
     });
+    expect(github.pulls).toHaveLength(1);
+  });
+});
+
+it("finds the PR GitHub created when the create response is lost", async () => {
+  await withPublication(async ({ publish, remoteHead }) => {
+    github.loseCreateResponse = true;
+
+    const published = await publish();
+
+    expect(published).toEqual({
+      url: "https://github.com/openclaw/openclaw/pull/1",
+      headCommit: remoteHead(),
+    });
     expect(github.posts).toBe(1);
     expect(github.pulls).toHaveLength(1);
+  });
+});
+
+it("refuses contents other than the tree a personal confirmation approved", async () => {
+  await withPublication(async ({ cwd, publish }) => {
+    const confirmed = git(cwd, "rev-parse", "HEAD^{tree}");
+
+    await expect(publish(undefined, confirmed)).rejects.toMatchObject({
+      failure: { code: "workspace_changed" },
+    });
+    expect(git(github.bare, "for-each-ref", "--format=%(refname)", "refs/heads")).toBe(
+      "refs/heads/main",
+    );
+    expect(github.posts).toBe(0);
   });
 });
 

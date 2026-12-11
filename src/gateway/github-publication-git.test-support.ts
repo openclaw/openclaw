@@ -105,7 +105,9 @@ export function createSyntheticPublicationTransport(params: {
     commands.push(argv);
     commandCalls.push({ argv, input: options?.input });
     // Publication pins fsmonitor off on every Git call; replies key on the operation itself.
-    const command = argv.join(" ").replace("git -c core.fsmonitor=false ", "git ");
+    const command = argv
+      .join(" ")
+      .replace(`git -c core.fsmonitor=false -c core.hooksPath=${os.devNull} `, "git ");
     if (replies[command]) {
       return commandResult(...replies[command]);
     }

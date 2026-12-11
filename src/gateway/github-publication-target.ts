@@ -108,9 +108,11 @@ export async function prepareGitHubPublicationTarget(params: {
       { env: params.identity.env },
     ),
   );
-  const openBase = Array.isArray(open)
-    ? (open[0] as { base?: { ref?: unknown } })?.base?.ref
-    : undefined;
+  // SAFETY: optional chaining plus the typeof check below tolerate any GitHub response shape.
+  const openPull = (Array.isArray(open) ? open[0] : undefined) as
+    | { base?: { ref?: unknown } }
+    | undefined;
+  const openBase = openPull?.base?.ref;
   if (typeof openBase === "string" && openBase) {
     baseBranch = openBase;
   }

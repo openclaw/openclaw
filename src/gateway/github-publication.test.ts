@@ -326,7 +326,7 @@ describe("Gateway GitHub publication", () => {
       await coordinator.resumeSessionRequests();
       const failed = await coordinator.readAsync("publication-fetch-redaction");
       expect(failed).toMatchObject({ status: "failed" });
-      const message = failed && "nextAction" in failed ? String(failed.nextAction) : "";
+      const message = failed && "nextAction" in failed ? (failed.nextAction ?? "") : "";
       expect(message).toContain("fatal: Authentication failed");
       expect(message).not.toMatch(
         /fixture-(?:password|query|fragment|long-query|long-fragment|bearer|secret|private-stdout)|example\.test/u,

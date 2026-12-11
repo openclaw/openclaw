@@ -300,6 +300,7 @@ export function createPersonalGitHubPublicationCoordinator(
           githubHost: identity.host ?? resolveGitHubHost(),
         },
         lastPublishedHead: row.head_commit,
+        confirmedWorkspaceTree: row.workspace_tree ?? undefined,
         requesterProfileId: action.owner,
         assertWorkflowChangesAllowed: assertCurrent,
         recordHead: (facts) => execution.updateHead(facts.headCommit),

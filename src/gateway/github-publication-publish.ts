@@ -9,6 +9,7 @@ import { redactToolPayloadText } from "../logging/redact.js";
 import { prepareGitHubPublicationContent } from "./github-publication-content.js";
 import {
   GitHubPublicationKnownFailure,
+  GitHubPublicationWorkspaceChangedError,
   type GitHubPublicationFailureCode,
 } from "./github-publication-failure.js";
 import {
@@ -106,6 +107,8 @@ export async function publishGitHubWorktree(params: {
   requesterProfileId?: string;
   participantDisplayName?: string;
   assertWorkflowChangesAllowed: () => void;
+  /** Personal confirmation consents to this exact tree; anything else is refused. */
+  confirmedWorkspaceTree?: string;
   /** Refuses continuing a found PR the requester may not write to. */
   assertPullRequestReuse?: (url: string) => Promise<void>;
   recordHead?: (facts: {
@@ -141,9 +144,15 @@ export async function publishGitHubWorktree(params: {
     }
     return { code: result.code, stdout: result.stdout.toString("utf8").trim() };
   };
-  // The workspace's own config must not run commands on the Gateway.
+  // The workspace's own config (fsmonitor, hooks) must not run commands on the Gateway.
   const git = async (args: string[], options?: Parameters<typeof run>[2]) =>
-    (await run(["git", "-c", "core.fsmonitor=false", ...args], "unavailable", options)).stdout;
+    (
+      await run(
+        ["git", "-c", "core.fsmonitor=false", "-c", `core.hooksPath=${os.devNull}`, ...args],
+        "unavailable",
+        options,
+      )
+    ).stdout;
   const api = async (endpoint: string, body?: unknown) => {
     const { stdout } = await run(
       githubPublicationApiArgs(endpoint, body === undefined ? "GET" : "POST", target.githubHost),
@@ -165,6 +174,11 @@ export async function publishGitHubWorktree(params: {
 
   // Step 4: settle the workspace (sandbox writes, admitted paths) and commit what is left.
   const snapshot = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
+  if (params.confirmedWorkspaceTree && snapshot.workspaceTree !== params.confirmedWorkspaceTree) {
+    throw new GitHubPublicationWorkspaceChangedError(
+      "The workspace changed after this publication was confirmed. Request publication again",
+    );
+  }
   let headCommit = snapshot.sourceHeadCommit;
   const baseCommit = await readGitHubPublicationBaseSha(
     runPublicationCommand,
@@ -269,15 +283,7 @@ export async function publishGitHubWorktree(params: {
       hasGitHubPublicationMessageFooter(headMessage, [...content.trailers, signoff], headMarker));
   if (treeChanged || !headCarriesCredit) {
     const commit = await git(
-      [
-        "-c",
-        `core.hooksPath=${os.devNull}`,
-        "commit-tree",
-        "--no-gpg-sign",
-        snapshot.workspaceTree,
-        "-p",
-        headCommit,
-      ],
+      ["commit-tree", "--no-gpg-sign", snapshot.workspaceTree, "-p", headCommit],
       {
         input: content.commitMessage,
         env: {
@@ -290,16 +296,19 @@ export async function publishGitHubWorktree(params: {
     );
     // Moves whatever HEAD names (a renamed branch or a detached HEAD), then syncs the index.
     await git(["update-ref", "HEAD", commit, headCommit]);
-    await git(["-c", `core.hooksPath=${os.devNull}`, "reset", "-q", "--no-refresh"]);
+    await git(["reset", "-q", "--no-refresh"]);
     headCommit = commit;
   }
   // Read the open PR for this head branch before any write, so a refused reuse writes nothing.
-  let existing = target.pullRequestUrl;
-  if (!existing) {
+  const findOpenPullRequest = async () => {
     const head = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
     const found = await api(`repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`);
     const first = Array.isArray(found) ? (found[0] as unknown) : undefined;
-    existing = isRecord(first) && typeof first.html_url === "string" ? first.html_url : undefined;
+    return isRecord(first) && typeof first.html_url === "string" ? first.html_url : undefined;
+  };
+  let existing = target.pullRequestUrl;
+  if (!existing) {
+    existing = await findOpenPullRequest();
     if (existing) {
       await params.assertPullRequestReuse?.(existing);
     }
@@ -345,6 +354,13 @@ export async function publishGitHubWorktree(params: {
     head: `${target.pushOwner}:${target.branch}`,
     base: target.baseBranch,
     draft: row.draft !== 0,
+  }).catch(async (error: unknown) => {
+    // GitHub may have created the PR and lost the response: look once before failing.
+    const found = await findOpenPullRequest().catch(() => undefined);
+    if (found) {
+      return { html_url: found };
+    }
+    throw error;
   });
   if (!isRecord(created) || typeof created.html_url !== "string") {
     throw new GitHubPublicationKnownFailure("GitHub did not return the created pull request.", {
