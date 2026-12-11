@@ -84,9 +84,10 @@ const enLogin = {
       },
       profileUnavailable: {
         title: "Couldn’t verify your account",
-        summary: "Couldn’t verify your account. Try again shortly.",
-        stepRetry: "Retry shortly.",
-        stepAdmin: "If this continues, ask an admin to check your account access.",
+        summary: "OpenClaw can’t connect this browser until it verifies your account.",
+        stepRetry: "Wait a moment, then choose Connect.",
+        stepAdmin:
+          "If you still can’t connect, ask a Gateway admin to check what’s blocking account verification.",
       },
       verifiedUserRequired: {
         title: "Verified identity required",
@@ -163,7 +164,7 @@ const enLogin = {
         metadataTitle: "Re-approve this browser",
         restoreTitle: "Approve this browser again",
         restoreSummary:
-          "Couldn’t connect to {host} because this browser’s {role} access is no longer active. The request asks for the same access it had before, nothing new. Approve it on the computer running OpenClaw.",
+          "This browser’s {role} access to {host} isn’t active. The request doesn’t add access. Have someone with device approval access approve it on the computer running OpenClaw.",
         roleSummary:
           "Couldn’t connect to {host} because this browser is asking for the {role} role, which it doesn’t have yet. Approve the request on the computer running OpenClaw.",
         scopeSummary:
@@ -173,8 +174,9 @@ const enLogin = {
         upgradeSummary:
           "Couldn’t connect to {host} with the requested access. Approve the new request on the computer running OpenClaw.",
         stepDashboard:
-          "For a one-time link, run openclaw dashboard on the computer running OpenClaw and open the link in this browser.",
-        stepProfile: "Example for the work profile: openclaw --profile work {approve}",
+          "If you manage this Gateway and intend to give this browser admin access, run openclaw dashboard on the computer running OpenClaw. Open the one-time link in this browser.",
+        stepProfile:
+          "If the Gateway uses a named profile, use that profile. For example: openclaw --profile work {approve}",
         stepLatest:
           "This previews the newest request. Run the printed approval command only if the device matches this browser.",
         stepReconnect: "Once approved, choose Connect.",
@@ -185,7 +187,7 @@ const enLogin = {
           "Couldn’t connect because this browser’s access request was declined. Automatic retries have stopped. You can request approval again.",
         expiredTitle: "Access request expired",
         expiredSummary:
-          "Couldn’t connect because this browser’s access request expired. Request approval again to continue.",
+          "Couldn’t connect because this browser’s access request expired. Choose Request again to try connecting.",
         requestAgain: "Request again",
       },
       browserBlocked: {
@@ -211,16 +213,16 @@ const enLogin = {
         stepRestart: "Once the allowed origins change takes effect, choose Connect.",
       },
       protocol: {
-        title: "Protocol mismatch",
+        title: "Incompatible versions",
         summary:
-          "Couldn’t connect because this page and the Gateway use different versions. Reopen OpenClaw.",
+          "Couldn’t connect because this page and the Gateway use incompatible versions. Choose Refresh page or reopen OpenClaw.",
         refresh: "Refresh page",
         stepDashboard:
-          "Reopen OpenClaw with openclaw dashboard so the web app and Gateway come from the same install.",
+          "If you manage this Gateway, run openclaw dashboard on the computer running OpenClaw to reopen its Control UI.",
         stepDevUi:
-          "If using pnpm ui:dev, rebuild or restart the dev UI against the current checkout.",
+          "If you use pnpm ui:dev, restart it from a checkout that matches the Gateway’s version, then reload the page.",
         stepRestart:
-          "Restart the Gateway after updating OpenClaw so it serves the current protocol.",
+          "If you manage the Gateway and haven’t restarted it since updating OpenClaw, restart it now.",
       },
       network: {
         title: "Gateway connection failed",

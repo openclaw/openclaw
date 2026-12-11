@@ -16,6 +16,7 @@ const httpMcp = process.argv.slice(3).includes("--http-mcp");
 const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
+const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
   .find((value) => value.startsWith("--prompt-gate-url="))
@@ -100,6 +101,7 @@ agent()
     agentCapabilities: {
       loadSession,
       sessionCapabilities: { close: {} },
+      ...(imagePrompts ? { promptCapabilities: { image: true } } : {}),
       ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
     },
     authMethods: [],

@@ -865,3 +865,20 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     expect(result.assistantTexts).toEqual(["Resumed"]);
   });
 });
+
+it.each([
+  [undefined, 1_048_576, "runtime"],
+  [200_000, 200_000, "runtime-configured"],
+])(
+  "reports the window the agent advertised (authored cap %s)",
+  async (cap, contextTokens, source) => {
+    streamMock.consume.mockImplementation(
+      async (params: { onEvent?: (event: AcpRuntimeEvent) => void }) => {
+        params.onEvent?.({ type: "status", text: "usage updated", used: 0, size: 1_048_576 });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput({ authoredContextTokenCap: cap }));
+    expect([result.contextTokens, result.contextTokensSource]).toEqual([contextTokens, source]);
+  },
+);

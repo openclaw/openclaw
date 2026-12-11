@@ -258,8 +258,10 @@ const catalog = {
       invitePending: "Invited · pending",
       inviteNew: "Invite someone new…",
       unavailable: "Couldn’t load people. Try again.",
-      accessDenied: "Mention access denied. Sign in or contact an admin.",
-      profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
+      accessDenied:
+        "You don’t have access to search for people here. Sign in or ask an admin for help.",
+      profileUnavailable:
+        "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
       rejected: "Mention search rejected. Check access or use another session.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
