@@ -145,8 +145,10 @@ it.each([false, true])(
       evidence: [ranged ? { ...citation, start_line: 5, end_line: 5 } : citation],
     });
     const { progress, diaryPath, tool } = selectDiary(fixture);
-    writeFileSync(diaryPath, diary);
-    const sha256 = createHash("sha256").update(diary).digest("hex");
+    const extra = "The chime sounded twice.";
+    const current = ranged ? diary : diary + "\n\n---\n\n*December 3, 2026*\n\n" + extra;
+    writeFileSync(diaryPath, current);
+    const sha256 = createHash("sha256").update(current).digest("hex");
     for (const [i, excerpt] of entries.entries()) {
       const result = progress({
         operation: "record_observation",
@@ -160,6 +162,15 @@ it.each([false, true])(
       } else {
         await expect(result).rejects.toThrow(/citation.*(ambiguous|identify|more than one)/i);
       }
+    }
+    if (!ranged) {
+      const pending = /citation.*identify/i;
+      await expect(
+        progress({ operation: "record_observation", about: "chime", observation: extra, sha256 }),
+      ).rejects.toThrow(pending);
+      await expect(
+        progress({ operation: "no_grounded_observations", reason: "No further items.", sha256 }),
+      ).rejects.toThrow(pending);
     }
     expect(
       (await progress({ operation: "check", files: [{ path: "DREAMS.md" }] })).completed,

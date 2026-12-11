@@ -37,7 +37,8 @@ import {
   type RememberOutput,
 } from "./remember-contract.js";
 import {
-  planDiaryObservation,
+  planDiaryObservations,
+  type DiaryObservation,
   planRemember,
   claimPayload,
   legacyRememberRepeatKey,
@@ -154,6 +155,8 @@ function recordedRememberPlan(
 
 // The journal retains structured records, serialized records, and their file changes.
 const CLAIM_GROUP_INPUT_MIB = 32;
+
+const diaryAttribution = (file: string, agentId: string) => `${file} (imported by ${agentId})`;
 
 type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
 
@@ -497,7 +500,7 @@ export class StorageIngestion extends StorageLifecycle {
       };
     });
   }
-  resumeMemoryImport(access: VaultAccess, sourcePath: string) {
+  private resumeDiaryPublication(access: VaultAccess, sourcePath: string) {
     const prefix = `memory-import:${digest(canonical([this.config.vaultId, access.agentId, sourcePath]))}:`;
     const pending = this.store.withDatabase((db) =>
       executeSqliteQueryTakeFirstSync(
@@ -518,6 +521,61 @@ export class StorageIngestion extends StorageLifecycle {
     return { prefix, resumed: Boolean(pending) };
   }
 
+  private planDiaryImport(
+    access: VaultAccess,
+    file: string,
+    prefix: string,
+    observation?: DiaryObservation,
+  ) {
+    const scope = scopeKey(access.scope);
+    return this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const plan = this.store.withDatabase((db) =>
+        planDiaryObservations(
+          data,
+          withdrawnIds(db, this.retrievalBinding(access)),
+          {
+            root: path.join(this.config.root, scope),
+            file,
+            agentId: access.agentId,
+            attribution: diaryAttribution(file, access.agentId),
+            creation: (id) =>
+              executeSqliteQueryTakeFirstSync(
+                db,
+                getNodeSqliteKysely<StorageTables>(db)
+                  .selectFrom("history")
+                  .select(["agent_id", "raw"])
+                  .where("scope", "=", scope)
+                  .where("id", "=", id)
+                  .where("revision", "=", 1)
+                  .orderBy("sequence", "asc")
+                  .limit(1),
+              ),
+            journalEntry: (request, id) => {
+              const row = this.row(db, scope, request);
+              if (!row?.intent.startsWith(prefix)) {
+                return undefined;
+              }
+              const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
+              if (!("record" in accepted) || accepted.record.id !== id) {
+                return undefined;
+              }
+              return accepted.rememberPlan?.[0]?.diaryOccurrence;
+            },
+          },
+          observation,
+        ),
+      );
+      return { plan, fingerprint: data.ontology?.fingerprint };
+    });
+  }
+
+  async reviewEmptyDiary(access: VaultAccess, file: string) {
+    await this.initialize(access);
+    const recovered = this.resumeDiaryPublication(access, file);
+    await this.planDiaryImport(access, file, recovered.prefix);
+    return recovered.resumed;
+  }
   /**
    * Save 1–20 conversation-derived claims in one call. Named subjects resolve
    * by exact ID/title/alias, omitted ones are inferred from one named entity
@@ -546,7 +604,7 @@ export class StorageIngestion extends StorageLifecycle {
       );
     }
     const input = diaryEntry
-      ? { ...value, attribution: `${value.attribution} (imported by ${access.agentId})` }
+      ? { ...value, attribution: diaryAttribution(value.attribution, access.agentId) }
       : value;
     access.assertCurrent();
     if (!this.config.writesEnabled) {
@@ -561,7 +619,7 @@ export class StorageIngestion extends StorageLifecycle {
     const requestId = value.requestId;
     const scope = scopeKey(access.scope);
     const importPrefix = diaryEntry
-      ? this.resumeMemoryImport(access, value.attribution).prefix
+      ? this.resumeDiaryPublication(access, value.attribution).prefix
       : "";
     const intent = importPrefix + digest(canonical({ operation: "remember", input }));
     const prior = this.store.withDatabase(
@@ -637,46 +695,21 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    const { plan, fingerprint } = await this.run(access, async (vault) => {
-      const data = await vault.scan();
-      const decisions = this.store.withDatabase((db) => {
-        const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
-        if (!diaryEntry) {
-          return planRemember(data, eligible(data, withdrawn, false), input, withdrawn);
-        }
-        return [
-          planDiaryObservation(data, withdrawn, input, diaryEntry, {
-            root: path.join(this.config.root, scope),
-            file: value.attribution,
-            agentId: access.agentId,
-            creation: (id) =>
-              executeSqliteQueryTakeFirstSync(
-                db,
-                getNodeSqliteKysely<StorageTables>(db)
-                  .selectFrom("history")
-                  .select(["agent_id", "raw"])
-                  .where("scope", "=", scope)
-                  .where("id", "=", id)
-                  .where("revision", "=", 1)
-                  .orderBy("sequence", "asc")
-                  .limit(1),
-              ),
-            journalEntry: (request, id) => {
-              const row = this.row(db, scope, request);
-              if (!row?.intent.startsWith(importPrefix)) {
-                return undefined;
-              }
-              const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
-              if (!("record" in accepted) || accepted.record.id !== id) {
-                return undefined;
-              }
-              return accepted.rememberPlan?.[0]?.diaryOccurrence;
-            },
-          }),
-        ];
-      });
-      return { plan: decisions, fingerprint: data.ontology?.fingerprint };
-    });
+    const { plan, fingerprint } = diaryEntry
+      ? await this.planDiaryImport(access, value.attribution, importPrefix, {
+          item: input.items[0]!,
+          entry: diaryEntry,
+        })
+      : await this.run(access, async (vault) => {
+          const data = await vault.scan();
+          const withdrawn = this.store.withDatabase((db) =>
+            withdrawnIds(db, this.retrievalBinding(access)),
+          );
+          return {
+            plan: planRemember(data, eligible(data, withdrawn, false), input, withdrawn),
+            fingerprint: data.ontology?.fingerprint,
+          };
+        });
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
     const uploadId = this.store.withDatabase((db) => {
       const find = (id: string) =>

@@ -473,8 +473,7 @@ export function createKnowledgeService(
                   return { completed: [], ...counts };
                 }
                 if (reviewed && "noGroundedObservations" in reviewed) {
-                  const recovered = await runtime.client.call("resumeMemoryImport", access, path);
-                  if (recovered.resumed) {
+                  if (await runtime.client.call("reviewEmptyDiary", access, path)) {
                     runtime.client.invalidate();
                   }
                 }
