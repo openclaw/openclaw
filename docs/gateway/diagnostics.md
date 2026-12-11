@@ -308,6 +308,20 @@ backoff. Engine-internal polling and cleanup waits remain inside their command's
 elapsed time. These fields use the existing slow-send line without enabling
 timeline logging; parent and child durations overlap.
 
+To investigate a run that fails before its error appears in chat, filter the
+diagnostics timeline by the run ID in span attributes.
+
+- `reply.failure_settlement.*` separates rollback of a patched model from any
+  visible-reply delivery check.
+- `reply.execution_close.*` separates deferred runtime cleanup from the wait for
+  retained terminal writes.
+- `gateway.session_lifecycle.*` separates the session-entry read, waiting behind
+  earlier lifecycle writes, unread-activity backfill, lifecycle commit, and
+  failure-notice commit.
+
+These spans contain no messages, tool payloads, or error text. Reads can overlap
+the wait behind earlier writes; don't add the durations together.
+
 Managed worktree preparation emits one info-level `managed worktree preparation`
 record on return or failure. `kind=managed` covers checkout creation;
 `kind=sandbox` covers a managed guest projection through backend readiness,
@@ -704,7 +718,7 @@ openclaw gateway call diagnostics.heapProfile --params '{"includeCollected":true
 
 The RPC supports Node and OpenClaw's Bun runtime. It defaults to five seconds and an average sampling interval of
 32 KiB. `durationMs` and `samplingIntervalBytes` must be positive integers. With
-both collection flags false, durations are capped at 15 minutes (900,000 ms).
+both collection flags false, durations are capped at 2 hours (7,200,000 ms).
 Enabling either collection flag keeps the duration cap at 30 seconds;
 intervals below 4 KiB are clamped to 4 KiB. Smaller intervals
 collect more samples at greater CPU and memory cost. Choose a CLI timeout longer
@@ -714,7 +728,7 @@ pressure never starts a capture automatically.
 The response reports `requestedDurationMs`, `effectiveDurationMs` (the clamped
 sampling window), and `actualDurationMs`. `durationLimitReason` is
 `"collected-samples"` when the 30-second cap shortened the request,
-`"maximum-duration"` when the 15-minute cap shortened it, and `null` otherwise.
+`"maximum-duration"` when the 2-hour cap shortened it, and `null` otherwise.
 The collected-sample cap limits profiler memory growth; sampled allocation bytes
 do not end a capture early. Actual duration includes native start and stop work
 and can exceed the effective window when the event loop is busy. Setup, cleanup,
@@ -730,12 +744,12 @@ For retention attribution, keep both collection flags false (the default) and
 use a longer window with a coarser sampling interval:
 
 ```bash
-openclaw gateway call diagnostics.heapProfile --json --timeout 930000 --params '{"durationMs":900000,"samplingIntervalBytes":262144}'
+openclaw gateway call diagnostics.heapProfile --json --timeout 7230000 --params '{"durationMs":7200000,"samplingIntervalBytes":262144}'
 ```
 
 Read each node's `selfSize` in `profile.head` as estimated bytes **allocated
 during the window and still alive at stop**. These are allocation sites, not
-retaining paths or objects allocated before capture. The 930,000 ms CLI timeout
+retaining paths or objects allocated before capture. The 7,230,000 ms CLI timeout
 allows 30 seconds beyond the requested window for setup and cleanup; event-loop
 stalls can require more time. Disconnection, authority revocation, or Gateway
 shutdown cancels sampling and discards the partial profile after cleanup.

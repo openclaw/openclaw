@@ -13,6 +13,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "../../test/vitest/vitest.timeouts.js";
 import * as announceController from "../agents/subagents/announce/subagent-announce-controller-source.js";
 import { SourceOwnerChangedError } from "../agents/subagents/announce/subagent-announce-delivery-retry.js";
 import * as announceRuntime from "../agents/subagents/announce/subagent-announce.runtime.js";
@@ -48,12 +49,17 @@ import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import {
   output,
   PLUGIN,
+  RELOAD_SEND_CONTINUATION_SCENARIOS,
   TOOL,
   writePlugin,
   type InputItem,
 } from "./server.plugin-reload-product-fixture.test-support.js";
 import { createSubagentModelConfig } from "./server.subagent-stop-settlement.product.test-support.js";
-import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import {
+  disconnectGatewayClient,
+  startGatewayWithClient,
+  waitForTestChatRun,
+} from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
 const ROOT = "Create a child, then deliver the original continuation exactly once.";
@@ -63,8 +69,9 @@ const DONE = "TARGET-COMPLETED-91ce";
 const WAKE =
   "Continue the original task in this conversation. Do not repeat a completed operation.";
 
-it.for(["resume", "followup", "failed-reload"] as const)(
+it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
   "settles the original %s after external reload without a model retry",
+  { timeout: DEFAULT_VITEST_TEST_TIMEOUT_MS },
   async (scenario, { signal }) => {
     // Direct stderr survives the child JSON reporter and an interrupted process.
     const started = performance.now();
@@ -270,9 +277,11 @@ it.for(["resume", "followup", "failed-reload"] as const)(
                 assert(gateway);
                 stage("reload-request");
                 reload = gateway.client
-                  .request("plugins.reload", {
-                    plugins: [{ pluginId: PLUGIN }],
-                  })
+                  .request(
+                    "plugins.reload",
+                    { plugins: [{ pluginId: PLUGIN }] },
+                    { timeoutMs: null, signal },
+                  )
                   .catch((error: unknown) => {
                     if (!failReload) {
                       throw error;
@@ -398,18 +407,14 @@ it.for(["resume", "followup", "failed-reload"] as const)(
       });
       await withinTest(gateway.server.startupSettled, signal);
       stage("startup-settled");
-      await gateway.client.request("chat.send", {
-        sessionKey,
-        message: ROOT,
-        idempotencyKey: parentRunId,
-        deliver: false,
-      });
+      await gateway.client.request(
+        "chat.send",
+        { sessionKey, message: ROOT, idempotencyKey: parentRunId, deliver: false },
+        { timeoutMs: null, signal },
+      );
       const result = await withinTest(Promise.race([sendResult.promise, failure.promise]), signal);
       stage("send-result");
-      const callerSettlement = await withinTest(
-        gateway.client.request("agent.wait", { runId: parentRunId, timeoutMs: 30_000 }),
-        signal,
-      );
+      const callerSettlement = await waitForTestChatRun(gateway.client, parentRunId, signal);
       expect(callerSettlement).toMatchObject({ status: "ok" });
       stage("caller-settled");
       assert(reload);
@@ -477,13 +482,8 @@ it.for(["resume", "followup", "failed-reload"] as const)(
       }
       // On the retained path, both expected inputs have reached the model before this snapshot.
       stage("wake-and-announcement");
-      const rootSettlements = await withinTest(
-        Promise.all(
-          [...rootRuns].map((runId) =>
-            gateway!.client.request("agent.wait", { runId, timeoutMs: 30_000 }),
-          ),
-        ),
-        signal,
+      const rootSettlements = await Promise.all(
+        [...rootRuns].map((runId) => waitForTestChatRun(gateway!.client, runId, signal)),
       );
       for (const settlement of rootSettlements) {
         assert(isRecord(settlement));
@@ -491,7 +491,7 @@ it.for(["resume", "followup", "failed-reload"] as const)(
           // Adoption retires the old child's pause-notice input. Its
           // RPC cancellation is not a failure of the retained send or its wake.
           // Require that exact owner/cause; never accept an arbitrary failed run.
-          const pause = pauseInputs.get(String(settlement.runId));
+          const pause = pauseInputs.get(settlement.runId);
           assert(pause, JSON.stringify(settlement));
           expect(pause.childRunId).toBe(child.runId);
           const committed = cancellations.filter(
@@ -599,12 +599,9 @@ it.for(["resume", "followup", "failed-reload"] as const)(
           requesterSessionKey: sessionKey,
           targetSessionKey: child.sessionKey,
         });
-        expect(
-          await withinTest(
-            gateway.client.request("agent.wait", { runId: result.runId, timeoutMs: 30_000 }),
-            signal,
-          ),
-        ).toMatchObject({ status: "ok" });
+        expect(await waitForTestChatRun(gateway.client, result.runId, signal)).toMatchObject({
+          status: "ok",
+        });
       }
       expect.soft(receipts).toHaveLength(failReload ? 0 : 1);
       if (!failReload) {

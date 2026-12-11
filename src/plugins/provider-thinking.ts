@@ -59,6 +59,36 @@ export function prepareModelCatalogThinkingPolicies(params: {
   });
 }
 
+export function rebindModelCatalogThinkingPolicies<
+  T extends { provider: string; thinkingPolicyProvider?: string },
+>(rows: T[], published: ModelCatalogSnapshot): T[] {
+  const ownerKey = (entry: { provider: string; thinkingPolicyProvider?: string }) =>
+    normalizeProviderId(entry.thinkingPolicyProvider ?? entry.provider);
+  const policies = new Map<string, PreparedThinkingPolicy | null>();
+  for (const entry of [
+    ...published.entries,
+    ...published.routeVariants,
+    ...(published.staticEntries ?? []),
+  ]) {
+    const carrier: ThinkingCatalogPolicyCarrier = entry;
+    const policy = carrier[PREPARED_THINKING_POLICY];
+    const key = ownerKey(entry);
+    if (policy !== undefined && !policies.has(key)) {
+      policies.set(key, policy);
+    }
+  }
+  return rows.map((row) => {
+    const carrier: ThinkingCatalogPolicyCarrier = row;
+    const captured = carrier[PREPARED_THINKING_POLICY];
+    const key = ownerKey(row);
+    const policy = policies.get(key);
+    if (captured === undefined || !policies.has(key) || policy === captured) {
+      return row;
+    }
+    return { ...row, [PREPARED_THINKING_POLICY]: policy };
+  });
+}
+
 function resolveProviderPublicPolicySurface(providerId: string) {
   const metadataSnapshot = getCurrentPluginMetadataSnapshot({
     allowScopedSnapshot: true,

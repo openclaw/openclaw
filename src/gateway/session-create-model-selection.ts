@@ -237,6 +237,7 @@ export function prepareSessionCreateModelSelection(params: {
         providerOverride: inherited.providerOverride,
         modelOverride: inherited.modelOverride,
         agentRuntimeOverride: inherited.agentRuntimeOverride,
+        agentRuntimeOverrideSource: inherited.agentRuntimeOverrideSource,
         authProfileOverride: inherited.authProfileOverride,
       },
     };
@@ -275,7 +276,9 @@ export function prepareSessionCreateModelSelection(params: {
     selection: {
       providerOverride: resolved.provider,
       modelOverride: resolved.model,
-      ...(agentRuntimeOverride ? { agentRuntimeOverride } : {}),
+      ...(agentRuntimeOverride
+        ? { agentRuntimeOverride, agentRuntimeOverrideSource: "user" as const }
+        : {}),
       ...(resolved.profile ? { authProfileOverride: resolved.profile } : {}),
     },
   };
