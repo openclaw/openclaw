@@ -470,7 +470,7 @@ describe("embedded run session prompt state", () => {
     expect(state.activePrompt.override).toBe("empty-response retry");
   });
 
-  it("keeps a draft revision pending until its owned projection is ready", async () => {
+  it.each(["persisted", "withheld"])("retries a %s draft", async (draft) => {
     const reconcile = await import("../../config/sessions/session-transcript-reconcile.js");
     const projectionGate = createEnteredGate();
     const waitForProjection = vi
@@ -479,10 +479,10 @@ describe("embedded run session prompt state", () => {
     await using state = await createState();
     try {
       state.activateCompactionContinuation("continue after compaction");
-      const assistant = textAssistant("Visible draft.");
+      const assistant = draft === "persisted" ? textAssistant("Visible draft.") : undefined;
       const attempt = {
         ...replaySafeAttempt(assistant),
-        assistantTexts: ["Visible draft."],
+        assistantTexts: assistant ? ["Visible draft."] : [],
         beforeAgentFinalizeRevisionReason: "Tighten the final wording.",
       };
 
@@ -490,8 +490,8 @@ describe("embedded run session prompt state", () => {
         terminal(state, {
           attempt,
           attemptAssistant: assistant,
-          payloadsWithToolMedia: [{ text: "Visible draft." }],
-          finalAssistantVisibleText: "Visible draft.",
+          payloadsWithToolMedia: assistant ? [{ text: "Visible draft." }] : undefined,
+          finalAssistantVisibleText: assistant ? "Visible draft." : undefined,
         }),
       ).resolves.toEqual({ action: "retry" });
 

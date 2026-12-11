@@ -5,9 +5,15 @@ import { createFileSessionStore } from "acpx/runtime";
 import type {
   AgentHarnessAttemptParamsV2,
   AgentHarnessV2,
+  EmbeddedRunAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "openclaw/plugin-sdk/hook-runtime";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import {
+  createMockPluginRegistry,
   createPluginRuntimeMock,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -18,8 +24,9 @@ import {
   withNativeSessionMutationForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { createEmptyAcpxKeyedStore } from "./src/empty-keyed-store.test-support.js";
 import { ownerAgentScript } from "./src/runtime-process.test-support.js";
@@ -29,6 +36,16 @@ type OwnerAgentReply = {
   history: string[];
 };
 
+type FixtureScope = { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+
+type FixtureAttemptOptions = Pick<
+  AgentHarnessAttemptParamsV2,
+  | "onPartialReply"
+  | "suppressNextUserMessagePersistence"
+  | "beforeAgentFinalizeRevisionAttempts"
+  | "maxBeforeAgentFinalizeRevisions"
+>;
+
 async function withAcpxHarnessFixture(
   label: string,
   run: (ctx: {
@@ -36,17 +53,15 @@ async function withAcpxHarnessFixture(
     agentId: string;
     storePath: string;
     workspaceDir: string;
-    initSession: (
-      sessionKey: string,
-      sessionId: string,
-    ) => Promise<{
-      agentId: string;
-      sessionKey: string;
-      sessionId: string;
-      storePath: string;
-    }>;
+    initSession: (sessionKey: string, sessionId: string) => Promise<FixtureScope>;
+    runAttempt: (
+      scope: FixtureScope,
+      prompt: string,
+      runId: string,
+      options?: FixtureAttemptOptions,
+    ) => Promise<{ entryId: string; result: EmbeddedRunAttemptResult }>;
     runTurn: (
-      scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string },
+      scope: FixtureScope,
       prompt: string,
       runId: string,
     ) => Promise<{ entryId: string; nativeSessionId: string; history: string[] }>;
@@ -126,10 +141,11 @@ async function withAcpxHarnessFixture(
       return { agentId, sessionKey, sessionId, storePath };
     };
 
-    const runTurn = async (
-      scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string },
+    const runAttempt = async (
+      scope: FixtureScope,
       prompt: string,
       runId: string,
+      options: FixtureAttemptOptions = {},
     ) => {
       let persisted = false;
       let entryId = "";
@@ -170,8 +186,11 @@ async function withAcpxHarnessFixture(
         sessionId: scope.sessionId,
         sessionKey: scope.sessionKey,
         timeoutMs: 15_000,
-        userTurnTranscriptRecorder: recorder,
+        userTurnTranscriptRecorder: options.suppressNextUserMessagePersistence
+          ? undefined
+          : recorder,
         workspaceDir: state.workspaceDir,
+        ...options,
       } as unknown as AgentHarnessAttemptParamsV2;
 
       const result = await runInHarnessToolAuthorityForTest(input, "acp-pi", async (prepared) =>
@@ -182,6 +201,11 @@ async function withAcpxHarnessFixture(
         result.terminal,
         JSON.stringify(result.terminal, (_k, v) => (v instanceof Error ? v.message : v)),
       ).toEqual({ kind: "ok" });
+      return { entryId, result };
+    };
+
+    const runTurn = async (scope: FixtureScope, prompt: string, runId: string) => {
+      const { entryId, result } = await runAttempt(scope, prompt, runId);
       const parsed = JSON.parse(result.assistantTexts.join("")) as OwnerAgentReply;
       return { entryId, nativeSessionId: parsed.sessionId, history: parsed.history };
     };
@@ -193,6 +217,7 @@ async function withAcpxHarnessFixture(
         storePath,
         workspaceDir: state.workspaceDir,
         initSession,
+        runAttempt,
         runTurn,
       });
     } finally {
@@ -202,6 +227,61 @@ async function withAcpxHarnessFixture(
     }
   });
 }
+
+it("continues a rejected draft on the same ACP session without persisting the retry prompt", async () => {
+  await withAcpxHarnessFixture("acpx-finalize-revision", async (ctx) => {
+    const scope = await ctx.initSession("agent:main:acp-finalize-revision", "acp-revision-1");
+    const finalize = vi.fn((event: unknown) => {
+      const lastAssistantMessage = asOptionalRecord(event)?.lastAssistantMessage;
+      assert(typeof lastAssistantMessage === "string");
+      const draft = JSON.parse(lastAssistantMessage) as OwnerAgentReply;
+      return draft.history.length === 1 ? { action: "revise", reason: "Use SECOND" } : undefined;
+    });
+    const agentEnd = vi.fn();
+    const onPartialReply = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_agent_finalize", handler: finalize },
+        { hookName: "agent_end", handler: agentEnd },
+      ]),
+    );
+    try {
+      const { result: rejected } = await ctx.runAttempt(scope, "FIRST", "run-1", {
+        maxBeforeAgentFinalizeRevisions: 1,
+        onPartialReply,
+      });
+      expect(rejected.beforeAgentFinalizeRevisionReason).toBe("Use SECOND");
+      const { result: accepted } = await ctx.runAttempt(scope, "Use SECOND", "run-1", {
+        beforeAgentFinalizeRevisionAttempts: 1,
+        maxBeforeAgentFinalizeRevisions: 1,
+        suppressNextUserMessagePersistence: true,
+        onPartialReply,
+      });
+
+      const firstDraft = asOptionalRecord(finalize.mock.calls[0]?.[0])?.lastAssistantMessage;
+      const [answer] = accepted.assistantTexts;
+      assert(typeof firstDraft === "string");
+      assert(answer);
+      const first = JSON.parse(firstDraft) as OwnerAgentReply;
+      const second = JSON.parse(answer) as OwnerAgentReply;
+      expect(first.history).toEqual([expect.stringContaining("FIRST")]);
+      expect(second.sessionId).toBe(first.sessionId);
+      expect(second.history).toEqual([...first.history, expect.stringContaining("Use SECOND")]);
+      expect(finalize).toHaveBeenCalledTimes(1);
+      expect(onPartialReply).toHaveBeenCalledExactlyOnceWith({ text: answer });
+      expect(accepted.messagesSnapshot).toMatchObject([
+        { role: "user", content: "FIRST" },
+        { role: "assistant", content: [{ type: "text", text: answer }] },
+      ]);
+      expect(agentEnd).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ messages: accepted.messagesSnapshot, success: true }),
+        expect.anything(),
+      );
+    } finally {
+      resetGlobalHookRunner();
+    }
+  });
+});
 
 describe("ACP harness withSessionContextReset", () => {
   it("invokes ACPX context retirement when the host commits a rewind", async () => {

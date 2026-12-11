@@ -449,8 +449,10 @@ Handlers have a 15s default budget; on timeout, OpenClaw logs the failure and
 keeps decisions from other handlers. With no revision decision, normal
 finalization continues. Multiple `revise` reasons are combined; any `finalize`
 decision overrides revision requests. This hook requires a finalization
-integration: the embedded runner and native hook relay provide it, but the
-Copilot harness does not dispatch it.
+integration. The embedded runner, ACPX chat harnesses, and native hook relay
+dispatch it. ACPX holds assistant text while the hook reviews the answer and
+can request another pass on the same ACP session when the turn had no potential
+tool side effects. The Copilot harness does not dispatch it.
 Codex native `Stop` hooks are relayed into this hook as OpenClaw
 `before_agent_finalize` decisions.
 
@@ -499,7 +501,8 @@ type BeforeAgentFinalizeRetry = {
 decisions within a run; without a key, it hashes the instruction.
 `maxAttempts` defaults to one extra pass for that key. Use a plugin-specific
 key to avoid sharing a budget with another plugin. A harness can apply a
-tighter overall revision limit; the embedded runner allows at most three.
+tighter overall revision limit. The embedded runner and ACPX chat harnesses
+allow at most three revisions.
 
 Conversation access and prompt mutation have separate permission gates; see
 [Permissions and scope](/plugins/hooks#permissions-and-scope) before enabling these hooks.

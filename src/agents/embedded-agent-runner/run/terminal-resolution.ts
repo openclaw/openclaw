@@ -187,6 +187,28 @@ export async function resolveEmbeddedRunTerminal(input: {
     terminalReplyExpectation: replyExpectation,
     ...terminalFacts,
   });
+  const beforeFinalizeRevisionReason = attempt.beforeAgentFinalizeRevisionReason;
+  if (
+    beforeFinalizeRevisionReason &&
+    !settledTurnFinalizationAttempted &&
+    !terminalInterrupted &&
+    !promptError &&
+    !attempt.clientToolCalls &&
+    !attempt.yieldDetected &&
+    !emptyAssistantReplyIsSilent
+  ) {
+    retryState.beforeFinalizeRevisionAttempts += 1;
+    sessionPromptState.clearCompactionContinuation();
+    sessionPromptState.activateInternalPrompt(
+      `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
+    );
+    sessionPromptState.markOwnedTranscriptRetry();
+    log.warn(
+      `before_agent_finalize requested one more pass: ${runLogContext} ` +
+        `attempt=${retryState.beforeFinalizeRevisionAttempts}/${MAX_BEFORE_AGENT_FINALIZE_REVISIONS}`,
+    );
+    return { action: "retry" };
+  }
   const authoredSilenceRequiresResult =
     replyExpectation === "result-required" && classifyAssistantTurn(terminalFacts).silent;
   const continuationPending =
@@ -377,30 +399,6 @@ export async function resolveEmbeddedRunTerminal(input: {
       incompleteTurnFallbackSafe,
       terminalToolPresentation,
     });
-  }
-
-  const beforeFinalizeRevisionReason = attempt.beforeAgentFinalizeRevisionReason;
-  if (
-    beforeFinalizeRevisionReason &&
-    !settledTurnFinalizationAttempted &&
-    !terminalInterrupted &&
-    !promptError &&
-    !attempt.clientToolCalls &&
-    !attempt.yieldDetected &&
-    !emptyAssistantReplyIsSilent
-  ) {
-    retryState.beforeFinalizeRevisionAttempts += 1;
-    sessionPromptState.activateInternalPrompt(
-      `${BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX}\n\n${beforeFinalizeRevisionReason}`,
-    );
-    // Settlement excluded the rejected draft with a leaf control. Wait for its
-    // transcript projection to rebuild before reopening for the hidden pass.
-    sessionPromptState.markOwnedTranscriptRetry();
-    log.warn(
-      `before_agent_finalize requested one more pass: ${runLogContext} ` +
-        `attempt=${retryState.beforeFinalizeRevisionAttempts}/${MAX_BEFORE_AGENT_FINALIZE_REVISIONS}`,
-    );
-    return { action: "retry" };
   }
 
   return completeEmbeddedRun({
