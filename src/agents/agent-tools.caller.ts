@@ -1,4 +1,5 @@
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { bindAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
@@ -21,6 +22,31 @@ import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+
+export function createDelegatedToolExecutionAssertion(params: {
+  config?: OpenClawConfig;
+  capabilityProfile: ResolvedConversationCapabilityProfile;
+}) {
+  const delegatedPolicy = params.capabilityProfile.policy.delegatedToolPolicy;
+  if (delegatedPolicy && !params.config) {
+    throw new Error("Delegated execution requires its source configuration.");
+  }
+  const assertCurrent = params.config
+    ? captureDelegatedToolPolicyAssertion(params.config, delegatedPolicy)
+    : undefined;
+  return (tool: Parameters<typeof getPluginToolMeta>[0]) =>
+    assertCurrent &&
+    !toolPolicyNames(tool).every(
+      createToolPolicyMatcher(
+        expandPolicyWithPluginGroups(
+          params.capabilityProfile.policy.inheritedToolPolicyForSpawn,
+          buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta }),
+        ),
+      ),
+    )
+      ? assertCurrent
+      : undefined;
+}
 
 /** Carries the coding surface's prepared policy and requesting route into plugin delegation. */
 export function createCodingToolsGatewayCaller(params: {
@@ -47,22 +73,10 @@ export function createCodingToolsGatewayCaller(params: {
     }
   }
   const activeCaller = getGatewayToolCallerIdentity();
-  const delegatedPolicy = capabilityProfile.policy.delegatedToolPolicy;
-  if (delegatedPolicy && !options?.config) {
-    throw new Error("Delegated execution requires its source configuration.");
-  }
-  const assertDelegationCurrent = options?.config
-    ? captureDelegatedToolPolicyAssertion(options.config, delegatedPolicy)
-    : undefined;
-  const allowedWithoutDelegation = (tool: Parameters<typeof getPluginToolMeta>[0]) =>
-    toolPolicyNames(tool).every(
-      createToolPolicyMatcher(
-        expandPolicyWithPluginGroups(
-          capabilityProfile.policy.inheritedToolPolicyForSpawn,
-          buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta }),
-        ),
-      ),
-    );
+  const delegationAssertionForTool = createDelegatedToolExecutionAssertion({
+    config: options?.config,
+    capabilityProfile,
+  });
   const settleBatch =
     capabilityProfile.policy.requesterPolicySource === "completion-handoff"
       ? options?.trustedInternalHandoff?.settleBatch
@@ -130,7 +144,8 @@ export function createCodingToolsGatewayCaller(params: {
         }
       : undefined;
   return (tool: Parameters<typeof wrapToolWithGatewayCallerIdentity>[0]) => {
-    if (!identity || !assertDelegationCurrent || allowedWithoutDelegation(tool)) {
+    const assertDelegationCurrent = delegationAssertionForTool(tool);
+    if (!identity || !assertDelegationCurrent) {
       return wrapToolWithGatewayCallerIdentity(tool, identity);
     }
     const guarded = bindAgentToolSourceExecutionGuard(tool, assertDelegationCurrent);

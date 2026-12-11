@@ -136,7 +136,12 @@ export function selectDelegatedToolPolicy(params: {
     targetAgentId: params.targetAgentId,
     ...(params.floor.allow !== undefined
       ? {
-          allow: params.floor.allow.map((allow) => allow.slice()),
+          allow: [
+            ...params.floor.allow.map((allow) => allow.slice()),
+            ...(continuation
+              ? [[...(params.requesterToolAllowlist ?? params.inheritedToolAllowlist ?? [])]]
+              : []),
+          ],
           requesterAllow: [
             ...(params.requesterToolAllowlist ?? params.inheritedToolAllowlist ?? []),
           ],
