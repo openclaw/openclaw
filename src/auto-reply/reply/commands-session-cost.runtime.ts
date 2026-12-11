@@ -70,6 +70,10 @@ type SessionUsageCostReport =
       readUpdate: (signal?: AbortSignal) => Promise<string | undefined>;
     };
 
+function hasRefreshableUsage({ cacheStatus }: CostUsageSummary): boolean {
+  return cacheStatus?.status === "refreshing" || (cacheStatus?.staleFiles ?? 0) > 0;
+}
+
 export async function getSessionUsageCostReport(
   params: SessionCostTarget,
   delivery: "single" | "progressive" = "progressive",
@@ -85,7 +89,7 @@ export async function getSessionUsageCostReport(
   }
   const initial = await loadCostUsageSummaryFromCache({ ...query, requestRefresh: "background" });
   const text = formatSessionUsageCostSummary(session, initial, today);
-  if (!initial.cacheStatus || initial.cacheStatus.status === "fresh") {
+  if (!hasRefreshableUsage(initial)) {
     return { text };
   }
   return {
@@ -107,6 +111,9 @@ export async function getSessionUsageCostReport(
             return signal?.aborted
               ? undefined
               : formatSessionUsageCostSummary(latestSession, updated, today);
+          }
+          if (!hasRefreshableUsage(updated)) {
+            return undefined;
           }
         } catch {
           if (signal?.aborted) {

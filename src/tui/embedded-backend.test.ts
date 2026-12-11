@@ -18,6 +18,7 @@ import {
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { notifyListeners } from "../shared/listeners.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -1083,12 +1084,16 @@ describe("EmbeddedTuiBackend", () => {
       const backend = new EmbeddedTuiBackend();
       const started = deferred<AbortSignal | undefined>();
       const updated = deferred<string>();
-      getSessionUsageCostReportMock.mockResolvedValueOnce({
-        text: "Partial total",
-        readUpdate: (signal?: AbortSignal) => {
-          started.resolve(signal);
-          return updated.promise;
-        },
+      const published = deferred();
+      getSessionUsageCostReportMock.mockImplementationOnce(async () => {
+        void trackAsyncWork(() => published.promise);
+        return {
+          text: "Partial total",
+          readUpdate: (signal?: AbortSignal) => {
+            started.resolve(signal);
+            return updated.promise;
+          },
+        };
       });
       const tui = createTuiCommandHandlersHarness({
         opts: { local: true },
@@ -1102,6 +1107,9 @@ describe("EmbeddedTuiBackend", () => {
       updated.resolve("Updated total");
       expect(stopped).not.toHaveBeenCalled();
       await command;
+      await vi.advanceTimersByTimeAsync(0);
+      published.resolve();
+      expect(stopped).not.toHaveBeenCalled();
       await stopping;
       expect(tui.addSystem.mock.calls).toEqual(
         stop ? [["Partial total"]] : [["Partial total"], ["Updated total"]],

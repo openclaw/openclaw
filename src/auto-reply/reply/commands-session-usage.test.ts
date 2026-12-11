@@ -114,21 +114,20 @@ function expectArgs(mock: { mock: { calls: unknown[][] } }, expected: object) {
 }
 
 describe("handleUsageCommand", () => {
+  const report = { updatedAt: 0, days: 30, daily: [] };
+
   beforeEach(() => {
     vi.clearAllMocks();
     resolveSessionAgentIdMock.mockReturnValue("target");
     loadSessionCostSummaryMock.mockResolvedValue(
       buildCostTotals({ totalCost: 1.23, totalTokens: 100 }),
     );
-    const summary = {
-      updatedAt: 0,
-      days: 30,
-      daily: [],
+    loadSingleCostMock.mockResolvedValue({
+      ...report,
       totals: buildCostTotals({ totalCost: 4.56 }),
-    };
-    loadSingleCostMock.mockResolvedValue(summary);
+    });
     loadCachedCostMock.mockResolvedValue({
-      ...summary,
+      ...report,
       totals: buildCostTotals({ totalCost: 1 }),
       cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 1 },
     });
@@ -168,19 +167,35 @@ describe("handleUsageCommand", () => {
     expect(canRunAlongside("/usage full")).toBe(false);
   });
 
+  it("returns a final partial total when archived detail is unavailable", async () => {
+    loadCachedCostMock.mockResolvedValueOnce({
+      ...report,
+      totals: buildCostTotals({ totalCost: 1 }),
+      cacheStatus: {
+        status: "partial",
+        cachedFiles: 1,
+        pendingFiles: 1,
+        staleFiles: 0,
+        partial: { reason: "aggregate-boundary", message: "Archived detail unavailable" },
+      },
+    });
+    const opts = { onBlockReply: () => assert.fail("Unexpected provisional reply") };
+    const answer = await handleUsageCommand(buildUsageParams(undefined, { opts }), true);
+    expect(answer?.reply?.text).toContain("Last 30d $1.00");
+  });
+
   it.each(["fresh", "recovered", "failed"] as const)(
     "shows partial costs while the refresh runs and handles a %s reread",
     async (outcome) => {
       vi.useFakeTimers();
       try {
-        const report = { updatedAt: Date.now(), days: 30, daily: [] };
         let rereads = 0;
         loadCachedCostMock.mockImplementation(async ({ requestRefresh }) => {
           if (requestRefresh === "background") {
             return {
               ...report,
               totals: buildCostTotals({ totalCost: 1 }),
-              cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 1 },
+              cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 },
             };
           }
           rereads++;
