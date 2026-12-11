@@ -139,6 +139,7 @@ export type ChatThreadProps = Omit<
   > &
   ChatSendStatusActions &
   SubagentRoster & {
+    onGroupedToolOutputExpanded?: (key: string, card: string, expanded: boolean) => void;
     applicationContext?: ApplicationContext;
     onScrollPortRef?: (element: HTMLElement) => void | (() => void);
     messageReactions?: ReadonlyMap<string, MessageReactionSummary[]>;

@@ -6,10 +6,11 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { setGroupedToolOutputExpanded } from "./chat-live-tool-output-demand.ts";
 import { agentEvent } from "./tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
-it.each(["quiet", "newer output", "terminal"] as const)(
+it.each(["quiet", "newer output", "terminal", "grouped disclosure"] as const)(
   "recovers stdout after admission while preserving %s during the read",
   async (duringRead) => {
     const key = "main";
@@ -28,7 +29,6 @@ it.each(["quiet", "newer output", "terminal"] as const)(
         toolCallId: "call",
         name: "exec",
         phase: "update",
-        outputOnly: true,
         partialResult: text,
       });
     const state = makeChatHost({
@@ -48,8 +48,15 @@ it.each(["quiet", "newer output", "terminal"] as const)(
     onTestFinished(() => state.sessions.dispose());
     await expect(syncSelectedSessionMessageSubscription(state)).resolves.toBe(true);
     handleAgentEvent(state, start);
-    state.settings.chatInlineCommands = true;
-    state.inlineCommandPresentation = { readInlineToolExpansion };
+    const compact = progress(2, "not sent");
+    const { partialResult: _omitted, ...data } = compact.data;
+    handleAgentEvent(state, { ...compact, data });
+    if (duringRead === "grouped disclosure") {
+      setGroupedToolOutputExpanded(state, key, "call", true);
+    } else {
+      state.settings.chatInlineCommands = true;
+      state.inlineCommandPresentation = { readInlineToolExpansion };
+    }
     const ready = syncSelectedSessionMessageSubscription(state);
     await expect
       .poll(() => requestCalls(state.request, "sessions.messages.subscribe").length)
@@ -84,8 +91,16 @@ it.each(["quiet", "newer output", "terminal"] as const)(
     } else {
       await expect
         .poll(() => JSON.stringify(state.chatToolMessages))
-        .toContain(duringRead === "quiet" ? "Quiet recovered stdout" : "Newer live stdout");
+        .toContain(duringRead === "newer output" ? "Newer live stdout" : "Quiet recovered stdout");
       expect(state.chatRunId).toBe(runId);
+      if (duringRead === "grouped disclosure") {
+        expect(state.chatSessionMessageSubscription?.includeLiveToolOutput).toBe(true);
+        const full = progress(3, "Subsequent grouped stdout");
+        handleAgentEvent(state, { ...full, data: { ...full.data, outputOnly: true } });
+        await expect
+          .poll(() => JSON.stringify(state.chatToolMessages))
+          .toContain("Subsequent grouped stdout");
+      }
     }
   },
 );

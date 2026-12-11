@@ -268,6 +268,12 @@ export function projectChatTranscript(
     expandedToolCards.get(id);
   const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
     toggleExpansionState(expandedToolCards, id, expanded);
+  const toggleToolOutputExpanded = (id: string, expanded?: boolean) => {
+    toggleToolCardExpanded(id, expanded);
+    if (!props.inlineCommands) {
+      props.onGroupedToolOutputExpanded?.(props.sessionKey, id, expandedToolCards.get(id) === true);
+    }
+  };
   const showingSearchResults = searchFiltering && !props.loading;
   // A retained stream can be highlighted, but it isn't a saved history row to return to.
   const noSearchHistoryRows =
@@ -387,13 +393,13 @@ export function projectChatTranscript(
       isToolMessageExpanded: toolExpanded,
       isToolMessageExplicitlyExpanded: (id) =>
         getExplicitToolExpansion(expandedToolCards, id) === true,
-      onToggleToolMessageExpanded: toggleToolCardExpanded,
+      onToggleToolMessageExpanded: toggleToolOutputExpanded,
       ...messageDisclosures,
       loadFullAssistantMessage: actions.loadFullAssistantMessage ?? undefined,
       getAssistantMessageExpansion: recovery.get,
       onToggleAssistantMessageExpanded: recovery.expand,
       isToolExpanded: (id: string, card?: ToolCard) => toolExpanded(id, card) ?? false,
-      onToggleToolExpanded: toggleToolCardExpanded,
+      onToggleToolExpanded: toggleToolOutputExpanded,
       subagents: subagentActions,
       assistantName: props.assistantName,
       assistantAvatar: assistantIdentity.avatar,
