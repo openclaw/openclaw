@@ -1,6 +1,8 @@
 import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
 import {
+  exactToolGrant,
   isExactToolGrant,
+  toolGrantNames,
   type ToolGrant,
 } from "../shared/tool-grant.js";
 import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
@@ -12,6 +14,7 @@ import type { SandboxToolPolicy } from "./sandbox/types.js";
  */
 import {
   expandToolGroups,
+  attachToolAllowlistIntersection,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "./tool-policy-shared.js";
@@ -128,6 +131,36 @@ export function createRuntimeToolMatcher(
     allow.length > 0 ? createToolPolicyMatcher({ allow }, writeAllowsApplyPatch) : () => false,
   );
   return (name: string) => matchers.every((matches) => matches(name));
+}
+
+export function intersectRuntimeToolGrants(
+  ...grants: (ToolGrant<readonly string[]> | undefined)[]
+): ToolGrant | undefined {
+  const present = grants.filter((grant) => grant !== undefined);
+  if (present.length === 0) {
+    return undefined;
+  }
+  const exact = present.find(isExactToolGrant);
+  if (exact) {
+    const matchers = present
+      .filter((grant) => grant !== exact)
+      .map((grant) => createRuntimeToolMatcher(grant));
+    return exactToolGrant(exact.allow.filter((name) => matchers.every((matches) => matches(name))));
+  }
+  const restrictions = present.flatMap((grant) =>
+    (readToolAllowlistIntersection(grant) ?? [toolGrantNames(grant)]).map((list) => list.slice()),
+  );
+  const matchers = restrictions.map((list) => createRuntimeToolMatcher(list));
+  const candidates = [
+    ...new Set(
+      restrictions
+        .flat()
+        .flatMap((name) =>
+          normalizeToolPolicyName(name).startsWith("group:") ? expandToolGroups([name]) : [name],
+        ),
+    ),
+  ].filter((name) => matchers.every((matches) => matches(name)));
+  return attachToolAllowlistIntersection(candidates, restrictions);
 }
 
 export function isRuntimeToolAllowed(
