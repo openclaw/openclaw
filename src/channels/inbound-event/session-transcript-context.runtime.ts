@@ -101,7 +101,6 @@ function answeredRequests(
 
 function retainUnansweredHistory(history: HistoryEntry[], answered: Map<string, string>) {
   return history.filter(
-    // Text equality cannot prove that historical attachments are unchanged.
     (entry) =>
       !entry.messageId ||
       Boolean(entry.media?.length) ||
@@ -215,7 +214,8 @@ export async function mergeSessionTranscriptContext(params: {
   const transcript = turns
     .filter(
       (turn) =>
-        turn.role !== "user" || !turn.messageId || answered.get(turn.messageId) !== turn.text,
+        turn.text.length > 0 &&
+        (turn.role !== "user" || !turn.messageId || answered.get(turn.messageId) !== turn.text),
     )
     .map((turn) => {
       const item: TranscriptMessage = {

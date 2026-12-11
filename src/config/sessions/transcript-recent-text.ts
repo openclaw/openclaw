@@ -180,10 +180,11 @@ export function readRecentTranscriptConversationText(
   const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
   let remainingBytes = MAX_VISIBLE_MESSAGE_MAX_BYTES;
   const recent: ExtractedRecentConversationText[] = [];
+  let visibleMessages = 0;
   let completedAnswer = false;
   scan: for (
     let offset = 0;
-    offset < maxMessages && (pending ? pending.size > 0 : recent.length < limit);
+    offset < maxMessages && (pending ? pending.size > 0 : visibleMessages < limit);
     offset += pageSize
   ) {
     const page = readPage({
@@ -248,12 +249,15 @@ export function readRecentTranscriptConversationText(
           extracted.entry.timestamp >= options.minTimestampMs)
       ) {
         recent.push(extracted);
+        if (extracted.entry.text) {
+          visibleMessages++;
+        }
         if (pending && extracted.entry.messageId) {
           for (const id of extracted.entry.messageIds ?? [extracted.entry.messageId]) {
             pending.delete(id);
           }
         }
-        if (pending ? pending.size === 0 : recent.length >= limit) {
+        if (pending ? pending.size === 0 : visibleMessages >= limit) {
           break;
         }
       }
