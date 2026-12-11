@@ -1395,6 +1395,9 @@ describe("active-memory plugin", () => {
   const dmTopic = "123:topic:42";
   const home = "agent:main:main";
   const linkedThread = `${telegram}:direct:alice:thread:123:42`;
+  const upperDirect = "  AGENT:MAIN:TELEGRAM:DIRECT:123:THREAD:42  ";
+  const upperMain = "  AGENT:MAIN:MAIN:THREAD:123:42  ";
+  const channelTopic = `${telegram}:channel:${topic}`;
   it.each<[string, string, string[], string[], boolean, string?, string?]>([
     ["allows a topic in an allowed group", topicKey, [forumGroup], [], true],
     ["denies every topic in a denied group", siblingKey, [], [forumGroup], false],
@@ -1454,6 +1457,28 @@ describe("active-memory plugin", () => {
     ["allows an exactly listed DM topic", `${telegram}:direct:${dmTopic}`, [dmTopic], [], true],
     ["denies a user's direct topic", `${telegram}:direct:${dmTopic}`, [dmTopic], ["123"], false],
     ["denies a user's legacy dm topic", `${telegram}:dm:${dmTopic}`, [], ["123"], false],
+    ["recognizes the padded uppercase direct topic", upperDirect, [dmTopic], [], true],
+    ["requires an exact uppercase direct topic allowance", upperDirect, ["123"], [], false],
+    ["denies the uppercase direct topic by user", upperDirect, [], ["123"], false],
+    ["denies the uppercase main topic by user", upperMain, [], ["123"], false],
+    ["does not treat the provider label as a DM peer", upperMain, [dmTopic], ["telegram"], true],
+    [
+      "honors DM denials for a group-named account",
+      `${telegram}:group:direct:123:thread:123:42`,
+      [],
+      ["123"],
+      false,
+    ],
+    [
+      "honors forum denials for a group-named account",
+      `${telegram}:group:group:${topic}`,
+      [],
+      [forumGroup],
+      false,
+    ],
+    ["allows a channel topic by group", channelTopic, [forumGroup], [], true],
+    ["denies a channel topic by group", channelTopic, [topic], [forumGroup], false],
+    ["keeps unresolved IDs eligible with only a denylist", home, [], ["123"], true, "", "webchat"],
     ["allows the exact main-scope DM thread", `${home}:thread:123:42`, [dmTopic], [], true],
     [
       "denies the exact peer-scoped DM thread",
@@ -1510,7 +1535,7 @@ describe("active-memory plugin", () => {
       messageProvider = "telegram",
     ) => {
       registerPluginConfig({
-        allowedChatTypes: ["group", "direct"],
+        allowedChatTypes: ["group", "direct", "channel"],
         allowedChatIds,
         deniedChatIds,
       });
@@ -1531,6 +1556,11 @@ describe("active-memory plugin", () => {
         messageProvider: "telegram",
         channelId: "telegram",
       }, "untrusted", undefined, undefined, undefined],
+    ["treats an account-scoped Telegram DM as direct even when the account is named group", undefined, {
+        sessionKey: "agent:main:telegram:group:direct:123:thread:123:42",
+        messageProvider: "telegram",
+        channelId: "telegram",
+      }, "prepend-context", undefined, { allowedChatTypes: ["direct"], allowedChatIds: [dmTopic] }, undefined],
     ["does not treat unknown topic-threaded session keys as direct chats", undefined, {
         sessionKey: "agent:main:future:thread:488228716:531403",
         messageProvider: "telegram",
