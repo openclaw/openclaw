@@ -565,6 +565,80 @@ describe("checkpoint compaction", () => {
     expect(result.details).toMatchObject({ qualityDegraded: true });
   });
 
+  it("refits the existing second cold request after the provider measures an overflow", async () => {
+    const inputLimit = 6_000;
+    const outputReserveTokens = 500;
+    const fixedTokens = 100;
+    const pathEntries = Array.from({ length: 10 }, (_, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: { role: "user", content: `Ask ${index}: ${"detail ".repeat(280)}`, timestamp: 1 },
+    })) as SessionEntry[];
+    const requests: { inputTokens: number; messages: AgentMessage[] }[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      const messages = context.messages as AgentMessage[];
+      const inputTokens =
+        2 *
+        messages.reduce(
+          (total, message) => total + estimateMessageTokenPressure(message),
+          fixedTokens,
+        );
+      requests.push({ inputTokens, messages });
+      const overflow = inputTokens > inputLimit;
+      const stream = createAssistantMessageEventStream();
+      const message: AssistantMessage = {
+        role: "assistant",
+        content: overflow ? [] : [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: overflow ? "error" : "stop",
+        ...(overflow
+          ? { errorMessage: `prompt is too long: ${inputTokens} tokens > ${inputLimit} maximum` }
+          : {}),
+        timestamp: 1,
+      };
+      stream.push(
+        overflow
+          ? { type: "error", reason: "error", error: message }
+          : { type: "done", reason: "stop", message },
+      );
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "anthropic-messages", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: { maxTokens: outputReserveTokens },
+      promptTokens: 5_000,
+      overflowBudget: { fixedTokens, outputReserveTokens, safetyMargin: 1.2 },
+    });
+
+    const result = await run({ cold });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.inputTokens).toBeGreaterThan(inputLimit);
+    expect(requests[1]?.inputTokens).toBeLessThanOrEqual(inputLimit - outputReserveTokens);
+    expect(requests[1]?.messages.at(-2)).toMatchObject({
+      role: "user",
+      content: expect.stringMatching(/^Ask 9:/),
+    });
+    expect(result.details).toMatchObject({ qualityDegraded: true });
+  });
+
   it("sends earlier images to the cold request as text stubs", async () => {
     const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };
     const pathEntries = [
