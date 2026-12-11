@@ -5,6 +5,7 @@ import type {
   AgentHarnessAttemptParamsV2,
   AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { buildSessionContext } from "openclaw/plugin-sdk/agent-sessions";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -525,6 +526,153 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledTimes(1));
     const [event] = agentEnd.mock.calls[0] as [Record<string, unknown>];
     expect(event).toMatchObject({ runId: "run-1", success: true });
+  });
+
+  it("bounds oversized prior transcript history in the first ACP turn prompt", async () => {
+    const priorEntries = Array.from({ length: 60 }, (_, idx) => ({
+      id: `entry-${idx}`,
+      parentId: idx > 0 ? `entry-${idx - 1}` : null,
+      type: "message" as const,
+      message:
+        idx % 2 === 0
+          ? {
+              role: "user" as const,
+              content: [
+                {
+                  type: "text" as const,
+                  text: `Historical user turn ${idx}: ${"u".repeat(3_000)}`,
+                },
+                { type: "image" as const, data: "B".repeat(50_000), mimeType: "image/png" },
+              ],
+              timestamp: idx,
+            }
+          : {
+              role: "assistant" as const,
+              content: [
+                { type: "thinking" as const, thinking: `private thought ${"t".repeat(10_000)}` },
+                {
+                  type: "text" as const,
+                  text: `Historical assistant turn ${idx}: ${"a".repeat(3_000)}`,
+                },
+              ],
+              timestamp: idx,
+            },
+    }));
+    sessionMock.openModelContext.mockResolvedValueOnce({
+      getBranch: () => priorEntries,
+      buildSessionContext: () => ({ messages: priorEntries.map((entry) => entry.message) }),
+    });
+    let capturedPrompt = "";
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { text: string };
+        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+      }) => {
+        capturedPrompt = params.turn.text;
+        await params.onOutputEvent?.({
+          type: "text_delta",
+          stream: "assistant",
+          text: "Bounded OK",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+
+    const result = await runAttempt(makeInput({ prompt: "Latest user question" }));
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    const sections = capturedPrompt.split(
+      /\n\n(?=Conversation context before this turn:\n|Current turn:\n)/u,
+    );
+    const contextSection = sections.find((s) =>
+      s.startsWith("Conversation context before this turn:\n"),
+    );
+    expect(contextSection).toBeDefined();
+    const jsonPayload = contextSection!.slice("Conversation context before this turn:\n".length);
+    expect(jsonPayload).not.toContain("\n");
+    expect(jsonPayload.length).toBeLessThanOrEqual(80_000);
+    expect(jsonPayload).not.toContain("private thought");
+    expect(jsonPayload).not.toContain("BBBBBB");
+    expect(jsonPayload).toContain("Historical assistant turn 59:");
+    expect(jsonPayload).not.toContain("Historical user turn 0:");
+    expect(JSON.parse(jsonPayload)[0]).toEqual({
+      note: "Earlier conversation messages were omitted to stay within the context budget.",
+    });
+  });
+
+  it("keeps the compaction summary of a compacted chat in the first ACP turn prompt", async () => {
+    const timestamp = "2026-12-07T00:00:00.000Z";
+    const entries = [
+      {
+        type: "message" as const,
+        id: "fact",
+        parentId: null,
+        timestamp,
+        message: {
+          role: "user" as const,
+          content: "Remember: deploy region is us-west-2",
+          timestamp: 1,
+        },
+      },
+      ...Array.from({ length: 3 }, (_, idx) => ({
+        type: "message" as const,
+        id: `old-${idx}`,
+        parentId: idx === 0 ? "fact" : `old-${idx - 1}`,
+        timestamp,
+        message: {
+          role: "user" as const,
+          content: `Old turn ${idx} ${"o".repeat(4_000)}`,
+          timestamp: 2,
+        },
+      })),
+      {
+        type: "compaction" as const,
+        id: "compaction",
+        parentId: "old-2",
+        timestamp,
+        summary: "## Decisions\nDeploy region is us-west-2.",
+        firstKeptEntryId: "kept",
+        tokensBefore: 57_000,
+      },
+      {
+        type: "message" as const,
+        id: "kept",
+        parentId: "compaction",
+        timestamp,
+        message: { role: "user" as const, content: "Continue the deployment", timestamp: 3 },
+      },
+    ];
+    sessionMock.openModelContext.mockResolvedValueOnce({
+      getBranch: () => entries,
+      buildSessionContext: () => buildSessionContext(entries as never),
+    });
+    let capturedPrompt = "";
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { text: string };
+        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
+      }) => {
+        capturedPrompt = params.turn.text;
+        await params.onOutputEvent?.({ type: "text_delta", stream: "assistant", text: "OK" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+
+    const result = await runAttempt(makeInput({ prompt: "Which region?" }));
+
+    expect(result.terminal).toEqual({ kind: "ok" });
+    const marker = "Conversation context before this turn:\n";
+    const contextSection = capturedPrompt
+      .split(/\n\n(?=Conversation context before this turn:\n|Current turn:\n)/u)
+      .find((section) => section.startsWith(marker));
+    expect(contextSection).toBeDefined();
+    const parsed = JSON.parse(contextSection!.slice(marker.length));
+    expect(parsed[0]).toEqual({
+      role: "compactionSummary",
+      content: "## Decisions\nDeploy region is us-west-2.",
+    });
+    expect(parsed.at(-1)).toEqual({ role: "user", content: "Continue the deployment" });
+    expect(JSON.stringify(parsed)).not.toContain("Old turn");
   });
 });
 
