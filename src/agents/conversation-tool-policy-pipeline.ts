@@ -1,12 +1,42 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isFrozenTemplateToolAllowPolicy } from "../templates/tool-policy-runtime.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { captureDelegatedToolPolicyAssertion } from "./delegated-tool-policy.js";
 import { participationToolPolicy } from "./participation-ceiling.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
+import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
   type ToolPolicyPipelineStep,
 } from "./tool-policy-pipeline.js";
-import { mergeAlsoAllowPolicy, type ToolPolicyLike } from "./tool-policy.js";
+import {
+  buildPluginToolGroups,
+  expandPolicyWithPluginGroups,
+  mergeAlsoAllowPolicy,
+  type ToolPolicyLike,
+} from "./tool-policy.js";
+
+export function createDelegatedToolExecutionAssertion(params: {
+  config?: OpenClawConfig;
+  capabilityProfile: ResolvedConversationCapabilityProfile;
+}) {
+  const delegatedPolicy = params.capabilityProfile.policy.delegatedToolPolicy;
+  if (!delegatedPolicy) {
+    return undefined;
+  }
+  if (!params.config) {
+    throw new Error("Delegated execution requires its source configuration.");
+  }
+  const assertCurrent = captureDelegatedToolPolicyAssertion(params.config, delegatedPolicy);
+  const fallback = params.capabilityProfile.policy.inheritedToolPolicyForSpawn;
+  return (tool: Parameters<typeof getPluginToolMeta>[0]) => {
+    const groups = buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta });
+    const allowed = createToolPolicyMatcher(expandPolicyWithPluginGroups(fallback, groups));
+    return toolPolicyNames(tool).every(allowed) ? undefined : assertCurrent;
+  };
+}
 
 function mergePolicyAllowlist<TPolicy extends ToolPolicyLike>(
   policy: TPolicy | undefined,

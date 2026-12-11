@@ -7,8 +7,10 @@ import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isToolWrappedWithBeforeToolCallHook } from "./before-tool-call-metadata.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
-import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
-import { createDelegatedToolExecutionAssertion } from "./delegated-tool-policy.js";
+import {
+  createDelegatedToolExecutionAssertion,
+  isConversationToolAllowed,
+} from "./conversation-tool-policy-pipeline.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
 import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "./tool-policy.js";
 import {

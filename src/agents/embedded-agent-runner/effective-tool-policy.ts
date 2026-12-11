@@ -8,9 +8,9 @@ import { resolveTurnToolSurface } from "../agent-tools.turn-authority.js";
 import type { ResolvedConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import {
   buildConversationToolPolicyPipelineSteps,
+  createDelegatedToolExecutionAssertion,
   resolveConversationToolPolicies,
 } from "../conversation-tool-policy-pipeline.js";
-import { createDelegatedToolExecutionAssertion } from "../delegated-tool-policy.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "../tool-policy-pipeline.js";
 import { collectExplicitDenylist } from "../tool-policy.js";
