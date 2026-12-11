@@ -251,6 +251,7 @@ export async function gatherDispatchRequest(
     // retargets execution to another session's agent.
     agentId: targetAgentId,
     source: "dispatch",
+    runId: params.replyOptions?.runId,
     processingReason: "message_start",
     startedAtMs: startTime,
     trackSessionState: canTrackSession,

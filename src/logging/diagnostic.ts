@@ -75,6 +75,7 @@ import {
   startDiagnosticStabilityRecorder,
   stopDiagnosticStabilityRecorder,
 } from "./diagnostic-stability.js";
+import { startSessionTurnHealth, stopSessionTurnHealth } from "./session-turn-health.js";
 
 export { diagnosticLogger, logSessionStateChange } from "./diagnostic-runtime.js";
 
@@ -479,6 +480,7 @@ function stopDiagnosticObservations() {
   stopDiagnosticGcObserver();
   lastDiagnosticHeartbeatTickAt = undefined;
   stopDiagnosticRunActivityTracking();
+  stopSessionTurnHealth();
   retireDiagnosticSessionObservations();
   stopDiagnosticLivenessSampler();
   stopDiagnosticStabilityRecorder();
@@ -514,6 +516,7 @@ export function startGatewayDiagnosticHeartbeat(
     }
     if (!observing) {
       startDiagnosticRunActivityTracking();
+      startSessionTurnHealth();
       startDiagnosticStabilityRecorder();
       installDiagnosticStabilityFatalHook();
       lastDiagnosticHeartbeatTickAt = scheduler.now();
@@ -628,6 +631,7 @@ export function startGatewayDiagnosticHeartbeat(
       });
 
     for (const [, state] of diagnosticSessionStates) {
+      state.stuckSince = undefined;
       const observation = {
         sessionId: state.sessionId,
         sessionKey: state.sessionKey,
@@ -683,6 +687,9 @@ export function startGatewayDiagnosticHeartbeat(
             stuckSessionAbortMs,
             runtimeOwnsLiveness: recoveryBlocker === "runtime_owned_wait",
           });
+          if (classification.eventType !== "session.long_running") {
+            state.stuckSince = recoveryObservationNow - attentionAgeMs;
+          }
           // Warning backoff throttles reports, never the captured controller's own decision.
           const warningAgeField =
             classification.eventType === "session.stuck"

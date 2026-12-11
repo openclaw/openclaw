@@ -576,6 +576,7 @@ export type SessionControllerInput = {
     run<T>(run: () => Promise<T>): Promise<T>;
   }>;
   phase: "preparing" | "waiting" | "injecting" | "claimed" | "consumed";
+  readonly reservedAt: number;
   readonly injectionOrder: {
     readonly resolved: boolean;
     settled: Promise<boolean>;

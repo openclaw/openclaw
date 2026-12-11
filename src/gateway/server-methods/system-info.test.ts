@@ -155,6 +155,13 @@ describe("system.info", () => {
     expect(payload.processInstanceId).toBe(getGatewayProcessInstanceId());
     expect(payload.uptimeMs).toBeGreaterThanOrEqual(0);
     expect(payload.defaultAgentUtilityModel).toEqual({ status: "unavailable" });
+    expect(payload.sessionHealth).toEqual({
+      stuckCount: 0,
+      stuckSamples: [],
+      turnErrors: 0,
+      replyLatency: { p95Ms: null, sampleCount: 0 },
+      pendingQueue: { depth: 0, maxWaitMs: 0 },
+    });
     expect(payload.eventLoop?.cpuCoreRatio).toBe(0.3);
     expect(payload.eventLoop?.cpuBreakdown).toEqual(eventLoop.cpuBreakdown);
     expect(payload.processMemory?.rssBytes).toBeGreaterThan(0);
@@ -185,6 +192,15 @@ describe("system.info", () => {
       cpuModel: payload.cpuModel,
       eventLoop: { cpuCoreRatio: 0.6 },
     });
+  });
+
+  it("omits session metrics rather than reporting healthy zeros when diagnostics are disabled", async () => {
+    const respond = vi.fn();
+    await requestSystemInfo(respond, {
+      getRuntimeConfig: () => ({ diagnostics: { enabled: false } }),
+    });
+    expect(respond.mock.lastCall?.[0]).toBe(true);
+    expect(respond.mock.lastCall?.[1]).not.toHaveProperty("sessionHealth");
   });
 
   it("keeps each utility route on its prepared owner across requests with the same config", async () => {
@@ -367,6 +383,9 @@ describe("system.info", () => {
     const admin = expectDefined(payloads[1], "admin system.info payload");
     expect(mocks.runCommandWithTimeout).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(readOnly)).not.toContain("/home/operator");
+    expect(readOnly.sessionHealth).toBeDefined();
+    expect(readOnly.sessionHealth).not.toHaveProperty("stuckSamples");
+    expect(admin.sessionHealth).toHaveProperty("stuckSamples", []);
     expect(readOnly.diskPath).toBeUndefined();
     expect(readOnly.disks).toBeUndefined();
     expect(readOnly).toMatchObject({ diskTotalBytes: 4096, diskAvailableBytes: 1024 });
