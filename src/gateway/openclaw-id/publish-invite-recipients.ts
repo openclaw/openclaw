@@ -15,7 +15,7 @@ export function createInviteRecipientPublisher(params: {
   warn: (message: string) => void;
 }) {
   let sent: string | undefined;
-  let inFlight: Promise<void> | undefined;
+  let inFlight: Promise<boolean> | undefined;
   let retry: NodeJS.Timeout | undefined;
   let changed = false;
   let publishedAt = 0;
@@ -26,9 +26,12 @@ export function createInviteRecipientPublisher(params: {
       const record = params.current();
       const issuer = params.issuer();
       if (!issuer || !record?.authority || !record.binding) {
-        return;
+        return false;
       }
       const signal = params.signal();
+      if (signal.aborted) {
+        return false;
+      }
       const recipients: Record<string, { audience: InviteAudience; expires: number }> = {};
       for (const { cap, status } of Object.values(record.authority.invites)) {
         if (status !== "consumed" && cap.expires_at > Date.now() / 1000) {
@@ -56,6 +59,7 @@ export function createInviteRecipientPublisher(params: {
         },
         signer,
       );
+      sent = undefined;
       const response = await fetch(url, {
         method: "PUT",
         body,
@@ -63,16 +67,20 @@ export function createInviteRecipientPublisher(params: {
         signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
         redirect: "error",
       });
-      if (!response.ok) {
+      if (response.status !== 204) {
         throw new Error(`HTTP ${response.status}`);
       }
-      if (!signal.aborted) {
-        sent = identity;
+      if (signal.aborted) {
+        return false;
       }
+      sent = identity;
     } while (changed);
+    clearTimeout(retry);
+    retry = undefined;
+    return true;
   }
 
-  function sync(): Promise<void> {
+  function sync(): Promise<boolean> {
     changed = true;
     if (!inFlight) {
       const signal = params.signal();
@@ -80,7 +88,7 @@ export function createInviteRecipientPublisher(params: {
         .then(drain)
         .catch(() => {
           if (signal.aborted) {
-            return;
+            return false;
           }
           params.warn("openclaw-id: could not publish private invite recipients");
           if (!retry) {
@@ -90,6 +98,7 @@ export function createInviteRecipientPublisher(params: {
             }, 30_000);
             retry.unref();
           }
+          return false;
         })
         .finally(() => {
           inFlight = undefined;
