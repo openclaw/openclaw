@@ -390,10 +390,19 @@ openclaw-terminal-panel {
     height: 42px;
     padding: 0;
     border: 0;
-    outline-offset: 3px;
+    outline: none;
     background: transparent;
     color: var(--text);
     font: 14px var(--mono);
+  }
+  .tp-composer:has(> input:focus-visible) {
+    border-color: color-mix(in srgb, var(--border) 80%, var(--text-strong));
+  }
+  @media (forced-colors: active) {
+    .tp-composer:has(> input:focus-visible) {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
   .tp-composer__attach,
   .tp-composer__submit {
