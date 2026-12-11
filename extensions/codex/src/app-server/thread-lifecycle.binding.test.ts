@@ -2330,11 +2330,13 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const request = createLifecycleRequest(async (method: string, requestParams?: unknown) => {
       if (method === "model/list") {
         return {
-          data: [
-            ["gpt-5.6-luna", "v1"],
-            ["gpt-5.6-sol", "v2"],
-            ["gpt-6-sol", "v2"],
-          ].map(([model, multiAgentVersion]) => ({
+          data: (
+            [
+              ["gpt-5.6-luna", "v1"],
+              ["gpt-5.6-sol", "v2"],
+              ["gpt-6-sol", "v2"],
+            ] as const
+          ).map(([model, multiAgentVersion]) => ({
             ...createModelFixture(model),
             multiAgentVersion,
           })),

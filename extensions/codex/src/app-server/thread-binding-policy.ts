@@ -1,7 +1,11 @@
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerConnectionClass } from "./config-contracts.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
-import { listAllCodexAppServerModels, type CodexAppServerModel } from "./models.js";
+import {
+  DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+  listAllCodexAppServerModels,
+  type CodexAppServerModel,
+} from "./models.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import type {
@@ -41,7 +45,10 @@ async function readCodexMultiAgentVersions(
   const versions = listAllCodexAppServerModels({
     includeHidden: true,
     request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
-      client.request<T>(method, requestParams, { signal, timeoutMs: 2500 }),
+      client.request<T>(method, requestParams, {
+        signal,
+        timeoutMs: DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
+      }),
   }).then(
     ({ models }) =>
       new Map(

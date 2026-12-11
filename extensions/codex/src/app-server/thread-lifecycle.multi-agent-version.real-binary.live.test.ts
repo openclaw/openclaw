@@ -7,6 +7,7 @@ import type { CodexAppServerClient } from "./client.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config.js";
 import { setManagedCodexPluginRoot } from "./managed-binary.js";
 import { listAllCodexAppServerModels } from "./models.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import { createIsolatedCodexAppServerClient } from "./shared-client.js";
 import {
   createParams,
@@ -68,8 +69,8 @@ describeLive("Codex multi-agent version real-binary lifecycle", () => {
       const { models } = await withClient((client) =>
         listAllCodexAppServerModels({
           includeHidden: true,
-          request: ({ method, requestParams }) =>
-            client.request(method, requestParams, { timeoutMs: 60_000 }),
+          request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+            client.request<T>(method, requestParams, { timeoutMs: 60_000 }),
         }),
       );
       const version = (id: string) => models.find((model) => model.id === id)?.multiAgentVersion;
