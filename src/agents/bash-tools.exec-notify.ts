@@ -403,9 +403,12 @@ export function wakeOwedExec(
   options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
   onWake?: (cancel: () => boolean) => void,
   storedRetries?: 0 | 1,
+  onCompleted?: () => void,
 ): Promise<void> {
   const wakeAgain =
-    storedRetries === 1 ? (stored: Owed) => wakeOwedExec(stored, options, onWake, 0) : undefined;
+    storedRetries === 1
+      ? (stored: Owed) => wakeOwedExec(stored, options, onWake, 0, onCompleted)
+      : undefined;
   let receipt: ReturnType<typeof enqueueSessionEvent>;
   try {
     receipt = enqueueSessionEvent(owed.text, {
@@ -424,7 +427,12 @@ export function wakeOwedExec(
     return settleOwedExecWake(owed, { ...failed, error: formatErrorMessage(error) }, wakeAgain);
   }
   onWake?.(receipt.cancel);
-  return receipt.settled.then((outcome) => settleOwedExecWake(owed, outcome, wakeAgain));
+  return receipt.settled.then((outcome) => {
+    if (outcome.status === "completed") {
+      onCompleted?.();
+    }
+    return settleOwedExecWake(owed, outcome, wakeAgain);
+  });
 }
 
 /**
@@ -568,6 +576,7 @@ async function notifyOnExit(
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,
+            () => markExitNoticeAdopted(session),
           ).finally(() => release?.());
         }),
       );

@@ -107,6 +107,14 @@ it("tells the requester which commands the finished child left running or never 
   expect(text).not.toContain("sleep 600");
 });
 
+it("reports a yielded command's exit whose wake never completed a child turn", async () => {
+  const typecheck = startCommand("typecheck", "pnpm tsgo", startedAt + 20_000);
+  typecheck.resumesYieldedRun = true;
+  exitCommand(typecheck, 2, startedAt + 40_000);
+
+  expect(await readFindings()).toContain("- pnpm tsgo (code 2)");
+});
+
 it("counts an exit notice the child's turn adopted as received, and reports nothing for a visible session", async () => {
   const lint = startCommand("lint", "bash scripts/lint.sh", startedAt + 20_000);
   exitCommand(lint, 3, startedAt + 21_000);

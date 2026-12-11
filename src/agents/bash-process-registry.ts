@@ -783,11 +783,7 @@ export function markExitNoticeAdopted(session: ProcessSession): void {
 }
 
 export function hasDeliveredExit(session: ProcessSession): boolean {
-  return (
-    session.terminalPollObserved === true ||
-    session.resumesYieldedRun === true ||
-    adoptedExitNotices.has(session)
-  );
+  return session.terminalPollObserved === true || adoptedExitNotices.has(session);
 }
 
 /** Test-only reset for in-memory registry state and retention timers. */
