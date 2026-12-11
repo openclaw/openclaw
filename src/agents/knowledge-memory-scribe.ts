@@ -4,8 +4,6 @@ type ImportFile = { path: string; sha256?: string };
 type ImportProgress = {
   files?: readonly ImportFile[];
   completed: readonly string[];
-  saved?: number;
-  alreadyKnown?: number;
   noDurableFacts?: string;
   noGroundedObservations?: string;
   unchanged?: true;
@@ -22,11 +20,7 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    {
-      sha256?: string;
-      retained?: boolean;
-      state: "unverified" | "skipped" | "processed" | "reviewed";
-    }
+    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
   >();
   private workspaceChecked = false;
   private readonly missingWorkspace = new Set<string>();
@@ -47,28 +41,22 @@ export class MemoryScribeWork {
 
   observe = async (
     progress: ImportProgress,
-    writtenFile?: ImportFile,
+    completedFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | undefined> => {
-    if (writtenFile) {
-      const checked = this.files.get(writtenFile.path);
+    if (completedFile) {
+      const checked = this.files.get(completedFile.path);
       if (
         checked?.state === "unverified" &&
         checked.sha256 &&
-        (checked.sha256 === writtenFile.sha256 ||
-          (!writtenFile.sha256 && !progress.completed.length))
+        checked.sha256 === completedFile.sha256
       ) {
-        if (progress.saved || progress.alreadyKnown) {
-          checked.retained = true;
-        }
-        if (progress.completed.includes(writtenFile.path)) {
-          checked.state = progress.unchanged
-            ? "skipped"
-            : !checked.retained && (progress.noDurableFacts || progress.noGroundedObservations)
-              ? "reviewed"
-              : "processed";
-        }
+        checked.state = progress.unchanged
+          ? "skipped"
+          : progress.noDurableFacts || progress.noGroundedObservations
+            ? "reviewed"
+            : "processed";
       }
     } else if (progress.files) {
       const paths = requestedPaths ?? progress.files.map((file) => file.path);
@@ -96,11 +84,8 @@ export class MemoryScribeWork {
       for (const { path, sha256 } of progress.files) {
         const previous = this.files.get(path);
         if (
-          previous &&
-          previous.sha256 === sha256 &&
-          (previous.state === "processed" ||
-            previous.state === "reviewed" ||
-            (previous.retained && !completed.has(path)))
+          (previous?.state === "processed" || previous?.state === "reviewed") &&
+          previous.sha256 === sha256
         ) {
           continue;
         }
@@ -120,7 +105,7 @@ export class MemoryScribeWork {
       }
       if (!file.sha256) {
         const save = path === "DREAMS.md" ? "record_observation" : "save";
-        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, use operation "${save}" without a checkpoint and report that the file could not be confirmed.`;
+        return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the writer can read the source but no hash is available, use operation "${save}" without a checkpoint. Report any source that could not be verified.`;
       }
       const read = `Call read with ${JSON.stringify({ path })} and follow each continuation until the end of the file.`;
       if (path === "DREAMS.md") {
@@ -137,23 +122,8 @@ export class MemoryScribeWork {
         });
         return `${read} Finish this diary before reading the next file. Consider each statement. What does it say was present, absent or uncertain about a specific subject? To retain a finding, call knowledge_memory_import_progress with ${record}. Fill about with the short subject phrase and observation with the exact words about it, preserving uncertainty. Include excerpt when you need more context to identify the entry. Include the checked hash on the last observation to complete the diary. Omit it on earlier observations. Use an empty review only when none of the entries says anything about a subject beyond the diary itself. In that case, use ${empty} and explain why.`;
       }
-      const complete = (result: Record<string, unknown>) =>
-        JSON.stringify({ operation: "complete", file: { path, sha256: file.sha256 }, result });
-      const noteDate = /^memory\/(\d{4}-\d{2}-\d{2})\b/.exec(path)?.[1];
-      const result = {
-        excerpt: "<exact passage>",
-        items: [
-          {
-            kind: "fact",
-            text: "<fact from that passage>",
-            ...(noteDate ? { occurred_at: noteDate } : {}),
-          },
-        ],
-      };
-      const dating = noteDate
-        ? " Use the note’s date for each item unless the text gives another date."
-        : "";
-      return `${read} Give the durable items in the passage, including those already known. If the file has none, explain why in result.noDurableFacts.${dating} Use knowledge_memory_import_progress with ${complete(result)} for the final result. Use operation "save" for earlier passages.`;
+      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
+      return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {

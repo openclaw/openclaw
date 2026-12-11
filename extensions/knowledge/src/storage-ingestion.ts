@@ -13,6 +13,7 @@ import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
+import type { DiaryPosition } from "./memory-import-sources.js";
 import { SavePage, ClaimInput, RelationshipInput, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
@@ -396,13 +397,13 @@ export class StorageIngestion extends StorageLifecycle {
     actor: string,
     {
       legacyFlushRequestId,
-      diaryImport,
-    }: { legacyFlushRequestId?: string; diaryImport?: true } = {},
+      diaryEntry,
+    }: { legacyFlushRequestId?: string; diaryEntry?: DiaryPosition } = {},
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, value) ||
       !value.requestId ||
-      (diaryImport && value.items.length !== 1) ||
+      (diaryEntry && value.items.length !== 1) ||
       Buffer.byteLength(value.excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
       !value.attribution.trim() ||
       value.items.some((i) => !i.text.trim())
@@ -411,7 +412,7 @@ export class StorageIngestion extends StorageLifecycle {
         "Invalid remember input: requestId, attribution, an excerpt of at most 16 KiB and 1–20 nonempty items are required.",
       );
     }
-    const input = diaryImport
+    const input = diaryEntry
       ? {
           ...value,
           attribution: `${value.attribution} (imported by ${access.agentId})`,
@@ -430,7 +431,7 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = value.requestId;
     const scope = scopeKey(access.scope);
-    const importPrefix = diaryImport
+    const importPrefix = diaryEntry
       ? this.resumeMemoryImport(access, value.attribution).prefix
       : "";
     const intent = importPrefix + digest(canonical({ operation: "remember", input }));
@@ -490,6 +491,7 @@ export class StorageIngestion extends StorageLifecycle {
             publication.rememberPlan ?? [],
             restored,
             "duplicateOnly" in publication,
+            Boolean(diaryEntry),
           );
         }
         // An older month- or year-only receipt did not certify which passage matched.
@@ -506,39 +508,46 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    const { plan, fingerprint, support } = await this.run(access, async (vault) => {
-      const data = await vault.scan(),
-        withdrawn = this.store.withDatabase((db) =>
-          withdrawnIds(db, this.retrievalBinding(access)),
-        );
-      const active = eligible(data, withdrawn, false);
-      const decisions = planRemember(data, active, input, withdrawn);
-      const ontologyFingerprint = data.ontology?.fingerprint;
-      if (!diaryImport) {
-        return { plan: decisions, fingerprint: ontologyFingerprint, support: undefined };
-      }
-      return {
-        fingerprint: ontologyFingerprint,
-        ...planDiaryObservation(data.records, active, input, decisions[0]!, {
-          root: path.join(this.config.root, scope),
-          file: value.attribution,
-          agentId: access.agentId,
-          creation: (id) =>
-            this.store.withDatabase((db) =>
-              executeSqliteQueryTakeFirstSync(
-                db,
-                getNodeSqliteKysely<StorageTables>(db)
-                  .selectFrom("history")
-                  .select(["agent_id", "raw"])
-                  .where("scope", "=", scope)
-                  .where("id", "=", id)
-                  .where("revision", "=", 1)
-                  .orderBy("sequence", "asc")
-                  .limit(1),
-              ),
-            ),
-        }),
-      };
+    const { plan, fingerprint } = await this.run(access, async (vault) => {
+      const data = await vault.scan();
+      const withdrawn = this.store.withDatabase((db) =>
+        withdrawnIds(db, this.retrievalBinding(access)),
+      );
+      const decisions = diaryEntry
+        ? [
+            planDiaryObservation(data, withdrawn, input, diaryEntry, {
+              root: path.join(this.config.root, scope),
+              file: value.attribution,
+              agentId: access.agentId,
+              creation: (id) =>
+                this.store.withDatabase((db) =>
+                  executeSqliteQueryTakeFirstSync(
+                    db,
+                    getNodeSqliteKysely<StorageTables>(db)
+                      .selectFrom("history")
+                      .select(["agent_id", "raw"])
+                      .where("scope", "=", scope)
+                      .where("id", "=", id)
+                      .where("revision", "=", 1)
+                      .orderBy("sequence", "asc")
+                      .limit(1),
+                  ),
+                ),
+              journalEntry: (request, id) =>
+                this.store.withDatabase((db) => {
+                  const row = this.row(db, scope, request);
+                  if (!row?.intent.startsWith(importPrefix)) {
+                    return undefined;
+                  }
+                  const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
+                  return "record" in accepted && accepted.record.id === id
+                    ? accepted.rememberPlan?.[0]?.diaryEntry
+                    : undefined;
+                }),
+            }),
+          ]
+        : planRemember(data, eligible(data, withdrawn, false), input, withdrawn);
+      return { plan: decisions, fingerprint: data.ontology?.fingerprint };
     });
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
     const uploadId = this.store.withDatabase((db) => {
@@ -561,10 +570,10 @@ export class StorageIngestion extends StorageLifecycle {
     const filename = "excerpt.txt";
     const mediaType = "text/plain";
     let recovered: AttachOutput | undefined;
-    if (uploadId || support) {
+    if (uploadId) {
       try {
         const upload = {
-          requestId: uploadId ?? requestId,
+          requestId: uploadId,
           filename,
           mediaType,
           attribution: input.attribution,
@@ -572,35 +581,18 @@ export class StorageIngestion extends StorageLifecycle {
           data: Buffer.from(input.excerpt).toString("base64"),
           final: true,
         };
-        if (inserts.length || support) {
+        if (inserts.length) {
           recovered = await this.attach(upload, access);
         } else {
           this.store.withDatabase((db) => verifyRetainedChunk(db, scope, upload));
         }
       } catch (error) {
-        if (!uploadId || uploadId === requestId || !(error instanceof AttachmentReplayMismatch)) {
+        if (uploadId === requestId || !(error instanceof AttachmentReplayMismatch)) {
           throw error;
         }
       }
     }
-    if (support) {
-      if (!recovered?.evidence) {
-        throw new Error("Knowledge has not retained the supporting excerpt.");
-      }
-      await this.annotate(
-        {
-          requestId,
-          id: support.id,
-          expectedRevision: support.revision,
-          expectedHash: support.hash,
-          addEvidence: [recovered.evidence],
-          reason: `Additional support from ${input.attribution}.`,
-        },
-        access,
-        actor,
-        { intent, plan },
-      );
-    } else if (inserts.length) {
+    if (inserts.length) {
       if (!fingerprint) {
         throw new Error("The ontology is unavailable; nothing was remembered.");
       }

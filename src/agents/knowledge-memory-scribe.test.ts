@@ -13,12 +13,9 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
   expect(initial.report()).toMatch(
     /^Scribe status: needs attention.*Could not confirm the import for 2 files.*Start the import again/,
   );
-  const [first, second] = files;
-  await initial.observe({ completed: [], saved: 1 }, { path: first!.path });
-  await initial.observe({ files, completed: [] });
-  expect(initial.report()).toMatch(/needs attention/);
-  await initial.observe({ completed: [first!.path], noDurableFacts: "No further items." }, first);
-  await initial.observe({ completed: [second!.path] }, second);
+  for (const file of files) {
+    await initial.observe({ completed: [file.path] }, file);
+  }
   expect(initial.report()).toMatch(/done.*Processed 2 files/);
   await initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
   expect(initial.report()).toMatch(/^Scribe status: done.*Could not confirm the import for 1 file/);

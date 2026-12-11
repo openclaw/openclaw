@@ -8,6 +8,7 @@ import {
 } from "./claim-occurrence.js";
 import { EvidenceInspector, inspectEvidence } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
+import type { DiaryPosition } from "./memory-import-sources.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
 import {
@@ -34,7 +35,11 @@ export type RetainedRememberItem = Omit<RememberItem, "origin"> & {
 type Snapshot = Awaited<ReturnType<SampleVault["scan"]>>;
 type Resolution = Pick<RememberResult, "subject" | "subjectId" | "candidates">;
 /** One item's resolved subject plus, when it repeats saved knowledge, the claim it repeats. */
-export type PlannedItem = Resolution & { duplicateOf?: string; sameAs?: number };
+export type PlannedItem = Resolution & {
+  duplicateOf?: string;
+  sameAs?: number;
+  diaryEntry?: DiaryPosition;
+};
 export type ClaimPayload = Omit<
   ClaimInput,
   "requestId" | "expectedVaultId" | "expectedOntologyFingerprint"
@@ -45,155 +50,145 @@ const normalize = (value: string) =>
 const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && a.every((v) => b.includes(v));
 
+function matchesClaim(
+  record: LoadedRecord,
+  kind: Envelope["claim_kind"],
+  text: string,
+  entities: string[],
+) {
+  return (
+    record.metadata.claim_kind === kind &&
+    normalize(record.body) === text &&
+    sameSet(record.metadata.entities ?? [], entities)
+  );
+}
+
 function compatibleSubjectHint(record: LoadedRecord, about: string | undefined) {
   const hint = record.metadata.subject_hint;
   return !about || !hint || normalize(hint) === normalize(about);
 }
 
-function citationContains(
-  inspector: EvidenceInspector,
-  citation: Evidence,
-  passage: ReturnType<EvidenceInspector["inspect"]>,
-  text: string,
-) {
-  const contains = (citation.quote ?? passage.excerpt).includes(text);
-  if (contains || citation.quote || !passage.excerptTruncated) {
-    return contains;
-  }
-  try {
-    inspector.inspect({ ...citation, quote: text });
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message === "Evidence locator does not match") {
-      return false;
-    }
-    throw error;
-  }
-}
-
 export function planDiaryObservation(
-  records: readonly LoadedRecord[],
-  active: LoadedRecord[],
+  data: Snapshot,
+  withdrawn: Set<string>,
   input: { items: readonly RetainedRememberItem[]; attribution: string; excerpt: string },
-  plan: PlannedItem,
-  {
-    root,
-    file,
-    agentId,
-    creation,
-  }: {
+  entry: DiaryPosition,
+  source: {
     root: string;
     file: string;
     agentId: string;
     creation: (id: string) => { agent_id: string | null; raw: string } | undefined;
+    journalEntry: (requestId: string, recordId: string) => DiaryPosition | undefined;
   },
-) {
+): PlannedItem {
   const item = input.items[0]!;
-  const text = normalize(item.text);
-  const entities = plan.subjectId ? [plan.subjectId] : [];
-  const sameSubject = (record: LoadedRecord) => sameSet(record.metadata.entities ?? [], entities);
-  const inspector = new EvidenceInspector(root);
-  const quote = input.excerpt.replaceAll("\r\n", "\n");
-  const cited: LoadedRecord[] = [];
-  const supported = new Set<string>();
-  for (const record of records) {
+  const subject = resolveRememberSubject(data, item, withdrawn);
+  const inspector = new EvidenceInspector(source.root);
+  const incoming = input.excerpt.replaceAll("\r\n", "\n");
+  const matchesEntry = (record: LoadedRecord) => {
+    const date = recordOccurrence(record.metadata);
     if (
       record.kind !== "claim" ||
       !record.valid ||
       record.metadata.record_class === "fixture" ||
-      normalize(record.body) !== text
-    ) {
-      continue;
-    }
-    if (record.id !== plan.duplicateOf) {
-      const compatible =
-        plan.subjectId && record.metadata.entities?.length
-          ? sameSubject(record)
-          : compatibleSubjectHint(record, item.about);
-      if (!compatible) {
-        continue;
-      }
-    }
-    const occurrence = readClaimOccurrence(record.metadata);
-    const date = recordOccurrence(record.metadata, occurrence);
-    const partial = occurrence?.originalPeriod || isOccurrencePeriod(date);
-    const evidence = record.metadata.evidence ?? [];
-    const legacy = (citation: Evidence) =>
-      citation.attribution === file ||
-      citation.filename === file ||
-      citation.path.endsWith(`/${file}`);
-    const history = evidence.some(legacy) ? creation(record.id) : undefined;
-    const sameAgent = !history?.agent_id || history.agent_id === agentId;
-    let sameObservation = false;
-    for (const citation of evidence) {
-      if (citation.attribution !== input.attribution && !(sameAgent && legacy(citation))) {
-        continue;
-      }
-      const passage = inspector.inspect(citation, quote.length);
-      if (citationContains(inspector, citation, passage, quote)) {
-        supported.add(record.id);
-        sameObservation = true;
-        break;
-      }
-      const retained = citation.quote ?? (!passage.excerptTruncated ? passage.excerpt : "");
-      const observation = record.body.trim();
-      sameObservation ||=
-        Boolean(retained.trim() && quote.includes(retained)) ||
-        (quote.includes(observation) &&
-          citationContains(inspector, citation, passage, observation));
-    }
-    if (
-      !sameObservation ||
       assertionKey(record.metadata, date, item.origin) !==
         assertionKey(item, item.occurred_at ?? date, item.origin)
     ) {
-      continue;
+      return false;
     }
-    if (!partial && (!date || item.occurred_at)) {
-      cited.push(record);
-      continue;
+    const entities = record.metadata.entities ?? [];
+    if (
+      subject.subjectId && entities.length
+        ? !sameSet(entities, [subject.subjectId])
+        : !compatibleSubjectHint(record, item.about)
+    ) {
+      return false;
     }
-    let primary = occurrenceEvidence(record.metadata, occurrence?.citation);
-    if (!primary && !occurrence?.citation && record.revision > 1) {
-      const created = history ?? creation(record.id);
-      const header =
-        created && /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(created.raw);
-      if (header) {
-        const original = hydrateMetadata(parseYaml(header[1]!), (path) =>
-          readSourceDescriptor(root, path),
-        );
-        const citation = occurrenceEvidence(original);
-        const key = citation && citationKey(citation, original.attribution);
-        if (key && recordOccurrence(original) === date) {
-          primary = occurrenceEvidence(record.metadata, key);
-        }
+    const old = record.body.trim();
+    const evidence = record.metadata.evidence ?? [];
+    for (const citation of evidence) {
+      if (citation.attribution !== input.attribution) {
+        continue;
       }
+      const request = /^artifacts\/([a-f0-9-]{36})\/excerpt\.txt$/.exec(citation.path)?.[1];
+      const saved = request && source.journalEntry(request, record.id);
+      if (!saved) {
+        continue;
+      }
+      if (saved.fingerprint !== entry.fingerprint) {
+        return false;
+      }
+      const oldEnd = saved.offset + Buffer.byteLength(old);
+      const end = entry.offset + Buffer.byteLength(item.text.trim());
+      return (
+        (entry.offset <= saved.offset && oldEnd <= end && item.text.includes(old)) ||
+        (saved.offset <= entry.offset && end <= oldEnd && old.includes(item.text.trim()))
+      );
     }
-    if (primary) {
-      const passage = inspector.inspect(primary, quote.length);
+    if (normalize(old) !== normalize(item.text)) {
+      return false;
+    }
+    const legacy = evidence.filter(
+      (c) =>
+        c.attribution === input.attribution ||
+        c.filename === source.file ||
+        c.attribution === source.file ||
+        c.path.endsWith(`/${source.file}`),
+    );
+    if (!legacy.length) {
+      return false;
+    }
+    const creation = source.creation(record.id);
+    const original =
+      creation &&
+      record.revision > 1 &&
+      evidence.length > 1 &&
+      /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(creation.raw);
+    const metadata = original
+      ? hydrateMetadata(parseYaml(original[1]!), (path) => readSourceDescriptor(source.root, path))
+      : record.metadata;
+    return legacy.some((citation) => {
       if (
-        (!passage.excerptTruncated &&
-          Boolean(passage.excerpt.trim()) &&
-          (partial
-            ? `\n${quote}\n`.includes(`\n${passage.excerpt}\n`)
-            : quote.includes(passage.excerpt))) ||
-        (!partial && citationContains(inspector, primary, passage, quote))
+        citation.attribution !== input.attribution &&
+        creation?.agent_id &&
+        creation.agent_id !== source.agentId
       ) {
-        cited.push(record);
+        return false;
       }
-    }
-  }
-  const prior =
-    cited.find((r) => recordOccurrence(r.metadata) === item.occurred_at && sameSubject(r)) ??
-    (cited.length === 1 ? cited[0] : undefined);
-  const duplicateOf = prior?.id ?? plan.duplicateOf;
-  return {
-    plan: [prior ? { ...plan, duplicateOf } : plan],
-    support:
-      duplicateOf && !supported.has(duplicateOf)
-        ? active.find((r) => r.id === duplicateOf)
-        : undefined,
+      if (
+        original &&
+        !metadata.evidence?.some(
+          (e) =>
+            citationKey(e, metadata.attribution) ===
+            citationKey(citation, record.metadata.attribution),
+        )
+      ) {
+        return false;
+      }
+      const passage = inspector.inspect(citation, REMEMBER_EXCERPT_MAX_BYTES);
+      const retained = citation.quote ?? passage.excerpt;
+      if (
+        retained.trim() &&
+        (retained.includes(incoming) || (!passage.excerptTruncated && incoming.includes(retained)))
+      ) {
+        return true;
+      }
+      if (citation.quote || !passage.excerptTruncated) {
+        return false;
+      }
+      try {
+        inspector.inspect({ ...citation, quote: incoming });
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.message === "Evidence locator does not match") {
+          return false;
+        }
+        throw error;
+      }
+    });
   };
+  const prior = data.records.find(matchesEntry);
+  return { ...subject, diaryEntry: entry, ...(prior ? { duplicateOf: prior.id } : {}) };
 }
 
 /** Preserve source precision and assertion scope instead of treating equal words as equal facts. */
@@ -454,14 +449,8 @@ export function planRemember(
       partialDate && excerpt !== undefined ? occurrenceExcerptDigest(excerpt) : undefined;
     // A null match means multiple corrections identify the remembered excerpt.
     let correction: LoadedRecord | null | undefined;
-    const matches = (record: LoadedRecord) =>
-      normalize(record.body) === text &&
-      sameSet(record.metadata.entities ?? [], entities) &&
-      (item.origin !== "agent_inference" ||
-        Boolean(resolution.subjectId) ||
-        compatibleSubjectHint(record, item.about));
     for (const r of claims) {
-      if (r.metadata.claim_kind !== item.kind || !matches(r)) {
+      if (!matchesClaim(r, item.kind, text, entities)) {
         continue;
       }
       const stored = readClaimOccurrence(r.metadata);
@@ -566,6 +555,7 @@ export function rememberOutput(
   plan: PlannedItem[],
   receipt: Receipt | null,
   duplicateOnly = false,
+  replayed = false,
 ): RememberOutput {
   if (receipt && receipt.state !== "published") {
     return { items: [], receipt, message: receipt.message };
@@ -574,10 +564,10 @@ export function rememberOutput(
   const items = plan.map((p, n) => {
     const first = p.sameAs ?? n,
       saved = inserted.get(first);
-    const { duplicateOf, sameAs: _sameAs, ...subject } = p;
+    const { duplicateOf, sameAs: _sameAs, diaryEntry: _entry, ...subject } = p;
     return Object.assign(
       {
-        status: saved && first === n ? ("inserted" as const) : ("duplicate" as const),
+        status: saved && first === n && !replayed ? ("inserted" as const) : ("duplicate" as const),
         id: saved ?? duplicateOf ?? plan[first]!.duplicateOf!,
       },
       subject,

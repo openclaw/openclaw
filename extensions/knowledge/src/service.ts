@@ -23,6 +23,7 @@ import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import { memoryImportWrite } from "./memory-import-progress-contract.js";
 import {
+  type DiaryPosition,
   assertMemoryImportPathsSelected,
   hasMemorySourceSelection,
   listDailyMemoryPaths,
@@ -403,24 +404,22 @@ export function createKnowledgeService(
               workspaceCursor = selected.nextCursor;
             }
             let verified = learning;
+            let entry: DiaryPosition | undefined;
             if (finishing && decision) {
               if (!hasMemorySourceSelection(selection)) {
                 throw new Error("Use the file-only import workflow for this source.");
               }
-              const excerpt = await verifyMemoryImportSource(
+              const source = await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
                 context.signal,
+                input.operation === "record_observation"
+                  ? { text: input.observation, about: input.about }
+                  : undefined,
               );
-              if (
-                input.operation === "record_observation" &&
-                (!input.about.trim() || !excerpt?.includes(input.about))
-              ) {
-                throw new Error(
-                  "The subject in about does not occur as one phrase in this diary passage. Retry record_observation with the exact subject words from the passage. Supply a wider verbatim excerpt if it names the subject elsewhere.",
-                );
-              }
+              const excerpt = source.excerpt;
+              entry = source.entry;
               if (learning && excerpt !== undefined && excerpt !== learning.excerpt) {
                 verified = { ...learning, excerpt };
               }
@@ -445,7 +444,15 @@ export function createKnowledgeService(
                 { assertCurrent: access.assertCurrent },
               );
               const key = (path: string) =>
-                JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
+                JSON.stringify([
+                  runtime.vaultId,
+                  access.agentId,
+                  scopeKey(access.scope),
+                  ...(path === "DREAMS.md" && hasMemorySourceSelection(selection)
+                    ? ["verified-diary"]
+                    : []),
+                  path,
+                ]);
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
@@ -460,11 +467,11 @@ export function createKnowledgeService(
                 let counts;
                 if (verified) {
                   const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, verified]),
+                    canonical(["memory-import", sourceKey, entry ?? sha256, verified]),
                   );
                   const saved = await runtime.client.call("remember", access, {
                     value: { ...verified, attribution: path, requestId },
-                    diaryImport: diary || undefined,
+                    diaryEntry: entry,
                   });
                   if (
                     saved.items.length !== verified.items.length ||
@@ -520,7 +527,7 @@ export function createKnowledgeService(
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             result,
-            finishing?.file,
+            checkpointHash ? finishing?.file : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );
