@@ -1,4 +1,5 @@
 import {
+  isConfirmedNoMatchShellSearch,
   TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS,
   truncateNativeToolTranscriptText,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
@@ -54,15 +55,30 @@ export function agentsApiNativeTool(item: AgentsApiItem, params: AgentHarnessAtt
 export function agentsApiNativeToolOutcome(
   item: AgentsApiItem,
   enclosingStatus?: string,
+  capturedOutput?: string,
 ): AgentsApiNativeToolOutcome {
   const nativeError = item.error === null || item.error === undefined ? undefined : item.error;
   const errorRecord = asOptionalRecord(nativeError);
   const errorCode = typeof errorRecord?.code === "string" ? errorRecord.code : undefined;
   const errorText = nativeError === undefined ? undefined : nativeValueText(nativeError);
+  const noMatchSearch =
+    item.type === "command_execution" &&
+    nativeError === undefined &&
+    (item.status === "failed" || item.status === "completed") &&
+    isConfirmedNoMatchShellSearch({
+      command: item.command,
+      exitCode: item.exit_code,
+      output:
+        typeof item.output === "string" && !item.output.trim()
+          ? capturedOutput
+          : (item.output ?? capturedOutput),
+    });
   const failedCommand =
     item.type === "command_execution" && item.exit_code != null && item.exit_code !== 0;
   let status: AgentsApiNativeToolOutcome["status"];
-  if (item.status === "failed" || nativeError !== undefined || failedCommand) {
+  if (noMatchSearch) {
+    status = "completed";
+  } else if (item.status === "failed" || nativeError !== undefined || failedCommand) {
     status = "failed";
   } else if (item.status === "completed") {
     status = item.type === "command_execution" && item.exit_code == null ? "unknown" : "completed";

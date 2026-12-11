@@ -85,6 +85,8 @@ it.each([
   ["exec", "sed -n '1p' -i file.txt", true],
   ["exec", "rg 'literal'$(touch /tmp/out) notes.md", true],
   ["exec", "rg '--pre=touch' notes.md", true],
+  ["exec", "rg -nz pattern notes.md", true],
+  ["exec", "rg -n -- -z notes.md", false],
   ["bash", "find . -delete | wc -l", true],
   ["bash", "find . -exec touch /tmp/out ';' | wc -l", true],
   ["bash", "find . -type f | wc -l && touch /tmp/out", true],
