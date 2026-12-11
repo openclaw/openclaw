@@ -1202,7 +1202,7 @@ openclaw-activity-page {
 }
 
 .activity-feed .activity-feed__session-row--link {
-  cursor: pointer;
+  cursor: var(--cursor-action);
 }
 
 .activity-feed .activity-feed__session-row::before {
@@ -1611,7 +1611,7 @@ openclaw-activity-page {
   margin-top: 0;
 }
 
-.activity-feed .activity-feed__note > span + .activity-feed__note-action::before {
+.activity-feed .activity-feed__note > span:has(+ .activity-feed__note-action)::after {
   content: "·";
   margin-inline: 6px;
   color: var(--muted);

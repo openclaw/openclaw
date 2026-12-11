@@ -211,6 +211,8 @@ function fixture(now: number) {
         ...ready,
         pullRequests: [],
         branch: {
+          owner: "openclaw",
+          repo: "openclaw",
           branch: "design/control-ui-inventory",
           additions: 540,
           deletions: 22,
@@ -378,9 +380,18 @@ async function openProfile(page: Page, personId: string | null, themeMode: "ligh
         })),
       },
       "sessions.activitySummary.ensure": {
-        sessions: data.sessions
-          .filter((session) => session.activitySummary.state === "stale")
-          .map(({ key, agentId, activitySummary }) => ({ key, agentId, activitySummary })),
+        sessions: [
+          {
+            key: "agent:lumen:changelog",
+            agentId: "lumen",
+            activitySummary: {
+              state: "stale",
+              canEnsure: true,
+              text: "Drafted the changelog with 23 entries grouped by component and asked for a release decision.",
+              updatedAt: now,
+            },
+          },
+        ],
       },
       ...(await imageResponses(data.images)),
     },
@@ -718,7 +729,13 @@ suite.define(() => {
             row.evaluate((element) => getComputedStyle(element, "::before").backgroundColor),
           )
           .not.toBe("rgba(0, 0, 0, 0)");
-        expect(await row.evaluate((element) => getComputedStyle(element).cursor)).toBe("pointer");
+        expect(
+          await row.evaluate(
+            (element) =>
+              getComputedStyle(element).cursor ===
+              getComputedStyle(element).getPropertyValue("--cursor-action").trim(),
+          ),
+        ).toBe(true);
         await capture(page, `${maya.id}-desktop-dark-row-hover`);
         await recap.click();
         await expect.poll(() => new URL(page.url()).pathname).not.toContain("/activity");
