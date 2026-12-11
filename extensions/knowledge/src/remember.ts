@@ -163,8 +163,7 @@ export function planDiaryBatch(
           continue;
         }
         let assertion = (citation.quote || record.body).trim().replaceAll("\r\n", "\n");
-        let savedHeading = "",
-          support: string;
+        let savedHeading: string, support: string;
         if (own) {
           savedHeading =
             citation.attribution && citation.attribution !== input.attribution
@@ -224,7 +223,7 @@ export function planDiaryBatch(
           hits = passageHits(diary.entries, assertion, savedHeading);
           within = 0;
         }
-        if (hits.length !== 1 || (within > -1 && support.indexOf(assertion, within + 1) >= 0)) {
+        if (hits.length !== 1 || (within > -1 && support.includes(assertion, within + 1))) {
           ambiguous = true;
           continue;
         }

@@ -562,7 +562,9 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = value.requestId;
     const scope = scopeKey(access.scope);
-    if (diary) this.resumeAcceptedPublication(access);
+    if (diary) {
+      this.resumeAcceptedPublication(access);
+    }
     const intent = digest(
       canonical({
         operation: "remember",

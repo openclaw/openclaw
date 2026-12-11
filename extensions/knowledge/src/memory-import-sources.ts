@@ -231,7 +231,7 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return;
+    return undefined;
   }
   const found = await resolveMemoryImportFile(file, tool, signal, excerpt, diary);
   if (!found) {
