@@ -143,11 +143,7 @@ class VoiceWakeSettingsOwner {
     this.render = notify;
     this.sync();
     const connection = this.connection;
-    if (
-      connection?.connected &&
-      !this.voiceWakeRead?.pending &&
-      (this.state.kind !== "ready" || this.state.phase === "saved")
-    ) {
+    if (connection?.connected && (this.state.kind !== "ready" || this.state.phase === "saved")) {
       this.loadVoiceWake(connection);
     }
     return () => {
@@ -164,9 +160,11 @@ class VoiceWakeSettingsOwner {
   }
 
   refresh() {
-    if (this.state.kind === "unavailable" && this.connection) {
-      this.loadVoiceWake(this.connection);
-    }
+    return (
+      this.connection !== null &&
+      this.state.kind === "unavailable" &&
+      this.loadVoiceWake(this.connection)
+    );
   }
 
   retry() {
@@ -231,8 +229,8 @@ class VoiceWakeSettingsOwner {
 
   private loadVoiceWake(connection: CatalogConnection) {
     const client = connection.client;
-    if (!client || !connection.connected) {
-      return;
+    if (!client || !connection.connected || this.voiceWakeRead?.pending) {
+      return false;
     }
     this.value = { kind: "unavailable" };
     const read = { promise: this.readVoiceWake(client, connection), pending: true };
@@ -240,14 +238,14 @@ class VoiceWakeSettingsOwner {
     this.render?.();
     // The Gateway owner retains this receipt while no route is mounted; the mounted
     // async memo observes the same rejection through its error boundary.
-    void read.promise.then(
-      () => {
-        read.pending = false;
-      },
-      () => {
-        read.pending = false;
-      },
-    );
+    const settle = () => {
+      read.pending = false;
+      if (this.voiceWakeRead === read) {
+        this.render?.();
+      }
+    };
+    void read.promise.then(settle, settle);
+    return true;
   }
 
   private async readVoiceWake(client: GatewayClient, connection: CatalogConnection): Promise<void> {
@@ -779,6 +777,7 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
           get scope() {
             return voiceWakeRequest();
           },
+          readPending: voiceWakeState.read().readReceipt?.pending ?? false,
           saving: voiceWakeSaving(),
           canRetry: voiceWakeState.read().canRetry,
           onRetry: () => presentWrite(() => voiceWake.retry()),
