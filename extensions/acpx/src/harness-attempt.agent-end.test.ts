@@ -20,10 +20,15 @@ import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const streamMock = vi.hoisted(() => ({
   consume: vi.fn(),
+  createElicitationHandler: vi.fn(),
 }));
 vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/acp-runtime")>();
-  return { ...actual, consumeAcpTurnStream: streamMock.consume };
+  return {
+    ...actual,
+    consumeAcpTurnStream: streamMock.consume,
+    createLazyAcpElicitationHandler: streamMock.createElicitationHandler,
+  };
 });
 
 const sessionMock = vi.hoisted(() => ({
@@ -108,6 +113,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   resetGlobalHookRunner();
   vi.restoreAllMocks();
   await testState.cleanup();
@@ -834,6 +840,42 @@ describe("runAcpHarnessAttempt native permission requests", () => {
   });
 });
 
+describe("runAcpHarnessAttempt native elicitation", () => {
+  it("answers the agent's question through the turn's ACP question flow", async () => {
+    const answer = { action: "accept", content: { q1: "2" } };
+    const handler = vi.fn(async () => answer);
+    streamMock.createElicitationHandler.mockReset().mockReturnValue(handler);
+    const question = { sessionId: "native-session-1", mode: "form", message: "Which file?" };
+    const abort = new AbortController();
+    let response: unknown;
+    let activeDuringTurn: boolean | undefined;
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onElicitation?: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        response = await params.turn.onElicitation?.(question, {
+          requestId: "1",
+          signal: abort.signal,
+        });
+        activeDuringTurn = streamMock.createElicitationHandler.mock.calls[0]?.[0].isActive();
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    await runAttempt(makeInput());
+    expect(response).toBe(answer);
+    expect(handler).toHaveBeenCalledWith(question, { requestId: "1", signal: abort.signal });
+    expect(streamMock.createElicitationHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetSessionKey: "agent:agent-1:session-1",
+        agentId: "agent-1",
+        runId: "run-1",
+        delivery: expect.objectContaining({ hostCapabilities: expect.any(Object) }),
+      }),
+    );
+    expect(activeDuringTurn).toBe(true);
+  });
+});
+
 describe("runAcpHarnessAttempt contained turns", () => {
   const nativeRequest = {
     sessionId: "native-session-1",
@@ -962,27 +1004,83 @@ describe("runAcpHarnessAttempt contained turns", () => {
 });
 
 describe("runAcpHarnessAttempt host liveness and continuations", () => {
-  it("owns liveness only while its native turn is streaming", async () => {
-    const owned: boolean[] = [];
+  it("owns liveness only while its native turn shows ACP activity or waits on the user", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const owned: Array<[string, boolean]> = [];
     let handle: { ownsLiveness?: () => boolean } | undefined;
+    const record = (label: string) => owned.push([label, handle?.ownsLiveness?.() === true]);
+    const elapse = (ms: number) => vi.setSystemTime(Date.now() + ms);
     vi.spyOn(
       await import("openclaw/plugin-sdk/agent-harness-runtime"),
       "setActiveEmbeddedRun",
     ).mockImplementation((_sessionId, registered) => {
       handle = registered;
-      owned.push(registered.ownsLiveness?.() === true);
+      record("registered");
       return undefined as never;
     });
+    const approval = Promise.withResolvers<{ decision: "allow-once"; terminalReason: "user" }>();
+    const input = makeInput();
+    input.hostCapabilities = {
+      ...input.hostCapabilities,
+      requestApproval: vi.fn(async () => ({ id: "approval-1" })),
+      waitForApproval: vi.fn(() => approval.promise),
+    };
     streamMock.consume.mockImplementation(
-      async (params: { onPromptStarted?: (params: { authoritative: boolean }) => void }) => {
-        params.onPromptStarted?.({ authoritative: true });
-        owned.push(handle?.ownsLiveness?.() === true);
-        return { sawOutput: false, terminalStatus: "completed" };
+      async (params: {
+        onPromptStarted: (params: { authoritative: boolean }) => void;
+        onEvent: (event: Record<string, unknown>) => Promise<void> | void;
+        onOutputEvent: (event: Record<string, unknown>) => Promise<void>;
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        const tool = async (status: string) => {
+          const event = { type: "tool_call", toolCallId: "sleep-1", title: "sleep", status };
+          await params.onOutputEvent(event);
+          await params.onEvent(event);
+        };
+        params.onPromptStarted({ authoritative: true });
+        record("prompt started");
+        elapse(61_000);
+        record("silent for a minute");
+        await params.onEvent({ type: "status", text: "usage updated", tag: "usage_update" });
+        record("usage update");
+        await tool("in_progress");
+        elapse(14 * 60_000);
+        record("command quiet for 14 minutes");
+        elapse(2 * 60_000);
+        record("command quiet for 16 minutes");
+        await tool("completed");
+        const decision = params.turn.onPermissionRequest(
+          {
+            inferredKind: "execute",
+            raw: {
+              toolCall: { toolCallId: "rm-1", title: "rm notes.md" },
+              options: [{ optionId: "allow", kind: "allow_once", name: "Allow" }],
+            },
+          },
+          { signal: new AbortController().signal },
+        );
+        elapse(30 * 60_000);
+        record("waiting 30 minutes on the user");
+        await vi.waitFor(() => expect(input.hostCapabilities.waitForApproval).toHaveBeenCalled());
+        approval.resolve({ decision: "allow-once", terminalReason: "user" });
+        await decision;
+        record("user answered");
+        return { sawOutput: true, terminalStatus: "completed" };
       },
     );
-    await runAttempt(makeInput());
-    owned.push(handle?.ownsLiveness?.() === true);
-    expect(owned).toEqual([false, true, false]);
+    await runAttempt(input);
+    record("settled");
+    expect(owned).toEqual([
+      ["registered", false],
+      ["prompt started", true],
+      ["silent for a minute", false],
+      ["usage update", true],
+      ["command quiet for 14 minutes", true],
+      ["command quiet for 16 minutes", false],
+      ["waiting 30 minutes on the user", true],
+      ["user answered", true],
+      ["settled", false],
+    ]);
   });
 
   it("runs an internal transcript continuation without a user-turn recorder", async () => {
