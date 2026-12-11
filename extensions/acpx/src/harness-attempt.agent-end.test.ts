@@ -508,77 +508,65 @@ it("reports the message tool's delivery facts in the attempt result", async () =
 });
 
 describe("runAcpHarnessAttempt agent_end dispatch", () => {
-  it("fires agent_end exactly once on success", async () => {
-    const agentEnd = installAgentEndHook();
-    streamMock.consume.mockImplementation(
-      async (params: {
-        onPromptStarted?: (params: { authoritative: boolean }) => Promise<void>;
-        onOutputEvent?: (event: Record<string, unknown>) => Promise<void>;
-      }) => {
-        await params.onPromptStarted?.({ authoritative: true });
-        await params.onOutputEvent?.({
-          type: "text_delta",
-          stream: "assistant",
-          text: "Hello back",
-        });
-        return { sawOutput: true, terminalStatus: "completed" };
-      },
-    );
-
-    const result = await runAttempt(makeInput());
-
-    expect(result.terminal).toEqual({ kind: "ok" });
-    expect(agentEnd).toHaveBeenCalledTimes(1);
-    const [event, ctx] = agentEnd.mock.calls[0] as [
-      Record<string, unknown>,
-      Record<string, unknown>,
-    ];
-    expect(event).toMatchObject({ runId: "run-1", success: true });
-    expect(event.error).toBeUndefined();
-    expect(event.messages).toEqual(snapshotMessages);
-    expect(typeof event.durationMs).toBe("number");
-    expect(ctx).toMatchObject({
-      agentId: "agent-1",
-      sessionId: "session-1",
-      sessionKey: "agent:agent-1:session-1",
-    });
-  });
-
-  it("commits a completed assistant reply when usage is unavailable", async () => {
-    const runtime = makeRuntime();
-    const getStatus = vi.mocked(runtime.getStatus);
-    getStatus
-      .mockResolvedValueOnce({
-        models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
-      })
-      .mockRejectedValueOnce(
-        new AcpRuntimeError("ACP_TURN_FAILED", "usage unavailable", {
-          detailCode: ACPX_STALE_HANDLE,
-        }),
+  it.each(["recorded", "unavailable"] as const)(
+    "commits one completed reply and fires agent_end once (usage %s)",
+    async (usage) => {
+      const runtime = makeRuntime(),
+        agentEnd = installAgentEndHook();
+      streamMock.consume.mockImplementationOnce(
+        async ({
+          turn,
+          onPromptStarted,
+          onOutputEvent,
+        }: Parameters<typeof consumeAcpTurnStream>[0]) => {
+          await onPromptStarted?.({ authoritative: true });
+          await onOutputEvent?.({
+            type: "tool_call",
+            toolCallId: "completed-tool",
+            status: "completed",
+            text: "Done",
+          });
+          await onOutputEvent?.({ type: "text_delta", text: "Completed reply" });
+          const status = vi.mocked(runtime.getStatus);
+          if (usage === "recorded") {
+            status.mockResolvedValueOnce({
+              usage: { perRequest: { [turn.requestId]: { totalTokens: 12 } } },
+            });
+          } else {
+            status.mockRejectedValueOnce(
+              new AcpRuntimeError("ACP_TURN_FAILED", "usage unavailable", {
+                detailCode: ACPX_STALE_HANDLE,
+              }),
+            );
+          }
+          return { terminalStatus: "completed" };
+        },
       );
-    streamMock.consume.mockImplementationOnce(
-      async ({ onPromptStarted, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
-        await onPromptStarted?.({ authoritative: true });
-        await onOutputEvent?.({
-          type: "tool_call",
-          toolCallId: "completed-tool",
-          status: "completed",
-          text: "Done",
-        });
-        await onOutputEvent?.({ type: "text_delta", text: "Completed reply" });
-        return { terminalStatus: "completed" };
-      },
-    );
-    const result = await runAttempt(makeInput(), runtime);
-    expect(result.terminal).toEqual({ kind: "ok" });
-    expect(result.currentAttemptAssistant).toMatchObject({
-      stopReason: "stop",
-      content: [{ type: "text", text: "Completed reply" }],
-      usage: { totalTokens: 0 },
-    });
-    expect(transcriptMock.appendStrict).toHaveBeenCalledTimes(1);
-    expect(streamMock.consume).toHaveBeenCalledTimes(1);
-  });
+      const result = await runAttempt(makeInput(), runtime);
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(result.currentAttemptAssistant).toMatchObject({
+        stopReason: "stop",
+        content: [{ type: "text", text: "Completed reply" }],
+        usage: { totalTokens: usage === "recorded" ? 12 : 0 },
+      });
+      expect(transcriptMock.appendStrict).toHaveBeenCalledTimes(1);
+      expect(streamMock.consume).toHaveBeenCalledTimes(1);
+      expect(agentEnd).toHaveBeenCalledTimes(1);
+      const [event, ctx] = agentEnd.mock.calls[0] as [
+        Record<string, unknown>,
+        Record<string, unknown>,
+      ];
+      expect(event).toMatchObject({ runId: "run-1", success: true });
+      expect(event.error).toBeUndefined();
+      expect(event.messages).toEqual(snapshotMessages);
+      expect(typeof event.durationMs).toBe("number");
+      expect(ctx).toMatchObject({
+        agentId: "agent-1",
+        sessionId: "session-1",
+        sessionKey: "agent:agent-1:session-1",
+      });
+    },
+  );
 
   it("fires agent_end exactly once with the error on failure", async () => {
     const agentEnd = installAgentEndHook();

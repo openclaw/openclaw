@@ -201,45 +201,13 @@ export async function runAcpHarnessAttempt(params: {
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  async function run() {
-    assertActive();
-    activeAttachment = setActiveEmbeddedRun(
-      input.sessionId,
-      activeRun,
-      sessionKey,
-      input.sessionFile,
-      agentId,
-    );
-    activeRegistered = true;
-    signal.addEventListener("abort", stopDelivery, { once: true });
-    timer = setTimeout(() => {
-      timedOut = true;
-      input.onAttemptTimeout?.(new Error("ACP turn timed out"));
-      controller.abort();
-    }, input.timeoutMs);
-    timer.unref();
-    const sessionContext = await SessionManager.openModelContextAsync(transcript, {
-      cwd: input.workspaceDir,
-      signal,
-    });
-    const entries = sessionContext.getBranch();
-    messages = sessionContext.buildSessionContext().messages;
-    assertActive();
-    const contained =
-      params.containment &&
-      (input.pluginHarnessToolPolicyRestricted === true ||
-        Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
-        ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
-        : undefined;
-    assertActive();
-    await runPreparedTurn(entries, contained);
-  }
-  async function retryStaleHandle<T>(
-    operation: () => Promise<T>,
+  async function retryStaleHandle<A, T>(
+    operation: (arg: A) => Promise<T>,
+    arg: A,
     refresh?: () => Promise<void>,
   ): Promise<T> {
     try {
-      return await operation();
+      return await operation(arg);
     } catch (error) {
       if (
         staleRetried ||
@@ -253,7 +221,7 @@ export async function runAcpHarnessAttempt(params: {
       staleRetried = true;
       await refresh?.();
       assertActive();
-      return await operation();
+      return await operation(arg);
     }
   }
   function sessionChanged() {
@@ -374,11 +342,38 @@ export async function runAcpHarnessAttempt(params: {
     }
     return status;
   }
-  async function runPreparedTurn(
-    entries: Parameters<typeof buildSessionContext>[0],
-    contained: Awaited<ReturnType<typeof prepareAgyContainedLaunch>> | undefined,
-  ) {
-    const prepared = await retryStaleHandle(() => prepareSession(contained));
+  try {
+    assertActive();
+    activeAttachment = setActiveEmbeddedRun(
+      input.sessionId,
+      activeRun,
+      sessionKey,
+      input.sessionFile,
+      agentId,
+    );
+    activeRegistered = true;
+    signal.addEventListener("abort", stopDelivery, { once: true });
+    timer = setTimeout(() => {
+      timedOut = true;
+      input.onAttemptTimeout?.(new Error("ACP turn timed out"));
+      controller.abort();
+    }, input.timeoutMs);
+    timer.unref();
+    const sessionContext = await SessionManager.openModelContextAsync(transcript, {
+      cwd: input.workspaceDir,
+      signal,
+    });
+    const entries = sessionContext.getBranch();
+    messages = sessionContext.buildSessionContext().messages;
+    assertActive();
+    const contained =
+      params.containment &&
+      (input.pluginHarnessToolPolicyRestricted === true ||
+        Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
+        ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
+        : undefined;
+    assertActive();
+    const prepared = await retryStaleHandle(prepareSession, contained);
     const lastRequestId = lastRecordedRequestId(prepared.status.lastRequestId);
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
@@ -736,15 +731,12 @@ export async function runAcpHarnessAttempt(params: {
         }
       },
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
-    const outcome = await retryStaleHandle(
-      () => consumeAcpTurnStream(stream),
-      async () => {
-        ({ handle: turn.handle } = await prepareSession(contained, {
-          supportsToolAttachment: prepared.supportsToolAttachment,
-          cursor: lastRequestId,
-        }));
-      },
-    );
+    const outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
+      ({ handle: turn.handle } = await prepareSession(contained, {
+        supportsToolAttachment: prepared.supportsToolAttachment,
+        cursor: lastRequestId,
+      }));
+    });
     assertActive();
     // Mixed turns keep their raw text, including literal control-token examples.
     if (completedSegmentsSilent && isSilentReplyText(segmentText)) {
@@ -828,9 +820,6 @@ export async function runAcpHarnessAttempt(params: {
         through: written.result.anchor,
       })
     ).buildSessionContext().messages;
-  }
-  try {
-    await run();
   } catch (error) {
     failure = error;
   } finally {

@@ -59,18 +59,20 @@ describe("AcpSessionManager turn results", () => {
       }),
       sessionKey,
     );
-    state.ensureSession.mockImplementation(async (input) =>
-      runtimeHandle(input.sessionKey, `${input.sessionKey}:${input.mode}:runtime`, {
+    const ensureMeta: (typeof state.sessionMeta.currentMeta)[] = [];
+    state.ensureSession.mockImplementation(async (input) => {
+      ensureMeta.push(state.sessionMeta.currentMeta);
+      return runtimeHandle(input.sessionKey, `${input.sessionKey}:${input.mode}:runtime`, {
         backendSessionId: input.resumeSessionId ? "acpx-sid-stale" : "acpx-sid-fresh",
         lastRequestId: cursors?.[input.resumeSessionId ? 0 : 1],
-      }),
-    );
+      });
+    });
     state.getStatus.mockResolvedValue({
       summary: "status=alive",
       backendSessionId: "acpx-sid-fresh",
       details: { status: "alive" },
     });
-    return { state, meta: state.sessionMeta, sessionKey };
+    return { state, meta: state.sessionMeta, sessionKey, ensureMeta };
   }
 
   it("rejects expired admission before submitting to the runtime", async () => {
@@ -292,17 +294,7 @@ describe("AcpSessionManager turn results", () => {
   ] as const)(
     "checks rebound cursor %j against %j (changed=%s)",
     async (original, refreshed, advanced) => {
-      const { state } = setupPersistentRuntime([original, refreshed]);
-      const ensure = state.ensureSession.getMockImplementation()!;
-      state.ensureSession.mockImplementation(async (input) => {
-        if (!input.resumeSessionId) {
-          expect(state.sessionMeta.currentMeta?.runtimeSessionName).toBe(
-            `${state.sessionKey}:persistent:runtime`,
-          );
-          expect(state.sessionMeta.currentMeta?.identity).toBeUndefined();
-        }
-        return ensure(input);
-      });
+      const { state, ensureMeta } = setupPersistentRuntime([original, refreshed]);
       state.runTurn.mockImplementationOnce(async function* () {
         yield {
           type: "error",
@@ -323,6 +315,8 @@ describe("AcpSessionManager turn results", () => {
         await state.run();
         expect(state.runTurn.mock.calls[1]?.[0].handle.backendSessionId).toBe("acpx-sid-fresh");
       }
+      expect(ensureMeta[1]?.runtimeSessionName).toBe(`${state.sessionKey}:persistent:runtime`);
+      expect(ensureMeta[1]?.identity).toBeUndefined();
       expect(state.ensureSession).toHaveBeenCalledTimes(2);
       expect(state.ensureSession.mock.calls[0]?.[0].resumeSessionId).toBe("acpx-sid-stale");
       expect(state.ensureSession.mock.calls[1]?.[0].resumeSessionId).toBeUndefined();

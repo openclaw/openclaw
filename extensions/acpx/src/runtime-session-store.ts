@@ -279,7 +279,7 @@ export function createResetAwareSessionStore(
         await baseStore.save(recordToSave);
         if (scope && !scope.generation.retired) {
           scope.generation.awaitPriorWrites = false;
-          scope.onRecordSaved?.(record);
+          scope.onRecordSaved?.(recordToSave);
         }
         if (sessionName && !scope?.generation.retired) {
           freshSessionKeys.delete(sessionName);

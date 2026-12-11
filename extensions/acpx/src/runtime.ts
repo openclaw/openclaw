@@ -352,7 +352,7 @@ function followTurnBackendSession(
     return undefined;
   }
   const { createdAt, name } = snapshot.record;
-  let prepared: AcpSessionRecord | undefined;
+  let sawPrepared = false;
   return (record) => {
     if (
       record.closed ||
@@ -363,11 +363,11 @@ function followTurnBackendSession(
       return;
     }
     if (record.acpSessionId === backendSessionId) {
-      prepared = record;
+      sawPrepared = true;
       return;
     }
     if (
-      record !== prepared ||
+      !sawPrepared ||
       record.lastRequestId !== input.requestId ||
       !record.acpSessionId ||
       handle.backendSessionId !== backendSessionId
@@ -1019,10 +1019,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         const record = generation.records.get(resolved.acpxRecordId ?? resource);
         const handle = {
           ...resolved,
-          lastRequestId:
-            (record && record.acpSessionId === resolved.backendSessionId
-              ? record.lastRequestId?.trim()
-              : undefined) || null,
+          ...(record && record.acpSessionId === resolved.backendSessionId
+            ? { lastRequestId: record.lastRequestId?.trim() || null }
+            : {}),
           [acpxGenerationKey]: generation,
         };
         if (generation.retired && !this.generationRegistry.isStopping) {
