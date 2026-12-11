@@ -1,7 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { Errored, For, Loading, Show, createMemo, lazy } from "solid-js";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
-import { Icon, sessionIconMask } from "../../components/solid/icon.tsx";
+import { sessionIconMask } from "../../components/solid/icon.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import {
   SettingsEmpty,
   SettingsLoadingSkeleton,
@@ -149,20 +150,12 @@ export function renderPluginSettingsInventory(props: InventoryProps): JSX.Elemen
     <>
       {props.tab === "installed" ? (
         <>
-          <label class="plugins-settings-search">
-            <span class="settings-control__sr-label">{t("pluginsPage.searchInstalled")}</span>
-            <span aria-hidden="true">
-              <Icon name="search" />
-            </span>
-            <input
-              class="settings-input"
-              type="search"
-              aria-label={t("pluginsPage.searchInstalled")}
-              placeholder={t("pluginsPage.searchInstalled")}
-              value={props.query}
-              onInput={(event) => props.onQueryChange(event.currentTarget.value)}
-            />
-          </label>
+          <SearchField
+            class="plugins-settings-search"
+            label={t("pluginsPage.searchInstalled")}
+            query={props.query}
+            onQueryChange={props.onQueryChange}
+          />
           <InstalledInventory {...props} />
         </>
       ) : (

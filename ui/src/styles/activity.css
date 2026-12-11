@@ -1539,8 +1539,8 @@ openclaw-activity-page {
     margin-left: 0;
   }
 
-  .activity-feed__search .sessions-search__input {
-    padding-inline-end: 12px;
+  .activity-feed__search.sessions-search {
+    --search-field-padding-end: 5px;
   }
 
   .activity-feed__select {

@@ -86,7 +86,7 @@ describe.skipIf(!hasBrowserLayout)("meeting transcript responsive reader", () =>
       ],
     };
     updateView(props);
-    const libraryStyle = getComputedStyle(query('input[name="query"]'));
+    const libraryStyle = getComputedStyle(query('input[name="query"]').closest(".search-field")!);
     const readerStyle = getComputedStyle(query('input[name="find"]'));
     for (const property of ["backgroundColor", "borderRadius"] as const) {
       expect(readerStyle[property]).toBe(libraryStyle[property]);
