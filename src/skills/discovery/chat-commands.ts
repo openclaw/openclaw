@@ -28,6 +28,7 @@ import {
   buildWorkspaceSkillCommandSpecs,
   prepareWorkspaceSkillCommandSpecs,
 } from "./command-specs.js";
+import { skillCommandTargetKey } from "./skill-command-provenance.js";
 export {
   expandExplicitSkillReferences,
   hasSkillReferenceCandidate,
@@ -158,35 +159,50 @@ export async function prepareBundledSkillCommandForWorkspace(
   );
 }
 
-function createSkillCommandCatalog() {
-  const reservedNames = listReservedChatSlashCommandNames();
-  const listedSkillFiles = new Map<string, Set<string> | undefined>();
-  const commands: SkillCommandSpec[] = [];
+function mergeSkillCommandCatalogs(workspaces: SkillCommandSpec[][]): SkillCommandSpec[] {
   const skillName = (cmd: SkillCommandSpec) =>
     normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name;
-  return {
-    reservations: { reservedNames, listedSkillFiles },
-    append(workspace: SkillCommandSpec[]) {
+  const catalogs = workspaces.map((commands) =>
+    dedupeByKey(commands, (cmd) => cmd.sourceFilePath ?? skillName(cmd)),
+  );
+  const ambiguous = new Set<string>();
+  if (catalogs.length > 1) {
+    const targetByAlias = new Map<string, string>();
+    for (const workspace of workspaces) {
       for (const cmd of workspace) {
-        reservedNames.add(cmd.name);
-      }
-      const local = dedupeByKey(workspace, (cmd) => cmd.sourceFilePath ?? skillName(cmd)).filter(
-        (cmd) => !listedSkillFiles.has(skillName(cmd)),
-      );
-      for (const cmd of local) {
-        const key = skillName(cmd);
-        let files = listedSkillFiles.get(key);
-        if (cmd.sourceFilePath) {
-          files ??= new Set<string>();
-          files.add(cmd.sourceFilePath);
+        const target = skillCommandTargetKey(cmd);
+        const previous = targetByAlias.get(cmd.name);
+        if (previous !== undefined && previous !== target) {
+          ambiguous.add(cmd.name);
         }
-        listedSkillFiles.set(key, files);
-        commands.push(cmd);
+        targetByAlias.set(cmd.name, target);
       }
-    },
-    sorted: () =>
-      commands.toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en")),
-  };
+    }
+
+    const aliasByTarget = new Map<string, string>();
+    for (const catalog of catalogs) {
+      for (const cmd of catalog) {
+        const target = skillCommandTargetKey(cmd);
+        const previous = aliasByTarget.get(target);
+        if (previous !== undefined && previous !== cmd.name) {
+          ambiguous.add(previous);
+          ambiguous.add(cmd.name);
+        }
+        aliasByTarget.set(target, cmd.name);
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  return catalogs
+    .flatMap((catalog) => {
+      const local = catalog.filter((cmd) => !ambiguous.has(cmd.name) && !seen.has(skillName(cmd)));
+      for (const cmd of local) {
+        seen.add(skillName(cmd));
+      }
+      return local;
+    })
+    .toSorted((left, right) => left.skillName.localeCompare(right.skillName, "en"));
 }
 
 type AgentSkillCommandParams = {
@@ -264,24 +280,25 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
     method: "listSkillCommandsForAgents",
     replacement: "prepareSkillCommandsForAgents",
   });
-  const catalog = createSkillCommandCatalog();
+  const reservedNames = listReservedChatSlashCommandNames();
+  const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
     params: workspaceParams,
     gatewayOnly,
   } of resolveAgentSkillCommandWorkspaces(params)) {
-    catalog.append(
+    entries.push(
       buildWorkspaceSkillCommandSpecs(workspaceDir, {
         ...resolveWorkspaceSkillCommandOptions(
           workspaceParams,
           resolveNodeExecEligibilityLegacy(workspaceParams),
         ),
         gatewayOnly,
-        ...catalog.reservations,
+        reservedNames,
       }),
     );
   }
-  return catalog.sorted();
+  return mergeSkillCommandCatalogs(entries);
 }
 
 export async function prepareSkillCommandsForAgents(
@@ -290,7 +307,8 @@ export async function prepareSkillCommandsForAgents(
   params.signal?.throwIfAborted();
   await prepareRemoteSkillConnections();
   params.signal?.throwIfAborted();
-  const catalog = createSkillCommandCatalog();
+  const reservedNames = listReservedChatSlashCommandNames();
+  const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
     params: workspaceParams,
@@ -302,12 +320,12 @@ export async function prepareSkillCommandsForAgents(
       prepareWorkspaceSkillCommandSpecs(workspaceDir, {
         ...resolveWorkspaceSkillCommandOptions(workspaceParams, nodeSkills),
         gatewayOnly,
-        ...catalog.reservations,
+        reservedNames,
       }),
       params.signal,
     );
     params.signal?.throwIfAborted();
-    catalog.append(commands);
+    entries.push(commands);
   }
-  return catalog.sorted();
+  return mergeSkillCommandCatalogs(entries);
 }

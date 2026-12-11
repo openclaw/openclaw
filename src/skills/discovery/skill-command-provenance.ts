@@ -1,3 +1,4 @@
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { SkillFileHost } from "../skill-file-host.js";
 import type { ExplicitSkillSelection, SkillCommandSpec } from "../types.js";
 
@@ -10,6 +11,15 @@ export function recordSkillCommandFileHost(command: SkillCommandSpec, host: Skil
 
 export function resolveSkillCommandFileHost(command: SkillCommandSpec): SkillFileHost | undefined {
   return fileHosts.get(command);
+}
+
+export function skillCommandTargetKey(command: SkillCommandSpec): string {
+  const host = command.sourceFilePath
+    ? "bundle"
+    : (resolveSkillCommandFileHost(command) ?? "gateway");
+  const file = command.sourceFilePath ?? command.skillFile ?? "";
+  const name = normalizeOptionalLowercaseString(command.skillName) ?? command.name;
+  return `${host}\0${file}\0${name}`;
 }
 
 export function recordExplicitSkillSelectionFileHost<T extends ExplicitSkillSelection>(

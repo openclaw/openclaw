@@ -114,7 +114,6 @@ type WorkspaceSkillCommandOptions = {
   eligibility?: SkillEligibilityContext;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   reservedNames?: Set<string>;
-  listedSkillFiles?: ReadonlyMap<string, ReadonlySet<string> | undefined>;
   gatewayOnly?: boolean;
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
@@ -206,15 +205,14 @@ function assembleWorkspaceSkillCommandSpecs(
     return unique;
   };
   for (const entry of eligible) {
-    const rawName = entry.skill.name;
     // A chat can hide an eligible command, not grant one excluded by its channel or agent.
     if (
       !isSkillUserInvocable(entry) ||
-      !isSkillEntrySelected(entry, undefined, opts?.skillOverrides) ||
-      opts?.listedSkillFiles?.has(normalizeLowercaseStringOrEmpty(rawName))
+      !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
     ) {
       continue;
     }
+    const rawName = entry.skill.name;
     const unique = claimName(rawName);
     const description = entry.skill.description?.trim() || rawName;
     const dispatch = entry.disableCommandDispatch
@@ -323,10 +321,7 @@ function assembleWorkspaceSkillCommandSpecs(
           const rawName =
             normalizeOptionalString(frontmatter.name) ||
             toDefaultCommandName(commandRoot, filePath);
-          if (
-            !rawName ||
-            opts?.listedSkillFiles?.get(normalizeLowercaseStringOrEmpty(rawName))?.has(filePath)
-          ) {
+          if (!rawName) {
             continue;
           }
           const name = claimName(rawName, true);

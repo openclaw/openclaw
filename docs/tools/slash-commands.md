@@ -502,7 +502,9 @@ User-invocable skills are exposed as slash commands:
 - Skills may register as direct commands using their declared skill name.
 - Native skill-command registration is controlled by `commands.nativeSkills` and
   `channels.<provider>.commands.nativeSkills`.
-- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions get numeric suffixes.
+- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions within an agent’s menu get numeric suffixes.
+- A shared menu omits a shortcut if it selects different skill files on different agents,
+  or if agents use different shortcuts for the same file. Each agent’s own menu keeps its shortcuts.
 
 <AccordionGroup>
   <Accordion title="Skill command dispatch">

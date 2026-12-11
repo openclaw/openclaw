@@ -87,26 +87,45 @@ function menuNames(cfg: OpenClawConfig, workspace: string) {
 }
 
 describe("skill command discovery through workspace loading", () => {
-  it("keeps distinct commands across workspaces with truncated-name collisions", async () => {
+  it("advertises agent-local aliases and omits shortcuts that select different skills", async () => {
     const root = tempDirs.make("agent-skill-command-collision-");
-    const firstName = `${"a".repeat(31)}-one`;
-    const secondName = `${"a".repeat(31)}-two`;
-    const entries = Object.fromEntries(
-      await Promise.all(
-        [firstName, secondName].map(async (name, index) => {
-          const workspace = path.join(root, String(index));
-          await putSkill(path.join(workspace, "skills"), name);
-          const agent = { workspace, skills: [name] };
-          return [String(index), agent] as const;
-        }),
-      ),
-    );
-    const cfg = configFor(entries, { allowBundled: [] });
+    const prefix = "a".repeat(31);
+    const first = path.join(root, "first");
+    const second = path.join(root, "second");
+    for (const [workspace, names] of [
+      [first, ["code-review", "manual", `${prefix}-one`]],
+      [
+        second,
+        ["code_review", "code_review_2", "code-review", "code-review-3", "manual", `${prefix}-two`],
+      ],
+    ] as const) {
+      await Promise.all(names.map((name) => putSkill(path.join(workspace, "skills"), name)));
+    }
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: { first: { workspace: first }, second: { workspace: second } },
+      },
+      plugins: { enabled: false },
+      skills: { allowBundled: [], load: { watch: false } },
+    };
     await withBundledDir(root, async () => {
-      const commands = await prepareSkillCommandsForAgents({ cfg, agentIds: ["0", "1"] });
-      expect(commands.map(({ skillName, name }) => ({ skillName, name }))).toEqual([
-        { skillName: firstName, name: `${"a".repeat(31)}_` },
-        { skillName: secondName, name: `${"a".repeat(30)}_2` },
+      const shared = await prepareSkillCommandsForAgents({ cfg, agentIds: ["first", "second"] });
+      const local = await prepareSkillCommandsForAgents({ cfg, agentIds: ["second"] });
+      expect(local.find((cmd) => cmd.skillName === `${prefix}-two`)?.name).toBe(`${prefix}_`);
+      expect(shared.find((cmd) => cmd.skillName === "code-review-3")?.name).toBe("code_review_3_2");
+      for (const cmd of shared) {
+        expect(
+          resolveSkillCommandInvocation({
+            commandBodyNormalized: `/${cmd.name}`,
+            skillCommands: local,
+          })?.command.skillFile,
+        ).toBe(cmd.skillFile);
+      }
+      expect(shared.map((cmd) => cmd.name).toSorted()).toEqual([
+        "code_review_2",
+        "code_review_3",
+        "code_review_3_2",
       ]);
     });
   });
