@@ -82,9 +82,10 @@ function normalizePlivoProviderConfig(rawConfig: Record<string, unknown>): Plivo
   const raw = asOptionalRecord(providers?.plivo);
   return {
     authId: trimToUndefined(raw?.authId),
+    // The auth token lives in the shared apiKey slot so host SecretRef resolution covers it.
     authToken: normalizeResolvedSecretInputString({
-      value: raw?.authToken,
-      path: "tts.providers.plivo.authToken",
+      value: raw?.apiKey,
+      path: "tts.providers.plivo.apiKey",
     }),
     voiceId: trimToUndefined(raw?.voiceId) ?? DEFAULT_PLIVO_VOICE_ID,
     language: normalizeLanguage(raw?.language),
@@ -94,7 +95,7 @@ function normalizePlivoProviderConfig(rawConfig: Record<string, unknown>): Plivo
 
 function readPlivoProviderConfig(config: SpeechProviderConfig): PlivoProviderConfig {
   return normalizePlivoProviderConfig({
-    providers: { plivo: { ...config, authToken: trimToUndefined(config.authToken) } },
+    providers: { plivo: { ...config, apiKey: trimToUndefined(config.apiKey) } },
   });
 }
 

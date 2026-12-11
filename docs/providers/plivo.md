@@ -46,7 +46,7 @@ Copy your Auth ID and Auth Token from the [Plivo console](https://cx.plivo.com),
         providers: {
           plivo: {
             authId: "${PLIVO_AUTH_ID}",
-            authToken: "${PLIVO_AUTH_TOKEN}",
+            apiKey: "${PLIVO_AUTH_TOKEN}", // your Plivo Auth Token
           },
         },
       },
@@ -73,13 +73,13 @@ Copy your Auth ID and Auth Token from the [Plivo console](https://cx.plivo.com),
 }
 ```
 
-| Key                             | Type   | Description                                                                                                      |
-| ------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------- |
-| `tts.providers.plivo.authId`    | string | Plivo Auth ID. Falls back to `PLIVO_AUTH_ID`.                                                                    |
-| `tts.providers.plivo.authToken` | string | Plivo Auth Token. Supports `${ENV}` and secret refs. Falls back to `PLIVO_AUTH_TOKEN`.                           |
-| `tts.providers.plivo.voiceId`   | string | Default voice. See [Plivo voices](https://plivo.com/docs/models/text-to-speech/concepts/voices) for the catalog. |
-| `tts.providers.plivo.language`  | string | `auto`, `en-US`, `en-GB`, `en-IN`, `en-AU`, `hi`, `bn`, `ta`, `te`, `mr`, `gu` or `kn`. Leave it out for `auto`. |
-| `tts.providers.plivo.pace`      | number | Speaking speed from `0.7` to `1.2`. Default `1.0`.                                                               |
+| Key                            | Type   | Description                                                                                                      |
+| ------------------------------ | ------ | ---------------------------------------------------------------------------------------------------------------- |
+| `tts.providers.plivo.authId`   | string | Plivo Auth ID. Falls back to `PLIVO_AUTH_ID`.                                                                    |
+| `tts.providers.plivo.apiKey`   | string | Plivo Auth Token. Supports `${ENV}` and secret refs. Falls back to `PLIVO_AUTH_TOKEN`.                           |
+| `tts.providers.plivo.voiceId`  | string | Default voice. See [Plivo voices](https://plivo.com/docs/models/text-to-speech/concepts/voices) for the catalog. |
+| `tts.providers.plivo.language` | string | `auto`, `en-US`, `en-GB`, `en-IN`, `en-AU`, `hi`, `bn`, `ta`, `te`, `mr`, `gu` or `kn`. Leave it out for `auto`. |
+| `tts.providers.plivo.pace`     | number | Speaking speed from `0.7` to `1.2`. Default `1.0`.                                                               |
 
 ## Output formats
 

@@ -20,7 +20,7 @@ describe("plivo speech provider", () => {
   const request: SpeechSynthesisRequest = {
     text: "OpenClaw test",
     cfg: {},
-    providerConfig: { authId: AUTH_ID, authToken: AUTH_TOKEN },
+    providerConfig: { authId: AUTH_ID, apiKey: AUTH_TOKEN },
     target: "audio-file",
     timeoutMs: 30_000,
   };
@@ -102,7 +102,7 @@ describe("plivo speech provider", () => {
     );
     expect(
       await provider.isConfiguredAsync?.({
-        providerConfig: { authId: "not/an-id", authToken: AUTH_TOKEN },
+        providerConfig: { authId: "not/an-id", apiKey: AUTH_TOKEN },
         timeoutMs: 5_000,
       }),
     ).toBe(false);
