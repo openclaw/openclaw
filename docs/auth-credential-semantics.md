@@ -85,6 +85,11 @@ bindings through the same profile classification used by chat requests, includin
 provider and base-URL compatibility checks. Values that do not name a stored
 profile remain literal keys. Saving a key does not change the stored binding format.
 
+For [Azure image endpoints](/providers/openai/azure), a configured
+`models.providers.openai.apiKey` takes precedence over `OPENAI_API_KEY`. For
+non-Azure OpenAI image endpoints, `OPENAI_API_KEY` still takes precedence when
+set and an explicit provider key is configured.
+
 ## Setup replacements
 
 Setup replacement credentials are saved under separate profile IDs with an
