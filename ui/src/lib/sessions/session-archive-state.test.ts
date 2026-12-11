@@ -73,6 +73,28 @@ it("keeps a successor's archive pending when an older same-key archive confirms"
   expect(archives.visibility(published.key)).toBe("archived");
 });
 
+it("does not clear a later archive preview when a batch Restore settles", () => {
+  const row = {
+    key: "agent:main:restore",
+    sessionId: "held",
+    kind: "direct" as const,
+    archived: true,
+  };
+  const archives = createSessionArchiveState(
+    () => row,
+    () => {},
+    createSessionRowProvenance(),
+  );
+  const releaseRestore = archives.beginRestore([row]);
+  expect(archives.visibility(row.key, row.sessionId)).toBe("pending");
+  expect(archives.visibility(row.key, "replacement")).not.toBe("pending");
+  const releaseArchive = archives.beginPending(row.key, row.sessionId);
+  releaseRestore?.();
+  expect(archives.visibility(row.key)).toBe("pending");
+  releaseArchive?.();
+  expect(archives.visibility(row.key)).not.toBe("pending");
+});
+
 it("keeps a confirmed archive until a newer authoritative archive observation", () => {
   const row: GatewaySessionRow = {
     key: "agent:main:confirmed-archive",

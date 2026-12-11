@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { SessionsPatchManyResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -65,6 +66,98 @@ function changed(key: string) {
 }
 
 afterEach(() => vi.useRealTimers());
+
+it("previews only held batch Restore incarnations and applies each confirmed outcome", async () => {
+  const held = ["accepted", "refused", "replacement"].map((suffix) =>
+    row("agent:main:dashboard:restore-" + suffix, { sessionId: suffix, archived: true }),
+  );
+  const reply = createDeferred<SessionsPatchManyResult>();
+  const { request, sessions } = sessionHarness({
+    "sessions.list": () => sessionsResult(held, 1),
+    "sessions.patchMany": () => reply.promise,
+  });
+  onTestFinished(() => sessions.dispose());
+  const query = { agentId: "main", archivedFilter: "archived" as const };
+  await sessions.refreshList(query);
+  const targets = held.map(({ key, sessionId }, index) => ({
+    key,
+    agentId: "main",
+    expectedSessionId: index === 2 ? "old" : sessionId,
+  }));
+  const operation = sessions.patchMany(
+    targets,
+    { archived: false },
+    { previewArchivedRestore: true },
+  );
+  await waitForFast(() =>
+    expect(request).toHaveBeenCalledWith("sessions.patchMany", {
+      targets,
+      patch: { archived: false },
+    }),
+  );
+  expect(held.map(({ key, sessionId }) => sessions.archiveVisibility(key, sessionId))).toEqual([
+    "pending",
+    "pending",
+    undefined,
+  ]);
+  expect(sessions.archiveVisibility(held[0]!.key)).not.toBe("pending");
+  expect(sessions.listSnapshot(query).result?.sessions.map(({ archived }) => archived)).toEqual([
+    true,
+    true,
+    true,
+  ]);
+
+  const outcomes: SessionsPatchManyResult["outcomes"] = targets.map(({ key, agentId }, index) =>
+    index === 0
+      ? { key, agentId, ok: true }
+      : { key, agentId, ok: false, error: { code: "INVALID_REQUEST", message: "Refused" } },
+  );
+  reply.resolve({ outcomes });
+  await expect(operation).resolves.toEqual({ outcomes });
+  expect(
+    held.some(({ key, sessionId }) => sessions.archiveVisibility(key, sessionId) === "pending"),
+  ).toBe(false);
+  const settled = sessions.listSnapshot(query).result?.sessions;
+  expect(settled?.filter(({ archived }) => archived).map(({ key }) => key)).toEqual([
+    held[1]!.key,
+    held[2]!.key,
+  ]);
+});
+
+it("reconciles a lost batch Restore reply without retrying the write", async () => {
+  const held = ["first", "second"].map((suffix) =>
+    row("agent:main:dashboard:restore-" + suffix, { sessionId: suffix, archived: true }),
+  );
+  const reply = createDeferred<SessionsPatchManyResult>();
+  let current = held;
+  const { request, sessions } = sessionHarness({
+    "sessions.list": () => sessionsResult(current, 1),
+    "sessions.patchMany": () => reply.promise,
+  });
+  onTestFinished(() => sessions.dispose());
+  await sessions.refresh({ agentId: "main", force: true });
+  const targets = held.map(({ key, sessionId }) => ({
+    key,
+    agentId: "main",
+    expectedSessionId: sessionId,
+  }));
+  const operation = sessions.patchMany(
+    targets,
+    { archived: false },
+    { previewArchivedRestore: true },
+  );
+  await waitForFast(() =>
+    expect(sessions.archiveVisibility(held[0]!.key, "first")).toBe("pending"),
+  );
+
+  current = [{ ...held[0]!, archived: false }, held[1]!];
+  const failed = expect(operation).rejects.toThrow("Reply lost");
+  reply.reject(new Error("Reply lost"));
+  await failed;
+  await waitForFast(() => expect(sessions.state.result?.sessions[0]?.archived).toBe(false));
+  expect(sessions.archiveVisibility(held[1]!.key, "second")).not.toBe("pending");
+  expect(request.mock.calls.filter(([method]) => method === "sessions.patchMany")).toHaveLength(1);
+});
 
 it.each([false, null])(
   "shares confirmed archive visibility after a %s restore event",

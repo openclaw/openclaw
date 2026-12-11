@@ -69,7 +69,26 @@ export function createSessionArchiveState(
     });
     return true;
   };
-  const pending = new Map<string, { sessionId: string | undefined; token: symbol }>();
+  const pending = new Map<string, { sessionId: string | undefined; kind: "archive" | "restore" }>();
+  const claimPending = (
+    key: string,
+    sessionId: string | undefined,
+    kind: "archive" | "restore",
+  ) => {
+    const normalizedKey = key.trim();
+    const current = pending.get(normalizedKey);
+    if (
+      !normalizedKey ||
+      (current &&
+        current.sessionId === sessionId &&
+        (current.kind === "archive" || kind === "restore"))
+    ) {
+      return null;
+    }
+    const claim = { sessionId, kind };
+    pending.set(normalizedKey, claim);
+    return () => pending.get(normalizedKey) === claim && pending.delete(normalizedKey);
+  };
   const clear = (key: string) => {
     confirmed.delete(key.trim());
     pending.delete(key.trim());
@@ -117,7 +136,8 @@ export function createSessionArchiveState(
     if (!normalizedKey || archived === null || !row?.sessionId) {
       return;
     }
-    if (archived && pending.get(normalizedKey)?.sessionId === row.sessionId) {
+    const claim = pending.get(normalizedKey);
+    if (archived && claim?.kind === "archive" && claim.sessionId === row.sessionId) {
       pending.delete(normalizedKey);
     }
     record(normalizedKey, archived, { ...row, sessionId: row.sessionId });
@@ -158,9 +178,13 @@ export function createSessionArchiveState(
       }
       return mapSessionResultRows(result, applyRow);
     },
-    visibility: (key: string): SessionArchiveVisibility | undefined => {
+    visibility: (key: string, archivedSessionId?: string): SessionArchiveVisibility | undefined => {
       const normalizedKey = key.trim();
-      const pendingArchive = pending.get(normalizedKey);
+      const claim = pending.get(normalizedKey);
+      if (claim?.kind === "restore" && archivedSessionId && claim.sessionId === archivedSessionId) {
+        return "pending";
+      }
+      const pendingArchive = claim?.kind === "archive" ? claim : undefined;
       const archive = confirmed.get(normalizedKey);
       // Ordinary rows and confirmed restores need no incarnation check. Avoid
       // scanning the published roster for every visible sidebar row.
@@ -179,21 +203,31 @@ export function createSessionArchiveState(
       return row && archive.sessionId !== row.sessionId ? undefined : "archived";
     },
     beginPending: (key: string, sessionId: string | undefined): (() => void) | null => {
-      const normalizedKey = key.trim();
-      const current = pending.get(normalizedKey);
-      if (!normalizedKey || (current && current.sessionId === sessionId)) {
+      const release = claimPending(key, sessionId, "archive");
+      if (!release) {
         return null;
       }
-      const token = Symbol("session-archive");
-      pending.set(normalizedKey, { sessionId, token });
       onChange();
       return () => {
-        // A reconnect or same-key replacement can begin a newer archive.
-        if (pending.get(normalizedKey)?.token !== token) {
-          return;
+        if (release()) {
+          onChange();
         }
-        pending.delete(normalizedKey);
-        onChange();
+      };
+    },
+    beginRestore: (targets: ReadonlyArray<{ key: string; sessionId: string }>) => {
+      const releases = targets.map(({ key, sessionId }) => claimPending(key, sessionId, "restore"));
+      if (!releases.some(Boolean)) {
+        return undefined;
+      }
+      onChange();
+      return () => {
+        let changed = false;
+        for (const release of releases) {
+          changed = release?.() || changed;
+        }
+        if (changed) {
+          onChange();
+        }
       };
     },
   };
