@@ -21,7 +21,11 @@ const UPDATE = Buffer.from([3, 1, 0, 0, 0, 0, 0, 64, 0, 64]);
 it("authenticates single-use observations on the current noVNC port and closes control after reset", async () => {
   const received: Buffer[][] = [];
   const backends = [http.createServer(), http.createServer()];
-  const websockify = new WebSocketServer({ noServer: true, path: "/websockify" });
+  const websockify = new WebSocketServer({
+    noServer: true,
+    path: "/websockify",
+    maxPayload: 64 * 1024,
+  });
   let connectedBackend: number | undefined;
   for (const [index, backend] of backends.entries()) {
     backend.on("upgrade", (req, socket, head) =>
