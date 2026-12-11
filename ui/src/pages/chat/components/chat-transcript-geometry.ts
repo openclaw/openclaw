@@ -96,9 +96,13 @@ export function resolveTranscriptScrollMargin(
   scrollElement: Element | null,
   headerHeight: number,
 ): number {
+  // The layout owner copies its slot's resolved padding inline. Reading that copy
+  // avoids a forced style recalc when resize observers run after other writes.
   const margin =
     scrollElement instanceof HTMLElement && typeof getComputedStyle === "function"
-      ? Number.parseFloat(getComputedStyle(scrollElement).paddingTop)
+      ? Number.parseFloat(
+          scrollElement.style.paddingTop || getComputedStyle(scrollElement).paddingTop,
+        )
       : 0;
   return (Number.isFinite(margin) ? margin : 0) + headerHeight;
 }

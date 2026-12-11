@@ -1,4 +1,5 @@
 import { createMemo, createStore, onCleanup } from "solid-js";
+import { cancelLayout, scheduleLayout } from "./layout-frame.ts";
 import { createPendingFocus } from "./reactive/pending-focus.ts";
 
 export function activeElementFor(element: Element): Element | null {
@@ -101,6 +102,8 @@ export function createTabList(
       : tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 
   if (options.revealActive) {
+    const revealOwner = {};
+    onCleanup(() => cancelLayout(revealOwner));
     const layoutKey = createMemo(() =>
       JSON.stringify([active(), items().map((item) => item.value)]),
     );
@@ -121,7 +124,15 @@ export function createTabList(
             if (!root().isConnected || !selected) {
               return;
             }
-            revealTab(selected);
+            // Measuring now would force a layout of the pending DOM changes.
+            // The shared layout frame measures once; scrolling the strip there
+            // does not invalidate layout for the other owners' reads.
+            scheduleLayout(revealOwner, () => {
+              const current = nodes.get(active() ?? "");
+              if (root().isConnected && current) {
+                revealTab(current);
+              }
+            });
             // Keyed movement may blur a retained node; newer user focus always wins.
             if (focused === selected && focusNeedsRecovery(selected)) {
               selected.focus({ preventScroll: true });

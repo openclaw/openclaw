@@ -1,3 +1,5 @@
+import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
+
 export type ChatDetailsElements = {
   pane?: HTMLElement;
   header?: HTMLElement;
@@ -93,21 +95,30 @@ export function observeChatDetailsDestination(
     return () => {};
   }
   // The pane publishes its destination before its side panel finishes moving.
-  const observer = new MutationObserver((records) =>
-    reposition(
-      records.some(
-        (record) =>
-          record.attributeName === "class" &&
-          record.oldValue?.split(" ").includes("sidebar-region--open"),
-      ),
-    ),
-  );
+  // Measure in the layout frame, after the rest of the commit's writes, instead
+  // of forcing a layout from this microtask. The frame still runs before paint.
+  let sideTransition = false;
+  const observer = new MutationObserver((records) => {
+    sideTransition ||= records.some(
+      (record) =>
+        record.attributeName === "class" &&
+        record.oldValue?.split(" ").includes("sidebar-region--open"),
+    );
+    scheduleLayout(observer, () => {
+      const transition = sideTransition;
+      sideTransition = false;
+      reposition(transition);
+    });
+  });
   observer.observe(pane, {
     attributes: true,
     attributeFilter: ["class", "style"],
     attributeOldValue: true,
   });
-  return () => observer.disconnect();
+  return () => {
+    observer.disconnect();
+    cancelLayout(observer);
+  };
 }
 
 export function positionChatDetails(
