@@ -137,13 +137,11 @@ export function collectExecPolicyScopeSnapshots(params: {
   ];
   const globalExecConfig = params.cfg.tools?.exec;
   const configuredAgents = listAgentEntries(params.cfg);
-  const configAgentIds = new Set(
-    configuredAgents
-      .filter((agent) => agent.id !== defaultAgentId || agent.tools?.exec !== undefined)
-      .map((agent) => agent.id),
-  );
+  const configAgentIds = configuredAgents
+    .filter((agent) => agent.id !== defaultAgentId || agent.tools?.exec !== undefined)
+    .map((agent) => agent.id);
   const approvalAgentIds = Object.keys(params.approvals.agents ?? {}).filter(
-    (agentId) => agentId !== "*" && agentId !== "default" && agentId !== defaultAgentId,
+    (agentId) => agentId !== "*" && agentId !== defaultAgentId,
   );
   const agentIds = sortUniqueStrings([...configAgentIds, ...approvalAgentIds]);
   for (const agentId of agentIds) {

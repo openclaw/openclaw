@@ -88,6 +88,7 @@ import {
   bindHarnessNativeSpawnAuthority,
   retainHarnessSource,
 } from "./host-source-authority.js";
+import { openHarnessToolLoopback } from "./host-tool-loopback.js";
 import { bindHarnessTrajectory } from "./host-trajectory.js";
 import { formatHarnessApprovalPresentation } from "./native-hook-relay-approval-presentation.js";
 import { createSessionNodeAuthorities } from "./node-execution-authority.js";
@@ -108,6 +109,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  const loopbackAttempt = Object.freeze({
+    ...attempt,
+    toolsAllow: attempt.toolsAllow && [...attempt.toolsAllow],
+  });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
@@ -159,16 +164,17 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       !boundGatewayContext || callerIdentity?.gatewayContextResolver?.() !== undefined,
     inactiveError,
   });
+  const userTurnEntryId = () =>
+    !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
+      ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
+      : undefined;
   const callerIdentity = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: attempt.admittedRunContext,
     receiptAuthority: assertActive,
     approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
-    userTurnEntryId:
-      !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
-        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
-        : undefined,
+    userTurnEntryId: userTurnEntryId(),
     runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
@@ -558,6 +564,30 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         ),
       );
       return bindCreatedTools(sourceTools, bindingOptions);
+    },
+    openToolLoopback: async (requested) => {
+      assertActive();
+      const { hostOwnedTools, excludedTools } = requested ?? {};
+      const options = {
+        hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
+        excludedTools: excludedTools && [...excludedTools],
+      };
+      if (denyToolCalls || requiredWorkspace) {
+        return undefined;
+      }
+      await workspaceReadiness.capability?.waitUntilReady();
+      return await withCaller(() =>
+        openHarnessToolLoopback({
+          attempt: loopbackAttempt,
+          config,
+          assertActive,
+          signal: lifetime.bindAbortSignal(attemptSignal),
+          questionAnswerAuthority: resolveAgentQuestionAnswerAuthority(capabilities),
+          skillsSnapshot,
+          userTurnEntryId: userTurnEntryId(),
+          options,
+        }),
+      );
     },
     prepareMutableFileApproval: async (request) => {
       assertActive();

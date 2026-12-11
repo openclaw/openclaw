@@ -334,7 +334,11 @@ function guardGatewayServiceMutation<
           assertCurrent();
           const result = readCommand
             ? await captureGatewayServiceRebind(
-                () => readCommand(args.env ?? process.env, { requireEffective: true }),
+                () =>
+                  readCommand(args.env ?? process.env, {
+                    requireEffective: true,
+                    ...(readCommand === readScheduledTaskCommand ? { requireLoaded: true } : {}),
+                  }),
                 assertCurrent,
                 (preserveAutoStart) =>
                   mutate({

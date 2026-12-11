@@ -282,6 +282,7 @@ it.each<[string, string[], boolean]>([
   ["codex", [], true],
   ["xai", ["xai", "proxy"], true],
   ["openrouter", ["proxy-a", "proxy-b"], false],
+  ["minimax", ["minimax", "proxy"], false],
 ])(
   "resolves Fast applicability for %s from the selected catalog",
   (provider, providers, supported) => {
