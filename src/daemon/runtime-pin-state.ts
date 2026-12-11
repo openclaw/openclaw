@@ -6,7 +6,6 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
-import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import {
   completeUnshippedDaemonRuntimePinMigration,
   daemonRuntimePinMigrationSourcesMatch,
@@ -95,38 +94,19 @@ function readPinValue(scope: PinScope): unknown {
 function revision(value: unknown): string {
   return sha256Hex(JSON.stringify(value ?? null));
 }
-function definition(
-  command: GatewayServiceCommandConfig | null,
-  restoreLauncher?: string,
-): string | undefined {
+function definition(command: GatewayServiceCommandConfig | null): string | undefined {
   const managed = resolveManagedGatewayServiceCommand(command);
   if (!managed) {
     return undefined;
   }
-  let args = managed.programArguments;
-  if (restoreLauncher) {
-    const { position: entry } = resolveRuntimeScriptPosition(args);
-    if (typeof entry !== "number") {
-      return undefined;
-    }
-    args = args.with(entry, restoreLauncher);
-  }
-  return sha256Hex(JSON.stringify([args, managed.workingDirectory ?? null]));
+  return sha256Hex(JSON.stringify([managed.programArguments, managed.workingDirectory ?? null]));
 }
 
 /** Missing definitions have no live pin. An altered definition must be intentionally re-pinned. */
 export function readDaemonRuntimePin(
   scope: PinScope,
   command: GatewayServiceCommandConfig | null,
-): DaemonRuntimePinSnapshot {
-  return readDaemonRuntimePinForInstall(scope, command, false);
-}
-
-export function readDaemonRuntimePinForInstall(
-  scope: PinScope,
-  command: GatewayServiceCommandConfig | null,
-  explicit: boolean,
-  restoreLauncher?: string,
+  previousCommand?: GatewayServiceCommandConfig,
 ): DaemonRuntimePinSnapshot {
   const value = readPinValue(scope);
   const snapshot: DaemonRuntimePinSnapshot = {
@@ -134,26 +114,31 @@ export function readDaemonRuntimePinForInstall(
     stored: value !== undefined,
     definition: definition(command),
   };
-  if (explicit || value === undefined || !command) {
+  if (value === undefined || !command) {
     return snapshot;
   }
   const record = recordSchema.parse(value);
-  if (record.definition !== snapshot.definition) {
-    if (!restoreLauncher || record.definition !== definition(command, restoreLauncher)) {
-      throw new Error(
-        "Managed service changed since its runtime pin was saved. Reinstall with an explicit --runtime or --runtime-path to select runtime intent.",
-      );
-    }
-    snapshot.recoveredDefinition = record.definition;
+  if (
+    record.definition !== snapshot.definition &&
+    (!previousCommand || record.definition !== definition(previousCommand))
+  ) {
+    throw new Error(
+      "Managed service changed since its runtime pin was saved. Reinstall with an explicit --runtime or --runtime-path to select runtime intent.",
+    );
   }
   return { ...snapshot, pin: record.pin };
 }
 
-export function matchesRecoveredDaemonRuntimePin(
-  recoveredDefinition: string,
-  planned: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
-): boolean {
-  return recoveredDefinition === definition(planned);
+/** Explicit install selection may replace obsolete metadata without adopting it. */
+export function readDaemonRuntimePinForInstall(
+  scope: PinScope,
+  command: GatewayServiceCommandConfig | null,
+  explicit: boolean,
+): DaemonRuntimePinSnapshot {
+  return {
+    ...readDaemonRuntimePin(scope, explicit ? null : command),
+    definition: definition(command),
+  };
 }
 
 /** Called while holding the native service operation lock, before any service side effect. */

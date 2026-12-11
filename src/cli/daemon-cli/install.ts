@@ -1,6 +1,5 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
@@ -27,7 +26,6 @@ import {
   resolvePinnedDaemonRuntimePath,
 } from "../../daemon/runtime-paths.js";
 import {
-  matchesRecoveredDaemonRuntimePin,
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
@@ -37,10 +35,7 @@ import {
   sanitizeServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
-import {
-  resolveAppGatewayServiceRoot,
-  resolveServiceEntrypoint,
-} from "../../daemon/service-layout.js";
+import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
   GatewayServiceDefinitionBackupReceipt,
@@ -69,7 +64,6 @@ import {
 } from "../../gateway/net.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
-import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../../infra/git-release-paths.js";
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
@@ -238,39 +232,15 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     const { readServiceStartupState } = await import("./service-start-maintenance.js");
     return await readServiceStartupState(read, "repair", snapshotOf);
   };
-  const runtimeExplicit = opts.runtime !== undefined || opts.runtimePath !== undefined;
   let pinSnapshot;
   try {
-    let restoreLauncher: string | undefined;
-    if (
-      process.platform === "darwin" &&
-      opts.force &&
-      !runtimeExplicit &&
-      !opts.wrapper &&
-      !installEnv[OPENCLAW_WRAPPER_ENV_KEY]
-    ) {
-      const { isManagedReleaseLauncher } = await import("../../update/launcher.js");
-      const prefix = resolveGitReleasePrefix(installEnv);
-      const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
-      if (
-        (await isManagedReleaseLauncher(launcher, installEnv)) &&
-        (await resolveAppGatewayServiceRoot(
-          existingServiceCommand,
-          path.dirname(prefix),
-          "macos-app",
-        ))
-      ) {
-        restoreLauncher = launcher;
-      }
-    }
     // A legacy source refusal precedes the pin copy. Release native custody before waiting.
     pinSnapshot = await readForInstall(() =>
       withDaemonRuntimePinMigration(installEnv, () =>
         readDaemonRuntimePinForInstall(
           { kind: "gateway", env: installEnv },
           existingServiceCommand,
-          runtimeExplicit,
-          restoreLauncher,
+          opts.runtime !== undefined || opts.runtimePath !== undefined,
         ),
       ),
     );
@@ -510,6 +480,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     async function getGatewayServiceAutoRefreshMessage(): Promise<string | undefined> {
       const allowUnconfigured = opts.allowUnconfigured;
       const autoRefreshEnv = process.env;
+      const pinChanged = opts.runtime !== undefined || opts.runtimePath !== undefined;
       try {
         const currentCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
         if (!currentCommand) {
@@ -517,7 +488,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
             ? undefined
             : "Gateway service definition is missing; refreshing the install.";
         }
-        if (runtimeExplicit) {
+        if (pinChanged) {
           return "Gateway runtime selection changed; refreshing the install.";
         }
         const currentEntrypoint = resolveServiceEntrypoint(currentCommand);
@@ -617,49 +588,31 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     warn(autoRefreshMessage);
   }
 
-  const getInstallPlan = createLazyPromise(() =>
-    buildInstallPlan({ runtimeExplicit, installDurableCli: true, warn }),
-  );
-  if (
-    pinSnapshot.recoveredDefinition &&
-    !matchesRecoveredDaemonRuntimePin(pinSnapshot.recoveredDefinition, await getInstallPlan())
-  ) {
-    fail(
-      "Reinstalling would change the saved command. Select the intended runtime with --runtime or --runtime-path.",
-    );
-    return;
-  }
-  const prepareInstallConfig = createLazyPromise(async () => {
-    if (configSnapshot.valid && cfg.gateway?.mode === undefined) {
-      const baseConfig = configSnapshot.sourceConfig ?? configSnapshot.config;
-      await replaceConfigFile({
-        sourceConfig: { ...baseConfig, gateway: { ...baseConfig.gateway, mode: "local" } },
-        snapshot: configSnapshot,
-        writeOptions: {
-          baseSnapshot: configSnapshot,
-          ...configWriteOptions,
-          ...(isUpdateOwnedGatewayServiceCommand()
-            ? {
-                assertCurrent: () => {
-                  configWriteOptions.assertCurrent?.();
-                  assertGatewayServiceUpdateCurrent();
-                },
-              }
-            : {}),
-          skipRuntimeSnapshotRefresh: true,
-        },
-        afterWrite: { mode: "auto" },
-      });
-      const refreshed = await readInstallConfig();
-      configSnapshot = refreshed.snapshot;
-      configWriteOptions = refreshed.writeOptions;
-      cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;
-      warn("No gateway.mode found. Set gateway.mode=local for managed gateway install.");
-    }
-    return { snapshot: configSnapshot, writeOptions: configWriteOptions };
-  });
-  if (!pinSnapshot.recoveredDefinition) {
-    await prepareInstallConfig();
+  if (configSnapshot.valid && cfg.gateway?.mode === undefined) {
+    const baseConfig = configSnapshot.sourceConfig ?? configSnapshot.config;
+    await replaceConfigFile({
+      sourceConfig: { ...baseConfig, gateway: { ...baseConfig.gateway, mode: "local" } },
+      snapshot: configSnapshot,
+      writeOptions: {
+        baseSnapshot: configSnapshot,
+        ...configWriteOptions,
+        ...(isUpdateOwnedGatewayServiceCommand()
+          ? {
+              assertCurrent: () => {
+                configWriteOptions.assertCurrent?.();
+                assertGatewayServiceUpdateCurrent();
+              },
+            }
+          : {}),
+        skipRuntimeSnapshotRefresh: true,
+      },
+      afterWrite: { mode: "auto" },
+    });
+    const refreshed = await readInstallConfig();
+    configSnapshot = refreshed.snapshot;
+    configWriteOptions = refreshed.writeOptions;
+    cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;
+    warn("No gateway.mode found. Set gateway.mode=local for managed gateway install.");
   }
 
   if (loaded && !opts.force && !autoRefreshMessage) {
@@ -679,13 +632,12 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     config: cfg,
     env: installEnv,
     explicitToken: opts.token,
-    generateIfMissing: prepareInstallConfig,
+    generateIfMissing: { snapshot: configSnapshot, writeOptions: configWriteOptions },
   });
   if (tokenResolution.unavailableReason) {
     fail(`Gateway install blocked: ${tokenResolution.unavailableReason}`);
     return;
   }
-  await prepareInstallConfig();
   for (const warning of tokenResolution.warnings) {
     warn(warning);
   }
@@ -697,7 +649,11 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     environment,
     environmentValueSources,
     durableCliReplacement,
-  } = await getInstallPlan();
+  } = await buildInstallPlan({
+    runtimeExplicit: opts.runtime !== undefined || opts.runtimePath !== undefined,
+    installDurableCli: true,
+    warn,
+  });
   // The hooks carry the durable-copy swap into the service's own mutation boundary and put
   // the previous copy back before a failed install's native recovery restarts the old service.
   const install =

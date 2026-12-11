@@ -2,7 +2,6 @@
 // launcher, whose next start switches to the pending trial.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { ignoreMissingPath } from "../infra/errno.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
@@ -16,8 +15,8 @@ export async function attachLauncher(params: {
   runningRoot: string;
   /** The slot's current selection, when one already serves. */
   selected?: string;
-  pendingTarget?: string;
-  serviceRoot?: string;
+  /** Git checkouts keep their service; package and app releases convert it once. */
+  convertService?: boolean;
   /** Executable the converted service runs; defaults to the one it runs now. */
   serviceRuntime?: string;
   env: NodeJS.ProcessEnv;
@@ -26,27 +25,12 @@ export async function attachLauncher(params: {
   const { prefix, runningRoot, env, warn = console.warn } = params;
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
-  const current = params.selected ?? (await fs.readlink(slot).catch(ignoreMissingPath));
-  const target = path.relative(prefix, runningRoot);
-  const seedSelection = !current && !params.pendingTarget;
-  if (seedSelection) {
-    await switchLink(target, prefix);
+  if (!params.selected && (await fs.realpath(slot).catch(() => null)) !== runningRoot) {
+    await switchLink(path.relative(prefix, runningRoot), prefix);
   }
-  if (params.serviceRoot) {
-    await stageReleaseService({
-      root: params.serviceRoot,
-      launcher,
-      runtime: params.serviceRuntime,
-      env,
-      warn,
-    });
-  }
-  if (
-    !params.selected &&
-    !seedSelection &&
-    (await fs.realpath(slot).catch(ignoreMissingPath)) !== runningRoot
-  ) {
-    await switchLink(target, prefix);
+  const releases = path.join(prefix, "releases") + path.sep;
+  if (params.convertService !== false && !runningRoot.startsWith(releases)) {
+    await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
   }
   await markForwarding(runningRoot, launcher, prefix);
   return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };

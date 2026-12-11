@@ -232,36 +232,12 @@ export async function findPinnedGatewayReleaseEntry(
     return undefined;
   }
   const file = parts.join("/");
-  return isGatewayPackageEntrypoint(file) ? program : undefined;
-}
-
-function isGatewayPackageEntrypoint(file: string): boolean {
-  return (
-    file === runtimeProcessExternalPackageEntrypoints.cliLauncher ||
+  return file === runtimeProcessExternalPackageEntrypoints.cliLauncher ||
     runtimeProcessGatewayEntrypointNames.some(
       (key) => runtimeProcessExternalPackageEntrypoints[key] === file,
     )
-  );
-}
-
-export async function resolveAppGatewayServiceRoot(
-  command: GatewayServiceCommandConfig | null,
-  stateDirectory: string,
-  owner: "macos-app" | "desktop-app",
-): Promise<string | undefined> {
-  const layout = await summarizeGatewayServiceLayout(command);
-  const root = layout?.packageRootReal;
-  const entry = layout?.entrypointReal;
-  if (
-    !root ||
-    !entry ||
-    !isGatewayPackageEntrypoint(path.relative(root, entry).split(path.sep).join("/")) ||
-    !isPathInside(await realpathOrResolve(stateDirectory), root)
-  ) {
-    return undefined;
-  }
-  const { readInstallOwner } = await import("../infra/install-owner.js");
-  return (await readInstallOwner(root))?.owner === owner ? root : undefined;
+    ? program
+    : undefined;
 }
 
 function tryRealpath(value: string): Promise<string>;

@@ -4,9 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildGatewayInstallPlan } from "../../commands/daemon-install-helpers.js";
 import { buildServiceEnvironment } from "../../daemon/service-env.js";
-import { resolveServiceEntrypointIndex } from "../../daemon/service-layout.js";
 import type {
   GatewayService,
   GatewayServiceCommandConfig,
@@ -565,58 +563,6 @@ describe("runDaemonInstall integration", () => {
       expect(serviceMock.install).toHaveBeenCalledOnce();
     },
   );
-
-  it.each([
-    {
-      scenario: "the reinstall plan differs from the recovered command",
-      config: {},
-      port: "19999",
-      reason: "would change the saved command",
-    },
-    {
-      scenario: "authentication refuses the recovered command",
-      config: { gateway: { auth: { token: "fixture-token", password: "fixture-password" } } },
-      port: "18789",
-      reason: "both configured",
-    },
-  ])("preserves settings when $scenario", async ({ config, port, reason }) => {
-    const runtime = process.versions.bun ? "bun" : "node";
-    const { programArguments, workingDirectory } = await buildGatewayInstallPlan({
-      env: process.env,
-      port: 18789,
-      runtime,
-      runtimePath: process.execPath,
-      pinnedRuntimePath: process.execPath,
-      installDurableCli: true,
-    });
-    const index = resolveServiceEntrypointIndex(programArguments);
-    if (index === undefined) {
-      throw new Error("Expected the installed Gateway command to have an entrypoint");
-    }
-    const launcher = programArguments[index];
-    await writeConfig(config);
-    serviceMock.readCommand.mockResolvedValue({
-      ...(await createInstalledServiceCommand()),
-      workingDirectory,
-      programArguments: programArguments.with(index, path.join(tempHome, "dist", "index.js")),
-    });
-    const scope = { kind: "gateway" as const, env: process.env };
-    await runtimePinState.withDaemonRuntimePinMigration(process.env, () =>
-      runtimePinState.commitDaemonRuntimePin(
-        scope,
-        {
-          expected: runtimePinState.readDaemonRuntimePin(scope, null),
-          pin: { runtime, path: process.execPath },
-        },
-        { programArguments, workingDirectory },
-      ),
-    );
-    const readPin = runtimePinState.readDaemonRuntimePinForInstall;
-    vi.spyOn(runtimePinState, "readDaemonRuntimePinForInstall").mockImplementation(
-      (currentScope, current, explicit) => readPin(currentScope, current, explicit, launcher),
-    );
-    await expectPreservedConfig(await snapshotConfig(), reason, { json: true, force: true, port });
-  });
 
   it("auto-mints token when no source exists without embedding it into service env", async () => {
     await writeConfig(tokenConfig(), 2);

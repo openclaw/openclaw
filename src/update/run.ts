@@ -535,7 +535,7 @@ export async function prepareUpdate(params: {
         prefix,
         runningRoot,
         selected: serving.selection?.capture.target,
-        serviceRoot: globalPackage ? runningRoot : undefined,
+        convertService: globalPackage,
         env,
         warn: (message) => warnings.push(message),
       });

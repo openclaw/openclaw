@@ -12,6 +12,36 @@ import type {
   GatewayServiceControlArgs,
   GatewayServiceEnv,
 } from "../../daemon/service-types.js";
+import { resolveGatewayService, restoreAppGatewayLauncher } from "../../daemon/service.js";
+import { installDaemonServiceAndEmit } from "./response.js";
+import { createDaemonInstallActionContext, resolveDaemonInstallBlockMessage } from "./shared.js";
+
+export async function repairAppGatewayInstall(json?: boolean): Promise<boolean> {
+  if (process.env.OPENCLAW_WRAPPER?.trim() || resolveDaemonInstallBlockMessage("gateway")) {
+    return false;
+  }
+  const { stdout, warnings, emit, fail } = createDaemonInstallActionContext(json);
+  try {
+    if (!(await restoreAppGatewayLauncher(process.env))) {
+      return false;
+    }
+  } catch (error) {
+    fail(`Gateway launcher repair failed: ${String(error)}`);
+    return true;
+  }
+  const service = resolveGatewayService();
+  await installDaemonServiceAndEmit({
+    serviceNoun: "Gateway",
+    service,
+    warnings,
+    emit,
+    fail,
+    install: async () => {
+      await service.restart({ env: process.env, stdout, preserveDefinition: true });
+    },
+  });
+  return true;
+}
 
 const LAUNCH_AGENT_RECOVERY_MESSAGE =
   "Gateway LaunchAgent was installed but not loaded; re-bootstrapped launchd service.";

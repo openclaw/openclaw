@@ -59,7 +59,7 @@ const command: GatewayServiceCommandConfig = {
   sourcePath: "/home/user/.config/systemd/user/openclaw-gateway.service",
 };
 const params = {
-  root: "/global/openclaw",
+  runningRoot: "/global/openclaw",
   launcher: "/private/state/git-install/openclaw-launcher.mjs",
   env: { HOME: "/home/user" },
   warn: vi.fn(),

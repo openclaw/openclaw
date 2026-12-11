@@ -5,7 +5,6 @@ export type DaemonRuntimePinSnapshot = {
   revision: string;
   stored: boolean;
   definition?: string;
-  recoveredDefinition?: string;
   pin?: DaemonRuntimePin;
 };
 

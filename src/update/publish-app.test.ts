@@ -4,15 +4,18 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerUpdateCli } from "../cli/update-cli.js";
-import * as launchctl from "../daemon/launchd-exec.js";
-import * as services from "../daemon/service.js";
-import { nativeExit } from "../daemon/systemd-exec.test-support.js";
+import {
+  buildLaunchAgentPlist,
+  readLaunchAgentProgramArgumentsFromFile,
+} from "../daemon/launchd-plist.js";
+import { resolveLaunchAgentPlistPath } from "../daemon/launchd-service-files.js";
+import * as launchdSystem from "../daemon/launchd-system.js";
+import * as supervision from "../infra/gateway-supervision.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
 import { defaultRuntime } from "../runtime.js";
-import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { VERSION } from "../version.js";
 import type * as AttachLauncherModule from "./attach-launcher.js";
-import * as conversion from "./convert-service.js";
 
 const mocks = vi.hoisted(() => ({
   root: "",
@@ -40,14 +43,15 @@ vi.mock("./attach-launcher.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./attach-launcher.js")>()),
   attachLauncher: mocks.attach,
 }));
+import { writeLauncher } from "./launcher.js";
 import { publishAppRelease } from "./publish-app.js";
 import {
   acquireUpdateLock,
   readTrial,
   readUpdateLock,
   resolvePrefix,
-  switchLink,
   writeTrial,
+  type Trial,
 } from "./store.js";
 
 let state: string | undefined;
@@ -55,9 +59,6 @@ beforeEach(() => {
   mocks.check.mockReset();
   mocks.attach.mockReset();
   mocks.buildId = "new-build";
-  vi.spyOn(launchctl, "execLaunchctl").mockResolvedValue(
-    nativeExit("", "Could not find service", 113),
-  );
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -67,124 +68,32 @@ afterEach(async () => {
   }
 });
 
-function installedGateway(entry?: string) {
-  vi.spyOn(services, "resolveGatewayService").mockReturnValue({
-    ...services.resolveGatewayService(),
-    readCommand: async () =>
-      entry ? { programArguments: [process.execPath, entry, "gateway"] } : null,
-    hasInstalledDefinition: async () => Boolean(entry),
-  });
-}
+it("resumes the pending trial of an interrupted app handoff instead of refusing it", async () => {
+  state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publish-app-"));
+  const env = { ...process.env, OPENCLAW_STATE_DIR: state };
+  const prefix = resolvePrefix(env);
+  mocks.root = path.join(state, "runtime/new-build/lib/node_modules/openclaw");
+  const serving = path.join(state, "runtime/old-build/lib/node_modules/openclaw");
+  const release = path.join(prefix, "releases/new-build/openclaw");
+  await Promise.all([serving, release].map((dir) => fs.mkdir(dir, { recursive: true })));
+  await fs.symlink(path.relative(prefix, serving), path.join(prefix, "openclaw"));
+  // Publication succeeded, then the restart failed or the app quit before dispatch.
+  const pending: Trial = {
+    v: 2,
+    runId: "f3b0dfd0-263f-4ed5-b809-fab5661ad036",
+    phase: "pending",
+    target: path.relative(prefix, release),
+    previous: path.relative(prefix, serving),
+    version: VERSION,
+    buildId: "new-build",
+    attempts: 0,
+    createdAt: 0,
+  };
+  await writeTrial(pending, prefix);
 
-async function installDirectGateway(prefix: string) {
-  const serving = path.join(path.dirname(prefix), "runtime/old-build/lib/node_modules/openclaw");
-  const entry = path.join(serving, "dist/index.js");
-  await fs.mkdir(path.dirname(entry), { recursive: true });
-  await fs.writeFile(entry, "");
-  await fs.writeFile(path.join(serving, "package.json"), JSON.stringify({ name: "openclaw" }));
-  installedGateway(entry);
-  mocks.attach.mockImplementation(
-    (await vi.importActual<typeof AttachLauncherModule>("./attach-launcher.js")).attachLauncher,
-  );
-  return serving;
-}
-
-it("resumes a pending handoff with the serving Gateway as its rollback target", async () => {
-  const { env, prefix, serving: retired } = await seedPublication(true);
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(prefix, "hand-off.json"));
-  const pending = await publishAppRelease(env);
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
-  await fs.rm(retired, { recursive: true });
-  const serving = await installDirectGateway(prefix);
-  vi.spyOn(conversion, "stageReleaseService").mockResolvedValue();
-  mocks.check.mockClear();
-
-  const resumed = await publishAppRelease(env);
-  expect(resumed).toMatchObject({ runId: pending.runId, config: pending.config });
-  expect(await fs.realpath(path.resolve(prefix, resumed.previous))).toBe(
-    await fs.realpath(serving),
-  );
-  expect(await readTrial(prefix)).toEqual(resumed);
-  expect((await fs.readFile(path.join(serving, ".openclaw-launcher"), "utf8")).trim()).toBe(
-    path.join(prefix, "openclaw-launcher.mjs"),
-  );
+  await expect(publishAppRelease(env)).resolves.toEqual(pending);
   expect(mocks.check).not.toHaveBeenCalled();
-});
-
-it("keeps the recorded rollback release across an interrupted launcher switch", async () => {
-  const { env, prefix, serving } = await seedPublication(true);
-  mocks.attach.mockImplementation(
-    (await vi.importActual<typeof AttachLauncherModule>("./attach-launcher.js")).attachLauncher,
-  );
-  const pending = await publishAppRelease(env);
-  const slot = path.join(prefix, "openclaw");
-  await switchLink(pending.target, prefix);
-  await publishAppRelease(env);
   expect(await readTrial(prefix)).toEqual(pending);
-  expect(await fs.realpath(slot)).toBe(await fs.realpath(path.resolve(prefix, pending.target)));
-  await fs.unlink(slot);
-  await publishAppRelease(env);
-  expect(await readTrial(prefix)).toEqual(pending);
-  expect(await fs.realpath(slot)).toBe(await fs.realpath(serving));
-});
-
-it.each(["selected", "missing"])(
-  "preserves the %s release link when service staging refuses",
-  async (selection) => {
-    const { env, prefix, serving } = await seedPublication(true);
-    const slot = path.join(prefix, "openclaw");
-    const pending = selection === "missing" ? await publishAppRelease(env) : null;
-    if (pending) {
-      await fs.unlink(slot);
-    }
-    await installDirectGateway(prefix);
-    vi.spyOn(conversion, "stageReleaseService").mockRejectedValue(new Error("pin mismatch"));
-
-    await expect(publishAppRelease(env)).rejects.toThrow("pin mismatch");
-    if (pending) {
-      await expect(fs.lstat(slot)).rejects.toMatchObject({ code: "ENOENT" });
-    } else {
-      expect(await fs.realpath(slot)).toBe(await fs.realpath(serving));
-    }
-    expect(await readTrial(prefix)).toEqual(pending);
-  },
-);
-
-it("keeps the loaded launcher's release for rollback when the saved command names another build", async () => {
-  mockProcessPlatform("darwin");
-  const { env, prefix, serving: loaded } = await seedPublication(true);
-  await installDirectGateway(prefix);
-  vi.mocked(launchctl.execLaunchctl).mockImplementation(async ([, target]) =>
-    nativeExit(
-      [
-        `${target} = {`,
-        "\tstate = running",
-        "\tpath = /gateway.plist",
-        `\tprogram = ${process.execPath}`,
-        `\targuments = {\n\t\t${process.execPath}\n\t\t${path.join(prefix, "openclaw-launcher.mjs")}\n\t\tgateway\n\t}`,
-        "\tenvironment = {\n\t\tapp.mode => test\n\t}",
-        "}",
-      ].join("\n"),
-    ),
-  );
-  vi.spyOn(conversion, "stageReleaseService").mockResolvedValue();
-  const trial = await publishAppRelease(env);
-  expect(await fs.realpath(path.resolve(prefix, trial.previous))).toBe(await fs.realpath(loaded));
-});
-
-it("refuses another installation's service on a pending retry with no release link", async () => {
-  const { env, prefix, serving } = await seedPublication(true);
-  const pending = await publishAppRelease(env);
-  const other = { ...env, OPENCLAW_STATE_DIR: path.join(path.dirname(prefix), "other-profile") };
-  const otherPrefix = resolvePrefix(other);
-  await writeTrial(pending, otherPrefix);
-  const entry = path.join(serving, "openclaw.mjs");
-  await fs.writeFile(entry, "");
-  installedGateway(entry);
-  mocks.attach.mockClear();
-  await expect(publishAppRelease(other)).rejects.toThrow(/gateway status --deep/);
-  expect(mocks.attach).not.toHaveBeenCalled();
-  expect(await readTrial(otherPrefix)).toEqual(pending);
 });
 
 async function seedPublication(converted = false) {
@@ -200,13 +109,11 @@ async function seedPublication(converted = false) {
   await fs.mkdir(mocks.root, { recursive: true });
   await fs.writeFile(path.join(mocks.root, "package.json"), "{}");
   await fs.mkdir(serving, { recursive: true });
-  await fs.writeFile(path.join(serving, "package.json"), JSON.stringify({ name: "openclaw" }));
-  installedGateway(converted ? path.join(prefix, "openclaw-launcher.mjs") : undefined);
   await fs.mkdir(prefix, { recursive: true });
   await fs.symlink(serving, path.join(prefix, "openclaw"));
   mocks.check.mockResolvedValue({ ok: true });
   mocks.attach.mockResolvedValue({ previous: path.relative(prefix, serving) });
-  return { env, prefix, serving };
+  return { env, prefix };
 }
 
 it("refuses a held update lock without publishing a trial", async () => {
@@ -261,6 +168,47 @@ it("serializes racing app publications and preserves the first trial", async () 
   );
   expect(await readUpdateLock(prefix)).toBeNull();
 });
+
+it.runIf(process.platform === "darwin")(
+  "reattaches the saved app service when resuming a trial, preserving its settings and rollback",
+  async () => {
+    const { env, prefix } = await seedPublication(true);
+    const stateDir = path.dirname(prefix);
+    vi.stubEnv("HOME", stateDir);
+    vi.stubEnv("OPENCLAW_LAUNCHD_LABEL", "org.openclaw.test-launcher");
+    vi.spyOn(supervision, "assertGatewayServiceMutationAllowed").mockImplementation(() => {});
+    vi.spyOn(launchdSystem, "assertNoSystemLaunchDaemonOwnership").mockResolvedValue();
+    const trial = { ...(await publishAppRelease(env)), phase: "restoring" } as const;
+    await writeTrial(trial, prefix);
+    const launcher = await writeLauncher(prefix);
+    const direct = path.join(mocks.root, "dist", "index.js");
+    await fs.mkdir(path.dirname(direct));
+    await fs.writeFile(direct, "");
+    const plistPath = resolveLaunchAgentPlistPath(env);
+    const environment = {
+      OPENCLAW_SERVICE_MARKER: "openclaw",
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_CONFIG_PATH: path.join(stateDir, "custom.json"),
+    };
+    await fs.mkdir(path.dirname(plistPath), { recursive: true });
+    await fs.writeFile(
+      plistPath,
+      buildLaunchAgentPlist({
+        label: env.OPENCLAW_LAUNCHD_LABEL!,
+        programArguments: ["/usr/bin/node", direct, "gateway"],
+        environment,
+        stdoutPath: "/dev/null",
+        stderrPath: "/dev/null",
+      }),
+    );
+    await expect(publishAppRelease(env)).resolves.toEqual(trial);
+    expect(await readTrial(prefix)).toEqual(trial);
+    await expect(readLaunchAgentProgramArgumentsFromFile(plistPath)).resolves.toMatchObject({
+      programArguments: ["/usr/bin/node", launcher, "gateway"],
+      environment,
+    });
+  },
+);
 
 it("opens no store when publishing for an already-converted service", async () => {
   const { env, prefix } = await seedPublication(true);
