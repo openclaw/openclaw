@@ -33,19 +33,39 @@ vi.mock("node:v8", async (importOriginal) => ({
   writeHeapSnapshot: native.write,
   getHeapSpaceStatistics: () => [],
 }));
-// Mocked captures must not clear the test worker's own profiler state.
-vi.mock("node:inspector/promises", () => ({
-  url: () => undefined,
-  Session: class {
-    connect() {}
-    disconnect() {}
-    async post(method: string) {
-      if (method === "HeapProfiler.enable") {
-        throw new Error("Inspector error -32601: HeapProfiler.enable is unavailable");
+// Mocked captures must not clear the test worker's own profiler state. Only the worker relay
+// domain reaches a real session, because it addresses the real Worker under test.
+vi.mock("node:inspector/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:inspector/promises")>();
+  return {
+    url: () => undefined,
+    Session: class {
+      relay?: InstanceType<typeof actual.Session>;
+      connect() {}
+      disconnect() {
+        this.relay?.disconnect();
       }
-    }
-  },
-}));
+      on(event: string, listener: (...args: unknown[]) => void) {
+        return this.attachRelay().on(event, listener);
+      }
+      async post(method: string, params?: object) {
+        if (method === "HeapProfiler.enable") {
+          throw new Error("Inspector error -32601: HeapProfiler.enable is unavailable");
+        }
+        if (method.startsWith("NodeWorker.")) {
+          return this.attachRelay().post(method as "NodeWorker.enable", params);
+        }
+      }
+      attachRelay() {
+        if (!this.relay) {
+          this.relay = new actual.Session();
+          this.relay.connect();
+        }
+        return this.relay;
+      }
+    },
+  };
+});
 vi.mock("node:trace_events", () => ({ getEnabledCategories: () => undefined }));
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../logging/subsystem.js")>();
