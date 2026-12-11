@@ -731,13 +731,15 @@ describe("runReplyAgent messaging tool dedupe", () => {
         messagingToolSentTargets: routed
           ? [{ tool: "slack", provider: "slack", to: "channel:C1", text, sourceReplyFinal }]
           : undefined,
-        meta: {},
+        meta: { agentMeta: { usage: { input: 12, output: 3 } } },
       });
-      const result = await channelRun("slack", "channel:C1").run();
+      const result = await channelRun("slack", "channel:C1", {
+        run: { config: { messages: { responseUsage: "tokens" } } },
+      }).run();
       if (outcome === "deduped") {
         expect(result).toBeUndefined();
       } else if (outcome === "reply") {
-        expect(result).toMatchObject({ text });
+        expect(result).toMatchObject({ text: `${text}\nUsage: 12 in / 3 out` });
         expect(result).not.toHaveProperty("isError", true);
       } else {
         expect(result).toMatchObject({ isError: true, text: expect.any(String) });

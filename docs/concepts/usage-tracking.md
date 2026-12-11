@@ -233,6 +233,10 @@ See the [OpenAI Completions Usage API](https://developers.openai.com/api/referen
 session. `messages.responseUsage` seeds that mode for sessions that have not
 chosen one, so the footer can be on by default without typing `/usage` each time.
 
+The footer attaches to the final text reply. If the message tool already sent
+the answer and no final reply remains to deliver, OpenClaw does not send the
+footer as a second message. A media-only reply can still have a separate footer.
+
 Set one mode for every channel, or a per-channel map with a `default` fallback:
 
 ```jsonc

@@ -232,16 +232,16 @@ export async function prepareReplyAgentPayloads(state: {
   if (replyOperationRunState) {
     replyOperationRunState.replyCompletion = completion;
   }
-  const onDeliveredTerminalDuplicate = canCompleteFromMessagingToolDuplicate
-    ? () => {
-        if (completion.outcome !== "blocked") {
-          completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
-          if (replyOperationRunState) {
-            replyOperationRunState.replyCompletion = completion;
-          }
-        }
+  let dedupedTerminalReply = false;
+  const onDeliveredTerminalDuplicate = () => {
+    dedupedTerminalReply = true;
+    if (canCompleteFromMessagingToolDuplicate && completion.outcome !== "blocked") {
+      completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+      if (replyOperationRunState) {
+        replyOperationRunState.replyCompletion = completion;
       }
-    : undefined;
+    }
+  };
   // Compaction notices are progress, not a terminal reply. Dispatcher-backed
   // delivery settles after this run returns, so it cannot prove turn completion here.
   const shouldDeliverTerminalFailure = Boolean(
@@ -744,6 +744,7 @@ export async function prepareReplyAgentPayloads(state: {
     activeSessionEntry,
     replyCompletion: completion,
     completedSourceReplyDelivery,
+    dedupedTerminalReply,
     reminderNoteAppended: guardedReplyPayloads !== replyPayloads,
     guardedReplyPayloads,
     responseUsageLine,
