@@ -571,6 +571,7 @@ export function buildInboundUserContext(
           owner: pending.owner,
           key: pending.key,
           includesSender: pending.includesSender,
+          ...(pending.onCarried ? { onCarried: pending.onCarried } : {}),
           own: [],
           carried: [],
           spare: Math.max(0, window - boundedHistory.length),
@@ -603,7 +604,11 @@ export function buildInboundUserContext(
         window &&
         index >= boundedHistory.length - window
       ) {
-        pendingGroupHistory.own.push({ line, senderIds: pending.senders.get(entry)! });
+        pendingGroupHistory.own.push({
+          line,
+          senderIds: pending.senders.get(entry)!,
+          ...(pending.entries?.has(entry) ? { entry: pending.entries.get(entry) } : {}),
+        });
       }
       return line ? [line] : [];
     });

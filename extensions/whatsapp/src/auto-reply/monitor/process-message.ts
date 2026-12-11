@@ -388,6 +388,7 @@ export async function processMessage(params: {
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   let turnDeferred = false;
   let turnAdopted = false;
+  let carriedGroupHistory: GroupHistoryEntry[] = [];
   const baseTurnAdoptionLifecycle = ingressLifecycle
     ? bindIngressLifecycleToReplyOptions(ingressLifecycle).turnAdoptionLifecycle
     : undefined;
@@ -543,10 +544,27 @@ export async function processMessage(params: {
                         visibleRows[i]!.senderIds,
                       ]),
                     ),
+                    entries: new WeakMap(
+                      (inbound.message.inboundHistory ?? []).map((entry, i) => [
+                        entry,
+                        visibleRows[i]!.entry,
+                      ]),
+                    ),
                     includesSender: isWhatsAppGroupHistorySenderVisible.bind(
                       null,
                       historyVisibility,
                     ),
+                    onCarried: (entries) => {
+                      carriedGroupHistory = entries as GroupHistoryEntry[];
+                      if (turnDeferred && !turnAdopted) {
+                        const combined = [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
+                        if (combined.length > 0) {
+                          void ingressLifecycle?.updateMetadata?.({
+                            admittedGroupHistory: combined,
+                          });
+                        }
+                      }
+                    },
                   },
                 }
               : {}),
@@ -558,19 +576,19 @@ export async function processMessage(params: {
   if (!turnResult.dispatched) {
     return false;
   }
+  const checkpointedGroupHistory = [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
   if (
     turnDeferred &&
     !turnAdopted &&
     turnAdmission.kind === "dispatch" &&
-    visibleGroupHistory &&
-    visibleGroupHistory.length > 0 &&
+    checkpointedGroupHistory.length > 0 &&
     !turnResult.dispatchResult.commandReply &&
     !turnResult.dispatchResult.queueCapRejected &&
     !turnResult.dispatchResult.collaborativeSteeringRefused &&
     !turnResult.dispatchResult.beforeAgentRunBlocked
   ) {
     await ingressLifecycle?.updateMetadata?.({
-      admittedGroupHistory: visibleGroupHistory,
+      admittedGroupHistory: checkpointedGroupHistory,
     });
   }
   if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {

@@ -42,10 +42,10 @@ export function bindReplyOperationQueueDisposition(
   };
 }
 
-type QuietGroupRow = { line: string; senderIds: readonly string[] };
+type QuietGroupRow = { line: string; senderIds: readonly string[]; entry?: unknown };
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
-  "owner" | "key" | "includesSender"
+  "owner" | "key" | "includesSender" | "onCarried"
 > & {
   own: QuietGroupRow[];
   spare: number;

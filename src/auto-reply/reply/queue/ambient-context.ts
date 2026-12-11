@@ -61,6 +61,14 @@ export function carryPendingGroupHistory(
       target.truncated = true;
     }
     target.carried = target.spare ? combined.slice(-target.spare) : [];
+    if (target.onCarried) {
+      const carriedEntries = target.carried
+        .map((row) => row.entry)
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+      if (carriedEntries.length > 0) {
+        target.onCarried(carriedEntries);
+      }
+    }
   } catch {
     // A channel's optional filter cannot block the queue's terminal overflow settlement.
     diagnosticLogger.warn("followup queue could not carry pending group history");

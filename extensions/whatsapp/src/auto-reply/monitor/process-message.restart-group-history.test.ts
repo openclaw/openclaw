@@ -5,6 +5,11 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-runtime";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildInboundUserContext } from "../../../../../src/auto-reply/reply/inbound-meta.js";
+import { enqueueFollowupRun } from "../../../../../src/auto-reply/reply/queue/enqueue.js";
+import { clearFollowupQueue } from "../../../../../src/auto-reply/reply/queue/state.js";
+import { bindQueuedGroupHistory } from "../../../../../src/auto-reply/reply/queue/types.js";
+import { createReplyOperation } from "../../../../../src/sessions/session-controller.operation.js";
 import { createWhatsAppDurableInboundQueue } from "../../inbound/durable-receive.js";
 import {
   buildNotifyMessageUpsert,
@@ -697,6 +702,169 @@ describe("WhatsApp queued followup group context across restart", () => {
       expect(recoveredBodies[0]).toContain("Gate code: 4821");
       expect(recoveredBodies[0]).toContain("@123 When is delivery?");
       expect(recoveredBodies[0]).toContain("@123 What is the code?");
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+    } finally {
+      await second.listener.close();
+    }
+  });
+
+  it("checkpoints carried history transferred from an evicted question across restart", async () => {
+    const cfg = makeGroupConfig({ groupHistoryLimit: 10 });
+    mockLoadConfig.mockReturnValue(cfg);
+    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+    const sessionKey = `agent:main:whatsapp:group:${GROUP_JID}`;
+    clearFollowupQueue(sessionKey);
+
+    const activeOperation = createReplyOperation({
+      agentId: "main",
+      sessionKey,
+      sessionId: "active-session-evict",
+      resetTriggered: false,
+    });
+    let deferredCount = 0;
+    const firstOnMessage = createWebOnMessageHandler({
+      cfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-evict-1" }),
+      verbose: false,
+      connectionId: "conn-evict-1",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: new Map(),
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx, replyOptions }) => {
+        const { text, pendingGroupHistory } = buildInboundUserContext(
+          ctx,
+          undefined,
+          undefined,
+          replyOptions?.pendingGroupHistory,
+        );
+        const run = {
+          prompt: ctx.Body ?? "",
+          enqueuedAt: Date.now(),
+          originatingChannel: "whatsapp" as const,
+          originatingTo: GROUP_JID,
+          originatingChatType: "group" as const,
+          currentInboundContext: { text },
+          turnAdoptionLifecycle: replyOptions?.turnAdoptionLifecycle,
+          run: {
+            agentId: "main",
+            agentDir: tempStateDir!,
+            sessionId: "active-session-evict",
+            sessionKey,
+            messageProvider: "whatsapp" as const,
+            sessionFile: path.join(tempStateDir!, "session.jsonl"),
+            workspaceDir: tempStateDir!,
+            config: cfg,
+            provider: "test",
+            model: "test-model",
+            timeoutMs: 30_000,
+            blockReplyBreak: "text_end" as const,
+          },
+        };
+        bindQueuedGroupHistory(run, pendingGroupHistory);
+        enqueueFollowupRun(sessionKey, run, {
+          mode: "followup",
+          cap: 1,
+          dropPolicy: "old",
+          debounceMs: 0,
+        });
+        const lifecycle = replyOptions?.turnAdoptionLifecycle;
+        lifecycle?.abortSignal?.addEventListener(
+          "abort",
+          () => {
+            void lifecycle.onAbandoned();
+          },
+          { once: true },
+        );
+        deferredCount += 1;
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const first = await startInboxMonitor(firstOnMessage, {
+      cfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      // 1. Quiet note -> deferred question A captures "Delivery: Thursday".
+      first.sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "msg-evict-note-1",
+          remoteJid: GROUP_JID,
+          participant: SENDER_JID,
+          text: "Delivery: Thursday",
+          timestamp: 1_700_000_050,
+        }),
+      );
+      await waitForInboundWorkDrained();
+
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [makeMentionedQuestion("msg-evict-q-a", "@123 Question A?", 1_700_000_051)],
+      });
+      await vi.waitFor(() => expect(deferredCount).toBe(1), { timeout: 5_000 });
+
+      // 2. Question B arrives with no new quiet message -> cap=1 evicts A and carries A's history into B.
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [makeMentionedQuestion("msg-evict-q-b", "@123 Question B?", 1_700_000_052)],
+      });
+      await vi.waitFor(() => expect(deferredCount).toBe(2), { timeout: 5_000 });
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+    } finally {
+      activeOperation.complete();
+      await first.listener.close();
+      clearFollowupQueue(sessionKey);
+    }
+
+    const pending = await releasePendingForImmediateReplay(queue);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.metadata?.admittedGroupHistory).toEqual([
+      expect.objectContaining({ body: "Delivery: Thursday" }),
+    ]);
+
+    // 3. After restart with empty groupHistories, survivor B recovers "Delivery: Thursday".
+    const recoveredBodies: string[] = [];
+    const recoveredHistories: Array<string[] | undefined> = [];
+    const secondOnMessage = createWebOnMessageHandler({
+      cfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-evict-2" }),
+      verbose: false,
+      connectionId: "conn-evict-2",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: new Map(),
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx, replyOptions }) => {
+        await replyOptions?.turnAdoptionLifecycle?.onAdopted();
+        recoveredBodies.push(ctx.Body ?? "");
+        recoveredHistories.push(ctx.InboundHistory?.map((entry) => entry.body));
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const second = await startInboxMonitor(secondOnMessage, {
+      cfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      await vi.waitFor(() => expect(recoveredHistories).toHaveLength(1), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+
+      expect(recoveredHistories).toEqual([["Delivery: Thursday"]]);
+      expect(recoveredBodies[0]).toContain("Delivery: Thursday");
+      expect(recoveredBodies[0]).toContain("@123 Question B?");
       expect(await queue.listPending({ limit: "all" })).toEqual([]);
     } finally {
       await second.listener.close();
