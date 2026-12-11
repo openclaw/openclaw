@@ -1,30 +1,56 @@
 import path from "node:path";
-import { isValidBase64 } from "@openclaw/media-core/base64";
+import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  GATEWAY_CLIENT_IDS,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import { parseInboundMediaUri } from "../../media/media-reference.js";
 import { MEDIA_MAX_BYTES, readMediaBuffer } from "../../media/store.js";
-import { resolveChatAttachmentPolicy } from "../chat-attachment-policy.js";
+import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 
 const EDITOR_MEDIA_REF_LIMIT = 10;
+const APPLE_EDITOR_MEDIA_MAX_BYTES = 5_000_000;
+const ANDROID_EDITOR_FILE_MAX_BYTES = 8 * 1024 * 1024;
+const APPLE_FRAME_MAX_BYTES = 16 * 1024 * 1024;
 
 type EditorAttachment = { mimeType: string; data: string; fileName?: string };
 
 export async function resolveEditorMediaAttachments(
   refs: Array<{ path: string; contentType: string; fileName?: string }> | undefined,
-  cfg: OpenClawConfig,
   inline: readonly EditorAttachment[],
-  wireBudgetBytes: number,
+  recipient: {
+    client: ConnectParams["client"] | undefined;
+    acceptsWarnings: boolean;
+    envelopeBytes: number;
+  },
 ): Promise<{ attachments: EditorAttachment[]; incomplete: boolean }> {
-  let remainingWireBytes = wireBudgetBytes;
-  const policy = resolveChatAttachmentPolicy(cfg);
+  const { client, acceptsWarnings, envelopeBytes } = recipient;
+  const appleClient =
+    client?.id === GATEWAY_CLIENT_IDS.IOS_APP ||
+    client?.id === GATEWAY_CLIENT_IDS.MACOS_APP ||
+    client?.id === GATEWAY_CLIENT_IDS.WATCHOS_APP;
+  const maxFrameBytes = appleClient ? APPLE_FRAME_MAX_BYTES : MAX_PAYLOAD_BYTES;
+  const maxMediaBytes = appleClient ? APPLE_EDITOR_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
+  const maxDocumentBytes =
+    client?.id === GATEWAY_CLIENT_IDS.ANDROID_APP
+      ? ANDROID_EDITOR_FILE_MAX_BYTES
+      : acceptsWarnings && isControlUiClient(client)
+        ? maxFrameBytes
+        : maxMediaBytes;
+  let remainingWireBytes = maxFrameBytes - envelopeBytes;
   const attachments: EditorAttachment[] = [];
   const metadataBytes = (attachment: Omit<EditorAttachment, "data">) =>
     Buffer.byteLength(JSON.stringify({ ...attachment, data: "" })) + (attachments.length ? 1 : 0);
   let incomplete = false;
   for (const attachment of inline) {
     const cost = metadataBytes(attachment) + attachment.data.length;
-    if (cost > remainingWireBytes || !isValidBase64(attachment.data)) {
+    if (
+      cost > remainingWireBytes ||
+      estimateBase64DecodedBytes(attachment.data) > maxMediaBytes ||
+      !isValidBase64(attachment.data)
+    ) {
       incomplete = true;
       continue;
     }
@@ -54,7 +80,7 @@ export async function resolveEditorMediaAttachments(
     };
     const overhead = metadataBytes(metadata);
     const limit = Math.min(
-      mediaKindFromMime(ref.contentType) === "document" ? policy.maxBytes : MEDIA_MAX_BYTES,
+      mediaKindFromMime(ref.contentType) === "document" ? maxDocumentBytes : maxMediaBytes,
       Math.floor(Math.max(0, remainingWireBytes - overhead) / 4) * 3,
     );
     if (limit <= 0) {

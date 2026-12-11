@@ -330,7 +330,9 @@ unsupported capability declarations.
 Clients advertising `session-editor-attachment-warnings` can receive
 `editorAttachmentsIncomplete: true` in `sessions.fork` and `sessions.rewind` results.
 Show the notice with the restored draft and its surviving attachments. The Gateway
-omits the field for other clients and for complete results.
+omits the field for other clients and for complete results. It restores stored files within the
+receiving composer’s file and frame limits. The current upload policy applies when
+the person sends the draft.
 
 For one-shot `agent` requests with `modelRun: true`, a client can declare
 `model-run-output` in `connect.params.caps`. If `hello-ok.features.events`

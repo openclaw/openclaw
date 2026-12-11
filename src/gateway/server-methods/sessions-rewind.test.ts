@@ -133,10 +133,10 @@ const editorReply = {
   ],
 };
 
-function editorWarningClient(): GatewayClient {
+function editorWarningClient(client?: Parameters<typeof gatewayConnect>[1]): GatewayClient {
   return {
     connect: {
-      ...gatewayConnect(["operator.admin"]),
+      ...gatewayConnect(["operator.admin"], client),
       caps: [GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS],
     },
   };
@@ -593,12 +593,18 @@ describe("session message-cut methods", () => {
     },
   );
 
-  it.each(["sessions.fork", "sessions.rewind"] as const)(
-    "%s restores a document byte-for-byte alongside ten inline images",
-    async (method) => {
+  it.each([
+    ["sessions.fork", editorWarningClient()],
+    ["sessions.rewind", editorWarningClient({ id: "openclaw-ios", mode: "ui", platform: "iOS" })],
+  ] as const)(
+    "%s restores a historical PDF and ten inline images after upload limits change",
+    async (method, client) => {
       const bytes = Buffer.alloc(6 * 1024 * 1024, 65);
       await appendEditorMessage([{ name: "notes.pdf", bytes }], 10);
-      const respond = await invoke(method, "editor-entry", { client: editorWarningClient() });
+      const respond = await invoke(method, "editor-entry", {
+        client,
+        context: context({ agents: { ...cfg.agents, defaults: { mediaMaxMb: 3 } } }),
+      });
       expectReplyFields(respond, { editorText: "Keep my notes" });
       const payload = respond.mock.calls[0]![1] as SessionsForkResult;
       expect(payload).not.toHaveProperty("editorAttachmentsIncomplete");
@@ -618,21 +624,27 @@ describe("session message-cut methods", () => {
     expect((respond.mock.calls[0]![1] as SessionsForkResult).editorAttachments).toHaveLength(10);
   });
 
-  it("applies the configured document limit and the stored image limit independently", async () => {
+  it.each([
+    ["openclaw-ios", 4],
+    ["openclaw-android", 8],
+  ] as const)("returns the PDF the %s composer can restore", async (id, survivorMiB) => {
+    await appendEditorMessage([
+      { name: "archive.pdf", bytes: Buffer.alloc(9 * 1024 * 1024) },
+      { name: "notes.pdf", bytes: Buffer.alloc(survivorMiB * 1024 * 1024) },
+    ]);
+    const respond = await invoke("sessions.fork", "editor-entry", {
+      client: { connect: gatewayConnect(["operator.admin"], { id, mode: "ui" }) },
+    });
+    const payload = respond.mock.calls[0]![1] as SessionsForkResult;
+    expect(payload.editorAttachments?.map((a) => a.fileName)).toEqual(["notes.pdf"]);
+  });
+
+  it("keeps the stored image bound when restoring a document of the same size", async () => {
     const bytes = Buffer.alloc(5 * 1024 * 1024 + 1);
     await appendEditorMessage([
       { name: "notes.pdf", bytes },
       { name: "large.png", bytes },
     ]);
-    const restricted = await invoke("sessions.fork", "editor-entry", {
-      client: editorWarningClient(),
-      context: context({ agents: { ...cfg.agents, defaults: { mediaMaxMb: 4 } } }),
-    });
-    expectReplyFields(restricted, {
-      editorText: "Keep my notes",
-      editorAttachmentsIncomplete: true,
-    });
-    expect(restricted.mock.calls[0]![1]).not.toHaveProperty("editorAttachments");
     const normal = await invoke("sessions.rewind", "editor-entry", {
       client: editorWarningClient(),
     });
@@ -643,15 +655,23 @@ describe("session message-cut methods", () => {
   });
 
   it.each([
-    { recipient: "web", documentMiB: 18, frameMiB: 25 },
-    { recipient: "legacy Apple", documentMiB: 10, frameMiB: 16 },
+    { recipient: "web", documentMiB: [18], retained: [], frameMiB: 25 },
+    {
+      recipient: "legacy Apple",
+      documentMiB: [4, 4, 3],
+      retained: ['part "1".pdf', 'part "2".pdf'],
+      frameMiB: 16,
+    },
   ])(
     "charges the escaped prompt and metadata to the $recipient reply",
-    async ({ recipient, documentMiB, frameMiB }) => {
+    async ({ recipient, documentMiB, retained, frameMiB }) => {
       const text = "\u0000".repeat(512 * 1024);
       await appendEditorMessage(
         [
-          { name: 'large "document".pdf', bytes: Buffer.alloc(documentMiB * 1024 * 1024) },
+          ...documentMiB.map((size, i) => ({
+            name: `part "${i + 1}".pdf`,
+            bytes: Buffer.alloc(size * 1024 * 1024),
+          })),
           { name: "small.pdf", bytes: Buffer.from("ok") },
         ],
         0,
@@ -670,7 +690,7 @@ describe("session message-cut methods", () => {
       const respond = await invoke("sessions.fork", "editor-entry", { client });
       const payload = respond.mock.calls[0]![1] as SessionsForkResult;
       expect(payload.editorText === text).toBe(true);
-      expect(payload.editorAttachments?.map((a) => a.fileName)).toEqual(["small.pdf"]);
+      expect(payload.editorAttachments?.map((a) => a.fileName)).toEqual([...retained, "small.pdf"]);
       expect(payload.editorAttachmentsIncomplete).toBe(recipient === "web" ? true : undefined);
       expect(
         Buffer.byteLength(

@@ -1,6 +1,5 @@
 import {
   GATEWAY_CLIENT_CAPS,
-  GATEWAY_CLIENT_IDS,
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
@@ -42,7 +41,6 @@ import {
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
-import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import { buildDashboardSessionKey } from "../session-create-key.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { withPreparedSessionEventRow } from "../session-event-prepared-row.js";
@@ -637,13 +635,6 @@ async function mutatePreparedSessionAtMessage({
           committedResult.editorAttachmentsIncomplete;
         let attachments = inline ?? [];
         if (action !== "switch" && (attachments.length || refs?.length)) {
-          const clientId = client?.connect.client?.id;
-          const maxFrameBytes =
-            clientId === GATEWAY_CLIENT_IDS.IOS_APP ||
-            clientId === GATEWAY_CLIENT_IDS.MACOS_APP ||
-            clientId === GATEWAY_CLIENT_IDS.WATCHOS_APP
-              ? 16 * 1024 * 1024
-              : MAX_PAYLOAD_BYTES;
           const envelopeBytes = Buffer.byteLength(
             JSON.stringify({
               type: "res",
@@ -656,12 +647,11 @@ async function mutatePreparedSessionAtMessage({
               },
             }),
           );
-          const editor = await resolveEditorMediaAttachments(
-            refs,
-            cfg,
-            attachments,
-            maxFrameBytes - envelopeBytes,
-          );
+          const editor = await resolveEditorMediaAttachments(refs, attachments, {
+            client: client?.connect.client,
+            acceptsWarnings: includeAttachmentWarnings,
+            envelopeBytes,
+          });
           attachments = editor.attachments;
           incomplete ||= editor.incomplete;
         }
