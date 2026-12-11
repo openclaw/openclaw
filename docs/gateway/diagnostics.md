@@ -308,6 +308,20 @@ backoff. Engine-internal polling and cleanup waits remain inside their command's
 elapsed time. These fields use the existing slow-send line without enabling
 timeline logging; parent and child durations overlap.
 
+To investigate a run that fails before its error appears in chat, filter the
+diagnostics timeline by the run ID in span attributes.
+
+- `reply.failure_settlement.*` separates rollback of a patched model from any
+  visible-reply delivery check.
+- `reply.execution_close.*` separates deferred runtime cleanup from the wait for
+  retained terminal writes.
+- `gateway.session_lifecycle.*` separates the session-entry read, waiting behind
+  earlier lifecycle writes, unread-activity backfill, lifecycle commit, and
+  failure-notice commit.
+
+These spans contain no messages, tool payloads, or error text. Reads can overlap
+the wait behind earlier writes; don't add the durations together.
+
 Managed worktree preparation emits one info-level `managed worktree preparation`
 record on return or failure. `kind=managed` covers checkout creation;
 `kind=sandbox` covers a managed guest projection through backend readiness,

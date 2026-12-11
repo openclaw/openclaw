@@ -549,7 +549,13 @@ export function createAgentEventHandler({
           };
           // Admit the error terminal before persistence cleanup retires its claim.
           // The transcript barrier still checks its captured owner at actual delivery.
-          if (terminalState === "error" && terminalPersistence) {
+          const publishReplayConflictEarly =
+            finished?.chatSend === true &&
+            evt.replayAdmissionConflict === true &&
+            evt.data.executionSettled === true &&
+            !opts?.failureNotice &&
+            !terminalSuppressErrorNotice;
+          if (terminalState === "error" && terminalPersistence && !publishReplayConflictEarly) {
             void terminalPersistence.then(publish, publish).catch((publicationError: unknown) => {
               logError(
                 `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
