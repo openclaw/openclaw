@@ -531,8 +531,8 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
                 : { voice: { file_id: "voice", file_unique_id: "voice-unique", duration: 2 } }),
             };
       await handleMessage(bot, 2700, firstMessage);
-      expect(generated).toHaveBeenCalledTimes(1);
       await renamed.promise;
+      expect(generated).toHaveBeenCalledTimes(1);
       expect(generated.mock.calls[0]?.[0].userMessage).toBe(
         kind === "text"
           ? bounded
