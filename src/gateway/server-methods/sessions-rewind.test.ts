@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import type { SessionsForkResult } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   enqueueFollowupRun,
@@ -582,12 +583,10 @@ describe("session message-cut methods", () => {
 
       const respond = await invoke(method, "document-entry");
       expectReplyFields(respond, { editorText: "Keep these notes" });
-      const payload = respond.mock.calls[0]?.[1] as {
-        editorAttachments: typeof editorReply.editorAttachments;
-      };
+      const payload = respond.mock.calls[0]?.[1] as SessionsForkResult;
       expect(payload).not.toHaveProperty("editorAttachmentsIncomplete");
       expect(payload.editorAttachments).toHaveLength(1);
-      const restored = payload.editorAttachments[0]!;
+      const restored = expectDefined(payload.editorAttachments?.[0], "restored attachment");
       expect(restored.mimeType).toBe("application/pdf");
       expect(restored.fileName).toBe("notes.pdf");
       expect(Buffer.from(restored.data, "base64").equals(bytes)).toBe(true);

@@ -1,4 +1,3 @@
-import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
 import { base64ToBytes } from "../../lib/bytes-base64.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import {
@@ -9,7 +8,6 @@ import {
   revokeObjectUrl,
   type AttachmentPayload,
 } from "./attachment-payload-lifecycle.ts";
-import type { ChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 
 export {
   releaseChatAttachmentPayload,
@@ -159,43 +157,6 @@ export function releaseDisplacedChatAttachmentPayloads(
 
 export function generateAttachmentId(): string {
   return `att-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
-
-export function replaceChatAttachmentsFromEditor(
-  current: readonly ChatAttachment[],
-  restored: readonly { mimeType: string; data: string; fileName?: string }[] = [],
-  limits?: ChatAttachmentLimits,
-): ChatAttachment[] {
-  releaseChatAttachmentPayloads(current);
-  let remaining = limits?.maxBatchBytes ?? Infinity;
-  return restored.flatMap(({ mimeType, data, fileName }) => {
-    const limit = Math.min(
-      (mimeType.startsWith("image/") ? limits?.maxImageBytes : limits?.maxBytes) ?? Infinity,
-      remaining,
-    );
-    if (
-      !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
-      data.length > Math.ceil(limit / 3) * 4 ||
-      !isValidBase64(data)
-    ) {
-      return [];
-    }
-    const bytes = estimateBase64DecodedBytes(data);
-    if (bytes > limit) {
-      return [];
-    }
-    remaining -= bytes;
-    return [
-      {
-        id: generateAttachmentId(),
-        mimeType,
-        ...(fileName ? { fileName } : {}),
-        dataUrl: `data:${mimeType};base64,${data}`,
-      },
-    ];
-  });
 }
 
 export function discardChatAttachmentDataUrls(attachments: readonly ChatAttachment[] = []): void {

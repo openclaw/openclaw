@@ -18,7 +18,6 @@ import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
-import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
 import {
   hasAutomationActivity,
   loadAutomationProjection,
@@ -53,7 +52,7 @@ import type { ChatState } from "./chat-state-contract.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 import {
-  reportAttachmentRestoreOmission,
+  replaceChatAttachmentsFromEditor,
   resolveChatAttachmentLimits,
 } from "./components/chat-attachment-admission.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
@@ -610,14 +609,13 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       });
       const attachments = replaceChatAttachmentsFromEditor(
         [],
-        result.editorAttachments,
+        result,
         resolveChatAttachmentLimits(state.hello?.policy),
       );
       preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, {
         attachments,
         draft: editorText,
       });
-      reportAttachmentRestoreOmission(attachments, result);
     } catch (error) {
       if (
         !this.ownsHeaderOutcomeScope(scope) ||

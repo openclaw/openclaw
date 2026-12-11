@@ -1,3 +1,4 @@
+import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
 // Per-file ceilings come from policy.attachments; one send's total must also fit a
 // single frame (maxBatchBytes from policy.maxPayload). Checking at intake names the file
 // instead of failing after the whole batch is base64-encoded. Resizable sources reserve
@@ -6,19 +7,17 @@ import { resolveChatAttachmentFrameBudgetBytes } from "../../../../../src/shared
 import type { GatewayHelloOk } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
-import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatAttachmentLimits } from "../../../lib/chat/chat-types.ts";
 import { showToast } from "../../../lib/toast.ts";
-import { getChatAttachmentDataUrl } from "../attachment-payload-store.ts";
+import {
+  generateAttachmentId,
+  getChatAttachmentDataUrl,
+  releaseChatAttachmentPayloads,
+} from "../attachment-payload-store.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import { canResizeChatAttachment } from "./chat-attachment-image.ts";
 
 registerChatComposerEnglish();
-
-export type ChatAttachmentLimits = {
-  maxBytes: number;
-  maxImageBytes: number;
-  maxBatchBytes: number;
-};
 
 type ChatAttachmentHelloPolicy = NonNullable<GatewayHelloOk["policy"]>;
 
@@ -41,14 +40,40 @@ export function resolveChatAttachmentLimits(
   return limits;
 }
 
-export function reportAttachmentRestoreOmission(
-  restored: readonly ChatAttachment[],
-  response: { editorAttachments?: readonly unknown[]; editorAttachmentsIncomplete?: boolean },
-): void {
-  if (
-    response.editorAttachmentsIncomplete ||
-    restored.length < (response.editorAttachments?.length ?? 0)
-  ) {
+const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
+
+export function replaceChatAttachmentsFromEditor(
+  current: readonly ChatAttachment[],
+  result: {
+    editorAttachments?: readonly { mimeType: string; data: string; fileName?: string }[];
+    editorAttachmentsIncomplete?: boolean;
+  },
+  limits?: ChatAttachmentLimits,
+): ChatAttachment[] {
+  releaseChatAttachmentPayloads(current);
+  const restored = result.editorAttachments ?? [];
+  let remaining = limits?.maxBatchBytes ?? Infinity;
+  const attachments = restored.flatMap(({ mimeType, data, fileName }) => {
+    const bytes = estimateBase64DecodedBytes(data);
+    if (
+      !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
+      bytes > attachmentReservationBytes(bytes, mimeType, limits, remaining) ||
+      !isValidBase64(data)
+    ) {
+      return [];
+    }
+    remaining -= bytes;
+    return [
+      {
+        id: generateAttachmentId(),
+        mimeType,
+        sizeBytes: bytes,
+        ...(fileName ? { fileName } : {}),
+        dataUrl: `data:${mimeType};base64,${data}`,
+      },
+    ];
+  });
+  if (result.editorAttachmentsIncomplete || attachments.length < restored.length) {
     showToast({
       message: t("chat.attachments.restoreIncomplete"),
       placement: "top-center",
@@ -56,6 +81,7 @@ export function reportAttachmentRestoreOmission(
       durationMs: null,
     });
   }
+  return attachments;
 }
 
 export function admitAttachmentFiles(
@@ -125,9 +151,7 @@ function attachmentBytes(attachment: ChatAttachment): number {
   }
   const dataUrl = getChatAttachmentDataUrl(attachment);
   const payload = dataUrl?.match(/^data:[^,]*;base64,([\s\S]*)$/i)?.[1]?.replace(/\s/g, "");
-  return payload
-    ? Math.max(0, Math.floor((payload.length * 3) / 4) - (payload.match(/[=]+$/)?.[0].length ?? 0))
-    : 0;
+  return payload ? estimateBase64DecodedBytes(payload) : 0;
 }
 
 /** Upload bytes only: pasted-text cards are sent as message text. */

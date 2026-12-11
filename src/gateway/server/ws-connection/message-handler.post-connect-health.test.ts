@@ -1,14 +1,25 @@
-// WebSocket message-handler health tests cover post-connect startup-unavailable and health-gated dispatch.
 import { setImmediate as nextTurn } from "node:timers/promises";
+// WebSocket message-handler health tests cover post-connect startup-unavailable and health-gated dispatch.
+import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { buildDeviceAuthPayload } from "../../../../packages/gateway-client/src/device-auth.js";
 import { ConnectErrorDetailCodes } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
 import {
   ErrorCodes,
   validateUpdateStatusParams,
+  type ConnectParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureSecurityEvents } from "../../../agents/test-helpers/security-events.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import {
+  loadOrCreateDeviceIdentity,
+  publicKeyRawBase64UrlFromPem,
+  signDevicePayload,
+} from "../../../infra/device-identity.js";
+import { approveDevicePairing } from "../../../infra/device-pairing-approval.js";
+import { ensureDeviceToken } from "../../../infra/device-pairing-tokens.js";
+import { requestDevicePairing } from "../../../infra/device-pairing.js";
 import { resetDiagnosticEventsForTest } from "../../../infra/diagnostic-events.js";
 import { tryBeginGatewaySuspendAdmission } from "../../../process/gateway-work-admission.js";
 import { prepareUserProfileCatalog } from "../../../state/user-profile-list.js";
@@ -303,20 +314,80 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
       let releaseCatalog = () => {};
       try {
         for (const authMethod of ["token", "password", "device-token", "none"] as const) {
-          resolveConnectAuthStateMock.mockResolvedValueOnce({
-            authResult: { ok: true, method: authMethod },
-            authOk: true,
-            authMethod,
-            sharedAuthOk: true,
-          });
+          let device: ConnectParams["device"];
+          let auth: ConnectParams["auth"];
+          if (authMethod === "device-token") {
+            const identity = loadOrCreateDeviceIdentity();
+            const publicKey = publicKeyRawBase64UrlFromPem(identity.publicKeyPem);
+            const pairing = await requestDevicePairing({
+              deviceId: identity.deviceId,
+              publicKey,
+              role: "operator",
+              scopes: ["operator.read"],
+              clientId: TEST_CONNECT_PARAMS.client.id,
+              clientMode: TEST_CONNECT_PARAMS.client.mode,
+              platform: TEST_CONNECT_PARAMS.client.platform,
+            });
+            expect(
+              (
+                await approveDevicePairing(pairing.request.requestId, {
+                  callerScopes: ["operator.admin"],
+                })
+              )?.status,
+            ).toBe("approved");
+            const token = expectDefined(
+              await ensureDeviceToken({
+                deviceId: identity.deviceId,
+                role: "operator",
+                scopes: ["operator.read"],
+              }),
+              "paired owner token",
+            );
+            const signedAt = Date.now();
+            const nonce = `nonce-${authMethod}`;
+            device = {
+              id: identity.deviceId,
+              publicKey,
+              signature: signDevicePayload(
+                identity.privateKeyPem,
+                buildDeviceAuthPayload({
+                  deviceId: identity.deviceId,
+                  clientId: TEST_CONNECT_PARAMS.client.id,
+                  clientMode: TEST_CONNECT_PARAMS.client.mode,
+                  role: "operator",
+                  scopes: ["operator.read"],
+                  signedAtMs: signedAt,
+                  token: token.token,
+                  nonce,
+                }),
+              ),
+              signedAt,
+              nonce,
+            };
+            auth = { deviceToken: token.token };
+          } else {
+            resolveConnectAuthStateMock.mockResolvedValueOnce({
+              authResult: { ok: true, method: authMethod },
+              authOk: true,
+              authMethod,
+              sharedAuthOk: true,
+            });
+          }
           const harness = attachGatewayHarness({
             connId: `owner-${authMethod}`,
             connectNonce: `nonce-${authMethod}`,
+            ...(authMethod === "device-token"
+              ? {
+                  resolvedAuth: { mode: "token", token: "owner-fixture", allowTailscale: false },
+                }
+              : {}),
           });
           harness.sendConnect(`connect-${authMethod}`, {
             ...TEST_CONNECT_PARAMS,
             scopes: ["operator.read"],
             caps: [],
+            device,
+            auth,
           });
           await harness.whenAttached;
           const resolvedProfileId = expectAuthenticatedOwnerReconnect(harness.client, {
@@ -1471,7 +1542,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
   });
 
   it.each(["owner", "proxy"] as const)(
-    "continues %s admission with unattributed presence when profile storage fails",
+    "handles unavailable %s profile storage without inventing an identity",
     async (source) => {
       const profileWriter =
         source === "owner" ? ensureGatewayOwnerProfileMock : ensureProfileForEmailMock;
@@ -1503,30 +1574,22 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         return;
       }
       harness = connectTrustedProxyUser(loadConfigMock, "conn-profile-store-failure");
-      await waitForFast(() => {
-        expect(upsertPresenceMock).toHaveBeenCalledWith(
-          "conn-profile-store-failure",
-          expect.not.objectContaining({
-            user: expect.anything(),
+      await expect(harness.whenAttached).rejects.toThrow("1013");
+      expect(harness.frames).toContainEqual(
+        expect.objectContaining({
+          id: "connect-conn-profile-store-failure",
+          ok: false,
+          error: expect.objectContaining({
+            code: ErrorCodes.UNAVAILABLE,
+            retryable: true,
+            details: { code: "AUTHENTICATED_PROFILE_UNAVAILABLE" },
           }),
-          { pending: true },
-        );
-      });
-      expect(harness.client).toMatchObject({ authenticatedUserId: "alice@example.com" });
-      expect(localUserIngressFor(harness.client)).toMatchObject({
-        facts: {
-          ingress: expect.not.objectContaining({ rawSourceRef: expect.anything() }),
-          invoker: { state: "unknown" },
-          assurance: [
-            {
-              kind: "trusted-proxy",
-              rawEvidenceRef: "gateway-auth:trusted-proxy",
-              strength: "boundary-verified",
-            },
-          ],
-        },
-      });
-      expect(harness.client).not.toMatchObject({ authenticatedUserProfile: expect.anything() });
+        }),
+      );
+      expect(harness.client).toBeNull();
+      expect(
+        upsertPresenceMock.mock.calls.some(([key]) => key === "conn-profile-store-failure"),
+      ).toBe(false);
       expect(harness.logWsControl.warn).toHaveBeenCalledTimes(1);
       expect(harness.logWsControl.warn).toHaveBeenCalledWith(
         expect.stringContaining("profile store unavailable"),

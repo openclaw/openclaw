@@ -19,6 +19,7 @@ import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete
 import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
+import { SESSION_PURGE_COLD_FILES_SCOPE } from "./session-cold-storage-reset-files.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
@@ -145,6 +146,16 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
             plans,
             externalizations,
             freePages,
+            purgePending:
+              !isPostgresSqlConnection(database.db) &&
+              executeSqliteQuerySync(
+                database.db,
+                db
+                  .selectFrom("cache_entries")
+                  .select("key")
+                  .where("scope", "=", SESSION_PURGE_COLD_FILES_SCOPE)
+                  .limit(1),
+              ).rows.length > 0,
             ...cleanup,
             needsReconcile: plans.some(({ sessionId }) =>
               sessionTranscriptIndexNeedsReconcile(database.db, sessionId),

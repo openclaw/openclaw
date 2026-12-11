@@ -13,7 +13,7 @@ import * as payloads from "../attachment-payload-store.ts";
 import "../../../lib/toast-host.tsx";
 import {
   chatAttachmentBatchBytes,
-  reportAttachmentRestoreOmission,
+  replaceChatAttachmentsFromEditor,
   resolveChatAttachmentLimits,
 } from "./chat-attachment-admission.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
@@ -257,8 +257,8 @@ describe("chat attachment read failures", () => {
   it.each(["server", "client"] as const)(
     "shows a restored-draft warning for a %s omission",
     async (source) => {
-      reportAttachmentRestoreOmission([], {
-        editorAttachments: source === "client" ? [{}] : [],
+      replaceChatAttachmentsFromEditor([], {
+        editorAttachments: source === "client" ? [{ mimeType: "invalid", data: "bad" }] : [],
         editorAttachmentsIncomplete: source === "server",
       });
       await expectFileToast(

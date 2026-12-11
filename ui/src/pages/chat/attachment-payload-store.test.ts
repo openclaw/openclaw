@@ -17,10 +17,10 @@ import {
   getChatAttachmentVideoPosterUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
-  replaceChatAttachmentsFromEditor,
 } from "./attachment-payload-store.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatWorkContext } from "./chat-work-context.ts";
+import { replaceChatAttachmentsFromEditor } from "./components/chat-attachment-admission.ts";
 import { AssistantAttachments } from "./components/chat-message-attachments-solid.tsx";
 import { projectMessageMedia } from "./components/chat-message-media-projection.ts";
 import { stubObjectUrls } from "./components/chat-message-media.test-helpers.ts";
@@ -216,7 +216,7 @@ it.each(["application/pdf", "text/plain"])(
     const data = Buffer.alloc(6 * 1024 * 1024, 0xab).toString("base64");
     const restored = replaceChatAttachmentsFromEditor(
       [],
-      [{ mimeType, data, fileName: "attachment.bin" }],
+      { editorAttachments: [{ mimeType, data, fileName: "attachment.bin" }] },
       { maxBytes: 8 * 1024 * 1024, maxImageBytes: 5 * 1024 * 1024, maxBatchBytes: 8 * 1024 * 1024 },
     );
     owned.push(...restored);
@@ -234,15 +234,17 @@ it("retains validation and the advertised image, file and batch limits on restor
   });
   const restored = replaceChatAttachmentsFromEditor(
     [],
-    [
-      attachment("large-image", "image/png", 6),
-      attachment("large-file", "application/pdf", 9),
-      { fileName: "bad-bytes", mimeType: "application/pdf", data: "%%%" },
-      { fileName: "bad-mime", mimeType: "invalid", data: "YQ==" },
-      attachment("image", "image/png", 5),
-      attachment("document", "application/pdf", 8),
-      attachment("overflow", "text/plain", 1),
-    ],
+    {
+      editorAttachments: [
+        attachment("large-image", "image/png", 6),
+        attachment("large-file", "application/pdf", 9),
+        { fileName: "bad-bytes", mimeType: "application/pdf", data: "%%%" },
+        { fileName: "bad-mime", mimeType: "invalid", data: "YQ==" },
+        attachment("image", "image/png", 5),
+        attachment("document", "application/pdf", 8),
+        attachment("overflow", "text/plain", 1),
+      ],
+    },
     { maxBytes: 8, maxImageBytes: 5, maxBatchBytes: 13 },
   );
   owned.push(...restored);

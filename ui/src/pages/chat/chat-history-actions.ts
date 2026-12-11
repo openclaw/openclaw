@@ -4,7 +4,6 @@ import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import { replaceChatAttachmentsFromEditor } from "./attachment-payload-store.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
@@ -14,7 +13,7 @@ import { getChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inp
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
-  reportAttachmentRestoreOmission,
+  replaceChatAttachmentsFromEditor,
   resolveChatAttachmentLimits,
 } from "./components/chat-attachment-admission.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
@@ -182,10 +181,9 @@ export async function rewindChatHistory(
     state.chatReplyTarget = null;
     state.chatAttachments = replaceChatAttachmentsFromEditor(
       state.chatAttachments,
-      result.editorAttachments,
+      result,
       resolveChatAttachmentLimits(state.hello?.policy),
     );
-    reportAttachmentRestoreOmission(state.chatAttachments, result);
     state.handleChatDraftChange(editorText, []);
     // Publish the complete restored draft before cancellation notifies the pane.
     if (attachmentReads.readSignal === attachmentReadSignal) {
