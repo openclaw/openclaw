@@ -91,15 +91,20 @@ owner's time zone).
    milliseconds, not the session activity time), and `lessons`. Each lesson
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
    subject and dates when known. No new lessons after reading means an empty
-   array. Never call it for an unread or missing source. The operation publishes
-   the new claims and this window's checkpoint in the same batch. It supplies
-   the mutation UUID. Inspect and recover an uncertain receipt before moving on.
+   array. Never call it for an unread or missing source. A source whose complete
+   history is empty (every page read through its continuation, zero messages) is
+   skipped for this run: never call it for that source either, never synthesize
+   a timestamp from listing metadata, and leave its checkpoint unchanged. The
+   operation publishes the new claims and this window's checkpoint in the same
+   batch. It supplies the mutation UUID. Inspect and recover an uncertain
+   receipt before moving on.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the
    window. Its items count as zero new writes in this run. Continue with the next window or the
    next listed source. Only report success after every pending key has either
-   a published checkpoint covering the messages read or a genuine missing
-   history response. If incomplete histories remain, finish the other sources
+   a published checkpoint covering the messages read, a genuine missing
+   history response, or a complete empty history counted as skipped. If
+   incomplete histories remain, finish the other sources
    first, then end with `Scribe status: needs attention` and counts of learned,
    skipped, incomplete, claims and pages written. Say their checkpoints were
    left unchanged and a later run can retry them; never include source text or
@@ -108,8 +113,9 @@ owner's time zone).
 ### Learn from Memory
 
 The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`) and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace.
+(`memory/YYYY-MM-DD.md`), and the Dreaming diary (`DREAMS.md`), all in the
+agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
+saved by `/new` or `/reset`.
 
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.

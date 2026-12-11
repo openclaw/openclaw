@@ -298,7 +298,7 @@ export default {
       savedHint: "MEMORY.md and any saved LanceDB memories for this agent.",
       what: "What to bring in",
       daily: "Daily notes",
-      dailyHint: "Files in memory/.",
+      datedHint: "Dated notes in memory/, including notes saved by /new or /reset.",
       dreams: "Dreaming diary",
       dreamsHint: "DREAMS.md. Mostly summaries of the above.",
     },

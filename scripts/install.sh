@@ -100,7 +100,8 @@ cleanup_tmpfiles() {
         rm -rf "$f" 2>/dev/null || true
     done
 }
-trap cleanup_tmpfiles EXIT
+installer_cleanup_shell_depth="$BASH_SUBSHELL"
+trap 'if [[ "$BASH_SUBSHELL" == "$installer_cleanup_shell_depth" ]]; then cleanup_tmpfiles; fi' EXIT
 
 abort_install_int() {
     cleanup_tmpfiles

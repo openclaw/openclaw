@@ -5,7 +5,8 @@ import { RememberInput } from "./remember-contract.js";
 import { sameTemporalDate } from "./temporal-query.js";
 import { validSourceDate } from "./temporal.js";
 
-const workspacePathPattern = "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$";
+const workspacePathPattern =
+  "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$";
 const MemoryImportPath = Type.String({ pattern: workspacePathPattern });
 
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });

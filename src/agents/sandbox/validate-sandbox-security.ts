@@ -17,7 +17,7 @@ import {
   normalizeSandboxHostPath,
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
-import { getBlockedNetworkModeReason } from "./network-mode.js";
+import { formatPodmanNetworkBlockedMessage, getBlockedNetworkModeReason } from "./network-mode.js";
 
 // Targeted denylist: host paths that should never be exposed inside sandbox containers.
 const BLOCKED_HOST_PATHS = [
@@ -65,7 +65,9 @@ type ValidateBindMountsOptions = {
 };
 
 type ValidateNetworkModeOptions = {
+  backend?: string;
   allowContainerNamespaceJoin?: boolean;
+  allowDangerousNetworkMode?: boolean;
 };
 
 type BlockedBindReason =
@@ -316,7 +318,9 @@ export function validateNetworkMode(
 ): void {
   const blockedReason = getBlockedNetworkModeReason({
     network,
+    backend: options?.backend,
     allowContainerNamespaceJoin: options?.allowContainerNamespaceJoin,
+    allowDangerousNetworkMode: options?.allowDangerousNetworkMode,
   });
   if (blockedReason === "host") {
     throw new Error(
@@ -324,6 +328,10 @@ export function validateNetworkMode(
         'Network "host" mode bypasses container network isolation. ' +
         'Use "bridge" or "none" instead.',
     );
+  }
+
+  if (blockedReason === "podman_host_loopback") {
+    throw new Error(formatPodmanNetworkBlockedMessage(network));
   }
 
   if (blockedReason === "container_namespace_join") {
@@ -359,14 +367,18 @@ export function validateSandboxSecurity(
   cfg: {
     binds?: string[];
     network?: string;
+    backend?: string;
     seccompProfile?: string;
     apparmorProfile?: string;
     dangerouslyAllowContainerNamespaceJoin?: boolean;
+    dangerous_network_mode?: boolean;
   } & ValidateBindMountsOptions,
 ): void {
   validateBindMounts(cfg.binds, cfg);
   validateNetworkMode(cfg.network, {
+    backend: cfg.backend,
     allowContainerNamespaceJoin: cfg.dangerouslyAllowContainerNamespaceJoin === true,
+    allowDangerousNetworkMode: cfg.dangerous_network_mode === true,
   });
   validateSeccompProfile(cfg.seccompProfile);
   validateApparmorProfile(cfg.apparmorProfile);
