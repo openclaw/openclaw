@@ -25,8 +25,7 @@ import {
   historySessionId,
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
-import type { ChatHistoryHost } from "./chat-state-contract.ts";
-import type { ChatState } from "./chat-state-contract.ts";
+import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 
 /** Display order can relocate activity; cursor coverage follows physical rows. */
