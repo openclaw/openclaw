@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-client/src/protocol-request.js";
 import { resolveSessionStoreEntryCore } from "../config/sessions/store-entry.js";
 import { mergeSessionEntry, type SessionEntry } from "../config/sessions/types.js";
 import { clearInternalHooks } from "../hooks/internal-hooks.js";
@@ -562,6 +563,52 @@ describe("session_status tool", () => {
     expect(idle.details).not.toHaveProperty("yieldWaitReasons");
     expect((idle.content[0] as { text: string }).text).not.toContain("Background commands:");
   });
+
+  it.each([false, true])(
+    "keeps optional activity errors separate from ended admission (%s)",
+    async (endAdmission) => {
+      resetSessionStore({ main: fixtureSession("s1") });
+      let ended = false;
+      const context = await import("./tools/gateway-caller-context.js");
+      const selection = vi.spyOn(context, "resolveGatewayToolOperatorSelection").mockReturnValue({
+        assertCurrent: () => {
+          if (ended) {
+            throw new Error("admitted authority ended");
+          }
+        },
+      });
+      agentToolGatewayCallMock.mockImplementation((opts: { method?: string }) => {
+        if (opts.method !== "sessions.describe") {
+          return callGatewayMock(opts);
+        }
+        ended = endAdmission;
+        return Promise.reject(
+          endAdmission
+            ? new Error("admitted authority ended")
+            : new GatewayProtocolRequestTimeoutError({
+                method: "sessions.describe",
+                timeoutMs: 10_000,
+                requestSent: true,
+              }),
+        );
+      });
+      try {
+        const result = getSessionStatusTool("main", {
+          callGateway: agentToolGatewayCallMock,
+        }).execute("activity-unavailable", {});
+        if (endAdmission) {
+          await expect(result).rejects.toThrow("admitted authority ended");
+        } else {
+          const unavailable = await result;
+          expect(unavailable.details).toMatchObject({ ok: true });
+          expect(unavailable.details).not.toHaveProperty("backgroundProcessCount");
+          expect((unavailable.content[0] as { text: string }).text).toContain("Model:");
+        }
+      } finally {
+        selection.mockRestore();
+      }
+    },
+  );
 
   it("reports session capabilities from the Gateway tool inventory on request", async () => {
     resetSessionStore({ main: fixtureSession("s1") });
