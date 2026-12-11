@@ -7,7 +7,10 @@ const injectedInputDevices = new Map<string, { devices: Set<string>; recordedAt:
 // device-free contexts only until the next record.
 const RETAIN_MS = 24 * 60 * 60_000;
 
-/** Records the device of human input accepted into an active run; undefined is a device-less source. */
+/**
+ * Records the device of human input dispatched into an active run, kept even if the runtime
+ * then rejects it; undefined is a device-less source.
+ */
 export function recordRunInjectedInputDevice(
   runId: string | undefined,
   deviceId: string | undefined,
@@ -25,6 +28,11 @@ export function recordRunInjectedInputDevice(
   entry.devices.add(deviceId?.trim() ?? "");
   entry.recordedAt = now;
   injectedInputDevices.set(runId, entry);
+}
+
+/** True once human input was dispatched into the run after its opening turn. */
+export function hasRunInjectedInput(runId: string | undefined): boolean {
+  return runId !== undefined && injectedInputDevices.has(runId);
 }
 
 function inputCameOnlyFrom(runId: string | undefined, deviceId: string): boolean {

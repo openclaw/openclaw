@@ -572,8 +572,6 @@ async function beginPreparedReplyMessageInjectionTarget(
     if (participantRecorded || !queueOptions?.isInboundUserMessage) {
       return;
     }
-    // Hooks keep reporting this run's device only while all human input came from it.
-    recordRunInjectedInputDevice(targetRunId, inputRequesterDeviceId);
     const participant = incomingOverlay
       ? {
           ...incomingOverlay,
@@ -649,6 +647,11 @@ async function beginPreparedReplyMessageInjectionTarget(
   try {
     if (resolved.prepareQueueMessage) {
       await resolved.prepareQueueMessage();
+    }
+    if (queueOptions?.isInboundUserMessage) {
+      // Hooks keep reporting this run's device, and exec review keeps the opener's turn, only
+      // while all human input came from it. Runtimes can act on input before acknowledging it.
+      recordRunInjectedInputDevice(targetRunId, inputRequesterDeviceId);
     }
     outcome = resolved.injection
       .queueMessage(preparedText, runtimeQueueOptions)
