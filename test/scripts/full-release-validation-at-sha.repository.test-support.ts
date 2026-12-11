@@ -96,6 +96,7 @@ console.log(JSON.stringify({ valid: true, current: { runId: "123" }, root: { run
     writePackage("packages/ai/package.json", "@openclaw/ai", {});
     for (const path of [
       ".github/workflows/openclaw-release-prepare.yml",
+      "scripts/lib/full-release-publication-inputs.mjs",
       "scripts/lib/release-qualification-coverage.json",
       "scripts/lib/upgrade-survivor-scenarios.json",
       "scripts/lib/release-validation-waivers.json",

@@ -58,13 +58,36 @@ Retry selection for `rerun --child` and continuation:
 | Another failure lies outside those dependents                                                                                              | `mode: all-jobs`: rerun whole child; one job retry cannot cover both.                                                                                                                                                    |
 | Workloads passed; only **Seal child receipt** failed                                                                                       | `mode: receipt`: bounded retry of that exact job, carrying workload attempts forward and sealing exact new child attempt. Still requires continuation/strict verification; starting metadata retry is not qualification. |
 
+## Reuse publication artifacts on a fresh dispatch
+
+For candidate-admitted publish qualification with `rerun_group=all` and
+`reuse_evidence=true`, the SHA-pinned dispatch helper looks through the 20 most
+recent completed FRV parents. It pins the newest original artifact producer
+with the same release context, publication selection, and sealed candidate
+request (including profile, soak, and upgrade baselines), using that parent's
+latest attempt. The source can have a different tooling SHA. Publication artifact
+preparation must have passed, but other jobs may have failed. The hosted workflow
+still verifies the original admission, exact artifact bytes, and child receipts.
+Keeping the artifact bytes fixed lets candidate-phase child receipts match;
+a waiver still applies only if the receipt passes its normal checks.
+
+The helper prints the selected parent and attempt before dispatch, including in
+`--dry-run`. If no match is found, the helper warns and leaves artifact selection
+unset. If the frozen qualification tooling does not accept the artifact-source
+input, the helper keeps ordinary evidence reuse and skips discovery. An explicit
+pin on unsupported tooling fails locally, including in `--dry-run`. To override
+the choice on supporting tooling, pass
+`-f publication_artifact_source_json='{"runId":"<parent-run-id>","runAttempt":1}'`
+with the exact run ID and attempt. Pass `-f publication_artifact_source_json=`
+to skip artifact discovery while retaining ordinary evidence reuse.
+
 ## Pinned aggregate recovery
 
 A controller repair does not change tooling already pinned by a hosted workflow.
 The child receipt publisher checks out its original `github.sha`; a local or
 new-parent tooling repair cannot retrofit that publisher. Repaired protected P
 tooling can seal an evidence-only recovery aggregate for a terminal direct
-qualification whose original admission explicitly selected
+qualification whose original admission included
 `publication_artifact_source_json`. Ordinary `reuse_evidence=true` (including
 with `rerun_group=all`) does not meet that requirement, and the selection cannot
 be added after admission. This is the pinned `--prepare-recovery` procedure,

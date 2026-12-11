@@ -134,6 +134,12 @@ export function createDispatchFixture(
     activeConcurrencyRun?: boolean;
     activeInventory?: "short-once" | "short-always" | "short-invalid-row" | "malformed";
     completedConcurrencyHistory?: number;
+    publicationParents?: (targetSha: string) => Array<{
+      id: number;
+      run_attempt: number;
+      head_sha: string;
+      plan?: unknown;
+    }>;
     releaseNotes?: string;
     candidateOpenPrHead?: boolean;
     candidateWebFlowMerge?: boolean;
@@ -407,6 +413,7 @@ const parentRunStates = ${JSON.stringify(options.parentRunStates ?? [{ conclusio
 const parentRunIndexPath = ${JSON.stringify(parentRunIndexPath)};
 const runDiscoveryIndexPath = ${JSON.stringify(runDiscoveryIndexPath)};
 const acceptedRunPath = ${JSON.stringify(acceptedRunPath)};
+const publicationParents = ${JSON.stringify(options.publicationParents?.(targetSha) ?? [])};
 const endpoint = args.find((arg) => arg.startsWith("repos/openclaw/openclaw/")) || "";
 const methodIndex = args.indexOf("--method");
 const method = methodIndex >= 0 ? args[methodIndex + 1] : "GET";
@@ -570,6 +577,12 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
 } else if (args[0] === "api" && endpoint.endsWith("/actions/workflows/full-release-validation.yml")) {
   console.log(JSON.stringify({ id: 17, path: ".github/workflows/full-release-validation.yml" }));
 } else if (args[0] === "api" && /\\/actions\\/workflows\\/(?:17|full-release-validation.yml)\\/runs$/.test(endpoint)) {
+  if (endpoint.endsWith("/full-release-validation.yml/runs") && fields.get("status") === "completed") {
+    console.log(JSON.stringify({ workflow_runs: publicationParents.map(({ plan, ...run }) => ({
+      ...run, status: "completed", conclusion: "failure",
+    })) }));
+    process.exit(0);
+  }
   const concurrencyInventory = fields.has("status");
   if (!concurrencyInventory && fs.existsSync(${JSON.stringify(admissionCapturePath)} + ".ref-read-failed")) {
     fs.writeFileSync(${JSON.stringify(admissionCapturePath)} + ".recovery-inventory", "authority revoked during recovery inventory");
@@ -672,6 +685,12 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
 } else if (args[0] === "api" && endpoint.endsWith("/jobs")) {
   console.log(JSON.stringify({ jobs: [{ name: "Diagnostic Drain", status: "in_progress" }] }));
 } else if (args[0] === "run" && args[1] === "download") {
+  if (args.includes("full-release-execution-plan-" + args[2])) {
+    const plan = publicationParents.find((run) => String(run.id) === args[2])?.plan;
+    if (!plan) fail("no valid artifacts found");
+    fs.writeFileSync(args[args.indexOf("--dir") + 1] + "/full-release-execution-plan.json", JSON.stringify(plan));
+    process.exit(0);
+  }
   const index = Number(fs.readFileSync(parentRunIndexPath, "utf8")) - 1;
   const state = parentRunStates[index];
   if (state.decisionState) {
