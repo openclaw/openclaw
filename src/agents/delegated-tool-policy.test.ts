@@ -93,7 +93,7 @@ function capturedChain(rootAllow: string[], workerAllow = ["read", "sessions_spa
   };
   const resumed = () =>
     profile(cfg, { agentId: "worker", sessionKey: helper, preparedSessionCapabilityStore: store });
-  return { cfg, helper, store, resumed };
+  return { cfg, helper, store, resumed } as const;
 }
 
 it("denies all on revocation when the worker and original requester have disjoint tool lists", () => {

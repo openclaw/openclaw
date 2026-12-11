@@ -71,27 +71,31 @@ it.each(["ordinary", "named", "wildcard", "unrestricted requester"])(
             plugins: { slots: { memory: "none" } },
           }),
           respond: async (raw, _session, response) => {
-            if (!raw.includes(request) && !raw.includes(opening)) return "Independent session";
+            if (!raw.includes(request) && !raw.includes(opening)) {
+              return "Independent session";
+            }
             const body: Record<string, unknown> = JSON.parse(raw);
-            if (!Array.isArray(body.tools) || !body.tools.length) return "Independent session";
+            if (!Array.isArray(body.tools) || !body.tools.length) {
+              return "Independent session";
+            }
             const prompt = lastUserText(body);
             const output = toolOutput(body);
             if (prompt.includes(opening)) {
               workerCalls++;
               if (workerCalls === 1) {
                 writeToolCall(response, "read", { path: "note.txt" });
-                return;
+                return undefined;
               }
               if (workerCalls === 2) {
                 readOutput = output;
                 writeToolCall(response, "write", { path: "note.txt", content: "changed" });
-                return;
+                return undefined;
               }
               writeOutput = output;
             } else if (prompt.includes(request)) {
               if (output === undefined) {
                 writeToolCall(response, "sessions_create", { agentId: "worker", message: opening });
-                return;
+                return undefined;
               }
               creationOutput = output;
               receipt = toolResult(body);
@@ -122,8 +126,9 @@ it.each(["ordinary", "named", "wildcard", "unrestricted requester"])(
               sessionKey: String(receipt?.sessionKey),
             });
             expect(entry).toMatchObject({ spawnedBy: parent, createdIndependently: true });
-            if (mode === "unrestricted requester")
+            if (mode === "unrestricted requester") {
               expect(entry?.delegatedToolPolicy).toBeUndefined();
+            }
             expect(fixture.errors).toEqual([]);
             if (mode === "ordinary") {
               expect(JSON.stringify(readOutput)).toMatch(deniedTool);

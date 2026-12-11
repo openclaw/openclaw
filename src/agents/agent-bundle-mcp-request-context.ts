@@ -39,9 +39,13 @@ export function runWithSessionMcpToolCallAuthority<T>(
   assertCurrent: (() => void) | undefined,
   run: () => T,
 ): T {
-  if (!assertCurrent) return run();
+  if (!assertCurrent) {
+    return run();
+  }
   const outer = callAuthorities.getStore();
-  if (!outer || outer === assertCurrent) return callAuthorities.run(assertCurrent, run);
+  if (!outer || outer === assertCurrent) {
+    return callAuthorities.run(assertCurrent, run);
+  }
   return callAuthorities.run(() => {
     outer();
     assertCurrent();

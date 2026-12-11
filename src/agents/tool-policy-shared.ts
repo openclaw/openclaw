@@ -32,10 +32,10 @@ export function attachToolExecutionAllowlist(toolsAllow: string[]): string[] {
   return toolsAllow;
 }
 
-export function isToolExecutionAllowlist(toolsAllow: readonly string[] | undefined): boolean {
-  return (
-    (toolsAllow as ToolAllowlistWithIntersection | undefined)?.[TOOL_EXECUTION_ALLOWLIST] === true
-  );
+export function isToolExecutionAllowlist(
+  toolsAllow: ToolAllowlistWithIntersection | undefined,
+): boolean {
+  return toolsAllow?.[TOOL_EXECUTION_ALLOWLIST] === true;
 }
 
 /**
@@ -56,9 +56,9 @@ export function attachToolAllowlistIntersection(
 
 /** Reads independent restrictions attached by a modifying-hook merger. */
 export function readToolAllowlistIntersection(
-  toolsAllow: readonly string[],
+  toolsAllow: ToolAllowlistWithIntersection,
 ): readonly string[][] | undefined {
-  return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
+  return toolsAllow[TOOL_ALLOWLIST_INTERSECTION];
 }
 
 /**

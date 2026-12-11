@@ -688,7 +688,9 @@ export function* assembleOpenClawCodingTools(
     includeOpenClawTools,
     isMemoryFlushRun,
   });
-  if (options?.childToolPolicyCapture) options.childToolPolicyCapture.refresh = refreshChildTools;
+  if (options?.childToolPolicyCapture) {
+    options.childToolPolicyCapture.refresh = refreshChildTools;
+  }
 
   // Scheduled runs separately retain the creator's callable tools and plugin metadata.
   replaceWithEffectiveCronCreatorToolAllowlist(cronCreatorToolAllowlist, callableTools, (tool) =>

@@ -18,7 +18,6 @@ import {
 export {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
-  isToolExecutionAllowlist,
   couldNormalizeToolNamePrefixToAllowedTool,
   expandToolGroups,
   normalizeToolList,

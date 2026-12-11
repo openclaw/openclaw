@@ -50,18 +50,26 @@ export function captureChildToolAllowlist(params: {
     extraNames.push(...applyGatewayToolPolicy(permitted, options?.config).map((tool) => tool.name));
   }
   const grant = params.delegatedToolDenyFloor;
-  if (!captureAllowlist && !grant?.requesterAllow) return;
+  if (!captureAllowlist && !grant?.requesterAllow) {
+    return undefined;
+  }
   const ordinary = params.inheritedToolAllowlist;
   const deny = params.inheritedToolDenylist;
   const baseDenyCount = deny?.length ?? 0;
   const refresh = (tools: Array<{ name: string }>) => {
-    if (grant?.requesterAllow) replaceWithEffectiveToolAllowlist(grant.requesterAllow, tools);
-    if (!captureAllowlist) return;
+    if (grant?.requesterAllow) {
+      replaceWithEffectiveToolAllowlist(grant.requesterAllow, tools);
+    }
+    if (!captureAllowlist) {
+      return;
+    }
     if (!grant?.allow) {
       replaceWithEffectiveToolAllowlist(ordinary, tools);
       return;
     }
-    if (deny) deny.length = baseDenyCount;
+    if (deny) {
+      deny.length = baseDenyCount;
+    }
     const groups = buildPluginToolGroups({ tools, toolMeta: getPluginToolMeta });
     const fallback = grant.continuation
       ? capabilityProfile.policy.inheritedToolPolicyForSpawn
@@ -70,7 +78,9 @@ export function captureChildToolAllowlist(params: {
       ordinary,
       filterToolsByPolicy(tools, expandPolicyWithPluginGroups(fallback, groups)),
     );
-    if (!deny) return;
+    if (!deny) {
+      return;
+    }
     if (!ordinary.length) {
       deny.push("*");
       return;
@@ -80,7 +90,9 @@ export function captureChildToolAllowlist(params: {
     );
     const exact = createToolExecutionMatcher(ordinary);
     for (const { id } of CORE_TOOL_DEFINITIONS) {
-      if (configured(id) && !exact(id)) deny.push(id);
+      if (configured(id) && !exact(id)) {
+        deny.push(id);
+      }
     }
   };
   refresh([...params.tools, ...extraNames.map((name) => ({ name }))]);

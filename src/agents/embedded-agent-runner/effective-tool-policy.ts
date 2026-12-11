@@ -87,10 +87,14 @@ export function applyFinalEffectiveToolPolicy(
     config: params.config,
     capabilityProfile,
   });
-  if (!assertionFor) return selected;
+  if (!assertionFor) {
+    return selected;
+  }
   return selected.map((tool) => {
     const assertCurrent = assertionFor(tool);
-    if (!assertCurrent || !isAgentToolExecutionAvailable(tool)) return tool;
+    if (!assertCurrent || !isAgentToolExecutionAvailable(tool)) {
+      return tool;
+    }
     const run = <R>(operation: () => Promise<R>) => {
       assertCurrent();
       return runWithSessionMcpToolCallAuthority(assertCurrent, operation);

@@ -148,7 +148,9 @@ function intersectCompletionPolicy(
   requester?: SandboxToolPolicy,
   worker?: SandboxToolPolicy,
 ): SandboxToolPolicy | undefined {
-  if (!requester || !worker) return requester ?? worker;
+  if (!requester || !worker) {
+    return requester ?? worker;
+  }
   const constraints = [requester.allow, worker.allow].flatMap((allow) =>
     allow ? (readToolAllowlistIntersection(allow) ?? [allow]) : [],
   );
@@ -252,7 +254,9 @@ function resolveDelegatedPolicy(
         return { delegated: false };
       }
     }
-    if (!envelope) return { delegated: false };
+    if (!envelope) {
+      return { delegated: false };
+    }
     const targetEnvelope = resolvePersistedSubagentToolPolicyEnvelope(params.sessionKey, {
       cfg: config,
       store: subagentStore,
