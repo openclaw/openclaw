@@ -16,6 +16,7 @@ who contributed, with links to the source changes.
 <CardGroup cols={2}>
   <Card title="v2026.12.9" href="/releases/2026.12.9">
     Local app pages with permanent portals, steering during eligible command waits, original-task continuation after supported plugin setup, worker questions in the requesting chat, and a structured compaction migration alongside broad fixes.
+  </Card>
   <Card title="v2026.12.8" href="/releases/2026.12.8">
     Reliability and security fixes across native apps, updates, models, the Web UI, messaging, plugins, and automations.
   </Card>
