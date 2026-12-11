@@ -234,7 +234,9 @@ async function removeReleaseContainer(
       for (const child of await fs.readdir(lock.gitDir)) {
         if (child !== "locked" && child !== "gitdir") {
           assertGitReleaseRetiredCurrent(lock);
-          await fs.rm(path.join(lock.gitDir, child), { recursive: true, force: true });
+          // Retire only the small Git administration synchronously after admission.
+          // Git repair ignores locked; concurrent external repair must be serialized by its caller.
+          fsSync.rmSync(path.join(lock.gitDir, child), { recursive: true, force: true });
         }
       }
       assertGitReleaseRetiredCurrent(lock);

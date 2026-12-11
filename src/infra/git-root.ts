@@ -292,11 +292,15 @@ function readGitWorktreeBacklinkValue(adminPath: string): string {
 
 export function readGitWorktreeBacklink(adminPath: string): string | undefined {
   const backlink = readGitWorktreeBacklinkValue(adminPath);
-  if (path.isAbsolute(backlink)) {
-    const root = path.parse(backlink).root;
-    return resolveRelativeWorktreePath(root, backlink.slice(root.length), () => {});
-  }
-  return resolveRelativeWorktreePath(fs.realpathSync.native(adminPath), backlink, () => {});
+  const absolute = path.isAbsolute(backlink)
+    ? backlink
+    : `${fs.realpathSync.native(adminPath)}${path.sep}${backlink}`;
+  const root = path.parse(absolute).root;
+  const physical = resolveRelativeWorktreePath(root, absolute.slice(root.length), () => {});
+  // Missing suffixes support interrupted collection; missing/.. cannot name an existing checkout.
+  return physical && fs.lstatSync(physical, { throwIfNoEntry: false })
+    ? fs.realpathSync.native(absolute)
+    : physical;
 }
 
 function resolveRelativeWorktreePath(base: string, relative: string, assertBudget: () => void) {

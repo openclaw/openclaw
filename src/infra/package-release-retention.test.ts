@@ -52,7 +52,7 @@ async function switchTo(
 }
 
 describe.skipIf(process.platform === "win32")("release collection", () => {
-  it.each(["aliases", "lock", "publication", "repair"] as const)(
+  it.each(["aliases", "lock", "publication", "repair", "missing"] as const)(
     "retires only collectible Git worktrees and preserves locks and outside checkouts (%s)",
     async (race) => {
       const repo = path.join(dir, "repo");
@@ -133,9 +133,13 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       const outsideAdmin = git("-C", outside, "rev-parse", "--absolute-git-dir").trim();
       fs.mkdirSync(path.join(outside, "nested"));
       fs.symlinkSync(path.join(outside, "nested"), path.join(root("forged"), "redirect"));
-      const outsideBacklink = `${root("forged")}/redirect/..`;
+      const outsideBacklink = `${root("forged")}/${race === "missing" ? "absent" : "redirect"}/..`;
       fs.writeFileSync(path.join(outsideAdmin, "gitdir"), `${outsideBacklink}/.git\n`);
-      expect(fs.realpathSync.native(outsideBacklink)).toBe(outside);
+      if (race === "missing") {
+        expect(() => fs.realpathSync.native(outsideBacklink)).toThrow();
+      } else {
+        expect(fs.realpathSync.native(outsideBacklink)).toBe(outside);
+      }
       const interrupted = path.join(prefix, "releases", ".collecting-interrupted-deadbeef");
       const retired = path.join(prefix, "releases", ".collecting-retired-deadbeef");
       for (const id of ["interrupted", "retired"]) {
@@ -207,12 +211,12 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         "forged",
         "unrepaired",
         "pruned",
-        ...(race === "publication" ? [] : ["raced"]),
+        ...(race === "publication" || race === "missing" ? [] : ["raced"]),
       ]) {
         fs.utimesSync(releasePrefix(id), past, past);
       }
 
-      if (race === "publication" || race === "repair") {
+      if (race === "publication" || race === "repair" || race === "missing") {
         fs.writeFileSync(
           path.join(root("raced"), "replacement"),
           "must retain inspected successor",
@@ -279,7 +283,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         renameSpy.mockRestore();
         fs.closeSync(administrationFd);
       });
-      expect(replaced).toBe(race !== "publication");
+      expect(replaced).toBe(race !== "publication" && race !== "missing");
       const registrations = git("worktree", "list", "--porcelain", "-z")
         .split("\0")
         .filter((field) => field.startsWith("worktree "))
@@ -330,7 +334,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       expect(outcome.removed.toSorted()).toEqual(
         ["alias", "broken-alias", "old", "unrepaired", "pruned"].map(releasePrefix).toSorted(),
       );
-      expect(outcome.warnings).toHaveLength(race === "publication" ? 6 : 7);
+      expect(outcome.warnings).toHaveLength(race === "publication" || race === "missing" ? 6 : 7);
       expect(outcome.warnings).toEqual(
         expect.arrayContaining([
           expect.stringContaining(releasePrefix("forged")),
@@ -339,7 +343,9 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
           expect.stringContaining(reused),
           expect.stringContaining(quarantineAlias),
           expect.stringContaining(stagingRoot("unrepaired")),
-          ...(race === "publication" ? [] : [expect.stringContaining(releasePrefix("raced"))]),
+          ...(race === "publication" || race === "missing"
+            ? []
+            : [expect.stringContaining(releasePrefix("raced"))]),
         ]),
       );
     },
