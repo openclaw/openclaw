@@ -11,6 +11,7 @@ import { manifestToolPolicyNames } from "../plugins/manifest-tool-operations.js"
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import { type ToolGrant, toolGrantPolicy } from "../shared/tool-grant.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
@@ -33,7 +34,6 @@ import type {
 } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
-import { cronRuntimeToolPolicy } from "./tool-policy-shared.js";
 import {
   collectExplicitAllowlist,
   collectExplicitDenylist,
@@ -106,7 +106,7 @@ export type ConversationCapabilityProfileParams = {
   cwd?: string;
   spawnWorkspaceDir?: string;
   sandboxToolPolicy?: SandboxToolPolicy;
-  runtimeToolAllowlist?: string[];
+  runtimeToolAllowlist?: ToolGrant;
   /** Persist the runtime allowlist as real parent authority on spawned children. */
   inheritRuntimeToolAllowlist?: boolean;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
@@ -202,7 +202,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     sandboxToolPolicy,
     subagentPolicy,
   ];
-  const runtimeToolPolicy = cronRuntimeToolPolicy(params.runtimeToolAllowlist);
+  const runtimeToolPolicy = toolGrantPolicy(params.runtimeToolAllowlist);
   const runtimeToolPolicyForInheritance =
     params.inheritRuntimeToolAllowlist === true ? runtimeToolPolicy : undefined;
   const runtimeToolAlsoAllowlist = uniqueStrings(

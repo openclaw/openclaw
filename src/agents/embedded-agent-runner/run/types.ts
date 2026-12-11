@@ -10,6 +10,7 @@ import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-con
 import type { MessagePresentation } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage, Model } from "../../../llm/types.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
+import type { ToolGrantOptions } from "../../../shared/tool-grant.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { AgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -107,211 +108,212 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
   flush: () => Promise<void>;
 };
 
-export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
-  /** The detached source prefix; unlike a side question this never replays a prepared transport. */
-  memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
-    dispatcher?: "tool-search" | "code-mode";
-  };
-  /** Resume an admitted turn's history without re-admitting its original input after steering. */
-  replayCurrentTranscript?: true;
-  afterRepetition?: true;
-  /** Set only by prompt admission after validating an already-delivered input. */
-  inputAlreadyDelivered?: true;
-  /** Transport hooks follow the current endpoint without changing admitted request policy. */
-  transportConfig?: RunEmbeddedAgentParams["config"];
-  modelCallSequence?: { value: number };
-  /** Recomputed by the host for this attempt; never inherited from the requesting turn. */
-  githubPublicationAvailable?: boolean;
-  disableToolSearch?: true;
-  /** Recovery checkpoints preserve their input until memory extraction finishes. */
-  compactionForbidden?: boolean;
-  sessionReadScopeKey?: string;
-  admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
-  /** Looks up move destinations under the admitted requester when the harness offers session_project. */
-  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
-  sessionProjectMoveEligible?: boolean;
-  /**
-   * Run-owned start timestamp captured by the embedded-run orchestrator before
-   * admission. Flows onto the queue handle so recovery can project the active
-   * run's authoritative start time instead of the session's subagent first-run.
-   */
-  startedAtMs?: number;
-  /** Explicit session owner captured before fallback agent resolution. */
-  contextEngineAgentId?: string;
-  /** Host-resolved sandbox snapshot for plugin harness tool construction. */
-  sandbox?: SandboxContext | null;
-  /** Host-created authority available only after harness selection. */
-  hostCapabilities?: import("../../harness/host-capability-types.js").AgentHarnessHostCapabilities;
-  /** Sticky operation identity used to suppress ordinary retry and hook policy. */
-  operation?: "attempt" | "settled-tool-finalization";
-  /** Core-prepared fact that explicit requester/config policy restricts plugin-native tools. */
-  pluginHarnessToolPolicyRestricted?: boolean;
-  /** Requester policy prepared by core; turn-specific tool restrictions still apply. */
-  preparedWebSearchPolicy?: {
-    allowed: boolean;
-    persistentAllowed: boolean;
-    /** Core binds the policy to this tuple; optional for existing SDK callers. */
-    modelRef?: ModelRef;
-    /** Exact requester reads used during preparation; absence preserves existing SDK callers. */
-    requesterFacts?: import("../../subagents/spawn/subagent-session-store.js").SessionCapabilitySnapshot[];
-  };
-  /** Host-prepared policy lifetime; turn-scoped policy can still allow every native tool. */
-  pluginHarnessToolPolicyScope?: "conversation" | "turn";
-  /** Audited exact denies that the plugin harness must enforce against native equivalents. */
-  pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
-  preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-  preparedTtsPreferences?: import("../../../tts/tts-preferences.js").PreparedTtsPreferences;
-  /** Active file-backed artifact target resolved by the run/session target seam. */
-  sessionFile: string;
-  initialReplayState?: EmbeddedRunReplayState;
-  /** Pluggable context engine for ingest/assemble/compact lifecycle. */
-  contextEngine?: ContextEngine;
-  /** Native model context window before session or operator caps are applied. */
-  modelContextWindow?: number;
-  /** Per-model contextTokens cap authored by the operator; absent when none was authored. */
-  authoredContextTokenCap?: number;
-  /** Source metadata for the resolved model context budget. */
-  contextWindowInfo?: ContextWindowInfo;
-  /** Resolved API key for this run when runtime auth did not replace it. */
-  resolvedApiKey?: string;
-  /** Auth profile resolved for this attempt's provider/model call. */
-  authProfileId?: string;
-  /** Source for the resolved auth profile (user-locked or automatic). */
-  authProfileIdSource?: "auto" | "user";
-  provider: string;
-  modelId: string;
-  /** Operator-requested or initial model id before any fallback resolution. */
-  requestedModelId?: string | null;
-  /** True when this attempt is running after a model fallback decision. */
-  fallbackActive?: boolean;
-  /** Concrete fallback reason that selected this attempt, when known. */
-  fallbackReason?: string | null;
-  /** Whether this attempt may start or redirect work to another agent/task. */
-  delegationCapability?: DelegationCapability;
-  /** Concrete degraded-runtime reason for this attempt, when known. */
-  degradedReason?: string | null;
-  /** Actual embedded harness declaration, supplied by its invocation owner. */
-  supportsTurnScopedToolRestrictions?: boolean;
-  /** Non-authorizing expectation; the harness must verify its current private binding. */
-  expectedSessionRuntimeOwnership?: {
-    model: "native";
-    auth: "native" | "host";
-    /** Host-prepared credentials must still target this exact native tuple at inference. */
-    modelRef?: ModelRef;
-  };
-  /** Capture a local harness implementation only for setup/verified continuations. */
-  captureRuntimeArtifact?: boolean;
-  /** Exact implementation that must own the attempt before it creates a native thread. */
-  expectedRuntimeArtifact?: AgentHarnessRuntimeArtifactBinding;
-  /** OpenClaw-owned runtime policy prepared by the orchestrator for this attempt. */
-  runtimePlan?: AgentRuntimePlan;
-  /** Reports terminal tool facts to the host-owned attempt outcome accumulator. */
-  observeToolTerminal?: (observation: {
-    toolCallId?: string;
-    toolName: string;
-    arguments?: unknown;
-    /** Original host result or error; public fields cannot supply effect provenance. */
-    result?: unknown;
-    meta?: string;
-    executionStarted?: boolean;
-    /** Exact-instance replay classification resolved by the host tool catalog. */
-    replaySafe?: boolean;
-    outcome: "success" | "failure";
-    failure?: Omit<ToolErrorSummary, "toolName" | "meta" | "mutatingAction">;
-    /** Protocol-owned mutation facts for native tools that do not use OpenClaw definitions. */
-    nativeMutation?: {
-      mutatingAction: boolean;
-      replaySafe: boolean;
+export type EmbeddedRunAttemptParams = Omit<EmbeddedRunAttemptBase, "toolsAllow"> &
+  ToolGrantOptions & {
+    /** The detached source prefix; unlike a side question this never replays a prepared transport. */
+    memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
+      dispatcher?: "tool-search" | "code-mode";
     };
-    /** Concrete plugin owner; the terminal observer derives mutation facts from executed args. */
-    ownerMutation?: {
-      ownerKey: string;
+    /** Resume an admitted turn's history without re-admitting its original input after steering. */
+    replayCurrentTranscript?: true;
+    afterRepetition?: true;
+    /** Set only by prompt admission after validating an already-delivered input. */
+    inputAlreadyDelivered?: true;
+    /** Transport hooks follow the current endpoint without changing admitted request policy. */
+    transportConfig?: RunEmbeddedAgentParams["config"];
+    modelCallSequence?: { value: number };
+    /** Recomputed by the host for this attempt; never inherited from the requesting turn. */
+    githubPublicationAvailable?: boolean;
+    disableToolSearch?: true;
+    /** Recovery checkpoints preserve their input until memory extraction finishes. */
+    compactionForbidden?: boolean;
+    sessionReadScopeKey?: string;
+    admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
+    /** Looks up move destinations under the admitted requester when the harness offers session_project. */
+    prepareSessionProjectGuidance?: () => Promise<string | undefined>;
+    sessionProjectMoveEligible?: boolean;
+    /**
+     * Run-owned start timestamp captured by the embedded-run orchestrator before
+     * admission. Flows onto the queue handle so recovery can project the active
+     * run's authoritative start time instead of the session's subagent first-run.
+     */
+    startedAtMs?: number;
+    /** Explicit session owner captured before fallback agent resolution. */
+    contextEngineAgentId?: string;
+    /** Host-resolved sandbox snapshot for plugin harness tool construction. */
+    sandbox?: SandboxContext | null;
+    /** Host-created authority available only after harness selection. */
+    hostCapabilities?: import("../../harness/host-capability-types.js").AgentHarnessHostCapabilities;
+    /** Sticky operation identity used to suppress ordinary retry and hook policy. */
+    operation?: "attempt" | "settled-tool-finalization";
+    /** Core-prepared fact that explicit requester/config policy restricts plugin-native tools. */
+    pluginHarnessToolPolicyRestricted?: boolean;
+    /** Requester policy prepared by core; turn-specific tool restrictions still apply. */
+    preparedWebSearchPolicy?: {
+      allowed: boolean;
+      persistentAllowed: boolean;
+      /** Core binds the policy to this tuple; optional for existing SDK callers. */
+      modelRef?: ModelRef;
+      /** Exact requester reads used during preparation; absence preserves existing SDK callers. */
+      requesterFacts?: import("../../subagents/spawn/subagent-session-store.js").SessionCapabilitySnapshot[];
     };
-  }) => {
-    lastToolError?: ToolErrorSummary;
-    executionStarted: boolean;
-    executedArguments?: Record<string, unknown>;
-    sideEffectEvidence: boolean;
-    effectReceipt: ToolEffectReceipt;
+    /** Host-prepared policy lifetime; turn-scoped policy can still allow every native tool. */
+    pluginHarnessToolPolicyScope?: "conversation" | "turn";
+    /** Audited exact denies that the plugin harness must enforce against native equivalents. */
+    pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
+    preparedModelRuntime?: PreparedModelRuntimeSnapshot;
+    preparedTtsPreferences?: import("../../../tts/tts-preferences.js").PreparedTtsPreferences;
+    /** Active file-backed artifact target resolved by the run/session target seam. */
+    sessionFile: string;
+    initialReplayState?: EmbeddedRunReplayState;
+    /** Pluggable context engine for ingest/assemble/compact lifecycle. */
+    contextEngine?: ContextEngine;
+    /** Native model context window before session or operator caps are applied. */
+    modelContextWindow?: number;
+    /** Per-model contextTokens cap authored by the operator; absent when none was authored. */
+    authoredContextTokenCap?: number;
+    /** Source metadata for the resolved model context budget. */
+    contextWindowInfo?: ContextWindowInfo;
+    /** Resolved API key for this run when runtime auth did not replace it. */
+    resolvedApiKey?: string;
+    /** Auth profile resolved for this attempt's provider/model call. */
+    authProfileId?: string;
+    /** Source for the resolved auth profile (user-locked or automatic). */
+    authProfileIdSource?: "auto" | "user";
+    provider: string;
+    modelId: string;
+    /** Operator-requested or initial model id before any fallback resolution. */
+    requestedModelId?: string | null;
+    /** True when this attempt is running after a model fallback decision. */
+    fallbackActive?: boolean;
+    /** Concrete fallback reason that selected this attempt, when known. */
+    fallbackReason?: string | null;
+    /** Whether this attempt may start or redirect work to another agent/task. */
+    delegationCapability?: DelegationCapability;
+    /** Concrete degraded-runtime reason for this attempt, when known. */
+    degradedReason?: string | null;
+    /** Actual embedded harness declaration, supplied by its invocation owner. */
+    supportsTurnScopedToolRestrictions?: boolean;
+    /** Non-authorizing expectation; the harness must verify its current private binding. */
+    expectedSessionRuntimeOwnership?: {
+      model: "native";
+      auth: "native" | "host";
+      /** Host-prepared credentials must still target this exact native tuple at inference. */
+      modelRef?: ModelRef;
+    };
+    /** Capture a local harness implementation only for setup/verified continuations. */
+    captureRuntimeArtifact?: boolean;
+    /** Exact implementation that must own the attempt before it creates a native thread. */
+    expectedRuntimeArtifact?: AgentHarnessRuntimeArtifactBinding;
+    /** OpenClaw-owned runtime policy prepared by the orchestrator for this attempt. */
+    runtimePlan?: AgentRuntimePlan;
+    /** Reports terminal tool facts to the host-owned attempt outcome accumulator. */
+    observeToolTerminal?: (observation: {
+      toolCallId?: string;
+      toolName: string;
+      arguments?: unknown;
+      /** Original host result or error; public fields cannot supply effect provenance. */
+      result?: unknown;
+      meta?: string;
+      executionStarted?: boolean;
+      /** Exact-instance replay classification resolved by the host tool catalog. */
+      replaySafe?: boolean;
+      outcome: "success" | "failure";
+      failure?: Omit<ToolErrorSummary, "toolName" | "meta" | "mutatingAction">;
+      /** Protocol-owned mutation facts for native tools that do not use OpenClaw definitions. */
+      nativeMutation?: {
+        mutatingAction: boolean;
+        replaySafe: boolean;
+      };
+      /** Concrete plugin owner; the terminal observer derives mutation facts from executed args. */
+      ownerMutation?: {
+        ownerKey: string;
+      };
+    }) => {
+      lastToolError?: ToolErrorSummary;
+      executionStarted: boolean;
+      executedArguments?: Record<string, unknown>;
+      sideEffectEvidence: boolean;
+      effectReceipt: ToolEffectReceipt;
+    };
+    /** Host-issued scope for harness-owned child completion. */
+    agentHarnessCompletionScope?: AgentHarnessCompletionScope;
+    /** Host-only originals retained across native image projection. */
+    inputAttachmentMedia?: RunEmbeddedAgentParams["media"];
+    /** Storage-aware trajectory recorder owned by the OpenClaw host. */
+    trajectoryRecorder?: EmbeddedRunAttemptTrajectoryRecorder | null;
+    /** Live observer called after wrapped tool outcomes are recorded. */
+    onToolOutcome?: ToolOutcomeObserver;
+    /** Reads the sticky untrusted-content flag for the current user turn. */
+    isTurnTainted?: () => boolean;
+    /** Shipped harness notification; core uses onAttemptDeadlineChanged for queue ownership. */
+    onAttemptTimeoutArmed?: () => void;
+    /** Hands the lane an authoritative deadline, never a progress-idle estimate. */
+    onAttemptDeadlineChanged?: (deadline: CommandQueueTaskDeadline) => void;
+    /** Signals that this attempt's timeout has fired and must unwind promptly. */
+    onAttemptTimeout?: (reason: Error) => void;
+    /** Signals an explicit cancellation through the active native run handle. */
+    onAttemptAbort?: () => void;
+    /** Called before attempt cleanup; only core decides whether to request verified context. */
+    onSettledTurn?: (
+      attempt: EmbeddedRunAttemptResult,
+      captureContext: () => Promise<EmbeddedRunAttemptResult["settledTurnFinalizationContext"]>,
+    ) => Promise<void>;
+    onDeferredLifecycleOwner?: (owner: DeferredEmbeddedRunLifecycleOwner) => void;
+    onDeferredLifecycleAbort?: (reason?: "user_abort" | "restart" | "superseded") => void;
+    /** Host-requested runtime replacement takes effect after the current tool batch is persisted. */
+    pluginRuntimeRefreshPending?: () => boolean;
+    /** Registers the exact attempt owner able to stop before another model request. */
+    registerPluginRuntimeRefreshConsumer?: (isCurrent: () => boolean) => void;
+    /** Completed native attempt results excluded by the original admission read fence. */
+    pluginRuntimeRefreshMessages?: AgentMessage[];
+    /**
+     * Set on a plugin-runtime refresh continuation: the logical turn's user prompt.
+     * Prompt hooks see it instead of the synthetic continuation prompt, and turn-start
+     * work (next-turn injections, agent_turn_prepare) is not repeated.
+     */
+    pluginRuntimeRefreshUserPrompt?: string;
+    /** Host-owned same-turn recovery context; never a new user turn or execution authority. */
+    continuation?: {
+      /** Original current request, retained outside bounded historical projections. */
+      prompt: string;
+      /** Settled attempt snapshots, in order, including completed tool calls and results. */
+      messages: AgentMessage[];
+    };
+    /** Run-owned permission changes survive native attempt replacement, never user cancellation. */
+    permissionChange?: {
+      readonly owner: object;
+      readonly baseExecOverrides: Readonly<NonNullable<RunEmbeddedAgentParams["execOverrides"]>>;
+      readonly fullAccessConsentSessionId?: string;
+      readonly notice?: string;
+      request: (
+        mode: NonNullable<RunEmbeddedAgentParams["permissionMode"]> | null,
+      ) => Promise<boolean>;
+      /** False means a newer permission request superseded this prepared attempt. */
+      applied: () => boolean;
+      recordApplied: (mode: NonNullable<RunEmbeddedAgentParams["permissionMode"]> | null) => void;
+    };
+    /** Supplies run-global model-call ordering for parallel tool outcomes. */
+    allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
+    model: Model & { requestTimeoutMs?: number };
+    authStorage: AuthStorage;
+    /** Auth profile store already resolved during startup for this attempt. */
+    authProfileStore: AuthProfileStore;
+    /**
+     * Full auth profile store for OpenClaw tool availability.
+     * Plugin-owned harnesses may scope `authProfileStore` to model transport credentials.
+     */
+    toolAuthProfileStore?: AuthProfileStore;
+    modelRegistry: ModelRegistry;
+    thinkLevel: ThinkLevel;
+    /** On host-prepared plugin routes, the admitted effort before host defaults or retry adjustments. */
+    requestedThinkLevel?: ThinkLevel;
+    fastMode?: EmbeddedRunFastModeParam;
+    /** True when this attempt is running the auto fast-mode policy. */
+    fastModeAuto?: boolean;
+    beforeAgentFinalizeRevisionAttempts?: number;
+    maxBeforeAgentFinalizeRevisions?: number;
   };
-  /** Host-issued scope for harness-owned child completion. */
-  agentHarnessCompletionScope?: AgentHarnessCompletionScope;
-  /** Host-only originals retained across native image projection. */
-  inputAttachmentMedia?: RunEmbeddedAgentParams["media"];
-  /** Storage-aware trajectory recorder owned by the OpenClaw host. */
-  trajectoryRecorder?: EmbeddedRunAttemptTrajectoryRecorder | null;
-  /** Live observer called after wrapped tool outcomes are recorded. */
-  onToolOutcome?: ToolOutcomeObserver;
-  /** Reads the sticky untrusted-content flag for the current user turn. */
-  isTurnTainted?: () => boolean;
-  /** Shipped harness notification; core uses onAttemptDeadlineChanged for queue ownership. */
-  onAttemptTimeoutArmed?: () => void;
-  /** Hands the lane an authoritative deadline, never a progress-idle estimate. */
-  onAttemptDeadlineChanged?: (deadline: CommandQueueTaskDeadline) => void;
-  /** Signals that this attempt's timeout has fired and must unwind promptly. */
-  onAttemptTimeout?: (reason: Error) => void;
-  /** Signals an explicit cancellation through the active native run handle. */
-  onAttemptAbort?: () => void;
-  /** Called before attempt cleanup; only core decides whether to request verified context. */
-  onSettledTurn?: (
-    attempt: EmbeddedRunAttemptResult,
-    captureContext: () => Promise<EmbeddedRunAttemptResult["settledTurnFinalizationContext"]>,
-  ) => Promise<void>;
-  onDeferredLifecycleOwner?: (owner: DeferredEmbeddedRunLifecycleOwner) => void;
-  onDeferredLifecycleAbort?: (reason?: "user_abort" | "restart" | "superseded") => void;
-  /** Host-requested runtime replacement takes effect after the current tool batch is persisted. */
-  pluginRuntimeRefreshPending?: () => boolean;
-  /** Registers the exact attempt owner able to stop before another model request. */
-  registerPluginRuntimeRefreshConsumer?: (isCurrent: () => boolean) => void;
-  /** Completed native attempt results excluded by the original admission read fence. */
-  pluginRuntimeRefreshMessages?: AgentMessage[];
-  /**
-   * Set on a plugin-runtime refresh continuation: the logical turn's user prompt.
-   * Prompt hooks see it instead of the synthetic continuation prompt, and turn-start
-   * work (next-turn injections, agent_turn_prepare) is not repeated.
-   */
-  pluginRuntimeRefreshUserPrompt?: string;
-  /** Host-owned same-turn recovery context; never a new user turn or execution authority. */
-  continuation?: {
-    /** Original current request, retained outside bounded historical projections. */
-    prompt: string;
-    /** Settled attempt snapshots, in order, including completed tool calls and results. */
-    messages: AgentMessage[];
-  };
-  /** Run-owned permission changes survive native attempt replacement, never user cancellation. */
-  permissionChange?: {
-    readonly owner: object;
-    readonly baseExecOverrides: Readonly<NonNullable<RunEmbeddedAgentParams["execOverrides"]>>;
-    readonly fullAccessConsentSessionId?: string;
-    readonly notice?: string;
-    request: (
-      mode: NonNullable<RunEmbeddedAgentParams["permissionMode"]> | null,
-    ) => Promise<boolean>;
-    /** False means a newer permission request superseded this prepared attempt. */
-    applied: () => boolean;
-    recordApplied: (mode: NonNullable<RunEmbeddedAgentParams["permissionMode"]> | null) => void;
-  };
-  /** Supplies run-global model-call ordering for parallel tool outcomes. */
-  allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
-  model: Model & { requestTimeoutMs?: number };
-  authStorage: AuthStorage;
-  /** Auth profile store already resolved during startup for this attempt. */
-  authProfileStore: AuthProfileStore;
-  /**
-   * Full auth profile store for OpenClaw tool availability.
-   * Plugin-owned harnesses may scope `authProfileStore` to model transport credentials.
-   */
-  toolAuthProfileStore?: AuthProfileStore;
-  modelRegistry: ModelRegistry;
-  thinkLevel: ThinkLevel;
-  /** On host-prepared plugin routes, the admitted effort before host defaults or retry adjustments. */
-  requestedThinkLevel?: ThinkLevel;
-  fastMode?: EmbeddedRunFastModeParam;
-  /** True when this attempt is running the auto fast-mode policy. */
-  fastModeAuto?: boolean;
-  beforeAgentFinalizeRevisionAttempts?: number;
-  maxBeforeAgentFinalizeRevisions?: number;
-};
 
 /** Host-private thinking decision, captured before dispatch and retained on retries. */
 export type EmbeddedRunThinking =

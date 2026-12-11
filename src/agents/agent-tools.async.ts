@@ -1,4 +1,3 @@
-import { harnessToolSurfaceInput } from "../shared/runtime-tool-allowlist.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { assembleOpenClawCodingTools } from "./agent-tools.assembly.js";
 import { captureLocalBrowserLoopbackConfig } from "./agent-tools.execution-policy.js";
@@ -66,7 +65,7 @@ export function createOpenClawCodingToolsAsync(
   options?: PluginCodingToolsOptions,
 ): Promise<AnyAgentTool[]> {
   return createOpenClawCodingToolsInternalAsync({
-    ...harnessToolSurfaceInput(options ?? {}),
+    ...options,
     unverifiedExecutionPolicy: true,
     readDelegationConfig: undefined,
   });

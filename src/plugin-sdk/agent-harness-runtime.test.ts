@@ -37,6 +37,7 @@ import {
   buildAgentHarnessUserInputAnswers as buildAnswers,
   classifyAgentHarnessTerminalOutcome as classifyOutcome,
   clearActiveEmbeddedRun as clear,
+  compactCatalogForSkillRead,
   deliverAgentHarnessUserInputPrompt as deliverPrompt,
   formatAgentHarnessUserInputPrompt as formatPrompt,
   queueAgentHarnessMessage as queue,
@@ -222,6 +223,22 @@ it.each([
 });
 
 describe("agent harness runtime SDK facade", () => {
+  it("keeps skill descriptions by default for SDK callers", () => {
+    const catalog = `<available_skills>
+  <skill>
+    <name>release-notes</name>
+    <description>Draft release notes.</description>
+    <location>/skills/release-notes/SKILL.md</location>
+  </skill>
+</available_skills>`;
+    expect(compactCatalogForSkillRead(catalog)).toBe(
+      '<available_skills>\n- "release-notes": Draft release notes.\n</available_skills>',
+    );
+    expect(compactCatalogForSkillRead(catalog, false)).toBe(
+      '<available_skills>\n- "release-notes"\n</available_skills>',
+    );
+  });
+
   it("keeps the published attempt runtime update error identical to the host error", () => {
     const error = new attemptRuntime.AgentHarnessRuntimeUpdateRequiredError("Update required");
     expect(error.constructor).toBe(AgentHarnessRuntimeUpdateRequiredError);

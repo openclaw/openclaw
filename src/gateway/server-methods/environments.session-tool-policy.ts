@@ -5,7 +5,6 @@ import { isRuntimeToolAllowed, isToolAllowedByPolicyName } from "../../agents/to
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import { ordinaryRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import type { WorkerEnvironmentSessionIdentity } from "../worker-environments/session-attachment.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -78,7 +77,7 @@ export function captureSessionEnvironmentToolPolicy(
       if (
         !isConversationToolAllowed(capability, tool) ||
         (inheritedPolicy &&
-          (!isRuntimeToolAllowed(tool, ordinaryRuntimeToolList(inheritedPolicy.allow)) ||
+          (!isRuntimeToolAllowed(tool, inheritedPolicy.allow) ||
             !isToolAllowedByPolicyName(tool, { deny: inheritedPolicy.deny })))
       ) {
         throw new Error(`Conversation policy denies ${tool}`);

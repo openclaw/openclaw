@@ -1,12 +1,10 @@
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   normalizeSessionColorValue,
   normalizeSessionIconValue,
 } from "../../../packages/gateway-protocol/src/session-agent-status.js";
-import { exactToolAllowlist } from "../../agents/tool-policy-shared.js";
-import { ordinaryRuntimeToolList } from "../../shared/runtime-tool-allowlist.js";
 import { SessionStoreMigrationRequiredError } from "./migration-required.js";
 import { hasLegacySessionEntryState } from "./session-entry-state-format.js";
 import { assertSupportedSessionStoreEntry } from "./supported-session-store.js";
@@ -63,26 +61,6 @@ export function projectCanonicalSessionEntryShape(
     participantCount: _projectedParticipantCount,
     ...canonicalValue
   } = value;
-  const marker = canonicalValue.cronRunContinuation;
-  if (isRecord(marker) && Object.hasOwn(marker, "exactToolGrant")) {
-    throw new Error("Invalid stored cron continuation grant");
-  }
-  if (isRecord(marker) && isRecord(marker.exact)) {
-    const { toolsAllow } = marker.exact;
-    if (!isStringArray(toolsAllow)) {
-      throw new Error("Invalid exact tool list on stored cron continuation");
-    }
-    canonicalValue.cronRunContinuation = {
-      ...marker.exact,
-      lifecycleRevision: marker.lifecycleRevision,
-      toolsAllow: exactToolAllowlist(toolsAllow),
-    };
-  } else if (isRecord(marker) && isStringArray(marker.toolsAllow)) {
-    const toolsAllow = ordinaryRuntimeToolList(marker.toolsAllow);
-    if (toolsAllow !== marker.toolsAllow) {
-      canonicalValue.cronRunContinuation = { ...marker, toolsAllow };
-    }
-  }
   // Keep only the cycle for startup's upgrade bridge; never restore execution snapshots.
   // Remove once stable includes the graceful-restart redesign (#185730).
   const recovery = canonicalValue.mainRestartRecovery;

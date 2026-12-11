@@ -296,7 +296,7 @@ it("keeps an exact cron grant exact from the in-session handoff to the execution
     execute,
   }));
   expect(
-    gateEmbeddedAttemptToolsAllow(tools, toolsAllow?.slice())
+    gateEmbeddedAttemptToolsAllow(tools, structuredClone(toolsAllow))
       .filter((tool) => tool.execute === execute)
       .map((tool) => tool.name),
   ).toEqual(["write"]);

@@ -156,6 +156,7 @@ export async function buildDynamicTools(
     : params;
   const toolRunContext = buildEmbeddedAttemptToolRunContext({
     ...params,
+    toolsAllow: params.exactToolGrant ?? params.toolsAllow,
     forceMessageTool: shouldForceMessageTool(messagePolicyParams),
   });
   if (params.disableTools) {
@@ -393,7 +394,6 @@ export async function buildDynamicTools(
         applyEmbeddedAttemptToolsAllow(
           [{ name: "web_search" }],
           toolRunContext.runtimeToolAllowlist,
-          { exactToolGrant: params.exactToolGrant },
         ).length > 0 &&
         !isCodexMemoryFlushRun(params);
     }
@@ -402,7 +402,6 @@ export async function buildDynamicTools(
       visionFilteredTools,
       toolRunContext.runtimeToolAllowlist,
       {
-        exactToolGrant: params.exactToolGrant,
         toolMeta: getPluginToolMeta,
         toolAliases: (tool) => {
           const normalized = normalizeCodexDynamicToolName(tool.name);

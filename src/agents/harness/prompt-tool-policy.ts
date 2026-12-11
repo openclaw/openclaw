@@ -5,6 +5,7 @@ import { rememberBoundedKey } from "../../infra/dedupe.js";
 import { logWarn } from "../../logger.js";
 import type { PluginHookToolRoute } from "../../plugins/hook-agent-context.types.js";
 import { buildPluginToolMetadataKey, getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import {
   finalizeAgentToolAvailability,
   isAgentToolExecutionAvailable,
@@ -153,7 +154,7 @@ export function collectPluginToolRoutes(
 
 function filterTools<T extends NamedTool>(
   tools: readonly T[],
-  toolsAllow?: string[],
+  toolsAllow?: ToolGrant,
   toolMeta: (tool: T) => { pluginId: string } | undefined = (tool) =>
     isAgentTool(tool) ? getPluginToolMeta(tool) : undefined,
 ): T[] {
@@ -191,7 +192,7 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
         }
       : undefined;
   return {
-    apply: (input: { toolsAllow?: string[]; forceToolNames?: readonly string[] } = {}) => {
+    apply: (input: { toolsAllow?: ToolGrant; forceToolNames?: readonly string[] } = {}) => {
       const toolsAllow = mergeForcedEmbeddedAttemptToolsAllow(input.toolsAllow, {
         forceToolNames: input.forceToolNames,
       });

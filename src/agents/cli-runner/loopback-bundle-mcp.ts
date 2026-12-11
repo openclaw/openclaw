@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import { materializeRequesterScopedMcpToolsForHarnessRunCore } from "../agent-bundle-mcp-harness.js";
 import { setBundleMcpToolServerInstructions } from "../agent-bundle-mcp-instructions.js";
 import { getAdvertisedScopedMcpCatalog } from "../agent-bundle-mcp-manager-api.js";
@@ -43,7 +44,7 @@ export async function prepareCliLoopbackBundleMcp(params: {
   agentId: string;
   agentDir: string;
   resolveCapabilityProfile: () => Promise<CliCapabilityProfile>;
-  runtimeToolsAllow?: string[];
+  runtimeToolsAllow?: ToolGrant;
 }): Promise<CliLoopbackBundleMcp | undefined> {
   const { run } = params;
   if (!run.sessionId) {
