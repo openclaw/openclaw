@@ -529,6 +529,7 @@ describe("chat transcript invalidation", () => {
       rerender();
       await flushDeferredRowPrune();
       expect(find(container, ".chat-run-failure__retry")).toBeNull();
+      expect(required(container, ".chat-run-failure").textContent).toContain("Earlier failure");
       expect(prepare).not.toHaveBeenCalled();
     } finally {
       render(null, container);

@@ -44,6 +44,10 @@ function FailureNotice(props: ChatNoticeProps) {
     >
       <ChatRunFailureNotice
         feedback={feedback()}
+        timestamp={props.item.timestamp}
+        historical={
+          props.recovery != null && failure().runId !== props.recovery.failureActionsRunId
+        }
         summary={failure().summary}
         summaryAsTitle={failure().summaryAsTitle}
         cause={failure().cause}
