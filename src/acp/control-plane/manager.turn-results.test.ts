@@ -306,7 +306,7 @@ describe("AcpSessionManager turn results", () => {
       if (advanced) {
         await expect(state.run()).rejects.toMatchObject({
           detailCode: "ACP_SESSION_CHANGED_BEFORE_SEND",
-          message: expect.stringContaining("before your message was sent"),
+          message: expect.stringContaining("Your message was not sent"),
         });
         expect(extractStatesFromUpserts().at(-1)).toBe("idle");
         expect(state.manager.getObservabilitySnapshot().turns.failed).toBe(0);

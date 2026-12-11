@@ -164,20 +164,27 @@ function makeInput(overrides: Record<string, unknown> = {}): AgentHarnessAttempt
   } as unknown as AgentHarnessAttemptParamsV2;
 }
 
-function makeRuntime(): CompleteAcpRuntime {
-  return {
-    ensureSession: vi.fn(async () => ({ sessionKey: "native-session-1" })),
-    advertisesHttpMcp: vi.fn(async () => false),
-    getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
-    setModel: vi.fn(async () => {}),
-    close: vi.fn(async () => {}),
-    shutdown: vi.fn(async () => {}),
-  } as unknown as CompleteAcpRuntime;
+function makeRuntime() {
+  const ensureSession = vi.fn<CompleteAcpRuntime["ensureSession"]>(async () => ({
+    sessionKey: "native-session-1",
+    runtimeSessionName: "native-session-1",
+    backend: "acpx",
+  }));
+  return Object.assign(
+    {
+      advertisesHttpMcp: vi.fn(async () => false),
+      getStatus: vi.fn(async () => ({ models: { currentModelId: "test-model" } })),
+      setModel: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      shutdown: vi.fn(async () => {}),
+    } as unknown as Omit<CompleteAcpRuntime, "ensureSession">,
+    { ensureSession },
+  );
 }
 
 async function runAttempt(
   input: AgentHarnessAttemptParamsV2,
-  runtime = makeRuntime(),
+  runtime: CompleteAcpRuntime = makeRuntime(),
   command = ["fixture"],
 ) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
@@ -322,7 +329,7 @@ it.each([true, false])(
     });
     const result = await runToolsTurn(makeInput(), runtime);
     expect(result.terminal.kind).toBe("ok");
-    const calls = vi.mocked(runtime.ensureSession).mock.calls;
+    const calls = runtime.ensureSession.mock.calls;
     expect(calls).toHaveLength(supported ? 4 : 3);
     expect(calls[2]?.[0]).toMatchObject({
       bridgeSession: expect.not.objectContaining({ mcpServers: expect.anything() }),
@@ -375,7 +382,7 @@ it.each([
         .mockResolvedValueOnce({})
         .mockRejectedValueOnce(new Error("status temporarily unavailable"));
     }
-    const ensure = vi.mocked(runtime.ensureSession);
+    const ensure = runtime.ensureSession;
     const releaseAttached = vi.fn(async () => {});
     if (kind === "abort on attach") {
       const handle = { sessionKey: "native", backend: "acpx", runtimeSessionName: "first" };
@@ -424,7 +431,7 @@ it.each([
       expect(result.terminal).toMatchObject({
         error: {
           detailCode: "ACP_SESSION_CHANGED_BEFORE_SEND",
-          userMessage: expect.stringContaining("before your message was sent"),
+          userMessage: expect.stringContaining("Your message was not sent"),
         },
       });
     }
@@ -538,7 +545,7 @@ it("offers no tool server to an agent that does not advertise HTTP MCP", async (
   await runToolsTurn(makeInput(), runtime);
   expect(toolsMock.open).not.toHaveBeenCalled();
   expect(runtime.close).not.toHaveBeenCalled();
-  expect(vi.mocked(runtime.ensureSession).mock.calls).toEqual([
+  expect(runtime.ensureSession.mock.calls).toEqual([
     [
       expect.objectContaining({
         bridgeSession: { agentId: "agent-1", sessionKey: expect.any(String), native: true },
@@ -566,7 +573,7 @@ it("re-attaches the session with each turn's own bearer before the prompt", asyn
   toolsMock.open.mockResolvedValueOnce(loopback("b1")).mockResolvedValueOnce(loopback("b2"));
   const runtime = toolsRuntime();
   const order: string[] = [];
-  vi.mocked(runtime.ensureSession).mockImplementation(async (input) => {
+  runtime.ensureSession.mockImplementation(async (input) => {
     const target: typeof input & {
       bridgeSession?: { mcpServers?: Array<{ headers: unknown }> };
     } = input;
@@ -1257,7 +1264,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
       stateDir: "/state",
       command: ["agy", "acp"],
     });
-    expect(vi.mocked(runtime.ensureSession).mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(runtime.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
       sessionKey: "agent:agent-1:harness:acp-antigravity:session-1:contained",
       agentCommand: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
       cwd: "/contained/cwd",
@@ -1293,7 +1300,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
     await runContained(makeInput(), runtime);
     expect(containedMock.prepare).not.toHaveBeenCalled();
     expect(runtime.setConfigOption).not.toHaveBeenCalled();
-    expect(vi.mocked(runtime.ensureSession).mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(runtime.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
       sessionKey: "agent:agent-1:harness:acp-antigravity:session-1",
       agentCommand: ["agy", "acp"],
     });

@@ -322,7 +322,7 @@ export async function runManagerTurn(params: {
             );
           }
 
-          let staleCursor: string | null | undefined;
+          let currentRecordRetry: { cursor: string | null | undefined } | undefined;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             const resolution =
               backendIdx === 0 && attempt === 0
@@ -371,6 +371,7 @@ export async function runManagerTurn(params: {
                 agentId,
                 meta: resolvedMeta,
                 selectedBackend: currentBackend,
+                resolveCurrentRecord: Boolean(currentRecordRetry),
                 isCurrentActor: params.isCurrentActor,
               });
               assertActorCurrent();
@@ -388,10 +389,13 @@ export async function runManagerTurn(params: {
               // Publish custody before controls or state persistence can yield, so a
               // forced discard reaches this exact late handle.
               params.activeTurnBySession.set(actorKey, activeTurn);
-              if (staleCursor !== undefined && observedRequestCursor(handle) !== staleCursor) {
+              if (
+                currentRecordRetry?.cursor !== undefined &&
+                observedRequestCursor(handle) !== currentRecordRetry.cursor
+              ) {
                 throw new AcpRuntimeError(
                   "ACP_TURN_FAILED",
-                  "The conversation changed before your message was sent. Send your message again.",
+                  "Your message was not sent: the conversation history no longer matches. Send your message again.",
                   { detailCode: AcpRuntimeError.sessionChangedBeforeSend },
                 );
               }
@@ -645,7 +649,7 @@ export async function runManagerTurn(params: {
               assertActorCurrent();
               if (retryFreshHandle) {
                 if (retryFreshHandle === "current-record") {
-                  staleCursor = observedRequestCursor(handle);
+                  currentRecordRetry = { cursor: observedRequestCursor(handle) };
                 }
                 continue;
               }

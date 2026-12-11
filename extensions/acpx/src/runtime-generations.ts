@@ -119,16 +119,20 @@ export class AcpxGenerationRegistry {
     }
   }
 
+  private isRegistered(generation: AcpxGeneration): boolean {
+    return this.generations.get(generation.resource) === generation;
+  }
+
   retireGeneration(generation: AcpxGeneration, invalidatedAcpSessionId?: string): void {
     generation.retired = true;
-    if (this.generations.get(generation.resource) === generation) {
+    if (this.isRegistered(generation)) {
       this.generations.delete(generation.resource);
       this.sessionStore.markFresh(
         generation.resource,
         generation.records.get(generation.resource)?.acpSessionId ?? invalidatedAcpSessionId,
       );
     }
-    this.releaseRetiredDelegate(generation);
+    void this.releaseRetiredDelegate(generation);
   }
 
   async abandonPreflight(generation: AcpxGeneration): Promise<void> {
@@ -137,7 +141,7 @@ export class AcpxGenerationRegistry {
     if (
       generation.delegate === this.delegate ||
       this.isStopping ||
-      this.generations.get(generation.resource) !== generation ||
+      !this.isRegistered(generation) ||
       generation.activeOperations ||
       generation.pendingAdmissions
     ) {
@@ -148,7 +152,7 @@ export class AcpxGenerationRegistry {
     await acpxOperationScope.run({ generation }, () => this.releaseRetiredDelegate(generation));
   }
 
-  private releaseRetiredDelegate(generation: AcpxGeneration): Promise<void> | undefined {
+  private async releaseRetiredDelegate(generation: AcpxGeneration): Promise<void> {
     const delegate = generation.delegate;
     if (
       !generation.retired ||
@@ -163,7 +167,7 @@ export class AcpxGenerationRegistry {
     this.retiringDelegates.add(delegate);
     // Post-reset runtimes belong to one generation. The normal shared runtime
     // stays service-owned because it may still host unrelated sessions.
-    return delegate.shutdown().then(
+    await delegate.shutdown().then(
       () => {
         this.privateDelegates.delete(delegate);
       },
@@ -206,13 +210,13 @@ export class AcpxGenerationRegistry {
       generation.pendingAdmissions === 0 &&
       generation.activeOperations === 0 &&
       generation.records.size === 0 &&
-      this.generations.get(generation.resource) === generation
+      this.isRegistered(generation)
     ) {
       // Empty reads and failed admissions own no reset intent or persistent-state mutation.
       generation.retired = true;
       this.generations.delete(generation.resource);
     }
-    this.releaseRetiredDelegate(generation);
+    void this.releaseRetiredDelegate(generation);
   }
 
   assertCurrentGeneration(generation: AcpxGeneration): void {

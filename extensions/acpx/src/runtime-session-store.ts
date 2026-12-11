@@ -72,6 +72,13 @@ export type AcpxGeneration = {
   delegate?: BaseAcpxRuntime;
   nativeTools?: boolean;
 };
+export function recordBelongsToBackendSession(
+  record: AcpSessionRecord,
+  backendSessionId: string | undefined,
+): boolean {
+  return record.acpSessionId === backendSessionId;
+}
+
 export function captureGenerationRecord(
   generation: AcpxGeneration,
   record: NonNullable<AcpLoadedSessionRecord>,
@@ -189,7 +196,7 @@ export function createResetAwareSessionStore(
           record.acpxRecordId !== normalized ||
           (record.name !== undefined && record.name !== normalized) ||
           !record.acpSessionId ||
-          record.acpSessionId === freshSince.invalidatedAcpSessionId
+          recordBelongsToBackendSession(record, freshSince.invalidatedAcpSessionId)
         ) {
           return undefined;
         }
@@ -252,7 +259,7 @@ export function createResetAwareSessionStore(
           if (
             !persisted ||
             persisted.acpxRecordId !== retiredCloseRecord.acpxRecordId ||
-            persisted.acpSessionId !== retiredCloseRecord.acpSessionId ||
+            !recordBelongsToBackendSession(persisted, retiredCloseRecord.acpSessionId) ||
             persisted.createdAt !== retiredCloseRecord.createdAt
           ) {
             return;

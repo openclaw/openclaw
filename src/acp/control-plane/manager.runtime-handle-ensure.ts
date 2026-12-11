@@ -155,14 +155,12 @@ export async function ensureManagerRuntimeHandle(
   }
 
   const previousMeta = params.meta;
+  const reusePersisted = previousMeta.backend === backend.id && !params.resolveCurrentRecord;
   const persistedIdentity = resolveSessionIdentityFromMeta(previousMeta);
-  // Identifiers belong to their persisted backend; a new backend may recover its own named session.
-  const backendOwnsPreviousIdentity = previousMeta.backend === backend.id;
-  const previousIdentity = backendOwnsPreviousIdentity ? persistedIdentity : undefined;
-  const persistedHandle =
-    backendOwnsPreviousIdentity && Boolean(previousIdentity)
-      ? persistedAcpRuntimeHandle(params, previousMeta)
-      : undefined;
+  const previousIdentity = reusePersisted ? persistedIdentity : undefined;
+  const persistedHandle = reusePersisted
+    ? persistedAcpRuntimeHandle(params, previousMeta)
+    : undefined;
   let identityForEnsure = previousIdentity;
   const persistedResumeSessionId =
     mode === "persistent" ? resolveRuntimeResumeSessionId(previousIdentity) : undefined;

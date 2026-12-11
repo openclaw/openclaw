@@ -66,6 +66,7 @@ import {
   type AcpxLaunchLeaseContext,
   type AcpxGeneration,
   captureGenerationRecord,
+  recordBelongsToBackendSession,
   acpxGenerationKey,
   type GenerationHandle,
   acpxOperationScope,
@@ -363,7 +364,7 @@ function followTurnBackendSession(
     ) {
       return;
     }
-    if (record.acpSessionId === backendSessionId) {
+    if (recordBelongsToBackendSession(record, backendSessionId)) {
       sawPrepared = true;
       return;
     }
@@ -695,7 +696,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       ((handle.acpxRecordId && handle.acpxRecordId !== record.acpxRecordId) ||
         (handle.backendSessionId &&
           record.acpSessionId &&
-          handle.backendSessionId !== record.acpSessionId))
+          !recordBelongsToBackendSession(record, handle.backendSessionId)))
     ) {
       throw new AcpRuntimeError(
         "ACP_TURN_FAILED",
@@ -789,7 +790,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       oneShot &&
       (record.acpxRecordId !== recordId ||
         record.name !== sessionKey ||
-        record.acpSessionId !== (persistedHandle?.backendSessionId ?? decoded?.backendSessionId) ||
+        !recordBelongsToBackendSession(
+          record,
+          persistedHandle?.backendSessionId ?? decoded?.backendSessionId,
+        ) ||
         (!record.agentCapabilities?.loadSession &&
           !record.agentCapabilities?.sessionCapabilities?.resume))
     ) {
@@ -801,7 +805,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       !recordCwd ||
       !recordCommand ||
       path.resolve(recordCwd) !== path.resolve(input.cwd?.trim() || this.cwd) ||
-      (!oneShot && resumeSessionId && record.acpSessionId !== resumeSessionId)
+      (!oneShot && resumeSessionId && !recordBelongsToBackendSession(record, resumeSessionId))
     ) {
       return undefined;
     }
@@ -1039,7 +1043,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         const record = generation.records.get(resolved.acpxRecordId ?? resource);
         const handle = {
           ...resolved,
-          ...(record && record.acpSessionId === resolved.backendSessionId
+          ...(record && recordBelongsToBackendSession(record, resolved.backendSessionId)
             ? { lastRequestId: record.lastRequestId?.trim() || null }
             : {}),
           [acpxGenerationKey]: generation,
@@ -1063,7 +1067,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             generation.provisionalOwner = undefined;
             const id = handle.acpxRecordId ?? resource;
             await this.generationRegistry.abandonPreflight(generation);
-            if (generation.retired && this.idleWorkers.get(id)?.generation === generation) {
+            if (generation.retired && this.idleWorkers.get(id)?.handle === handle) {
               this.cancelIdleReap(id);
             }
           });
@@ -1485,7 +1489,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         const currentRecord = generation.records.get(recordId);
         if (
           !currentRecord ||
-          (currentRecord.acpSessionId === snapshot.record?.acpSessionId &&
+          (recordBelongsToBackendSession(currentRecord, snapshot.record?.acpSessionId) &&
             currentRecord.createdAt === snapshot.record?.createdAt)
         ) {
           generation.records.delete(recordId);

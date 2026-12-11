@@ -248,7 +248,7 @@ export async function runAcpHarnessAttempt(params: {
   }
   function sessionChanged() {
     replaySafe = false;
-    const message = `${params.label}’s conversation or available tools changed before your message was sent. Send your message again.`;
+    const message = `Your message was not sent: ${params.label}’s conversation history or available tools no longer match. Send your message again.`;
     return Object.assign(new AgentHarnessPreflightError(message, { userMessage: message }), {
       detailCode: AcpRuntimeError.sessionChangedBeforeSend,
     });

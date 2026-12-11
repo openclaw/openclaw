@@ -3,9 +3,9 @@
 # Format: repo-relative path, tab, positive count. Zero-count files are omitted.
 extensions/acpx/index.ts	6
 extensions/acpx/src/harness-attempt.ts	1
-extensions/acpx/src/runtime-generations.ts	2
+extensions/acpx/src/runtime-generations.ts	1
 extensions/acpx/src/runtime-session-store.ts	5
-extensions/acpx/src/runtime.ts	8
+extensions/acpx/src/runtime.ts	2
 extensions/acpx/src/service.ts	1
 extensions/acpx/src/session-owner-migration.ts	4
 extensions/active-memory/recall-run.ts	4
