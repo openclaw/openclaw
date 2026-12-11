@@ -20,8 +20,19 @@ const diaryReview = Type.Object(
           observations: Type.Array(
             Type.Object(
               {
-                quote: Type.String({ minLength: 1, maxLength: 500 }),
-                excerpt: Type.Optional(RememberInput.properties.excerpt),
+                quote: Type.String({
+                  minLength: 1,
+                  maxLength: 500,
+                  description:
+                    "The exact words of one grounded assertion, saved as one claim. Preserve its subject, negation and uncertainty.",
+                }),
+                excerpt: Type.Optional(
+                  Type.String({
+                    ...RememberInput.properties.excerpt,
+                    description:
+                      "Additional verbatim context that locates the quote in this entry.",
+                  }),
+                ),
               },
               { additionalProperties: false },
             ),

@@ -126,7 +126,7 @@ completed path with the same hash is already covered. Leave all originals intact
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending file with `read`. A daily note’s date dates its facts unless
    the text gives another.
-3. Finish one source at a time. Call `knowledge_memory_import_progress` with
+3. For `MEMORY.md` and daily notes, finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, and
    `result: {excerpt, items}`. Quote a verbatim passage from **that source** as
    the excerpt. Give each supported decision, preference, fact, commitment or
@@ -139,8 +139,8 @@ completed path with the same hash is already covered. Leave all originals intact
    what the writer observed about a specific subject, including any uncertainty.
    Use the same progress tool and file. Give one review per entry in order,
    for example `result: {"entries":[{"entry":1,"observations":[{"quote":"<exact observation>"}]}]}`.
-   Copy each quote exactly. Include an exact surrounding `excerpt` if the quote
-   repeats within its entry. An empty list means that entry has nothing further
+   Each quote is the text of one claim. Put additional context in `excerpt` if
+   the quote repeats within its entry. An empty list means that entry has nothing further
    to save. If the whole diary has no grounded observations, complete it with
    `result: {"noGroundedObservations":"reason"}`. A legacy file-only
    import that exposes `knowledge_remember` can save a file excerpt in one call. Set
