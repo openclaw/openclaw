@@ -116,6 +116,10 @@ the active snapshot. After editing, use native reload or restart:
 openclaw plugins reload agent-guidance
 ```
 
+The reload does not wait for running turns to finish. New turns get the new
+files as soon as it applies, while turns already running finish with the
+instructions they started with.
+
 Separately mounted instruction files can be updated without rebuilding the
 plugin or image. Instructions baked into an immutable image still require a
 new image. There is no file watcher, per-turn read or remote configuration fetch.
