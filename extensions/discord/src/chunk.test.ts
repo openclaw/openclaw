@@ -46,6 +46,16 @@ describe("chunkDiscordText", () => {
     expect(chunks.join("")).toBe(text);
   });
 
+  it("splits paragraphs at Discord's limit in newline mode when maxChars is higher", () => {
+    const paragraph = "a".repeat(1200);
+    const chunks = split(
+      `${paragraph}\n\n${paragraph}`,
+      { chunkMode: "newline", maxChars: 2500 },
+      2000,
+    );
+    expect(chunks.map((chunk) => chunk.trim())).toEqual([paragraph, paragraph]);
+  });
+
   it("treats a CRLF line boundary like an LF boundary", () => {
     const lf = "hello world\n".repeat(500);
     const crlf = lf.replaceAll("\n", "\r\n");

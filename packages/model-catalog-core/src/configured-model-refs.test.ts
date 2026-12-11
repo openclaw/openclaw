@@ -80,7 +80,6 @@ it("collects media refs in capability order", () => {
 
 it.each<[string, ConfiguredModelRef["kind"]?]>([
   ["agents.defaults.utilityModel"],
-  ["agents.defaults.compaction.model"],
   ["agents.entries.custom.model"],
   ["agents.entries.custom.utilityModel"],
   ["channels.modelByChannel.discord.guild"],

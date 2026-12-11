@@ -381,6 +381,38 @@ class QuickChatFixture(GatewayFixture):
                 and banner.y < selector.y + selector.height and selector.y < banner.y + banner.height):
             raise RuntimeError("The Quick Chat error banner overlaps the agent selector")
         self.record("the collapsed error banner leaves the agent selector clear")
+
+        for count, command, text, is_error in (
+            (6, "/btw What is 17 * 19?", "323", False),
+            (7, "/side Explain this error.", "The side question could not be answered.", True),
+        ):
+            fill(command)
+            self.hold_next_ack = True
+            click("Send message")
+            send = self.wait_for_send(count)
+            send["client"].send_json({
+                "type": "event", "event": "chat.side_result", "payload": {
+                    "sessionKey": send["sessionKey"], "runId": send["idempotencyKey"],
+                    "kind": "btw", "text": text, "isError": is_error,
+                },
+            })
+            send["client"].send_json({
+                "type": "event", "event": "chat", "payload": {
+                    "sessionKey": send["sessionKey"], "runId": send["idempotencyKey"],
+                    "state": "final",
+                },
+            })
+            self.acknowledge(send)
+            if is_error:
+                wait("", ("alert", "notification"), prefix=True, predicate=lambda node:
+                     node.get_state_set().contains(Atspi.StateType.SHOWING))
+            else:
+                wait(text)
+            self.capture("side-error" if is_error else "side-answer")
+            fill("A new question")
+            wait("Send message", ("button", "push button"), predicate=lambda node:
+                 node.get_state_set().contains(Atspi.StateType.SENSITIVE))
+        self.record("side answers and errors survive a textless final before acknowledgement")
         if self.failure:
             raise RuntimeError(self.failure)
         self.passed = True

@@ -32,7 +32,11 @@ import {
   resolveCronRunAdmissionSource,
   resolveCronSessionWorkspaceOwnershipError,
 } from "../../cron/run-authority.js";
-import { authorizeCronScriptTools } from "../../cron/script-activation.js";
+import {
+  assertCronScriptToolScopes,
+  authorizeCronScriptTools,
+} from "../../cron/script-activation.js";
+import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
 import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
@@ -41,6 +45,7 @@ import {
   resolveCronDeliverySessionKey,
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
+import { hasCanonicalCronDeliveryMode } from "../../cron/store/delivery-codec.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
@@ -54,10 +59,30 @@ import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import type { CronCallerScope } from "./cron-caller-scope.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
+import { preparePersonalModelSelection } from "./users-model-account-access.js";
+
+/** Check only pins supplied by this write, not selections inherited from the job or agent. */
+export async function prepareCronModelSelectionGuard(
+  options: Pick<GatewayRequestHandlerOptions, "client" | "context" | "signal">,
+  payload: CronJobPatch["payload"],
+): Promise<(() => void) | undefined> {
+  if (payload?.kind !== "agentTurn") {
+    return undefined;
+  }
+  const guards: Array<() => void> = [];
+  for (const model of new Set([payload.model, ...(payload.fallbacks ?? [])])) {
+    const selection = preparePersonalModelSelection(options, model);
+    if (selection) {
+      guards.push((await selection).assertCurrent);
+    }
+  }
+  return guards.length ? () => guards.forEach((assertCurrent) => assertCurrent()) : undefined;
+}
 
 export function requiresExplicitAgentRuntimeToolsAllow(params: {
   job: Pick<CronJob, "payload" | "trigger">;
@@ -147,6 +172,32 @@ export async function assertValidCronUpdatePatch(params: {
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
   });
+  const alertDeps = {
+    deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
+  };
+  if (params.patch.delivery) {
+    clearRetargetedCronDeliveryAccount(
+      nextJob.delivery,
+      params.patch.delivery,
+      hasCanonicalCronDeliveryMode(params.currentJob.delivery)
+        ? resolveCronDeliveryPlan(params.currentJob)
+        : null,
+      resolveCronDeliveryPlan(nextJob),
+    );
+    const failureDestination = nextJob.delivery?.failureDestination;
+    if (
+      failureDestination &&
+      params.patch.delivery.failureDestination &&
+      clearRetargetedCronDeliveryAccount(
+        failureDestination,
+        params.patch.delivery.failureDestination,
+        resolveFailureAlert(alertDeps, { ...params.currentJob, failureAlert: {} }),
+        resolveFailureAlert(alertDeps, { ...nextJob, failureAlert: {} }),
+      )
+    ) {
+      failureDestination.accountId = undefined;
+    }
+  }
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||
@@ -182,9 +233,6 @@ export async function assertValidCronUpdatePatch(params: {
   const failureAlertRoutingPatched =
     failureAlertPatch &&
     ("channel" in failureAlertPatch || "to" in failureAlertPatch || "mode" in failureAlertPatch);
-  const alertDeps = {
-    deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
-  };
   const currentAlert = resolveFailureAlert(alertDeps, params.currentJob);
   const nextAlert = resolveFailureAlert(alertDeps, { ...nextJob, delivery: effectiveDelivery });
   const alertNewlyEnabled = currentAlert === null && nextAlert !== null;
@@ -199,6 +247,12 @@ export async function assertValidCronUpdatePatch(params: {
     alertNewlyEnabled ||
     (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
   ) {
+    clearRetargetedCronDeliveryAccount(
+      nextJob.failureAlert,
+      failureAlertPatch,
+      currentAlert,
+      nextAlert,
+    );
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,
@@ -289,6 +343,11 @@ export async function captureCronCreatorSession(
     "client" | "context" | "signal" | "hasCurrentClientAuthority"
   > & {
     captureIndependentOperatorSource?: true;
+    /** Capture custody only when this mutation authorizes a native host process. */
+    captureNativeStreamSource?: true;
+    /** A personal timing edit may reauthorize the process without replacing its payload source. */
+    retainExecutionSource?: true;
+    scriptExecutionUnchanged?: true;
     onOperatorAuthority?: (authority: AdmittedRunOperatorAuthority) => void;
     /** Keep the saved job parent when its human edits from another conversation. */
     executionParent?: CronStoredJob["owner"];
@@ -298,6 +357,7 @@ export async function captureCronCreatorSession(
   const inheritedAuthority = caller.client?.internal?.operatorRunAuthority;
   const scriptCopy = job.activationPending || job.requiresOperatorSource;
   const hasConversationResult =
+    !caller.retainExecutionSource &&
     !scriptCopy &&
     job.sessionTarget !== "main" &&
     (job.payload.kind === "agentTurn" ||
@@ -334,25 +394,30 @@ export async function captureCronCreatorSession(
         callerScope.agentId,
       )
     : legacyActor;
-  const directControlUi =
-    caller.client?.internal?.authenticatedControlUi === true &&
+  const directOperator =
+    (caller.client?.internal?.authenticatedOperator === true ||
+      caller.client?.internal?.authenticatedControlUi === true) &&
     !caller.client.internal.syntheticClient &&
     !caller.client.internal.agentRuntimeIdentity &&
     !caller.client.internal.agentToolCaller &&
     Boolean(caller.client.connId) &&
     readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
-  const independent = Boolean(
-    directControlUi ||
-    caller.captureIndependentOperatorSource ||
-    inheritedAuthority?.openclawIdPrincipal ||
-    caller.client?.internal?.openclawIdPrincipal ||
-    job.operatorSource?.source.kind === "gateway" ||
-    job.operatorSource?.source.snapshot.openclawIdPrincipal ||
-    job.streamOperatorSource,
-  );
+  const directControlUi =
+    directOperator && caller.client?.internal?.authenticatedControlUi === true;
+  const independent =
+    !caller.retainExecutionSource &&
+    Boolean(
+      directControlUi ||
+      (directOperator && (job.payload.kind === "script" || job.trigger !== undefined)) ||
+      caller.captureIndependentOperatorSource ||
+      inheritedAuthority?.openclawIdPrincipal ||
+      caller.client?.internal?.openclawIdPrincipal ||
+      job.operatorSource?.source.kind === "gateway" ||
+      job.operatorSource?.source.snapshot.openclawIdPrincipal,
+    );
   let captured: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
   try {
-    if (!inheritedAuthority && independent) {
+    if (!inheritedAuthority && (independent || caller.captureNativeStreamSource)) {
       if (!caller.hasCurrentClientAuthority) {
         throw new TypeError(
           "Current authenticated requester authority is required to reauthorize this automation.",
@@ -365,7 +430,7 @@ export async function captureCronCreatorSession(
       });
     }
     const operatorAuthority = captured?.authority ?? inheritedAuthority;
-    if (scriptCopy) {
+    if (scriptCopy && !caller.retainExecutionSource) {
       const profileId = caller.client?.authenticatedUserProfile?.profileId;
       if (
         !directControlUi ||
@@ -377,8 +442,19 @@ export async function captureCronCreatorSession(
         );
       }
       authorizeCronScriptTools(operatorAuthority, job.payload.toolsAllow);
+    } else if (
+      operatorAuthority &&
+      !caller.retainExecutionSource &&
+      !caller.scriptExecutionUnchanged &&
+      (job.payload.kind === "script" || job.trigger !== undefined)
+    ) {
+      assertCronScriptToolScopes(operatorAuthority, job.payload.toolsAllow);
     }
-    if (operatorAuthority?.participationCeiling && job.payload.kind === "systemEvent") {
+    if (
+      !caller.retainExecutionSource &&
+      operatorAuthority?.participationCeiling &&
+      job.payload.kind === "systemEvent"
+    ) {
       throw new TypeError(
         "Participating inputs require an agentTurn automation with retained authority.",
       );
@@ -393,6 +469,7 @@ export async function captureCronCreatorSession(
       );
     const legacyParent = parentLinked && caller.client?.internal?.agentRuntimeIdentity;
     const operatorSource =
+      !caller.retainExecutionSource &&
       operatorAuthority &&
       operatorScopeSatisfied("operator.cron", operatorAuthority.scopes) &&
       (independent ||
@@ -426,7 +503,11 @@ export async function captureCronCreatorSession(
             independent,
           })
         : undefined;
-    if ((independent || operatorAuthority?.participationCeiling) && !operatorSource) {
+    if (
+      !caller.retainExecutionSource &&
+      (independent || operatorAuthority?.participationCeiling) &&
+      !operatorSource
+    ) {
       throw new TypeError(
         "This requester cannot retain the authenticated execution authority for the automation.",
       );
@@ -435,10 +516,31 @@ export async function captureCronCreatorSession(
     if (operatorAuthority) {
       caller.onOperatorAuthority?.(operatorAuthority);
     }
+    const processSource = caller.captureNativeStreamSource
+      ? captureQueuedOperatorRecoverySource(operatorAuthority)
+      : undefined;
+    if (
+      caller.captureNativeStreamSource &&
+      (!processSource || processSource.kind === "unavailable")
+    ) {
+      throw new TypeError(
+        operatorRefusalText("requester-source-unavailable", "authorize this stream"),
+      );
+    }
     return {
       ...(operatorSource ? { operatorSource } : {}),
+      ...(processSource
+        ? {
+            streamOperatorSource:
+              processSource.kind === "gateway" ? processSource.snapshot : processSource,
+          }
+        : {}),
       operatorSourceUnavailable: Boolean(
-        parentLinked && operatorAuthority && job.payload.kind === "agentTurn" && !operatorSource,
+        !caller.retainExecutionSource &&
+        parentLinked &&
+        operatorAuthority &&
+        job.payload.kind === "agentTurn" &&
+        !operatorSource,
       ),
       disposeOperatorSource: captured?.release,
       ...(sourceConversation ? { sourceConversation } : {}),

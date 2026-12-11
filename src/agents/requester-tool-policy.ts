@@ -94,7 +94,6 @@ type RequesterToolPolicyParams = {
   preparedSessionCapabilityStore?: SessionCapabilityStore;
   spawnedBy?: string | null;
   messageProvider?: string | null;
-  groupId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -188,6 +187,10 @@ function resolveDelegatedPolicy(
         const envelope = resolvePersistedSubagentToolPolicyEnvelope(currentSessionKey, {
           cfg: config,
           store: completionStore,
+          directCompletion:
+            depth === 0 && !settleBatch && params.trustedInternalHandoff?.oneShotSourceRevision
+              ? params.trustedInternalHandoff
+              : undefined,
         });
         if (!envelope) {
           return undefined;
@@ -315,7 +318,7 @@ export function resolveRequesterConversationToolPolicy(
             params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey,
           spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
           messageProvider: requester.messageProvider ?? undefined,
-          groupId: requester.groupId,
+          groupId: params.requesterOrigin?.groupId,
           groupChannel: requester.groupChannel,
           groupSpace: requester.groupSpace,
           accountId: requester.accountId,

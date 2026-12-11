@@ -40,7 +40,11 @@ export function createSessionRosterProjection(
       return result;
     }
     const offered = indexRows(rows, sourceAgentId);
+    const sessionIds = new Set(rows.map((row) => row.sessionId));
     return mapSessionResultRows(result, (current) => {
+      if (!sessionIds.has(current.sessionId)) {
+        return current;
+      }
       const key = identity(current, agentId);
       const row = key && offered.get(key);
       if (!row) {

@@ -265,6 +265,50 @@ function customizeSidebar(page: Page, mobile: boolean) {
 }
 
 suite.define(() => {
+  it("opens Plugins when the enabled Workshop is unavailable on this connection", async () => {
+    await suite.withPage({ viewport: { width: 1174, height: 844 } }, async ({ page }) => {
+      const inventory = methodResponses["plugins.list"];
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["plugins.list"],
+        methodResponses: {
+          ...methodResponses,
+          "plugins.list": {
+            ...inventory,
+            plugins: [
+              {
+                ...inventory.plugins[0],
+                id: "skill-workshop",
+                name: "Skill Workshop",
+                description: "Let agents save and improve skills.",
+              },
+            ],
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}skills/workshop`);
+      await waitForControlUiRoute(page, {
+        pathname: "/skills/workshop",
+        routeId: "skill-workshop",
+      });
+      const panel = page.locator(".sw-plugin-off");
+      await panel
+        .getByText("Skill Workshop is on, but it isn’t available on this connection.", {
+          exact: true,
+        })
+        .waitFor();
+      expect(await panel.getByRole("button", { name: "Turn on Skill Workshop" }).count()).toBe(0);
+      expect(await panel.getByRole("button", { name: "Reload", exact: true }).count()).toBe(0);
+      await captureScreenshot(page, "workshop-unavailable.png");
+
+      const plugins = panel.getByRole("link", { name: "Open Plugins", exact: true });
+      await expect.poll(() => plugins.count()).toBe(1);
+      await plugins.click();
+      await waitForControlUiRoute(page, { pathname: "/plugins", routeId: "plugins" });
+      await page.locator(".plugins-hub-header").getByRole("heading", { name: "Plugins" }).waitFor();
+      expect(await gateway.getRequests("plugins.setEnabled")).toEqual([]);
+    });
+  });
+
   it("fills the first Channels row gap, then waits for scrolling before fetching again", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 720 } }, async ({ page }) => {
       const channel = (index: number) => ({
@@ -714,6 +758,24 @@ suite.define(() => {
       }
     },
   );
+  it("keeps a long installed plugin name inside its sidebar link", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const name = "Workboard Release Evidence and Cross-Platform Accessibility Review";
+      const inventory = methodResponses["plugins.list"];
+      await installMockGateway(page, {
+        featureMethods: ["plugins.list"],
+        methodResponses: {
+          ...methodResponses,
+          "plugins.list": { ...inventory, plugins: [{ ...inventory.plugins[0], name }] },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "plugins");
+      await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+      const row = customizeSidebar(page, true).row(name);
+      expect(await row.evaluate((link) => link.scrollWidth - link.clientWidth)).toBe(0);
+    });
+  });
+
   it("lists the Customize pages in its sidebar", async () => {
     const context = await createContext({ width: 1280, height: 800 });
     const page = await context.newPage();
@@ -733,9 +795,47 @@ suite.define(() => {
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForControlUiRoute(page, { routeId: "chat" });
+      const storefrontPaint = await page
+        .locator('openclaw-app-sidebar .sidebar-rail [data-sidebar-entry="route:plugins"] svg')
+        .evaluate((svg) =>
+          [...svg.querySelectorAll("path, rect")]
+            .filter((shape) => !shape.closest("mask, defs"))
+            .map((shape) => ({
+              fill: getComputedStyle(shape).fill,
+              stroke: getComputedStyle(shape).stroke,
+            })),
+        );
+      expect(storefrontPaint.length).toBeGreaterThan(0);
+      for (const shape of storefrontPaint) {
+        expect(shape.fill).not.toBe("none");
+        expect(shape.stroke).toBe("none");
+      }
       const customize = customizeSidebar(page, false);
       await customize.select();
       await waitForControlUiRoute(page, { pathname: "/plugins", routeId: "plugins" });
+      await captureScreenshot(page, "clawhub-rail.png");
+      const rail = page.locator("openclaw-app-sidebar .sidebar-rail");
+      for (const [route, size] of [
+        ["cron", 19],
+        ["plugins", 23],
+        ["usage", 19],
+      ] as const) {
+        const dimensions = await rail
+          .locator(`[data-sidebar-entry="route:${route}"] .nav-item`)
+          .evaluate((button) => {
+            const control = button.getBoundingClientRect();
+            const icon = button.querySelector("svg")!.getBoundingClientRect();
+            return {
+              button: [control.width, control.height],
+              icon: [icon.width, icon.height],
+              center: [
+                icon.x + icon.width / 2 - control.x - control.width / 2,
+                icon.y + icon.height / 2 - control.y - control.height / 2,
+              ],
+            };
+          });
+        expect(dimensions, route).toEqual({ button: [36, 36], icon: [size, size], center: [0, 0] });
+      }
       await customize.row("Templates").waitFor();
       expect(
         await customize.sidebar

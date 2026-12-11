@@ -24,6 +24,8 @@ export function validateWorkerProviderContract(
     "listMachineOptions",
     "runSetupCommand",
     "refreshPreparedProject",
+    "resolvePreparedRepositorySnapshot",
+    "listPreparedRepositorySnapshots",
     "resumeNode",
     "setRetainedState",
   ] as const) {

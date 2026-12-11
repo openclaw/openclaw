@@ -1,4 +1,5 @@
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -184,7 +185,9 @@ export function claimSessionEventOccurrenceInput(params: {
         ),
         // Refuse matching keyed plugin and tool-handoff retries; unkeyed and host occurrences stay distinct.
         {
+          occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
           allowDuplicate:
+            (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
             (options.source !== "plugin" && options.source !== "tool_handoff") ||
             !options.contextKey?.trim(),
         },
@@ -255,6 +258,7 @@ export function buildSessionEventContext(params: {
     Body: text,
     BodyForAgent: text,
     InternalTurnSource: "event",
+    GatewayRunToolBindings: scheduledKnowledgeScribeBindings(automation?.job),
     BodyForCommands: "",
     CommandBody: "",
     RawBody: "",

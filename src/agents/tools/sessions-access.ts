@@ -82,7 +82,6 @@ function readDescribedSessionVisibilityRow(value: unknown): DescribedSessionVisi
     sessionId: normalizeOptionalString(value.sessionId),
     // The Gateway's sharing owner gives an identified, non-admin reader "owner" only for sessions they created.
     requesterCreated: value.sharingRole === "owner",
-    visibility: normalizeOptionalString(value.visibility),
     chatType: normalizeOptionalString(value.chatType),
   };
 }
@@ -212,7 +211,6 @@ export async function runSessionToolActionWithConflictReceipt<T>(params: {
 /** Check one prepared target without re-listing the requester's spawned sessions. */
 export async function resolveSessionToolAccess(params: {
   action: Exclude<SessionAccessAction, "list">;
-  watch?: boolean;
   displayAction?: SessionAccessAction | "search";
   requesterAgentId: string;
   requesterSessionKey: string;
@@ -299,7 +297,6 @@ export async function resolveSessionToolAccess(params: {
           }).mainSessionKey
         : params.mainSessionKey,
       explicitTargetAgentOwnership: !parseAgentSessionKey(authorizationTargetSessionKey),
-      watch: params.watch,
       visibility: cfg
         ? resolveEffectiveSessionToolsVisibility({ cfg, sandboxed: params.sandboxed === true })
         : params.visibility,
@@ -309,14 +306,14 @@ export async function resolveSessionToolAccess(params: {
       creatorReads: params.creatorReads,
     });
   };
-  // The pre-check assumes the best case: a private row the requester owns or created.
+  // The pre-check assumes the best case: a row the requester owns or created.
   // The described row below decides.
   const check = (requesterOwned: boolean, requesterCreated = false) =>
     createChecker().check({
       key: authorizationTargetSessionKey,
       agentId: params.targetAgentId,
       ...(requesterOwned ? { spawnedBy: params.requesterSessionKey } : {}),
-      ...(requesterCreated ? { requesterCreated, visibility: "draft" } : {}),
+      ...(requesterCreated ? { requesterCreated } : {}),
     });
   const finish = (requesterOwned: boolean) => {
     const decision = check(requesterOwned);
@@ -398,7 +395,7 @@ export async function resolveSessionToolAccess(params: {
         const parentLineage =
           relationshipOwned &&
           (row.parentSessionKey ?? row.spawnedBy) === params.requesterSessionKey;
-        // Do not narrow an independently authorized peer send/watch to a temporary control grant.
+        // Do not narrow an independently authorized peer send to a temporary control grant.
         if (initial.allowed && !parentLineage) {
           return finish(false);
         }

@@ -20,7 +20,11 @@ import {
 } from "../../lib/observer-digest.ts";
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
+import {
+  resolveUiConversationIdentity,
+  resolveUiConfiguredMainKey,
+  scopedSessionArtifactKey,
+} from "../../lib/sessions/session-key.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalRecovery, submitChatGoalDraft } from "./chat-goals.ts";
@@ -59,6 +63,8 @@ import { readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
+import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
+import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
 import { chatFailureRunId, hasAbortableSessionRun, hasDirectSessionRun } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
@@ -82,6 +88,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     }
     const selectionConnectionGeneration = this.connectionGeneration;
     const selectedSession = selectedChatSessionRow(state);
+    const prTarget = this.repository.target;
+    const worktreePrs =
+      selectedSession?.worktree &&
+      prTarget?.key === scopedSessionArtifactKey(selectedSession.key, selectedSession.agentId)
+        ? prTarget.store.get(prTarget.key)
+        : undefined;
     const providerPaused = Boolean(selectedSession?.providerReview);
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());
     const progressPresentation = this.progressCardPresentation;
@@ -224,7 +236,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           canSelectFull: hasOperatorAdminAccess(gatewaySnapshot.hello?.auth ?? null),
           onModelSetup,
           onProviderSettings,
-          onModelAccounts: () => this.context.navigate("profile"),
+          navigate: this.context.navigate,
         });
     const messages = catalog ? this.history.catalogMessages : state.chatMessages;
     const publicationScope = this.captureConnectionScope();
@@ -278,6 +290,28 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : hasWriteScope
       : hasWriteScope || mutationAccess.composeScope.allowed || suggestionViewer;
     const nativeConversation = !catalog && !suggestionViewer;
+    const dictationSessionKey = state.sessionKey;
+    const dictationSessionId = state.currentSessionId || selectedSession?.sessionId;
+    const dictationScope = resolveUiConversationIdentity(state, dictationSessionKey);
+    const dictationEligible = () =>
+      this.state === state &&
+      this.active &&
+      this.presented &&
+      state.sessionKey === dictationSessionKey &&
+      (state.currentSessionId || selectedChatSessionRow(state)?.sessionId) === dictationSessionId &&
+      !isIncognitoComposerScope(state, dictationScope);
+    const persistence = this.chatState.composerPersistence;
+    const dictationRecovery: ComposerDictationRecoveryTarget | undefined =
+      nativeConversation &&
+      dictationSessionId &&
+      !selectedSession?.incognito &&
+      !selectedSessionArchived &&
+      state.client?.auth?.recoveryScope &&
+      state.client.recoveryScopeReady &&
+      isGatewayMethodAdvertised(gatewaySnapshot, "talk.dictation.recovery") === true &&
+      dictationEligible()
+        ? persistence.dictationRecovery(dictationSessionId, dictationEligible)
+        : undefined;
     // Placement progress explains its gate; other gates need a reason or a banner.
     const disabledReason = nativeConversation
       ? (selectedSession?.sendDisabledReason ??
@@ -390,7 +424,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       fallbackStatus: state.fallbackStatus,
       providerPolicyNotice: catalogKey ? null : state.providerPolicyNotice,
       readProviderReview,
-      hideComposerSessionCards: this.inputRegion === "dock" && !this.onBackToSubagents,
+      hideComposerSessionCards: this.inputRegion === "dock" && !this.subagentReader,
       progressCard: progressPresentation?.card ?? null,
       progressCardIdentity: progressPresentation?.identity,
       progressCardLifetime: progressPresentation?.lifetime,
@@ -427,12 +461,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         historyHasMore || this.history.loadingOlder
           ? {
               hasMore: historyHasMore,
-              error: this.history.olderError,
+              error: this.history.olderError?.message,
               connected: state.connected,
               loading:
                 this.history.loadingOlder ||
                 (catalogKey ? this.history.catalogLoading : state.chatLoading),
-              onShowEarlier: () => void this.loadOlderMessages(),
+              onShowEarlier: this.showEarlier,
               onSearchEarlier:
                 nativeConversation && !state.chatLoading ? this.searchEarlier : undefined,
             }
@@ -492,6 +526,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       connected: state.connected,
       offline: gatewaySnapshot.offlineStable,
       gatewayClient: state.client,
+      dictationRecovery,
       realtimeTalkInputDeviceId: state.settings.realtimeTalkInputDeviceId,
       onOpenTalkSettings: () => this.context.navigate("talk"),
       onOpenDictationSettings: () => this.context.navigate("talk"),
@@ -554,7 +589,13 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDismissPullRequest: this.dismissSessionPullRequest,
       onDismissPullRequestsBranch: this.dismissSessionPullRequestsBranch,
 
-      githubPublication: this.publication.binding?.view(),
+      githubPublication: this.publication.binding?.view(
+        worktreePrs?.status === "ready" &&
+          Boolean(worktreePrs.repository) &&
+          worktreePrs.branchRead !== false &&
+          !worktreePrs.branch &&
+          worktreePrs.pullRequests.length === 0,
+      ),
       ...sessionWorkspaceFileLinkProps(state, selectedSession, composerControls?.permissionPicker),
       onOpenSessionLink: (target) => navigateMarkdownSession(this.context, target),
       onNavigate: (routeId, options) => this.context.navigate(routeId, options),

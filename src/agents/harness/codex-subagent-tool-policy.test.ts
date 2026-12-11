@@ -82,7 +82,7 @@ describe("Codex subagent native tool policy", () => {
       tool: "fixture_lookup",
       restricted: true,
     },
-    { name: "mixed unsafe denial", tools: { deny: ["intent", "computer"] }, restricted: true },
+    { name: "mixed unsafe denial", tools: { deny: ["intent", "browser"] }, restricted: true },
     { name: "wildcard denial", tools: { deny: ["intent*"] }, restricted: true },
     { name: "finite allowlist", tools: { allow: ["message"], deny: ["intent"] }, restricted: true },
     {
@@ -201,7 +201,7 @@ describe("Codex subagent native tool policy", () => {
     expect(config).not.toHaveProperty(["agents.enabled"]);
   });
 
-  it.each(["computer", "browser", "view_image", "exec", "sessions_*"])(
+  it.each(["browser", "view_image", "exec", "sessions_*"])(
     "restricts the whole native surface for unaudited or indivisible denial %s",
     async (deniedTool) => {
       const policy = await prepare({

@@ -1,5 +1,5 @@
 import { resolveExactDurationParts } from "../../../src/infra/format-time/format-duration-exact.ts";
-import type { CronJob, GatewaySessionRow } from "../api/types.ts";
+import type { CronJob } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerCronScheduleEnglish } from "../i18n/locales/en-cron-schedule.ts";
 import { resolveCronJobLastRunStatus } from "../lib/cron-status.ts";
@@ -11,7 +11,6 @@ import {
   formatMs,
   formatUnknownText,
 } from "../lib/format.ts";
-import { resolveSessionContextLimit } from "./sessions/context-budget.ts";
 
 registerCronScheduleEnglish();
 
@@ -24,15 +23,6 @@ export function formatNextRun(ms?: number | null) {
     return weekday;
   }
   return `${weekday}, ${formatMs(ms)} (${formatRelativeTimestamp(ms)})`;
-}
-
-export function formatSessionTokens(row: GatewaySessionRow) {
-  if (row.totalTokens == null) {
-    return t("common.na");
-  }
-  const total = row.totalTokens ?? 0;
-  const ctx = resolveSessionContextLimit(row).tokens;
-  return ctx ? `${total} / ${ctx}` : String(total);
 }
 
 export function formatEventPayload(payload: unknown): string {

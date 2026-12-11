@@ -19,6 +19,7 @@ import { createOpenClawAgentDatabasePathMatcher } from "../../state/openclaw-age
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
 import {
+  SESSION_PURGE_COLD_FILES_SCOPE,
   SESSION_RESET_COLD_FILES_SCOPE,
   sessionColdResetStoreBinding,
 } from "./session-cold-storage-reset-files.js";
@@ -90,7 +91,7 @@ export function findSiblingColdFiles(
         k
           .selectFrom("cache_entries")
           .select("key as name")
-          .where("scope", "=", SESSION_RESET_COLD_FILES_SCOPE)
+          .where("scope", "in", [SESSION_RESET_COLD_FILES_SCOPE, SESSION_PURGE_COLD_FILES_SCOPE])
           .where("value_json", "=", sessionColdResetStoreBinding({ db }, postgres))
           .where("key", "in", wanted),
       ).rows,

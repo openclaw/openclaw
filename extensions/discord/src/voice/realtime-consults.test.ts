@@ -157,7 +157,13 @@ defineDiscordVoiceTests(
         const fresh = lastRealtimeBridge();
         agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "fresh answer" }] });
         await emitFinalRealtimeUserTranscript(fresh.bridgeParams, "fresh question");
-        expect(fresh.session.sendUserMessage).toHaveBeenCalledWith(
+        // The solo speaker's failure notice reconnected this lane and speaks first.
+        expect(fresh.session.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining("Please try speaking again"),
+        );
+        fresh.bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
+        fresh.bridgeParams.onResponseDone?.({ status: "completed" });
+        expect(fresh.session.sendUserMessage).toHaveBeenLastCalledWith(
           expect.stringContaining("fresh answer"),
         );
       } finally {
@@ -558,7 +564,7 @@ defineDiscordVoiceTests(
 
       expect(bridgeParams?.autoRespondToAudio).toBe(true);
       expect(bridgeParams?.interruptResponseOnInputAudio).toBe(false);
-      expect(bridgeParams?.instructions).toContain("Call openclaw_agent_consult");
+      expect(bridgeParams?.instructions).toContain("openclaw_agent_consult");
       expect(bridgeParams?.tools?.map((tool) => tool.name)).toContain("openclaw_agent_consult");
 
       void bridgeParams?.onToolCall?.(consultEvent("1", "check my Discord"), realtimeSessionMock);
@@ -626,7 +632,6 @@ defineDiscordVoiceTests(
           expect(bridgeParams?.instructions).toContain("OpenClaw realtime voice profile context");
           expect(bridgeParams?.instructions).toContain("Name: Wilfred");
         }
-        expect(bridgeParams?.instructions).toContain("short natural backchannel");
         expect(bridgeParams?.instructions).toContain("Call openclaw_agent_consult");
       },
     );

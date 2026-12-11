@@ -89,8 +89,9 @@ function resolveSlackMessageText(message: {
   blocks?: unknown[];
   attachments?: SlackAttachment[];
 }): string | undefined {
+  const primaryText = normalizeOptionalString(message.text);
   const messageText =
-    normalizeOptionalString(message.text) ??
+    primaryText ??
     resolveSlackAttachmentFallbackText(message.attachments) ??
     (message.attachments?.some(
       (attachment) =>
@@ -99,8 +100,20 @@ function resolveSlackMessageText(message: {
     )
       ? "[Slack media attachment]"
       : undefined);
+  const renderedText = resolveSharedSlackMessageText(
+    { text: messageText, blocks: message.blocks },
+    { preserveMessageTextWhitespace: true },
+  );
+  const forwardedText = primaryText
+    ? resolveSlackAttachmentFallbackText(
+        message.attachments?.filter((attachment) => attachment.is_share === true),
+      )
+    : undefined;
   return resolveSharedSlackMessageText(
-    { ...message, text: messageText },
+    {
+      text: [renderedText, forwardedText].filter(Boolean).join("\n"),
+      attachments: message.attachments,
+    },
     { preserveMessageTextWhitespace: true },
   );
 }
@@ -153,6 +166,7 @@ export async function resolveSlackThreadStarter(
           botId: message.bot_id,
           ts: message.ts,
           files,
+          attachments: message.attachments,
         };
       },
       { allowStale: false, refresh: params.refresh, signal: params.signal },
