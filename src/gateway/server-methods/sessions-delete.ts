@@ -24,6 +24,7 @@ import type { SessionActorStorageBinding } from "../../config/sessions/session-a
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
+import { validateSessionPurgePrecondition } from "../../config/sessions/session-entry-view.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { failChatDeliveries } from "../../infra/outbound/delivery-queue-storage.js";
@@ -117,10 +118,11 @@ async function deleteGatewaySessionInScope(
   assertCallerCurrent?.();
   const key = p.key.trim();
   const purge = p.purge === true;
-  if (purge && (!p.expectedSessionId?.trim() || p.deleteTranscript !== undefined)) {
-    return invalidSessionRequest(
-      "Permanent purge requires an exact expectedSessionId and cannot be combined with deleteTranscript.",
-    );
+  if (purge) {
+    const invalidPrecondition = validateSessionPurgePrecondition(p);
+    if (invalidPrecondition) {
+      return invalidSessionRequest(invalidPrecondition);
+    }
   }
   const cfg = context.getRuntimeConfig();
   const requestedAgent = resolveRequestedGlobalAgentId(cfg, key, p.agentId);
