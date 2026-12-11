@@ -397,6 +397,7 @@ export async function noteSessionTranscriptHealth(options?: {
       await import("../config/sessions/session-subagent-archive.js");
     let unresolved = 0;
     let incomplete = 0;
+    const failureExamples: string[] = [];
     const examples: string[] = [];
     for (const { agentId, sqlitePath } of orphanStores) {
       let afterSessionKey: string | undefined;
@@ -413,8 +414,11 @@ export async function noteSessionTranscriptHealth(options?: {
           unresolved += page.unresolved;
           examples.push(...page.samples.slice(0, 5 - examples.length));
         } while (afterSessionKey !== undefined);
-      } catch {
+      } catch (error) {
         incomplete += 1;
+        if (failureExamples.length < 5) {
+          failureExamples.push(`- ${agentId}: ${formatErrorMessage(error)}`);
+        }
       }
     }
     if (unresolved > 0 || incomplete > 0) {
@@ -428,7 +432,11 @@ export async function noteSessionTranscriptHealth(options?: {
             ]
           : []),
         ...(incomplete > 0
-          ? ["Could not complete the subagent parent check for " + incomplete + " store(s)."]
+          ? [
+              `Could not complete the subagent parent check for ${incomplete} store(s). Doctor did not change unchecked sessions.`,
+              ...failureExamples,
+              `Check that the affected session stores are accessible, then rerun "${formatCliCommand("openclaw doctor", params.env)}". If the check still fails, include the error above when reporting it.`,
+            ]
           : []),
       ];
       params.onWarnings?.(warnings);
