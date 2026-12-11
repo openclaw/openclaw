@@ -216,7 +216,9 @@ export async function withRouteTabContext<T>(
         const route = params.req.registeredPath;
         const privatePage =
           entering?.view ??
-          (route === "/control" ? undefined : pages?.signedPages?.get(source.targetId));
+          (route === "/control" || route === "/trace/stop"
+            ? undefined
+            : pages?.signedPages?.get(source.targetId));
         const kind = readBody(params.req).kind;
         if (privatePage) {
           const panel = operatorPages.includeOperatorPages === true;

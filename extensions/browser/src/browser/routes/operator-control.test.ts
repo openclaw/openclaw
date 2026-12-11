@@ -40,20 +40,40 @@ function operatorConnection(connId: string) {
 }
 
 describe("browser operator control", () => {
+  it("releases the browser when nobody claims a sign-in request", async () => {
+    vi.useFakeTimers();
+    const context = createContext("http://127.0.0.1:9");
+    const profile = context.forProfile().profile;
+    const expired = requestBrowserLogin(context.state(), profile, "tab", "chat", vi.fn());
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await expect(expired).resolves.toBe("cancelled");
+    const response = await createBrowserRouteDispatcher(context).dispatch({
+      method: "POST",
+      path: "/act",
+      body: { kind: "unknown" },
+    });
+    expect(response.status).toBe(400);
+  });
+
   it("pauses observations during a private login and discards it when the panel disconnects", async () => {
     const context = createContext("http://127.0.0.1:9");
     const profile = context.forProfile().profile;
     const dispatcher = createBrowserRouteDispatcher(context);
     const operator = operatorConnection("panel");
-    const completion = requestBrowserLogin(context.state(), profile, "tab", "chat");
     const opening = Promise.withResolvers<never>();
+    const completion = requestBrowserLogin(
+      context.state(),
+      profile,
+      "tab",
+      "chat",
+      () => opening.promise,
+    );
     const claimed = beginBrowserPrivateSignIn(
       context.state(),
       profile,
       { ...operator.requester, operatorUi: true },
       "tab",
       "chat",
-      () => opening.promise,
     );
     try {
       for (const [method, path] of [

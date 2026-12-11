@@ -196,6 +196,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
 
     async refreshAll(): Promise<void> {
       if (panel.login) {
+        if (panel.login.privateTargetId) {
+          await panel.refreshView(panel.login.privateTargetId);
+        }
         return;
       }
       native.presentation.update();
@@ -429,7 +432,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       options?: { focusBrowserTab?: boolean },
     ): Promise<void> {
       if (panel.login) {
-        return;
+        return await panel.refreshAll();
       }
       const fixed = host.fixedTab;
       if (
@@ -599,7 +602,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       control.probe(client, true);
     },
 
-    async acceptLoginRequest(client: BrowserRequestClient, sourceTargetId: string): Promise<void> {
+    async acceptLoginRequest(
+      client: BrowserRequestClient,
+      sourceTargetId: string,
+      privateTargetId?: string,
+    ): Promise<void> {
       if (panel.login || !host.sessionKey || host.dashboardTarget) {
         return;
       }
@@ -614,7 +621,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const login = { sourceTargetId };
       panel.setState("login", login);
       try {
-        const status = await requestBrowserOperatorControl(client, "claimLogin", sourceTargetId);
+        const status = privateTargetId
+          ? { byYou: true, privateTargetId }
+          : await requestBrowserOperatorControl(client, "claimLogin", sourceTargetId);
         if (panel.login !== login || operations.captureClient() !== client) {
           if (status.byYou) {
             await requestBrowserOperatorControl(client, "release");

@@ -4,7 +4,6 @@ import type { Page } from "playwright-core";
 import { omitChromeProxyEnv } from "./browser-proxy-mode.js";
 import type { BrowserNavigationPolicyOptions } from "./navigation-guard.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
-import { ensureContextState } from "./pw-session-connection.js";
 import { gotoPageWithNavigationGuard } from "./pw-session-navigation.js";
 import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
 
@@ -26,7 +25,7 @@ export async function openPrivateSignIn(params: {
   noSandbox: boolean;
   source: Page;
   cdpUrl: string;
-  url: string;
+  url: URL;
   timeoutMs: number;
   signal: AbortSignal;
   policy: BrowserNavigationPolicyOptions;
@@ -36,21 +35,7 @@ export async function openPrivateSignIn(params: {
   close: () => void;
 }> {
   params.signal.throwIfAborted();
-  const start = new URL(params.url);
-  if (
-    start.username ||
-    start.password ||
-    (start.protocol !== "https:" &&
-      !(start.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(start.hostname)))
-  ) {
-    throw new Error("Open the secure sign-in page first.");
-  }
-  const sourceContext = params.source.context();
-  const observations = ensureContextState(sourceContext);
-  if (observations.traceActive) {
-    await sourceContext.tracing.stop();
-    observations.traceActive = false;
-  }
+  const start = params.url;
   const browser = await getPlaywrightCore().chromium.launch({
     executablePath: params.executablePath,
     headless: true,
@@ -106,7 +91,7 @@ export async function openPrivateSignIn(params: {
     const options = { acceptDownloads: false, serviceWorkers: "block" as const, viewport };
     const context = await browser.newContext(options);
     const page = await context.newPage();
-    await navigate(page, params.url);
+    await navigate(page, start.href);
     return {
       view: view(page),
       close,

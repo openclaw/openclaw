@@ -494,6 +494,7 @@ function readSelectMenu(value: unknown) {
 export type BrowserSelectMenu = NonNullable<ReturnType<typeof readSelectMenu>>;
 
 export type BrowserOperatorInput =
+  | { kind: "wheel"; x: number; y: number; deltaX: number; deltaY: number }
   | { kind: "selectOption"; menuId: string; index: number | null }
   | { kind: "press"; key: string }
   | { kind: "insertText"; text: string }

@@ -302,18 +302,6 @@ function registerBrowserControlRoutes(app: BrowserRouteRegistrar, ctx: BrowserRo
       }
       const profile = profileCtx.profile;
       const state = ctx.state();
-      const runtime = state.profiles.get(profile.name);
-      if (
-        !isLocalManagedProfile(profile) ||
-        (profile.engine ?? "chromium") !== "chromium" ||
-        !runtime?.running ||
-        browserNavigationPolicyForProfile(ctx, profileCtx).browserProxyMode ===
-          "explicit-browser-proxy" ||
-        process.env.PWDEBUG ||
-        process.env.DEBUG?.match(/pw|\*/i)
-      ) {
-        return jsonError(res, 400, "Private sign-in is unavailable for this browser.");
-      }
       if (body.action === "finishLogin") {
         try {
           if (
@@ -335,20 +323,45 @@ function registerBrowserControlRoutes(app: BrowserRouteRegistrar, ctx: BrowserRo
       if (!targetId) {
         return jsonError(res, 400, "Select the working tab first.");
       }
+      if (body.action === "claimLogin") {
+        if (!requester?.operatorUi || !requester.connId || !req.panelSessionKey) {
+          return jsonError(res, 403, "Open this conversation’s Browser panel.");
+        }
+        await req.assertCurrent?.(profile);
+        try {
+          res.json(
+            await beginBrowserPrivateSignIn(
+              state,
+              profile,
+              { ...requester, connId: requester.connId },
+              targetId,
+              req.panelSessionKey,
+            ),
+          );
+        } catch {
+          jsonError(
+            res,
+            409,
+            "Couldn’t open the private window. Return to the conversation and try again.",
+          );
+        }
+        return;
+      }
       const login = getBrowserRequestScope()?.login;
+      if (!login) {
+        return jsonError(res, 403, "Private sign-in needs its original conversation.");
+      }
+      const runtime = state.profiles.get(profile.name);
       if (
-        body.action === "requestLogin"
-          ? !login
-          : !requester?.operatorUi ||
-            !requester.connId ||
-            !requester.isCurrent() ||
-            !req.panelSessionKey
+        !isLocalManagedProfile(profile) ||
+        (profile.engine ?? "chromium") !== "chromium" ||
+        !runtime?.running ||
+        browserNavigationPolicyForProfile(ctx, profileCtx).browserProxyMode ===
+          "explicit-browser-proxy" ||
+        process.env.PWDEBUG ||
+        process.env.DEBUG?.match(/pw|\*/i)
       ) {
-        return jsonError(
-          res,
-          403,
-          "Private sign-in needs its original conversation and Browser panel.",
-        );
+        return jsonError(res, 400, "Private sign-in is unavailable for this browser.");
       }
       const running = runtime.running;
       return await withRouteTabContext({
@@ -365,72 +378,60 @@ function registerBrowserControlRoutes(app: BrowserRouteRegistrar, ctx: BrowserRo
           }
           const source = await pw.getPageForTargetId({ cdpUrl, cdpPolicy, targetId: tab.targetId });
           const profileSignal = getProfileLifecycle(runtime).controller.signal;
-          if (body.action === "requestLogin" && login) {
-            const closed = new AbortController();
-            const onClose = () => closed.abort();
-            const completion = requestBrowserLogin(
-              state,
-              profile,
-              tab.targetId,
-              login.sessionKey,
-              AbortSignal.any([
-                closed.signal,
-                profileSignal,
-                ...(login.signal ? [login.signal] : []),
-              ]),
-            );
-            source.once("close", onClose);
-            if (source.isClosed()) onClose();
-            login.wait(
-              completion.finally(() => {
-                source.off("close", onClose);
-              }),
-            );
-            notifyBrowserLoginRequested(cdpUrl, tab.targetId);
-            res.json({
-              status: "login_requested",
-              targetId: tab.targetId,
-              message: "Please sign in using the Browser panel. The agent is waiting.",
-            });
-            return;
-          }
-          if (!requester?.connId) {
-            return jsonError(res, 403, "Open this conversation’s Browser panel.");
-          }
-          const url =
+          const url = URL.parse(
             browserControlPages(state, profile)?.signedPages?.get(tab.targetId)?.page.url() ??
-            (await resolveTabUrl(tab.url));
-          if (!url || !/^https?:\/\//i.test(url)) {
-            return jsonError(res, 400, "Open the site before requesting a sign-in.");
+              (await resolveTabUrl(tab.url)) ??
+              "",
+          );
+          if (
+            !url ||
+            url.username ||
+            url.password ||
+            (url.protocol !== "https:" &&
+              !(
+                url.protocol === "http:" &&
+                ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+              ))
+          ) {
+            return jsonError(res, 400, "Open the secure sign-in page first.");
           }
-          try {
-            res.json(
-              await beginBrowserPrivateSignIn(
-                state,
-                profile,
-                { ...requester, connId: requester.connId },
-                tab.targetId,
-                req.panelSessionKey,
-                () =>
-                  pw.openPrivateSignIn({
-                    source,
-                    url,
-                    executablePath: running.exe.path,
-                    noSandbox: state.resolved.noSandbox,
-                    timeoutMs: state.resolved.actionTimeoutMs,
-                    cdpUrl,
-                    policy: browserNavigationPolicyForProfile(ctx, profileCtx),
-                    signal: profileSignal,
-                  }),
-              ),
-            );
-          } catch {
-            jsonError(
-              res,
-              409,
-              "Couldn’t open the private window. Return to the conversation and try again.",
-            );
-          }
+          const closed = new AbortController();
+          const onClose = () => closed.abort();
+          const completion = requestBrowserLogin(
+            state,
+            profile,
+            tab.targetId,
+            login.sessionKey,
+            () =>
+              pw.openPrivateSignIn({
+                source,
+                url,
+                executablePath: running.exe.path,
+                noSandbox: state.resolved.noSandbox,
+                timeoutMs: state.resolved.actionTimeoutMs,
+                cdpUrl,
+                policy: browserNavigationPolicyForProfile(ctx, profileCtx),
+                signal: profileSignal,
+              }),
+            AbortSignal.any([
+              closed.signal,
+              profileSignal,
+              ...(login.signal ? [login.signal] : []),
+            ]),
+          );
+          source.once("close", onClose);
+          if (source.isClosed()) onClose();
+          login.wait(
+            completion.finally(() => {
+              source.off("close", onClose);
+            }),
+          );
+          notifyBrowserLoginRequested(cdpUrl, tab.targetId);
+          res.json({
+            status: "login_requested",
+            targetId: tab.targetId,
+            message: "Please sign in using the Browser panel. The agent is waiting.",
+          });
         },
       });
     }

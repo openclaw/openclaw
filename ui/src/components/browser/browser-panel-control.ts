@@ -12,7 +12,11 @@ const CONTROL_CHECK_INTERVAL_MS = 30_000;
 interface BrowserPanelControlHost extends BrowserPanelStateWriter<
   "controlling" | "controlAvailable" | "noticeText" | "login"
 > {
-  acceptLoginRequest(client: BrowserRequestClient, sourceTargetId: string): Promise<void>;
+  acceptLoginRequest(
+    client: BrowserRequestClient,
+    sourceTargetId: string,
+    privateTargetId?: string,
+  ): Promise<void>;
   endLoginView(): void;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
 }
@@ -38,7 +42,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
           if (probed === probe) {
             host.setState("controlAvailable", control.available);
             if (control.loginTargetId && !host.login && (!control.controlled || control.byYou)) {
-              void host.acceptLoginRequest(client, control.loginTargetId);
+              void host.acceptLoginRequest(client, control.loginTargetId, control.privateTargetId);
             }
           }
         },

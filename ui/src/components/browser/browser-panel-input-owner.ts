@@ -48,6 +48,7 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
   | "activeTargetId"
   | "inspected"
   | "inspectPointer"
+  | "login"
   | "evaluateUnavailable"
   | "errorText"
   | "noticeText"
@@ -221,6 +222,17 @@ export class BrowserPanelInputOwner {
       }
       const scrollPoint = this.scrollPoint;
       void this.host.runAction(async (actionClient) => {
+        if (this.host.login) {
+          await sendBrowserOperatorInput(actionClient, {
+            targetId,
+            inputs: [
+              scrollPoint
+                ? { kind: "wheel", ...scrollPoint, deltaX, deltaY }
+                : { kind: "press", key: deltaY >= 0 ? "PageDown" : "PageUp" },
+            ],
+          });
+          return;
+        }
         if (this.host.evaluateUnavailable) {
           // No page JS allowed: fall back to a coarse keyboard scroll.
           await pressBrowserKey(actionClient, {

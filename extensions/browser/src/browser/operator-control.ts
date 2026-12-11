@@ -10,10 +10,14 @@ export const BROWSER_PRIVATE_SIGN_IN_MESSAGE =
   "The user is signing in privately. Wait until they hand the page back.";
 const BROWSER_OPERATOR_CONTROL_IDLE_MS = 5 * 60_000;
 
+type OpenLoginWindow = () => ReturnType<typeof import("./private-sign-in.js").openPrivateSignIn>;
+
 type ProfileControl = {
   loginRequest?: {
     targetId: string;
     sessionKey: string;
+    open: OpenLoginWindow;
+    claimTimer: NodeJS.Timeout;
     settle: (status: "signed_in" | "cancelled") => void;
   };
   observations?: AbortController;
@@ -206,6 +210,7 @@ export function requestBrowserLogin(
   profile: ResolvedBrowserProfile,
   targetId: string,
   sessionKey: string,
+  open: OpenLoginWindow,
   signal?: AbortSignal,
 ) {
   const control = profileControl(state, profile);
@@ -223,7 +228,10 @@ export function requestBrowserLogin(
   const request = {
     targetId,
     sessionKey,
+    open,
+    claimTimer: setTimeout(cancel, BROWSER_OPERATOR_CONTROL_IDLE_MS).unref(),
     settle: (status: "signed_in" | "cancelled") => {
+      clearTimeout(request.claimTimer);
       signal?.removeEventListener("abort", cancel);
       if (control.loginRequest === request) {
         control.loginRequest = undefined;
@@ -253,13 +261,13 @@ export async function beginBrowserPrivateSignIn(
   requester: NonNullable<BrowserRequest["requester"]> & { connId: string },
   sourceTargetId: string,
   sessionKey: string | undefined,
-  open: () => ReturnType<typeof import("./private-sign-in.js").openPrivateSignIn>,
 ) {
   const control = profileControl(state, profile);
+  const request = control.loginRequest;
   if (
     !sessionKey ||
-    control.loginRequest?.sessionKey !== sessionKey ||
-    control.loginRequest.targetId !== sourceTargetId ||
+    request?.sessionKey !== sessionKey ||
+    request.targetId !== sourceTargetId ||
     control.privateSignIn ||
     !requester.operatorUi ||
     !requester.isCurrent()
@@ -267,6 +275,7 @@ export async function beginBrowserPrivateSignIn(
     throw new Error(BROWSER_PRIVATE_SIGN_IN_MESSAGE);
   }
   takeBrowserOperatorControl(state, profile, requester);
+  clearTimeout(request.claimTimer);
   const pending: PrivateSignIn = {
     privateTargetId: `private-sign-in-${randomUUID()}`,
     sourceTargetId,
@@ -276,7 +285,7 @@ export async function beginBrowserPrivateSignIn(
   control.observations?.abort(new Error(BROWSER_PRIVATE_SIGN_IN_MESSAGE));
   control.observations = undefined;
   try {
-    const resource = await open();
+    const resource = await request.open();
     if (control.privateSignIn !== pending || !requester.isCurrent()) {
       resource.close();
       throw new Error("Private sign-in ended. Open it again to continue.");
