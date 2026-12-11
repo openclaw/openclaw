@@ -11,6 +11,7 @@ import type {
 } from "../lib/config/config-secret-fields.ts";
 import { formatUnknownText } from "../lib/format.ts";
 import { isSupportedConfigValueValid } from "./config-form.constraints.ts";
+import type { ConfigDirectoryLookup } from "./config-form.directory-picker.ts";
 import { configLabelInContext } from "./config-form.label-context.ts";
 import { humanizeConfigEnumValue } from "./config-form.labels.ts";
 import { formatConfigFormNumber } from "./config-form.numeric.ts";
@@ -81,6 +82,8 @@ export type ConfigNodeRenderParams = {
   secretFields?: ConfigSecretFields;
   /** The form's own Save writes these edits, so a stored secret can be typed over. */
   replaceStoredSecrets?: StoredSecretSources;
+  /** Live channel directory behind hint-marked id fields; absent when no lookup is possible. */
+  directory?: ConfigDirectoryLookup;
   onPatch: (path: Array<string | number>, value: unknown) => boolean | void;
   onRemove?: (path: Array<string | number>) => boolean | void;
 };
@@ -105,6 +108,7 @@ export function configChildRenderOptions(params: ConfigNodeRenderParams) {
     onOpenRaw: params.onOpenRaw,
     secretFields: params.secretFields,
     replaceStoredSecrets: params.replaceStoredSecrets,
+    directory: params.directory,
   };
 }
 

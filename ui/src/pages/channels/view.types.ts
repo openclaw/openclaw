@@ -1,4 +1,8 @@
 import type { ChannelsPairingRequest } from "../../api/types.ts";
+import type {
+  ConfigDirectoryEntry,
+  ConfigDirectoryEntryKind,
+} from "../../components/config-form.directory-picker.ts";
 import type { ChannelsState } from "../../lib/channels/index.ts";
 import type { RuntimeConfigState } from "../../lib/config/config-state-model.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
@@ -80,6 +84,12 @@ export type ChannelsProps = {
   onWhatsAppLogout: (accountId: string) => void | Promise<void>;
   onShowAdvancedSettings: (enabled: boolean) => void;
   onConfigPatch: (channelId: string, path: Array<string | number>, value: unknown) => void;
+  /** Live channel-directory search behind hint-marked id fields; absent when unavailable. */
+  onDirectorySearch?: (
+    channelId: string,
+    kind: ConfigDirectoryEntryKind,
+    query: string,
+  ) => Promise<ConfigDirectoryEntry[]>;
   onConfigSave: (channelId: string) => void;
   onConfigDiscard: (channelId: string) => void;
   /** Keep the edits to fields changed elsewhere, or take the newer values; then save. */
