@@ -18,7 +18,6 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { captureTrajectoryRuntimeRetentionMetadataMutation } from "../../trajectory/runtime-retention.sqlite.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   applySessionEntryPatchInDatabase,
@@ -190,10 +189,6 @@ export function commitSessionEntryPatch(
       // A false predicate precedes CAS and the throwing guard, including for a null patch.
       result = { kind: "session-entry-patch", entry: null, applied: false };
     } else {
-      const publishRetention =
-        "operation" in input || input.next
-          ? captureTrajectoryRuntimeRetentionMetadataMutation(database.db)
-          : undefined;
       const options = {
         consumePendingReset: input.consumePendingReset,
         providerReviewMutation: input.providerReviewMutation,
@@ -298,10 +293,6 @@ export function commitSessionEntryPatch(
             { captureFullFacts: true, postimages: mutation.postimages },
           )
         : undefined;
-      // Publish after every patch-owned write, including commit-receipt preparation.
-      if (mutation.identity) {
-        publishRetention?.();
-      }
       if (publication && mutation.postimages) {
         actorPatch?.publish(mutation.postimages, publication);
       }

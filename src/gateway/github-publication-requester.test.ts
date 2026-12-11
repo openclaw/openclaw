@@ -3,19 +3,11 @@ import { registerPublicationCredentialFixture } from "./github-publication-crede
 // Install shared transport mocks before publication owners enter the module cache.
 // oxfmt-ignore
 import {
-    NEW_HEAD,
-    OLD_HEAD,
-    WORKSPACE_TREE,
     commandResult,
-    createRealPublicationWorkspace,
     createTestGitHubPublicationCoordinator,
     githubPublicationTestMocks,
     installGitHubPublicationTestHarness,
-    persistPublicationTestSession,
-    seedLocalPublication,
 } from "./github-publication.test-support.js";
-import fs from "node:fs/promises";
-import nodePath from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import {
@@ -23,15 +15,15 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { encodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   ensureCanonicalUserProfileForEmail,
   linkCanonicalUserProfileEmail,
   setCanonicalUserProfileRole,
 } from "../state/user-profile-writes.js";
-import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
-import { createGitHubPublicationRecoveryBackoff } from "./github-publication-recovery.js";
+import {
+  GitHubPublicationRecoveryPendingError,
+  GitHubPublicationRequesterUnavailableError,
+} from "./github-publication-failure.js";
 import {
   prepareGitHubPublicationRequesterV2,
   prepareGitHubPublicationTaskRequester,
@@ -54,7 +46,7 @@ import {
   startVisitorPublicationFixture,
   withPublicationGuestRole,
 } from "./github-publication-requester.test-support.js";
-import { readGitHubPublicationRequest } from "./github-publication-store.worker.js";
+import { createGitHubRepositoryPublicationRecoveryBackoff } from "./github-repository-publication-recovery.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -72,7 +64,6 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 const request = (f: Fixture, key: string, requester = f.guest) =>
   f.coordinator.requestForSessionV2(f.request(key, requester));
 const identityChanged = { status: "failed", code: "identity_changed" } as const;
-const jsonResult = (value: unknown) => commandResult(JSON.stringify(value));
 function interceptTransport(
   intercept: (
     argv: string[],
@@ -249,8 +240,7 @@ describe("shared GitHub publication requester authority", () => {
     const restarted = createTestGitHubPublicationCoordinator({
       placements: f.placements,
       recovery: {
-        shared: createGitHubPublicationRecoveryBackoff(),
-        repository: createGitHubPublicationRecoveryBackoff(),
+        repository: createGitHubRepositoryPublicationRecoveryBackoff(),
       },
     });
     await restarted.resumeSessionRequests();
@@ -400,67 +390,6 @@ describe("shared GitHub publication requester authority", () => {
     },
   );
 
-  it.each(["accepted", "response lost"] as const)(
-    "settles a local ref/index transaction after requester revocation (%s)",
-    async (outcome) => {
-      const f = await fixture("local");
-      const local = f.local;
-      if (!local) {
-        throw new Error("Expected the real local publication workspace");
-      }
-      const originalHead = await local.git("rev-parse", "HEAD");
-      let refAccepted = false;
-      interceptTransport(async (argv, options, transport) => {
-        const result = await transport(argv, options);
-        if (!refAccepted && argv.includes("update-ref") && result.code === 0) {
-          refAccepted = true;
-          await f.revoke();
-          if (outcome === "response lost") {
-            throw new Error("Synthetic accepted ref response lost");
-          }
-        }
-        return result;
-      });
-      const idempotencyKey = "revoked-after-local-ref";
-      const publishing = request(f, idempotencyKey);
-      if (outcome === "response lost") {
-        await expect(publishing).rejects.toBeInstanceOf(GitHubPublicationRecoveryPendingError);
-        await f.restart().resumeSessionRequests();
-      } else {
-        await expect(publishing).resolves.toMatchObject({ status: "published" });
-      }
-      expect(refAccepted).toBe(true);
-      const receipt = readGitHubPublicationRequest(openOpenClawStateDatabase().db, {
-        sessionId: f.session.sessionId,
-        idempotencyKey,
-      });
-      expect(receipt).toMatchObject(
-        outcome === "accepted"
-          ? { status: "published", error_code: null }
-          : { status: "failed", error_code: "identity_changed" },
-      );
-      const headCommit = await local.git("rev-parse", "HEAD");
-      expect(headCommit).not.toBe(originalHead);
-      expect(receipt?.head_commit).toBe(outcome === "accepted" ? headCommit : originalHead);
-      expect(await local.git("write-tree")).toBe(await local.git("rev-parse", "HEAD^{tree}"));
-      expect(await local.git("show", "HEAD:artifact.txt")).toBe("accepted");
-      expect(await local.git("status", "--porcelain")).toBe("");
-      const index = nodePath.resolve(
-        local.cwd,
-        await local.git("rev-parse", "--git-path", "index"),
-      );
-      expect(
-        (await fs.readdir(nodePath.dirname(index))).filter(
-          (name) =>
-            name === `${nodePath.basename(index)}.lock` ||
-            name.startsWith(`${nodePath.basename(index)}.openclaw-`),
-        ),
-      ).toEqual([]);
-      expect(local.effects).toEqual(outcome === "accepted" ? ["push", "pull_request"] : []);
-      expect(f.publishedTitles).toEqual(outcome === "accepted" ? [idempotencyKey] : []);
-    },
-  );
-
   it.each(backendCases(["direct", "orphaned-claim", "accepted-claim"] as const))(
     "keeps the original requester on $backend $change publication",
     async ({ backend, change }) => {
@@ -479,8 +408,10 @@ describe("shared GitHub publication requester authority", () => {
         await f.placements.markWorkspaceResultPending(claim);
         await f.coordinator.prepareClaimWorkspace(claim);
         await f.placements.acceptWorkspaceResult(claim);
+        await f.placements.completeWorkspaceResultAndReleaseTurn(claim);
+        await f.coordinator.deferOrphanedRequestsAsync();
         await f.revoke();
-        await f.coordinator.processClaim(claim);
+        await f.coordinator.resumeSessionRequests();
       } else {
         await f.placements.releaseTurn(claim);
         await f.coordinator.deferOrphanedRequestsAsync();
@@ -694,123 +625,15 @@ describe("shared GitHub publication requester authority", () => {
     },
   );
 
-  it.each([
-    "accepted",
-    "advanced-closed",
-    "unrelated",
-    "ancestry-unavailable",
-    "unmarked",
-    "old-tree",
-    "wrong-marker",
-    "missing",
-    "unavailable",
-  ] as const)(
-    "only observes an interrupted local publication with an %s remote result",
-    async (outcome) => {
-      await persistPublicationTestSession();
-      await createRealPublicationWorkspace();
-      const database = openOpenClawStateDatabase();
-      const requestId = "legacy-interrupted-publication";
-      const advancedHead = "f".repeat(40);
-      const is = (...values: (typeof outcome)[]) => values.includes(outcome);
-      const advanced = is("advanced-closed", "unrelated", "ancestry-unavailable", "unmarked");
-      const commitPath = `repos/openclaw/openclaw/git/commits/${NEW_HEAD}`;
-      const comparePath = `repos/openclaw/openclaw/compare/${NEW_HEAD}...${advancedHead}?per_page=1`;
-      const reads = new Set<string>();
-      const replies = [
-        [
-          comparePath,
-          is("ancestry-unavailable")
-            ? commandResult("", 1)
-            : jsonResult({ sha: is("unrelated") ? OLD_HEAD : NEW_HEAD }),
-        ],
-        [
-          commitPath,
-          is("unavailable")
-            ? commandResult("", 1)
-            : jsonResult({
-                sha: NEW_HEAD,
-                tree: { sha: is("old-tree") ? "e".repeat(40) : WORKSPACE_TREE },
-                parents: [{ sha: OLD_HEAD }],
-                message: `OpenClaw-Publication: ${is("wrong-marker") ? "another-request" : requestId}`,
-              }),
-        ],
-        [
-          "state=all",
-          jsonResult(
-            is("missing")
-              ? []
-              : [
-                  pullRequest({
-                    state: is("advanced-closed") ? "closed" : "open",
-                    body: is("unmarked")
-                      ? "Another publication"
-                      : `<!-- openclaw-publication:${requestId} -->`,
-                    headSha: advanced ? advancedHead : NEW_HEAD,
-                  }),
-                ],
-          ),
-        ],
-      ] as const;
-      seedLocalPublication(database, { requestId, status: "publishing", requester: null });
-      interceptTransport(async (argv, options, transport) => {
-        const reply = replies.find(([endpoint]) => argv.includes(endpoint));
-        if (!reply) {
-          return await transport(argv, options);
-        }
-        reads.add(reply[0]);
-        return reply[1];
-      });
-      const coordinator = createTestGitHubPublicationCoordinator({
-        placements: createWorkerSessionPlacementStore({ database }),
-      });
-      const recovery = coordinator.resumeSessionRequests();
-      if (is("missing", "unavailable", "unrelated", "ancestry-unavailable", "unmarked")) {
-        await expect(recovery).rejects.toBeInstanceOf(AggregateError);
-        expect(["requested", "publishing"]).toContain(
-          (await coordinator.readAsync(requestId))?.status,
-        );
-      } else {
-        await recovery;
-      }
-      if (is("accepted", "advanced-closed")) {
-        await expectResult(coordinator, requestId, {
-          status: "published",
-          url: pullRequest().url,
-          headCommit: NEW_HEAD,
-        });
-      } else {
-        expect((await coordinator.readAsync(requestId))?.status).not.toBe("published");
-        expect(readGitHubPublicationRequest(database.db, { requestId })).toMatchObject({
-          head_commit: NEW_HEAD,
-          workspace_tree: WORKSPACE_TREE,
-        });
-      }
-      if (advanced && !is("unmarked")) {
-        expect(reads.has(comparePath)).toBe(true);
-      }
-      expect(reads.has(commitPath)).toBe(true);
-      if (!is("unavailable", "old-tree", "wrong-marker")) {
-        expect(reads.has("state=all")).toBe(true);
-      }
-      expect(
-        mocks.runCommand.mock.calls.some(
-          ([argv]) => argv.includes("push") || argv.includes("POST"),
-        ),
-      ).toBe(false);
-    },
-  );
-
-  it.each(backends)(
+  // The local flow has no readback recovery: a retry finds the PR by its head branch.
+  it.each(["repository"] as const)(
     "keeps an accepted %s PR recoverable after revocation and an unavailable readback",
     async (backend) => {
       const f = await fixture(backend);
-      const local = f.local;
       const writes: string[][] = [];
       let responseLost = false;
       let readbackAvailable = false;
       let unavailableReads = 0;
-      let localAccepted: ReturnType<typeof pullRequest> | undefined;
       interceptTransport(async (argv, options, transport) => {
         if (
           argv.includes("push") ||
@@ -823,20 +646,8 @@ describe("shared GitHub publication requester authority", () => {
           unavailableReads += 1;
           return commandResult("", 1);
         }
-        if (localAccepted && argv.includes("state=all")) {
-          return jsonResult([localAccepted]);
-        }
         const result = await transport(argv, options);
         if (argv.includes("POST") && argv.some((arg) => arg.endsWith("/pulls"))) {
-          if (local) {
-            const payload = JSON.parse(options!.input!);
-            localAccepted = pullRequest({
-              headSha: await local.git("rev-parse", "HEAD"),
-              body: payload.body,
-              baseRef: payload.base,
-              url: JSON.parse(result.stdout.toString("utf8")).html_url,
-            });
-          }
           responseLost = true;
           throw new Error("Synthetic lost PR response");
         }
@@ -844,18 +655,9 @@ describe("shared GitHub publication requester authority", () => {
       });
       const idempotencyKey = "lost-pr-response";
       const publication = request(f, idempotencyKey);
-      let requestId: string;
-      if (backend === "local") {
-        await expect(publication).rejects.toBeInstanceOf(GitHubPublicationRecoveryPendingError);
-        requestId = readGitHubPublicationRequest(f.database.db, {
-          sessionId: f.session.sessionId,
-          idempotencyKey,
-        })!.request_id;
-      } else {
-        const accepted = await publication;
-        expect(accepted.status).toBe("requested");
-        requestId = accepted.requestId;
-      }
+      const accepted = await publication;
+      expect(accepted.status).toBe("requested");
+      const requestId = accepted.requestId;
       expect(responseLost).toBe(true);
       expect(f.readReceipt(requestId)?.pull_request_url).toBeNull();
       const acceptedWrites = [...writes];

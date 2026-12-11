@@ -160,6 +160,12 @@ export function deriveSessionName(command: string): string | undefined {
   return `${stripQuotes(verb)} ${cleaned}`;
 }
 
+export function formatProcessListLabel(command: string): string {
+  const oneLine = command.replace(/\s+/g, " ").trim();
+  const name = deriveSessionName(oneLine);
+  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
+}
+
 function tokenizeCommand(command: string): string[] {
   const matches = command.match(/(?:[^\s"']+|"(?:\\.|[^"\\])*"|'[^']*')+/g) ?? [];
   return matches.map((token) => stripQuotes(token)).filter(Boolean);
