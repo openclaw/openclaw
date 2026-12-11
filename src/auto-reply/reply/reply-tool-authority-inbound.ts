@@ -331,7 +331,7 @@ function applyReplyToolAuthorityOverlay(
       ...projected.run,
       requesterOrigin: captureRequesterOrigin({
         ...overlay,
-        operatorProfileId: overlay.operatorAuthority?.profileId ?? overlay.operatorProfileId,
+        operatorProfileId: overlay.operatorAuthority?.profileId,
         sessionKey: snapshot.run.sessionKey,
       }),
       conversationToolPolicy: overlay.conversationToolPolicy,
