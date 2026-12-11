@@ -20,6 +20,7 @@ import { captureOpenClawStateReadContext } from "../state/openclaw-state-worker-
 import type {
   TrajectoryRuntimeRetentionInput,
   TrajectoryRuntimeRetentionPlan,
+  TrajectoryRuntimeRetentionPolicy,
 } from "./runtime-retention.contract.js";
 import {
   trajectoryRuntimeRetentionDue,
@@ -37,15 +38,11 @@ const MAX_ARCHIVE_BATCHES_PER_SWEEP = 128;
 export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   identity: AgentDatabaseExecutionFileIdentity;
   options: OpenClawAgentDatabaseOptions;
-  input: TrajectoryRuntimeRetentionInput;
+  sessionId: string;
+  readRetentionPolicy: () => TrajectoryRuntimeRetentionPolicy;
   assertCurrent?(this: void): void;
 }): Promise<void> | undefined {
-  const { identity, options, assertCurrent: assertSourceCurrent } = params;
-  const input = {
-    sessionId: params.input.sessionId,
-    maxGlobalRuntimeBytes: params.input.maxGlobalRuntimeBytes,
-    trajectoryArchiveGuard: params.input.trajectoryArchiveGuard,
-  };
+  const { identity, options, readRetentionPolicy, assertCurrent: assertSourceCurrent } = params;
   // The executor reuses this receipt object until its physical owner retires.
   const state = trajectoryRuntimeRetentionState(identity);
   if (state.pending) {
@@ -117,6 +114,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
     let archiveLagMs: number | null = null;
     let archiveBackfillComplete: boolean | undefined;
     let headroom: number | undefined;
+    let input: TrajectoryRuntimeRetentionInput | undefined;
     try {
       const retained = await captureOpenClawAgentDatabaseExecutionAsync(options, {
         expectedIdentity: identity,
@@ -127,8 +125,24 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
         retained.assertCurrent();
         assertSourceCurrent?.();
       };
+      await nextTurn(undefined, { signal: controller.signal });
+      const policy = readRetentionPolicy();
+      input = { sessionId: params.sessionId, ...policy };
+      const assertPolicyCurrent = () => {
+        const live = readRetentionPolicy();
+        if (
+          live.trajectoryArchiveGuard !== policy.trajectoryArchiveGuard ||
+          live.maxGlobalRuntimeBytes !== policy.maxGlobalRuntimeBytes
+        ) {
+          state.retryAt = Date.now();
+          throw new Error(
+            "Trajectory retention policy changed during sweep; retrying on the next append",
+          );
+        }
+      };
       const execute = async <T>(operation: (worker: AgentDatabaseExecutionScope) => Promise<T>) => {
         assertCurrent();
+        assertPolicyCurrent();
         const result = await runOpenClawAgentWorkerWrite(
           options,
           () =>
@@ -141,6 +155,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
                     (request, grant) => {
                       binding.authorize(request);
                       assertCurrent();
+                      assertPolicyCurrent();
                       if (!grant()) {
                         throw new Error("Trajectory retention authority expired");
                       }
@@ -159,8 +174,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
         }
         return result;
       };
-      await nextTurn(undefined, { signal: controller.signal });
-      if (input.trajectoryArchiveGuard) {
+      if (policy.trajectoryArchiveGuard) {
         for (let index = 0; index < MAX_ARCHIVE_BATCHES_PER_SWEEP; index++) {
           const progress = await execute((worker) =>
             worker.execute({ type: "trajectory.archive.advance", input: { now } }),
@@ -226,7 +240,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
       outcome = controller.signal.aborted ? "revoked" : `deferred: ${String(error)}`;
     } finally {
       const summary = `Trajectory retention for agent ${options.agentId}: ${outcome}; deleted ${deleted} runs (${deletedBytes} logical bytes)`;
-      const archive = input.trajectoryArchiveGuard
+      const archive = input?.trajectoryArchiveGuard
         ? `; archive lag ms=${archiveLagMs ?? "none"}, backfill complete=${archiveBackfillComplete ?? "unknown"}, logical headroom bytes=${headroom ?? "unknown"}`
         : "";
       if (outcome.startsWith("deferred:") || (headroom !== undefined && headroom < 0)) {

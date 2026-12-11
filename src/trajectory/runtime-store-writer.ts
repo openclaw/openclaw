@@ -20,6 +20,7 @@ import {
 } from "../config/sessions/session-actor-storage-binding.js";
 import { isNativeSessionEntryRead } from "../config/sessions/session-entry-read-request.js";
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import {
@@ -36,6 +37,7 @@ import {
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
 } from "../state/openclaw-agent-write-admission.js";
+import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
 import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js";
 import { createMemoryTrajectoryRuntimeSink } from "./runtime-store-memory.js";
 import type {
@@ -52,8 +54,7 @@ import type { TrajectoryEvent } from "./types.js";
 type TrajectoryRuntimeSinkParams = {
   env: NodeJS.ProcessEnv;
   maxRuntimeFileBytes: number;
-  maxGlobalRuntimeBytes?: number;
-  trajectoryArchiveGuard?: boolean;
+  readRetentionPolicy?: () => TrajectoryRuntimeRetentionPolicy;
   sessionFile?: string;
   sessionId: string;
   sessionKey?: string;
@@ -61,6 +62,8 @@ type TrajectoryRuntimeSinkParams = {
   assertCommitAllowed?: () => void;
   sessionActor?: SessionActorStorageBinding;
 };
+
+let warnedSharedArchiveStore = false;
 
 function captureTrajectoryTarget(params: TrajectoryRuntimeSinkParams) {
   return params.sessionTarget
@@ -202,6 +205,20 @@ function buildSqliteTrajectoryRuntimeSink(
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
   const databaseOptions =
     preparedDatabase ?? toDatabaseOptions(resolveSqliteReadScope({ ...marker, env }));
+  const sharedStore = resolveUnsuffixedSqliteTargetFromSessionStorePath(marker.storePath).shared;
+  const readRetentionPolicy = (): TrajectoryRuntimeRetentionPolicy => {
+    const policy = params.readRetentionPolicy?.() ?? {};
+    if (!sharedStore || !policy.trajectoryArchiveGuard) {
+      return policy;
+    }
+    if (!warnedSharedArchiveStore) {
+      warnedSharedArchiveStore = true;
+      createSubsystemLogger("trajectory").warn(
+        "Trajectory archive guard requires per-agent SQLite stores. The shared store keeps ordinary trajectory retention.",
+      );
+    }
+    return { maxGlobalRuntimeBytes: policy.maxGlobalRuntimeBytes, trajectoryArchiveGuard: false };
+  };
   let pendingEvents = new Map<SerializedTrajectoryEvent, number>();
   let queuedBytes = 0;
   let discardPrevious = false;
@@ -211,10 +228,10 @@ function buildSqliteTrajectoryRuntimeSink(
   let unsettledAppend: SqliteWorkerError | undefined;
   const trimPending = () => {
     if (
-      params.trajectoryArchiveGuard &&
       !discardPrevious &&
       queuedBytes > params.maxRuntimeFileBytes &&
-      pendingEvents.size > 1
+      pendingEvents.size > 1 &&
+      readRetentionPolicy().trajectoryArchiveGuard
     ) {
       createSubsystemLogger("trajectory").warn(
         `Trajectory archive capture queue exceeded its byte limit; uncommitted events will be discarded (queuedBytes=${queuedBytes}, maxBytes=${params.maxRuntimeFileBytes}).`,
@@ -258,10 +275,9 @@ function buildSqliteTrajectoryRuntimeSink(
               events,
               discardPrevious: batch.discardPrevious,
               maxRuntimeBytes: params.maxRuntimeFileBytes,
-              maxGlobalRuntimeBytes: params.maxGlobalRuntimeBytes,
-              trajectoryArchiveGuard: params.trajectoryArchiveGuard,
               sessionId: marker.sessionId,
             },
+            readRetentionPolicy,
             params.assertCommitAllowed,
             (outcome) => {
               if (outcome === "committed") {
@@ -337,10 +353,12 @@ function buildSqliteTrajectoryRuntimeSink(
 async function appendSqliteTrajectoryRuntimeEventsInWorker(
   options: OpenClawAgentDatabaseOptions,
   input: SqliteTrajectoryRuntimeAppend,
+  readRetentionPolicy: () => TrajectoryRuntimeRetentionPolicy,
   assertCommitAllowed: (() => void) | undefined,
   settle: (outcome: "committed" | "unknown") => void,
 ): Promise<void> {
   const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+  let archiveGuard: boolean | undefined;
   const assertCurrent = () => {
     execution.assertCurrent();
     assertCommitAllowed?.();
@@ -358,6 +376,14 @@ async function appendSqliteTrajectoryRuntimeEventsInWorker(
             transaction = { admission, retained };
           }
           assertCurrent();
+          if (
+            archiveGuard !== undefined &&
+            Boolean(readRetentionPolicy().trajectoryArchiveGuard) !== archiveGuard
+          ) {
+            throw new Error(
+              "Trajectory archive policy changed during append; retry with current policy",
+            );
+          }
           if (!grant()) {
             throw new Error("Trajectory append authority expired");
           }
@@ -376,9 +402,10 @@ async function appendSqliteTrajectoryRuntimeEventsInWorker(
         let completed = false;
         let committedWindow: TrajectoryRuntimeWindowFacts;
         try {
+          archiveGuard = readRetentionPolicy().trajectoryArchiveGuard === true;
           committedWindow = await worker.execute({
             type: "trajectory.events.append",
-            input: { ...input, windowFacts },
+            input: { ...input, windowFacts, trajectoryArchiveGuard: archiveGuard },
           });
           completed = true;
         } finally {
@@ -407,7 +434,8 @@ async function appendSqliteTrajectoryRuntimeEventsInWorker(
       void scheduleSqliteTrajectoryRuntimeRetention({
         identity,
         options,
-        input,
+        sessionId: input.sessionId,
+        readRetentionPolicy,
         assertCurrent: assertCommitAllowed,
       });
     }

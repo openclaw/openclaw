@@ -445,7 +445,9 @@ export const AGENT_V14_BOARD_SCHEMA_SQL = OPENCLAW_AGENT_BOARD_SCHEMA_SQL;
 const OPENCLAW_AGENT_SCHEMA_WITHOUT_BOARD_SQL = withLegacyAgentIndexes(
   withoutTrajectoryPayloadColumns(
     withLegacyAgentMemoryRevisionTriggers(
-      withoutAgentColdArchiveChunks(AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES),
+      withoutAgentColdArchiveChunks(
+        withoutAgentTrajectoryArchive(AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES),
+      ),
     ),
   ),
 ).replace(OPENCLAW_AGENT_BOARD_SCHEMA_SQL, "");

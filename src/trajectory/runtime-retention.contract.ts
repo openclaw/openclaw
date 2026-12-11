@@ -1,9 +1,12 @@
 import type { DatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
 
-export type TrajectoryRuntimeRetentionInput = {
-  sessionId: string;
+export type TrajectoryRuntimeRetentionPolicy = {
   maxGlobalRuntimeBytes?: number;
   trajectoryArchiveGuard?: boolean;
+};
+
+export type TrajectoryRuntimeRetentionInput = TrajectoryRuntimeRetentionPolicy & {
+  sessionId: string;
 };
 
 export function readTrajectoryRuntimeRetentionLease(attachment: unknown): Int32Array {
