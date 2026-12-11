@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -24,7 +25,6 @@ import {
   SessionMutationPreemptTimeoutError,
 } from "../../sessions/session-controller.lifecycle.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
-import { hasPreparedGatewayDeviceAuthority } from "../device-revocation.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
@@ -71,10 +71,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
     const requestedAgentId = requestedAgent.agentId;
     const compatibilityDefaultAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
     let capturedOperator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
-    const assertRequestCurrent = () => {
-      requestAuthority.assertCurrent();
-      capturedOperator?.authority.assertCurrent();
-    };
+    const assertRequestCurrent = () => requestAuthority.assertCurrent();
     try {
       const target = await resolveGatewaySessionStoreTargetInWorker({
         cfg,
@@ -155,7 +152,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         canonicalKey: target.canonicalKey,
         sessionId,
         agentId: requestedAgentId,
-        defaultAgentId: compatibilityDefaultAgentId,
         signal: abortSignal,
         liveRuns: "preempt",
       });
@@ -173,6 +169,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         preempt: {
           activeRun: "abort-if-abortable",
           waitingInputs: "keep",
+          cause: "compact",
           shouldPreempt: () => admissionError === undefined && compactionNoopReason === undefined,
         },
         assertCurrent: assertRequestCurrent,
@@ -270,9 +267,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                   requestAuthority.assertCurrent,
                 assertHostCurrent: () => {
                   signal?.throwIfAborted();
-                  if (!hasPreparedGatewayDeviceAuthority(client, hasCurrentClientAuthority)) {
-                    throw new Error("Gateway requester authority changed");
-                  }
                 },
                 expectedLifecycleRevision: lifecycleRevision,
                 expectedSource: target.capturedReadSource,
@@ -369,6 +363,11 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                       }
                     : undefined,
                 sourceAuthority: { assertActive, operatorAuthority: capturedOperator?.authority },
+                // The same owner chat runs record: Stop authorizes other devices against it.
+                requester: {
+                  connectionId: normalizeOptionalString(client?.connId),
+                  deviceId: normalizeOptionalString(client?.connect?.device?.id),
+                },
                 onCommitted: (accepted) => {
                   expectedEntry = accepted.entry;
                 },

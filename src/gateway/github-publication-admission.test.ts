@@ -396,7 +396,9 @@ describe("project issue creation through the guest tool and registered Gateway m
       .mockResolvedValue(commandResult(JSON.stringify({ number: 7, url, authorId: 42 })));
     const registry = createRequestGatewayMethodRegistry();
     const context = createGatewayRequestContext(
-      makeContextParams({ getAttachedGatewayMethodRegistry: () => registry }),
+      makeContextParams({
+        getAttachedGatewayMethodRegistry: () => registry,
+      }),
     );
     const invoke = async (args: Record<string, unknown>, client = f.guestSource.client) => {
       const operator = await prepareGatewayOperatorRunAuthority({
@@ -487,5 +489,23 @@ describe("project issue creation through the guest tool and registered Gateway m
     mocks.runCommand.mockRejectedValue(new Error("connection closed"));
     await expect(invoke(input)).rejects.toThrow(/unconfirmed.*check.*issues before submitting/i);
     expect(mocks.runCommand).toHaveBeenCalledTimes(1);
+  });
+  it("posts a guest comment only in its registered project", async () => {
+    const body = "Fixed in **main**.";
+    const comment = { action: "create_comment", issueNumber: 7, body };
+    const commentUrl = "https://github.com/Example/Handbook/pull/7#issuecomment-900";
+    const { invoke, visibility } = await fixture();
+    mocks.runCommand.mockResolvedValue(
+      commandResult(JSON.stringify({ id: 900, url: commentUrl, body, authorId: 42 })),
+    );
+    await expect(invoke(comment)).resolves.toMatchObject({
+      details: { status: "posted", url: commentUrl },
+    });
+    visibility.mockImplementation(async () => Response.json({ visibility: "private" }));
+    await expect(invoke(comment)).rejects.toThrow(/no registered GitHub repository available/);
+    expect(mocks.runCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["POST", "repos/example/handbook/issues/7/comments"]),
+      expect.objectContaining({ input: JSON.stringify({ body }) }),
+    );
   });
 });

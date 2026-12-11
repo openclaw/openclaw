@@ -10,6 +10,7 @@ const accounts = "src/state/user-model-accounts.ts";
 const profileMerge = "src/state/user-profiles-merge.ts";
 const profileWrites = "src/state/user-profile-writes.worker.ts";
 const profileWorker = "src/state/user-profiles.worker.ts";
+const openClawIdProfiles = "src/state/user-profile-openclaw-id.worker.ts";
 const authWorker = "src/agents/auth-profiles/store.worker.ts";
 const selectionSdk = "src/gateway/model-account-connect.ts";
 const githubSecrets = "src/secrets/store/secret-store-hidden-github.kernel.ts";
@@ -550,10 +551,17 @@ const nativeSdkExports = new Map<string, readonly string[]>([
 // Exact edges, not worker-file exemptions: every new entry needs an owner audit.
 const callers = new Map<string, readonly string[]>([
   ...publicationWriters,
-  ...["addSessionMember", "removeSessionMember"].map((name): [string, string[]] => [
-    key(sessionMembers, name),
-    [key("src/config/sessions/session-sharing-store.worker.ts", "bindSqliteWorkerBackend/execute")],
-  ]),
+  ...["addSessionMember", "setSessionMemberAccess", "removeSessionMember"].map(
+    (name): [string, string[]] => [
+      key(sessionMembers, name),
+      [
+        key(
+          "src/config/sessions/session-sharing-store.worker.ts",
+          "bindSqliteWorkerBackend/execute",
+        ),
+      ],
+    ],
+  ),
   [
     key(sessionMembers, "addSessionMemberInTransaction"),
     [
@@ -682,9 +690,16 @@ const callers = new Map<string, readonly string[]>([
     [key(profileWorker, "userProfiles.modelAccount.enrollAuthorization")],
   ],
   [key(accounts, "mergeUserModelAccounts"), [key(profileMerge, "mergeUserProfiles")]],
+  // OpenClaw ID approval folds an unlinked invite placeholder into the invitee's existing
+  // profile; the placeholder never signed in, so it holds no personal credentials of its own.
   [
     key(profileMerge, "mergeUserProfiles"),
-    ["mergeProfiles", "linkEmail", "syncGitHubIdentity"].map((name) => key(profileWrites, name)),
+    [
+      ...["mergeProfiles", "linkEmail", "syncGitHubIdentity"].map((name) =>
+        key(profileWrites, name),
+      ),
+      key(openClawIdProfiles, "linkOpenClawIdUserProfile"),
+    ],
   ],
   [key(profileWrites, "mergeProfiles"), [key(profileWorker, "userProfiles.merge")]],
   [key(profileWrites, "linkEmail"), [key(profileWorker, "userProfiles.linkEmail")]],
@@ -737,10 +752,9 @@ const sinks = new Map<string, number>([
     ),
     2,
   ],
-  ...["addSessionMemberInTransaction", "removeSessionMember"].map((name): [string, number] => [
-    key(sessionMembers, name),
-    1,
-  ]),
+  ...["addSessionMemberInTransaction", "setSessionMemberAccess", "removeSessionMember"].map(
+    (name): [string, number] => [key(sessionMembers, name), 1],
+  ),
   ...[
     "clearSessionCollaborationForKey",
     "copySessionNodeArtifactsForRepair",
@@ -801,6 +815,8 @@ const sinks = new Map<string, number>([
     1,
   ],
   [key("src/secrets/store/secret-store-github-handoff.worker.ts", "githubSetup.consume"), 1],
+  // One writeAdmitted upsert. The registry-derived name cannot select another identity secret.
+  [key("src/secrets/store/secret-store-clawhub-template.worker.ts", "templateClawHub.write"), 1],
   // Purge removes already-deleted rows and expiring GitHub handoffs, never live credentials.
   [
     key(
@@ -922,6 +938,10 @@ function conflictUpdateMayIncludeAuthKey(
 }
 
 const credentialCommandOwners = new Map([
+  [
+    "templateClawHub.write",
+    key("src/secrets/store/secret-store-clawhub-template.ts", "savePersonalTemplateClawHubToken"),
+  ],
   [
     "machineState.write",
     key("src/state/config-machine-state-async.ts", "writeConfigMachineStateAsync"),

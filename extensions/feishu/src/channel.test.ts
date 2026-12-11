@@ -1401,4 +1401,3 @@ describe("Feishu topic routing", () => {
     await expect(run("search", {})).rejects.toThrow('Unsupported Feishu action: "search"');
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

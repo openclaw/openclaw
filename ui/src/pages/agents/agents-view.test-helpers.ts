@@ -12,9 +12,7 @@ type AgentsViewProps = Parameters<typeof Agents>[0];
 type AgentFilesProps = Parameters<typeof AgentFiles>[0];
 
 export function primaryModelPicker(container: ParentNode) {
-  return container.querySelector<HTMLElement>(
-    'openclaw-select-picker:has([role="listbox"][aria-label^="Primary model"])',
-  );
+  return container.querySelector<HTMLElement>("openclaw-select-picker:has(#agent-primary-model)");
 }
 
 export const inertAgentFileControls = {
@@ -91,6 +89,8 @@ export function createAgentViewTestProps(
     basePath: "",
     listRead: null,
     selectedAgentId: "beta",
+    unavailableAgentId: null,
+    onOpenAgents: () => undefined,
     memoryTarget: {
       read: () => (overrides.selectedAgentId === undefined ? "beta" : overrides.selectedAgentId),
       subscribe: () => () => {},
@@ -131,7 +131,10 @@ export function createAgentViewTestProps(
       onModelChange: () => false,
       onDecisionModelChange: () => false,
       onUtilityModelChange: () => false,
+      onSubagentModelChange: () => false,
       onThinkingDefaultChange: () => false,
+      onFastModeDefaultChange: () => false,
+      onUtilityFallbacksChange: () => false,
       onModelFallbacksChange: () => false,
       onModelCatalogOpen: () => undefined,
       onIdentityFieldChange: () => undefined,
@@ -149,15 +152,16 @@ export function createAgentViewTestProps(
       onDisableAll: () => false,
     },
     tools: {
+      targetAnchorId: "",
+      rawDraftPending: false,
       readCatalog: () => null,
-      readEffective: () => null,
-      effectivePreview: null,
-      effectiveRequest: null,
+      effectiveTools: { result: null, pending: false, failed: false },
       catalogRequest: null,
       onRetryCatalog: () => undefined,
       onOpenGitHubConnections: () => undefined,
       githubIdentity: githubIdentityViewFixture(),
       runtimeSessionKey: "main",
+      runtimeSessionTitle: undefined,
       runtimeSessionMatchesSelectedAgent: false,
       onProfileChange: () => undefined,
       onOverridesChange: () => undefined,

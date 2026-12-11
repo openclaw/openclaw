@@ -25,6 +25,8 @@ import {
   resolvePendingInputHistoryLimit,
   selectPendingInputHistoryPage,
   parseSessionPendingInputMessage,
+  projectSessionPendingInputCustody,
+  restagePendingInputMessageJson,
 } from "./session-pending-input-value.js";
 import type {
   SessionInputCompletion,
@@ -42,7 +44,7 @@ export function createSessionActorMemoryPending(
     admit(stage: "transaction" | "commit", grant: PendingInputCustodyGrant): void;
   },
 ) {
-  const owns = (input: PendingIdentity) =>
+  const owns = (input: Pick<PendingIdentity, "sessionKey" | "sessionId">) =>
     input.sessionKey === state.hot.target.sessionKey &&
     state.hot.entry?.sessionId === input.sessionId;
   const pending = (input: PendingIdentity) => {
@@ -162,8 +164,13 @@ export function createSessionActorMemoryPending(
       );
       const total =
         query.id === undefined && query.includeTotal !== false ? rows.length : undefined;
+      const entry = state.hot.entry;
+      const runState =
+        query.includeQueueObservation && entry?.sessionId === query.sessionId
+          ? { status: entry.status, lastRunId: entry.lastRunId }
+          : undefined;
       if (total === 0) {
-        return { rows: [], total };
+        return { rows: [], total, ...(runState && { runState }) };
       }
       const limit = resolvePendingInputHistoryLimit(query.limit);
       const page = rows
@@ -184,6 +191,10 @@ export function createSessionActorMemoryPending(
       return {
         rows: structuredClone(page.slice(0, selected.length)),
         total,
+        ...(query.includeQueueObservation && {
+          hasQueuedInput: rows.some((row) => row.state === "queued"),
+          runState,
+        }),
         currentSessionId:
           page.length && query.sessionKey === state.hot.target.sessionKey
             ? state.hot.entry?.sessionId
@@ -202,7 +213,23 @@ export function createSessionActorMemoryPending(
         )
         .toSorted((left, right) => left.seq - right.seq)
         .slice(0, 51);
-      return projectPendingInputReceipts(rows);
+      const receipts = projectPendingInputReceipts(rows);
+      if (!owns(input)) {
+        return receipts;
+      }
+      const pendingRunIds = new Set(rows.map((row) => row.run_id));
+      for (const runId of runIds) {
+        if (pendingRunIds.has(runId)) {
+          continue;
+        }
+        const identity = state.hot.transcript.idempotency.findLast(
+          ({ key }) => key === `${runId}:user`,
+        );
+        if (identity) {
+          receipts.push({ runId, state: "consumed", consumedByEventId: identity.eventId });
+        }
+      }
+      return receipts;
     },
     mutate(input: PendingInputMutation): PendingInputMutationReceipt {
       if (
@@ -248,7 +275,7 @@ export function createSessionActorMemoryPending(
       };
       const grant: PendingInputCustodyGrant = {
         kind: "pending-input-settlement-custody",
-        candidate: row && structuredClone(row),
+        candidate: row && projectSessionPendingInputCustody(row),
         receipt,
         ...(input.kind !== "finish" && input.authorityAgentId
           ? { authority: authority(input.authorityAgentId) }
@@ -260,6 +287,8 @@ export function createSessionActorMemoryPending(
           ? {
               ...row,
               state: "queued",
+              // Like the SQL kernel: an adopted owed row takes the new bytes.
+              message_json: restagePendingInputMessageJson(row.message_json, input.messageJson),
               run_id: input.runId,
               lifecycle_generation: input.lifecycleGeneration,
               end_cause: null,
@@ -287,6 +316,12 @@ export function createSessionActorMemoryPending(
             };
         state.pendingInputs.set(input.idempotencyKey, staged);
         receipt.stagedInput = structuredClone(staged);
+        for (const key of input.absorbedIdempotencyKeys ?? []) {
+          const absorbed = state.pendingInputs.get(key);
+          if (absorbed?.state === "queued" && absorbed.consumed_event_id === null) {
+            state.pendingInputs.delete(key);
+          }
+        }
       } else if (input.kind === "complete") {
         const retained = completion(input);
         if (
@@ -332,7 +367,7 @@ export function createSessionActorMemoryPending(
         }
       }
       state.hot.pendingInputs = [...state.pendingInputs.values()].map(
-        ({ message_json: _message, ...value }) => value,
+        projectSessionPendingInputCustody,
       );
       state.hot.completionKeys = [...state.completions.keys()];
       options.admit("commit", grant);

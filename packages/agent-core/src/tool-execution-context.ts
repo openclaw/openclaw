@@ -18,6 +18,7 @@ export interface AgentToolExecutionContext {
 }
 
 const activeToolExecution = new AsyncLocalStorage<AgentToolExecutionContext>();
+
 const inputScopeByInvocation = new WeakMap<AssistantMessage, WeakMap<AgentToolCall, object>>();
 
 /** Bind before awaited admission; later input must not relabel an in-flight call. */

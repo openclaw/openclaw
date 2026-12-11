@@ -1,6 +1,10 @@
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { flush } from "solid-js";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import * as toast from "../../lib/toast.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import * as avatarImage from "./avatar-image.ts";
@@ -13,6 +17,12 @@ import {
 
 const avatar = "data:image/webp;base64,YXZhdGFy";
 const generated = { name: "Garden keeper", description: "A tiny gardener.", svg: "<svg/>" };
+
+function generationRejection(message: string) {
+  const error = new GatewayRequestError({ code: "INVALID_REQUEST", message });
+  retainGatewayResponsePayload(error, undefined);
+  return error;
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -163,15 +173,40 @@ it.each(["unusable", "too-detailed"] as const)(
   },
 );
 
-it("shows generation failures without changing the selected avatar", async () => {
-  const view = mount("Explorer", new Error("No model"));
-  await waitForFast(() => expect(view.query('[role="alert"]')?.textContent).toContain("No model"));
+it("keeps an unconfirmed generation outcome inline without a rejection toast", async () => {
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const view = mount(
+    "Explorer",
+    new GatewayProtocolRequestTimeoutError({
+      method: "agents.avatar.generate",
+      timeoutMs: 100_000,
+      requestSent: true,
+    }),
+  );
+  await waitForFast(() =>
+    expect(view.query('[role="alert"]')?.textContent).toContain("gateway request timed out"),
+  );
+  expect(notify).not.toHaveBeenCalled();
+  expect(view.props.onGenerate).toHaveBeenCalledOnce();
+  expect(view.props.onSelect).not.toHaveBeenCalled();
+});
+
+it("toasts a Gateway generation rejection once without inline duplication or replay", async () => {
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const view = mount("Explorer", generationRejection("No model"));
+  await waitForFast(() => expect(view.text()).not.toContain("Generating…"));
+  expect(notify).toHaveBeenCalledExactlyOnceWith({ severity: "error", message: "No model" });
+  expect(view.query('[role="alert"]')).toBeNull();
+  expect(view.query("textarea")).toHaveProperty("value", "Explorer");
+  expect(view.query(".avatar-picker__generate")).toHaveProperty("disabled", false);
+  expect(view.props.onGenerate).toHaveBeenCalledOnce();
   expect(view.props.onSelect).not.toHaveBeenCalled();
 });
 
 it.each(["success", "failure"] as const)(
   "lets a replacement generation settle before retired work (%s)",
   async (outcome) => {
+    const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
     const retired = createDeferred<GeneratedAvatar>();
     const replacement = { ...generated, name: "New garden keeper" };
     const generate = vi.fn().mockReturnValueOnce(retired.promise).mockResolvedValue(replacement);
@@ -185,13 +220,14 @@ it.each(["success", "failure"] as const)(
     if (outcome === "success") {
       retired.resolve(generated);
     } else {
-      retired.reject(new Error("Retired generation failed."));
+      retired.reject(generationRejection("Retired generation failed."));
     }
     await retired.promise.catch(() => undefined);
     await Promise.resolve();
     flush();
     expect(view.container.textContent).toContain(replacement.name);
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
     expect(view.props.onSelect).not.toHaveBeenCalled();
     view.click("Use avatar");
     expect(view.props.onSelect).toHaveBeenCalledExactlyOnceWith(avatar);

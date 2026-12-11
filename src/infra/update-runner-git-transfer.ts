@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { bindCommandStdinFile } from "../process/command-stdin-file.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { tryReadDiskSpace } from "./disk-space.js";
 import { ignoreMissingPath } from "./errno.js";
@@ -13,6 +14,7 @@ import type { RunStepOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
 const LARGE_CANDIDATE_PACK_WARNING_BYTES = 256 * 1024 * 1024;
+const MAX_TRANSFER_INPUT_BYTES = 256 * 1024 * 1024;
 
 function reportStep(step: RunStepOptions, result: UpdateStepResult, cleanup = false) {
   step.results?.push(result);
@@ -72,6 +74,7 @@ export async function prepareGitCandidateTransfer(params: {
         const rawCommandResult = await step.runCommand(argv, {
           ...options,
           input,
+          maxOutputBytes: { stdout: MAX_TRANSFER_INPUT_BYTES },
           terminateOnOutputLimit: true,
         });
         const commandResult = await classifyPartialCloneGitFailure({
@@ -265,7 +268,7 @@ export async function prepareGitCandidateTransfer(params: {
         // pack until activation/rollback finishes, including source publication.
         argv: ["git", "-C", target.cwd, "index-pack", "--stdin", `--keep=${keepMessage}`],
         runCommand: (argv, options) =>
-          target.runCommand(argv, { ...options, stdinFileDescriptor: pack.handle.fd }),
+          target.runCommand(argv, { ...options, stdinFile: bindCommandStdinFile(pack) }),
       });
       if (isFailedUpdateStep(imported)) {
         return false;

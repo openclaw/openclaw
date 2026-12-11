@@ -153,7 +153,7 @@ function protectSession(
   const before = readSession(storePath, sessionKey);
   const { followup, target } = queueFollowup(storePath, sessionId, sessionKey, agentId, cfg);
   return {
-    cleanup: () => clearSessionQueues([sessionKey], target),
+    cleanup: () => clearSessionQueues([sessionKey], "reset", target),
     check: () => {
       expect(readSession(storePath, sessionKey)).toEqual(before);
       expect(getExistingFollowupQueue(sessionKey, target)?.items).toContain(followup);
@@ -189,7 +189,7 @@ async function rawChild(agentId: string) {
 }
 
 it("cancelling a watched main/global child preserves the newer foreign row and other work", async () => {
-  const { cfg, children } = await prepareWatchedRawChildren();
+  const { cfg, children } = await prepareRawChildren();
   expect(() => resolveSessionAgentId({ config: cfg, sessionKey: "global" })).toThrow(
     AgentSelectionRequiredError,
   );
@@ -244,7 +244,7 @@ it("cancelling a watched main/global child preserves the newer foreign row and o
     expect(getExistingFollowupQueue("global", foreignTarget)?.items).toContain(followup);
     expect(childSource.controller.signal.aborted).toBe(true);
     expect(foreignTurn).not.toHaveBeenCalled();
-    clearSessionQueues(["global"], foreignTarget, [followup.controllerInput!]);
+    clearSessionQueues(["global"], "reset", foreignTarget, [followup.controllerInput!]);
     await detachActiveEmbeddedRun(foreignId, foreignHandle, "global");
     expect(await outcome).toEqual([
       { status: "fulfilled", value: "foreign command survived" },
@@ -254,14 +254,14 @@ it("cancelling a watched main/global child preserves the newer foreign row and o
   } finally {
     childAdmission.release();
     childSource.cleanup();
-    clearSessionQueues(["global"], childTarget);
-    clearSessionQueues(["global"], foreignTarget);
+    clearSessionQueues(["global"], "reset", childTarget);
+    clearSessionQueues(["global"], "reset", foreignTarget);
     await detachActiveEmbeddedRun(foreignId, foreignHandle, "global");
     await outcome;
   }
 });
 
-async function prepareWatchedRawChildren() {
+async function prepareRawChildren() {
   const cfg = rawConfig();
   setRuntimeConfigSnapshot(cfg);
   let sequence = 0;
@@ -288,10 +288,9 @@ async function prepareWatchedRawChildren() {
       sessionKey: "global",
       message: `Continue ${agentId}`,
       mode,
-      watch: true,
       timeoutSeconds: 0,
     });
-  expectAccepted(await send("main", "main-turn"), { watched: false });
+  expectAccepted(await send("main", "main-turn"));
   expectAccepted(await send("research", "research-turn"));
   return { cfg, children, send };
 }
@@ -319,7 +318,7 @@ it.each([
         : new Promise<never>(() => {}))) as never;
     });
     fixture.capture.mockImplementation(captureSubagentCompletionReply);
-    const { children } = await prepareWatchedRawChildren();
+    const { children } = await prepareRawChildren();
     for (const [agentId, { storePath }] of children) {
       await appendTranscriptMessage(transcriptScope(storePath, agentId), {
         message: {
@@ -364,40 +363,8 @@ it.each([
   },
 );
 
-it("numbers watched raw children independently and keeps their completion owner", async () => {
-  const { children, send } = await prepareWatchedRawChildren();
-  const { storePath, parentKey } = children.get("main")!;
-  const scope = sessionScope(storePath);
-  const entry = loadSessionEntry(scope)!;
-  const otherParentKey = "agent:main:dashboard:other";
-  await writeSession("main", otherParentKey, "main-other-parent");
-  // Retained completion custody survives a valid spawn-link change, not a missing ancestor.
-  await replaceSessionEntry(scope, {
-    ...entry,
-    spawnedBy: otherParentKey,
-    parentSessionKey: otherParentKey,
-    parentSessionId: "main-other-parent",
-    label: "Release notes draft",
-  });
-  expectAccepted(await send("main", "main-next-turn"));
-  expect(getSubagentRunByRunId("main-3")).toMatchObject({
-    childAgentId: "main",
-    label: "Release notes draft",
-    generation: 2,
-    requesterAgentId: "main",
-    requesterSessionKey: parentKey,
-    requesterTurnRunId: "main-next-turn",
-    completionRequesterSessionId: "main-parent",
-  });
-  expect(getSubagentRunByRunId("research-2")).toMatchObject({
-    generation: 1,
-    requesterTurnRunId: "research-turn",
-    execution: { status: "running" },
-  });
-});
-
-it("steers its watched raw child while another agent has a newer row", async () => {
-  const { cfg, children, send } = await prepareWatchedRawChildren();
+it("steers its raw child while another agent has a newer row", async () => {
+  const { cfg, children, send } = await prepareRawChildren();
   const caller = createSessionsSendTestCaller(children.get("main")!.parentKey);
   const { handle, queueMessage } = createDurableSessionsSendTestRun("main-1");
   const close = await setSessionsSendTestActiveRun(
@@ -435,10 +402,23 @@ it("steers its watched raw child while another agent has a newer row", async () 
   }
 });
 
-it.each(["main-3", "main-4"])(
-  "cancels queued followup %s while the active run and other followup complete",
-  async (cancelledRunId) => {
-    const { cfg, children, send } = await prepareWatchedRawChildren();
+const queuedFollowupIds = ["main-3", "main-4", "main-5"];
+it.each(
+  queuedFollowupIds.flatMap((first) =>
+    [
+      [first],
+      ...queuedFollowupIds
+        .filter((id) => id !== first)
+        .flatMap((second) => [
+          [first, second],
+          [first, second, ...queuedFollowupIds.filter((id) => id !== first && id !== second)],
+        ]),
+    ].map((cancelledRunIds) => ({ cancelledRunIds })),
+  ),
+)(
+  "cancels queued followups $cancelledRunIds while preserving active work and FIFO survivors",
+  async ({ cancelledRunIds }) => {
+    const { cfg, children, send } = await prepareRawChildren();
     const { storePath, parentKey } = children.get("main")!;
     const target = sessionTarget(storePath, "main-global");
     const entered = createDeferred();
@@ -476,7 +456,7 @@ it.each(["main-3", "main-4"])(
     const completed: string[] = [];
     const followups: Promise<string>[] = [];
     try {
-      for (const runId of ["main-3", "main-4"]) {
+      for (const runId of queuedFollowupIds) {
         expectAccepted(await send("main", "main-turn"), { runId });
         followups.push(
           withSessionTurn({ ...turn, controllerInput: reserve(runId) }, async () => {
@@ -487,23 +467,34 @@ it.each(["main-3", "main-4"])(
       }
       const outcomes = Promise.allSettled(followups);
       const sessionBefore = loadSessionEntry(sessionScope(storePath));
-      const cancelled = await cancelChild(cfg, parentKey, cancelledRunId);
-      expect(cancelled.details).toMatchObject({ found: true, killed: true });
-      expect(interrupted).not.toHaveBeenCalled();
-      expect(activeInput.abortSignal.aborted).toBe(false);
-      expect(completed).toEqual([]);
-      expect(loadSessionEntry(sessionScope(storePath))).toEqual(sessionBefore);
+      for (const runId of cancelledRunIds) {
+        const cancelled = await cancelChild(cfg, parentKey, runId);
+        expect(cancelled.details).toMatchObject({ found: true, killed: true });
+        expect(interrupted).not.toHaveBeenCalled();
+        expect(activeInput.abortSignal.aborted).toBe(false);
+        expect(completed).toEqual([]);
+        expect(loadSessionEntry(sessionScope(storePath))).toEqual(sessionBefore);
+      }
       release.resolve();
       await expect(active).resolves.toBe("active completed");
-      const survivor = cancelledRunId === "main-3" ? "main-4" : "main-3";
       expect(await outcomes).toMatchObject(
-        cancelledRunId === "main-3"
-          ? [{ status: "rejected" }, { status: "fulfilled", value: survivor }]
-          : [{ status: "fulfilled", value: survivor }, { status: "rejected" }],
+        queuedFollowupIds.map((runId) =>
+          cancelledRunIds.includes(runId)
+            ? { status: "rejected" }
+            : { status: "fulfilled", value: runId },
+        ),
       );
-      expect(completed).toEqual([survivor]);
-      expect(getSubagentRunByRunId(cancelledRunId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
-      expect(getSubagentRunByRunId(survivor)?.execution.endedAt).toBeUndefined();
+      expect(completed).toEqual(
+        queuedFollowupIds.filter((runId) => !cancelledRunIds.includes(runId)),
+      );
+      for (const runId of queuedFollowupIds) {
+        const run = getSubagentRunByRunId(runId);
+        if (cancelledRunIds.includes(runId)) {
+          expect(run?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+        } else {
+          expect(run?.execution.endedAt).toBeUndefined();
+        }
+      }
     } finally {
       release.resolve();
       await Promise.allSettled([active, ...followups]);
@@ -512,7 +503,7 @@ it.each(["main-3", "main-4"])(
 );
 
 it("keeps a watched registration current while the other raw owner commits", async () => {
-  const { send } = await prepareWatchedRawChildren();
+  const { send } = await prepareRawChildren();
   const entered = createDeferred();
   const release = createDeferred();
   fixture.interceptWorkerCommand((command) => {

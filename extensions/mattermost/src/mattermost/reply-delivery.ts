@@ -18,9 +18,8 @@ type MarkdownTableMode = Parameters<PluginRuntime["channel"]["text"]["convertMar
 
 /**
  * Result of `deliverMattermostReplyPayload`. Inbound delivery adapters use this
- * to distinguish a successful visible send from an intentionally suppressed
- * reasoning payload from a substantive payload that ended up sending nothing
- * (the silent-completion symptom in #80501).
+ * to distinguish three cases: a successful visible send, an intentionally
+ * suppressed reasoning payload, and a substantive payload that sent nothing.
  */
 export type MattermostReplyDeliveryOutcome = "reasoning_skipped" | "empty" | "text" | "media";
 
