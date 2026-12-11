@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -263,11 +264,12 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
     const warnings = await resolverWarnings();
     expect(warnings).toHaveLength(1);
-    const { runId } = JSON.parse(warnings[0])["1"] as { runId: string };
+    const warning = expectDefined(warnings[0], "reply resolver warning");
+    const { runId } = JSON.parse(warning)["1"] as { runId: string };
     expect(runId).toHaveLength(128);
     expect(runId).toContain("/safe/");
-    expect(warnings[0]).not.toContain(secret);
-    expect(warnings[0]).not.toContain("x".repeat(64));
+    expect(warning).not.toContain(secret);
+    expect(warning).not.toContain("x".repeat(64));
   });
 
   it.each([
@@ -321,9 +323,10 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       const warnings = await resolverWarnings();
       expect(warnings).toHaveLength(fails ? 1 : 0);
       if (fails) {
-        expect(warnings[0]).toContain('"failureKind":"timeout"');
-        expect(warnings[0]).not.toContain("private diagnostic fixture");
-        expect(JSON.parse(warnings[0])["1"]).not.toHaveProperty("runId");
+        const warning = expectDefined(warnings[0], "reply resolver warning");
+        expect(warning).toContain('"failureKind":"timeout"');
+        expect(warning).not.toContain("private diagnostic fixture");
+        expect(JSON.parse(warning)["1"]).not.toHaveProperty("runId");
       }
     },
   );
