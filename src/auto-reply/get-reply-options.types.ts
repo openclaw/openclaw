@@ -158,6 +158,7 @@ export type TurnAdoptionLifecycle = {
   admission?: TurnAdoptionAdmission;
   /** Transcript branch leaf from which this turn was admitted. */
   originatingLeafEntryId?: string | null;
+  onAdoptionFinalizing?: () => void;
   onAdopted: () => void | Promise<void>;
   /** Return false to reject followup enqueue. */
   onDeferred?: () => boolean | void;

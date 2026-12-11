@@ -15,6 +15,8 @@ import {
   type TelegramSupersedeAuthContext,
 } from "./telegram-ingress-supersede-auth.js";
 
+const TELEGRAM_OFFLINE_BACKLOG_SUPERSEDE_FENCE_MS = 60_000;
+
 function* telegramUpdateMessages(update: unknown) {
   const root = asOptionalObjectRecord(update);
   for (const key of ["message", "edited_message", "channel_post", "edited_channel_post"] as const) {
@@ -25,11 +27,35 @@ function* telegramUpdateMessages(update: unknown) {
   }
 }
 
-function isTelegramSessionResetCommand(rawText: string, botUsername?: string): boolean {
+export function isTelegramSessionResetCommand(rawText: string, botUsername?: string): boolean {
   const alias = maybeResolveTextAlias(
     normalizeCommandBody(rawText, botUsername ? { botUsername } : undefined),
   );
   return alias === "/new" || alias === "/reset";
+}
+
+function extractUpdateDateMs(update: unknown): number | undefined {
+  for (const msg of telegramUpdateMessages(update)) {
+    const rawDate = msg["date"];
+    if (typeof rawDate === "number" && Number.isFinite(rawDate) && rawDate > 0) {
+      return rawDate * 1000;
+    }
+  }
+  return undefined;
+}
+
+function isAgedOfflineBacklogEvent(
+  event: Pick<ChannelIngressQueueRecord<TelegramSpooledUpdatePayload>, "receivedAt" | "payload">,
+): boolean {
+  const msgDateMs = extractUpdateDateMs(event.payload.update);
+  if (msgDateMs === undefined) {
+    return false;
+  }
+  const receivedAtMs =
+    typeof event.payload.receivedAt === "number" && Number.isFinite(event.payload.receivedAt)
+      ? event.payload.receivedAt
+      : event.receivedAt;
+  return receivedAtMs - msgDateMs > TELEGRAM_OFFLINE_BACKLOG_SUPERSEDE_FENCE_MS;
 }
 
 function extractUpdateText(update: unknown): string {
@@ -83,13 +109,23 @@ export function createShouldSupersedeTelegramSpooledPending(
     const abortCommandOptions = auth.botUsername
       ? { botUsername: auth.botUsername }
       : { targetedCommandMode: "pre-identity" as const };
+    const isAbort = isAbortRequestText(text, abortCommandOptions);
+    const isReset = isTelegramSessionResetCommand(text, auth.botUsername);
     // Only cancellation and session reset commands discard accepted input.
     // Settings, skills, and other native commands must retain their place after it;
     // a bot_command entity identifies a command, not permission to cancel a turn.
-    if (
-      !isAbortRequestText(text, abortCommandOptions) &&
-      !isTelegramSessionResetCommand(text, auth.botUsername)
-    ) {
+    if (!isAbort && !isReset) {
+      return false;
+    }
+    if (isReset) {
+      const pendingText = extractUpdateText(pendingUpdate);
+      if (pendingText && isTelegramSessionResetCommand(pendingText, auth.botUsername)) {
+        return false;
+      }
+      if (isAgedOfflineBacklogEvent(newEvent) || isAgedOfflineBacklogEvent(pendingEvent)) {
+        return false;
+      }
+    } else if (isAgedOfflineBacklogEvent(newEvent)) {
       return false;
     }
     return await authorize(newUpdate);

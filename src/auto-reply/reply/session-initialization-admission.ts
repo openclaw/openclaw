@@ -44,6 +44,7 @@ export type InitSessionStateParams = {
   requestedSessionId?: string;
   resumeRequestedSession?: boolean;
   signal?: AbortSignal;
+  onAdoptionFinalizing?: () => void;
   bindSessionCreation?: SessionEventExecution["bindSessionCreation"];
   onSessionCreated?: InternalGetReplyOptions["onSessionCreated"];
 };
@@ -254,6 +255,9 @@ export function resolveReplySessionInitializationOptions(
     requestedSessionId: opts?.requestedSessionId,
     resumeRequestedSession: opts?.resumeRequestedSession,
     signal: opts?.abortSignal,
+    ...(opts?.turnAdoptionLifecycle?.onAdoptionFinalizing
+      ? { onAdoptionFinalizing: opts.turnAdoptionLifecycle.onAdoptionFinalizing }
+      : {}),
   };
 }
 

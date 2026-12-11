@@ -57,6 +57,12 @@ export function recordTelegramUpdateReceivedAt(update: object, receivedAtMs: num
   telegramUpdateReceivedAtMs.set(update, receivedAtMs);
 }
 
+export function getTelegramUpdateReceivedAtMs(update: unknown): number | undefined {
+  return typeof update === "object" && update !== null
+    ? telegramUpdateReceivedAtMs.get(update)
+    : undefined;
+}
+
 /**
  * Unix seconds when OpenClaw received the update. Telegram callback queries carry no
  * timestamp of their own, so this approximates the tap time for callback-built messages.
@@ -267,6 +273,10 @@ export async function runWithTelegramSpooledReplayUpdate<T>(
 /** Drain lifecycle for the active spooled-replay ALS frame, if any. */
 export function getTelegramSpooledReplayLifecycle(): TelegramSpooledReplayLifecycle | undefined {
   return telegramSpooledReplayFrames.getStore()?.lifecycle;
+}
+
+export function runOutsideTelegramSpooledReplayFrame<T>(fn: () => T): T {
+  return telegramSpooledReplayFrames.exit(fn);
 }
 
 export function isTelegramSpooledReplayUpdate(update: unknown): boolean {

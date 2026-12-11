@@ -281,8 +281,9 @@ export async function resolveTelegramInboundBody(params: {
   const historyBody =
     rawBody || formattedStickerDescription || formatMediaPlaceholderText(nativeMediaFacts);
 
-  const mentionMessages = options?.bufferedMessages?.some((message) => message.contact)
-    ? options.bufferedMessages
+  const bufferedMessages = options?.bufferedMessages;
+  const mentionMessages = bufferedMessages?.some((message) => message.contact)
+    ? bufferedMessages
     : undefined;
   const mentionTextParts = mentionMessages
     ? joinTelegramTextParts(
@@ -292,8 +293,8 @@ export async function resolveTelegramInboundBody(params: {
     : messageTextParts;
   const hasAnyMention = mentionTextParts.entities.some((ent) => ent.type === "mention");
   const explicitlyMentioned = botUsername
-    ? mentionMessages
-      ? mentionMessages.some((message) => hasBotMention(message, botUsername, primaryCtx.me?.id))
+    ? bufferedMessages?.length
+      ? bufferedMessages.some((message) => hasBotMention(message, botUsername, primaryCtx.me?.id))
       : hasBotMention(msg, botUsername, primaryCtx.me?.id)
     : false;
   const mentionText = mentionMessages || !msg.contact ? mentionTextParts.text : "";
@@ -337,15 +338,20 @@ export async function resolveTelegramInboundBody(params: {
 
   const botId = primaryCtx.me?.id;
   const replyFromId = msg.reply_to_message?.from?.id;
-  const replyToBotMessage = botId != null && replyFromId === botId;
+  const replyToBotMessage =
+    botId != null &&
+    ((replyFromId === botId && !isTelegramForumServiceMessage(msg.reply_to_message)) ||
+      (bufferedMessages?.some(
+        (message) =>
+          message.reply_to_message?.from?.id === botId &&
+          !isTelegramForumServiceMessage(message.reply_to_message),
+      ) ??
+        false));
   const { implicitMentionKinds } = resolveBotThreadMentionPolicy({
     isBotOwnedThread: params.isBotOwnedThread === true,
     requireMentionInBotThreads: params.requireMentionInBotThreads,
     requireMention: Boolean(requireMention),
-    implicitMentionKinds: implicitMentionKindWhen(
-      "reply_to_bot",
-      replyToBotMessage && !isTelegramForumServiceMessage(msg.reply_to_message),
-    ),
+    implicitMentionKinds: implicitMentionKindWhen("reply_to_bot", replyToBotMessage),
   });
   const canDetectMention =
     Boolean(groupThread) || Boolean(botUsername) || mentionRegexes.length > 0;

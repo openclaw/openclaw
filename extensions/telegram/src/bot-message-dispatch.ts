@@ -351,9 +351,14 @@ export const dispatchTelegramMessage = async (
   // ingress watchdog. Never enter the reply pipeline after that owner has
   // already fenced this attempt; the canonical spool row will retry it.
   if (isDispatchSuperseded()) {
-    finalizeStatusInBackground("cancelled", "cancelled finalize");
+    if (dispatchContext.clearAckReaction) {
+      void dispatchContext.clearAckReaction();
+    } else {
+      finalizeStatusInBackground("cancelled", "cancelled finalize");
+    }
     return { kind: "completed" };
   }
+  void dispatchContext.startAckReaction?.();
   if (statusReactionController && !isRoomEvent) {
     void statusReactionController.setThinking();
   }
@@ -390,11 +395,21 @@ export const dispatchTelegramMessage = async (
   if (turnDispatched === false) {
     // Core dropped the turn before dispatch (for example the bot-pair loop guard). Settle the
     // thinking reaction and its stall timers instead of leaving them running.
-    finalizeStatusInBackground("cancelled", "skipped finalize");
+    if (
+      dispatchWasSuperseded &&
+      dispatchContext.clearAckReaction &&
+      !turn.deliveryState.snapshot().delivered
+    ) {
+      void dispatchContext.clearAckReaction();
+    } else {
+      finalizeStatusInBackground("cancelled", "skipped finalize");
+    }
     return { kind: "completed" };
   }
   if (dispatchWasSuperseded) {
-    if (statusReactionController) {
+    if (dispatchContext.clearAckReaction && !turn.deliveryState.snapshot().delivered) {
+      void dispatchContext.clearAckReaction();
+    } else if (statusReactionController) {
       finalizeStatusInBackground("done", "finalize");
     }
     return { kind: "completed" };

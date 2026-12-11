@@ -45,6 +45,7 @@ export type ActiveHandlerState<TPayload, TMetadata> = {
   guillotined: boolean;
   /** Closed code: pre-adoption supersede has claimed settle ownership. */
   superseded: boolean;
+  finalizingAdoption?: boolean;
   /** Single settle owner for complete / fail / release / supersede / guillotine. */
   settleOnce: (fn: () => Promise<void>) => Promise<void>;
 };
@@ -111,6 +112,12 @@ export function isPreAdoptionState<TPayload, TMetadata>(
     !state.guillotined &&
     !state.superseded
   );
+}
+
+export function isSupersedablePreAdoptionState<TPayload, TMetadata>(
+  state: ActiveHandlerState<TPayload, TMetadata>,
+): boolean {
+  return isPreAdoptionState(state) && state.finalizingAdoption !== true;
 }
 
 export function createIngressSettleOwner<TPayload, TMetadata>(

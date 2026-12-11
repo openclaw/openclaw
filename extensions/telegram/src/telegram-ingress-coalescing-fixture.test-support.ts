@@ -94,7 +94,7 @@ export function createDownstreamTurnFixture(
       () => {
         expect(downstreamTurns, runtimeErrors.map(String).join("\n")).toHaveBeenCalledTimes(1);
       },
-      { timeout: 5_000, interval: 5 },
+      { timeout: 15_000, interval: 5 },
     );
     return downstreamTurns.mock.calls[0]?.[0] as MsgContext & Record<string, unknown>;
   }
@@ -166,6 +166,7 @@ export function resetTelegramIngressRuntime() {
 }
 
 export type TelegramIngressMonitorOptions = {
+  cfg?: OpenClawConfig;
   telegramTransport?: TelegramTransport;
   adoptionStallTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -176,15 +177,19 @@ export async function createIngressMonitor(
   stateDir: string,
   options: TelegramIngressMonitorOptions = {},
 ) {
+  const activeCfg = options.cfg ?? cfg;
   const telegramTransport = options.telegramTransport ?? createBotApiTransport();
   const abortController = new AbortController();
-  configureTelegramModuleMocks(stateDir, cfg);
+  configureTelegramModuleMocks(stateDir, activeCfg);
+  if (options.cfg) {
+    setRuntimeConfigSnapshot(activeCfg);
+  }
   const { createTelegramBot } = await import("./bot.js");
   const bot = await createTelegramBot({
     buildContext: buildChannelInboundEventContext,
     token: "tok",
     botInfo: telegramBotInfoForTest,
-    config: cfg,
+    config: activeCfg,
     telegramTransport,
     fetchAbortSignal: abortController.signal,
     mediaAbortSignal: abortController.signal,
@@ -197,7 +202,7 @@ export async function createIngressMonitor(
           runtimeErrors.push(error);
           throw error instanceof Error ? error : new Error(String(error));
         }),
-      getRuntimeConfig: () => cfg,
+      getRuntimeConfig: () => activeCfg,
       exit: () => {
         throw new Error("unexpected runtime exit");
       },

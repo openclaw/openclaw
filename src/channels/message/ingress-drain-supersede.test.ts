@@ -129,4 +129,94 @@ describe("channel ingress drain supersede", () => {
       drain.dispose();
     });
   });
+
+  it("blocks supersede once an active claim enters onAdoptionFinalizing", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("201", { text: "/new" }, { laneKey: "topic:42" });
+      let finalizingSignal: AbortSignal | undefined;
+      let lifecycleRef: Parameters<Parameters<typeof createChannelIngressDrain<Payload>>[0]["dispatchClaimedEvent"]>[1] | undefined;
+      const finalizingGate = createDeferredCore();
+      const shouldSupersede = vi.fn(() => true);
+      const drain = createChannelIngressDrain<Payload>({
+        queue,
+        orderBy: "id",
+        shouldSupersedePending: shouldSupersede,
+        dispatchClaimedEvent: async (event, lifecycle) => {
+          if (event.id === "201") {
+            finalizingSignal = lifecycle.abortSignal;
+            lifecycleRef = lifecycle;
+            lifecycle.onAdoptionFinalizing();
+            await finalizingGate.promise;
+            await lifecycle.onAdopted();
+            return { kind: "completed" };
+          }
+          await lifecycle.onAdopted();
+          return { kind: "completed" };
+        },
+      });
+      try {
+        await drain.drainOnce();
+        await vi.waitFor(() => expect(lifecycleRef).toBeDefined());
+        await queue.enqueue("202", { text: "/stop" }, { laneKey: "topic:42" });
+        expect(await drain.drainOnce()).toEqual({ started: 0 });
+        expect(shouldSupersede).not.toHaveBeenCalled();
+        expect(finalizingSignal?.aborted).toBe(false);
+
+        finalizingGate.resolve();
+        await drain.waitForIdle();
+        await drain.drainOnce();
+        await drain.waitForIdle();
+        expect((await queue.enqueue("201", { text: "/new" })).kind).toBe("completed");
+        expect((await queue.enqueue("202", { text: "/stop" })).kind).toBe("completed");
+      } finally {
+        finalizingGate.resolve();
+        drain.dispose();
+      }
+    });
+  });
+
+  it("prevents a lower-ID pending event from superseding a higher-ID active claim under orderBy=id", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("201", { text: "newer" }, { laneKey: "shared" });
+      let higherSignal: AbortSignal | undefined;
+      const releaseHigher = createDeferredCore();
+      const shouldSupersede = vi.fn(() => true);
+      const drain = createChannelIngressDrain<Payload>({
+        queue,
+        orderBy: "id",
+        deferredLaneOccupancy: "release",
+        shouldSupersedePending: shouldSupersede,
+        dispatchClaimedEvent: async (event, lifecycle) => {
+          if (event.id === "201") {
+            higherSignal = lifecycle.abortSignal;
+            await releaseHigher.promise;
+            await lifecycle.onAdopted();
+            return { kind: "completed" };
+          }
+          await lifecycle.onAdopted();
+          return { kind: "completed" };
+        },
+      });
+      try {
+        await drain.drainOnce();
+        await vi.waitFor(() => expect(higherSignal).toBeDefined());
+        await queue.enqueue("200", { text: "/stop" }, { laneKey: "shared" });
+        expect(await drain.drainOnce()).toEqual({ started: 0 });
+        expect(higherSignal?.aborted).toBe(false);
+        expect(shouldSupersede).not.toHaveBeenCalled();
+
+        releaseHigher.resolve();
+        await drain.waitForIdle();
+        await drain.drainOnce();
+        await drain.waitForIdle();
+        expect((await queue.enqueue("201", { text: "newer" })).kind).toBe("completed");
+        expect((await queue.enqueue("200", { text: "/stop" })).kind).toBe("completed");
+      } finally {
+        releaseHigher.resolve();
+        drain.dispose();
+      }
+    });
+  });
 });

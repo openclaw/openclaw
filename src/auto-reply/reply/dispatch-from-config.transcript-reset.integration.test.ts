@@ -1,6 +1,12 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createChannelIngressDrain } from "../../channels/message/ingress-drain.js";
+import {
+  createTestIngressQueue,
+  type IngressDrainTestPayload,
+  withTempState,
+} from "../../channels/message/ingress-drain.test-helpers.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -171,4 +177,132 @@ describe("accepted dispatch reply transcript custody", () => {
       await Promise.allSettled([dispatch, mutation]);
     }
   });
+
+  it.each(["/new", "/reset"] as const)(
+    "protects standalone %s SQLite rollover via onAdoptionFinalizing and adopts before reply notice",
+    async (commandText) => {
+      const storePath = fixture.storePath();
+      const resetSessionKey = `agent:main:reset-lifecycle-${commandText.slice(1)}`;
+      const oldStartedAt = Date.now() - 60_000;
+      const target = {
+        agentId: "main",
+        sessionKey: resetSessionKey,
+        sessionId: `before-${commandText.slice(1)}`,
+        storePath,
+      };
+      const cfg: OpenClawConfig = {
+        agents: {
+          ownership: "explicit",
+          entries: { main: {} },
+          defaults: { workspace: path.dirname(storePath) },
+        },
+        session: { store: storePath },
+        plugins: { enabled: false },
+        messages: { visibleReplies: "automatic" },
+      };
+      await replaceSessionEntry(target, {
+        sessionId: target.sessionId,
+        updatedAt: oldStartedAt,
+        sessionStartedAt: oldStartedAt,
+      });
+
+      await withTempState(async (stateDir) => {
+        const queue = createTestIngressQueue(stateDir);
+        await queue.enqueue("201", { text: commandText }, { laneKey: "topic:42" });
+        const order: string[] = [];
+        const delivered: string[] = [];
+        let finalizingTrigger = false;
+        let resetSignal: AbortSignal | undefined;
+
+        const drain = createChannelIngressDrain<IngressDrainTestPayload>({
+          queue,
+          orderBy: "id",
+          shouldSupersedePending: async (candidate) => candidate.id === "202",
+          dispatchClaimedEvent: async (event, lifecycle) => {
+            if (event.id !== "201") {
+              await lifecycle.onAdopted();
+              return { kind: "completed" };
+            }
+            resetSignal = lifecycle.abortSignal;
+            const dispatcher = createReplyDispatcher({
+              deliver: async (payload) => {
+                if (payload.text) {
+                  delivered.push(payload.text);
+                }
+                order.push("delivered");
+                return { visibleReplySent: true };
+              },
+            });
+            await withReplyDispatcher({
+              dispatcher,
+              run: () =>
+                dispatchReplyFromConfig({
+                  cfg,
+                  dispatcher,
+                  ctx: {
+                    AgentId: "main",
+                    Body: commandText,
+                    CommandBody: commandText,
+                    RawBody: commandText,
+                    CommandAuthorized: true,
+                    Provider: "telegram",
+                    Surface: "telegram",
+                    ChatType: "group",
+                    From: "user-1",
+                    To: "telegram:-1001:topic:42",
+                    SessionKey: resetSessionKey,
+                    MessageSid: `msg-${commandText.slice(1)}`,
+                    InboundAccessAuthorized: true,
+                  },
+                  replyOptions: {
+                    turnAdoptionLifecycle: {
+                      admission: "exclusive",
+                      abortSignal: lifecycle.abortSignal,
+                      onAdoptionFinalizing: () => {
+                        order.push("onAdoptionFinalizing");
+                        lifecycle.onAdoptionFinalizing();
+                        if (!finalizingTrigger) {
+                          finalizingTrigger = true;
+                          void queue
+                            .enqueue("202", { text: "/stop" }, { laneKey: "topic:42" })
+                            .then(() => drain.drainOnce());
+                        }
+                      },
+                      onAdopted: async () => {
+                        order.push("onAdopted");
+                        await lifecycle.onAdopted();
+                      },
+                      onDeferred: () => lifecycle.onDeferred(),
+                      onAbandoned: () => lifecycle.onAbandoned(),
+                    },
+                  },
+                }),
+            });
+            return { kind: "completed" };
+          },
+        });
+
+        try {
+          await drain.drainOnce();
+          await drain.waitForIdle();
+          await vi.waitFor(async () => {
+            expect((await queue.enqueue("201", { text: commandText })).kind).toBe("completed");
+          });
+          expect(resetSignal?.aborted).toBe(false);
+          expect(order[0]).toBe("onAdoptionFinalizing");
+          const adoptedIdx = order.indexOf("onAdopted");
+          const deliveredIdx = order.indexOf("delivered");
+          expect(adoptedIdx).toBeGreaterThan(0);
+          expect(deliveredIdx).toBeGreaterThan(adoptedIdx);
+          expect(delivered).toEqual([
+            commandText === "/reset" ? "✅ Session reset." : "✅ New session started.",
+          ]);
+          const updated = loadSessionEntry(target);
+          expect(updated?.sessionStartedAt).toBeGreaterThan(oldStartedAt);
+        } finally {
+          drain.dispose();
+        }
+      });
+    },
+  );
 });
