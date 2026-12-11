@@ -34,7 +34,6 @@ it("keeps participant tool grants only for the session id they were written unde
   await expect(grant("write")).resolves.toEqual({ changed: false, removed: [] });
   await grant("exec");
 
-  // Ordinary writes without the field retain the grants for the same incarnation.
   await patchSessionEntryCore(scope, () => ({ label: "Renamed" }));
   expect(listSessionParticipantGrantedTools(loadSessionEntry(scope), "carol")).toEqual([
     "write",
@@ -48,7 +47,6 @@ it("keeps participant tool grants only for the session id they were written unde
     }),
   ).resolves.toMatchObject({ changed: true, removed: [{ tool: "exec" }] });
 
-  // A replacement incarnation never inherits them, and writes for the old one refuse.
   await patchSessionEntryCore(scope, (current) => ({ ...current, sessionId: "second" }));
   expect(loadSessionEntry(scope)?.participantToolGrants).toBeUndefined();
   await expect(grant("read")).rejects.toThrow("session changed");

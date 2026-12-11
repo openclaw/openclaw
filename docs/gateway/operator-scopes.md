@@ -550,8 +550,12 @@ search or `dispatch_action` are refused rather than held.
   subagents already started, keep the tools they were admitted with, so a
   further call to the tool in the same turn is refused with
   `participation.access: "granted"` and does not open another request. The
-  grant never widens the participant's permission mode, file root, exec limits,
-  or tools no participant can use.
+  grant only lifts the participant's invitation limit for that tool. Sender,
+  group, agent and owner-only tool policy still apply, as do the participant's
+  permission mode, file root and exec limits. It isn't offered for tools that
+  carry their own authority: Gateway owner-only tools, `session_project`,
+  `automations` and `github_publish`. Those requests offer only Allow once
+  and Deny.
 - **Deny** returns a refusal, and the call does not run.
 - With no answer within two minutes, the call returns a refusal saying access
   was requested with no response. The expired request stays in approval history

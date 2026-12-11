@@ -42,7 +42,7 @@ export function applySessionResetInDatabase(
       projection,
     ),
   );
-  // Manual resets keep the transcript id but end its publication and participant tool grants.
+  // Manual resets keep the transcript id but end its publication.
   const clearPublication = replaced && input.resetBoundary?.context === "clear";
   const nextEntry = clearPublication
     ? clearSessionParticipantToolGrants(clearSessionPublicShare(input.nextEntry))

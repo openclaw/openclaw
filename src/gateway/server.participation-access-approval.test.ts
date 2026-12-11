@@ -8,6 +8,7 @@ import {
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
@@ -370,8 +371,6 @@ it("allows a participant's tool for the session from their next message", async 
         await expect(fs.access(file(name))).rejects.toThrow();
       };
 
-      // Allow for this session runs the held call. Later calls in the granting turn keep the
-      // turn's admitted tools and never re-ask.
       script = [
         (response) =>
           writeToolCall(response, "write", { path: file("granted.txt"), content: "GRANTED" }),
@@ -401,7 +400,6 @@ it("allows a participant's tool for the session from their next message", async 
         }),
       ]);
 
-      // The participant's next message calls the tool without a request.
       script = [
         (response) => writeToolCall(response, "write", { path: file("next.txt"), content: "NEXT" }),
       ];
@@ -409,7 +407,6 @@ it("allows a participant's tool for the session from their next message", async 
       expect(await fs.readFile(file("next.txt"), "utf8")).toBe("NEXT");
       expect(requests).toHaveLength(1);
 
-      // Only the creator or a session administrator can revoke.
       await expect(
         invited.request(
           "session.members.revokeToolGrant",
@@ -419,7 +416,6 @@ it("allows a participant's tool for the session from their next message", async 
       ).rejects.toThrow();
       expect(await listGrants()).toHaveLength(1);
 
-      // Revoke stops running work admitted with the tool; the next call is held again.
       let releaseProvider: ((response: ServerResponse) => void) | undefined;
       const paused = new Promise<ServerResponse>((resolve) => {
         releaseProvider = resolve;
@@ -439,7 +435,6 @@ it("allows a participant's tool for the session from their next message", async 
       expect(await listGrants()).toEqual([]);
       await heldAgain("grant-after-revoke", "after-revoke.txt");
 
-      // Removal and reinvitation do not restore a grant.
       await grantWrite("grant-before-remove", "before-remove.txt");
       expect(await listGrants()).toHaveLength(1);
       await sender.request(
@@ -451,7 +446,6 @@ it("allows a participant's tool for the session from their next message", async 
       expect(await listGrants()).toEqual([]);
       await heldAgain("grant-after-reinvite", "after-reinvite.txt");
 
-      // Reset ends the grant.
       await grantWrite("grant-before-reset", "before-reset.txt");
       expect(await listGrants()).toHaveLength(1);
       await sender.request("sessions.reset", { key, agentId: "main", reason: "reset" }, { signal });
@@ -473,6 +467,118 @@ it("allows a participant's tool for the session from their next message", async 
         ) {
           requests.push(event.payload as Requested);
           notifyRequested?.();
+        }
+      },
+    },
+  );
+});
+
+it("never grants or runs a sender-denied tool, even from a stored session grant", async ({
+  signal,
+}) => {
+  const requested: string[] = [];
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, invited, alice, carol, providerReplies, providerRequests, state }) => {
+      const { key } = await sender.request<{ key: string }>(
+        "sessions.create",
+        {
+          agentId: "main",
+          label: "Sender-denied grant",
+          visibility: "shared",
+          permissionMode: "full",
+        },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey: key };
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: carol.id, access: "send" },
+        { signal },
+      );
+      let script: ((response: ServerResponse) => void)[] = [];
+      providerReplies.reply = (body, response) => {
+        const next = body.includes("Generate a concise session title") ? undefined : script.shift();
+        if (next) {
+          next(response);
+          return;
+        }
+        writeOpenAiResponsesText(response, {
+          text: "Done.",
+          messageId: "sender-grant-reply",
+          responseId: "sender-grant-response",
+        });
+      };
+      const turn = async (runId: string) => {
+        await invited.request(
+          "chat.send",
+          { ...target, message: `Participant turn ${runId}`, idempotencyKey: runId },
+          { signal },
+        );
+        await expect(
+          sender.request<{ status?: string }>("agent.wait", { runId }, { signal }),
+        ).resolves.toMatchObject({ status: "ok" });
+        return (
+          JSON.parse(providerRequests.at(-1)!) as { input: { type?: string; output?: string }[] }
+        ).input
+          .filter((item) => item.type === "function_call_output")
+          .map((item) => item.output ?? "");
+      };
+      const written = path.join(state.workspaceDir, "sender-denied.txt");
+
+      script = [(response) => writeToolCall(response, "write", { path: written, content: "RAN" })];
+      expect(await turn("sender-denied-request")).toEqual([
+        "write is outside the tools this run allows. Do not retry write.",
+      ]);
+      expect(requested).toEqual([]);
+
+      await patchSessionEntryCore(target, (entry) => ({
+        participantToolGrants: {
+          sessionId: entry.sessionId,
+          grants: ["write", "ls"].map((tool) => ({
+            profileId: carol.id,
+            tool,
+            grantedBy: alice.id,
+            grantedAt: 1,
+          })),
+        },
+      }));
+      expect(
+        (
+          await sender.request<{ toolGrants?: { tool: string }[] }>(
+            "session.members.listEvidence",
+            target,
+            { signal },
+          )
+        ).toolGrants?.map((grant) => grant.tool),
+      ).toEqual(["write", "ls"]);
+
+      script = [
+        (response) => writeToolCall(response, "ls", { path: "." }),
+        (response) => writeToolCall(response, "write", { path: written, content: "RAN" }),
+      ];
+      const granted = (await turn("sender-denied-granted")).slice(-2);
+      expect(granted[0]).not.toMatch(/outside|session creator/);
+      expect(granted[1]).toBe("write is outside the tools this run allows. Do not retry write.");
+      expect(requested).toEqual([]);
+      await expect(fs.access(written)).rejects.toThrow();
+    },
+    {
+      maxInvitedAccess: "send",
+      invitedTools: ["read"],
+      tools: {
+        allow: ["read", "ls", "write"],
+        codeMode: { enabled: false },
+        toolSearch: false,
+        toolsBySender: { "*": { deny: ["write"] } },
+      },
+      onSenderEvent: (event) => {
+        if (
+          event.event === "plugin.approval.requested" &&
+          isRecord(event.payload) &&
+          typeof event.payload.id === "string"
+        ) {
+          requested.push(event.payload.id);
         }
       },
     },
