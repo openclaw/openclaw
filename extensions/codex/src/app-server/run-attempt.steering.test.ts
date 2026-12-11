@@ -11,6 +11,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { createAsyncGate } from "../../../test-support/async-gate.test-support.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import type { JsonObject } from "./protocol.js";
@@ -670,6 +671,69 @@ it("sends the context edited during the final steering authority wait", async ()
     const requests = steeringRequests(harness);
     await harness.notify(consumedUser(steerClientId(requests[0])));
     expect(await received.promise).toBe("Friday\n\nWhich day?");
+  } finally {
+    gate.release();
+    await complete(harness);
+    await run;
+    harness.close();
+  }
+});
+
+it("fits whole local notes for surviving steers after a final authority refusal", async () => {
+  const received = createDeferred<Array<{ text: string }>>();
+  const harness = createStartedThreadHarness(
+    async (method, params) => {
+      if (method === "turn/steer") {
+        received.resolve((params as { input: Array<{ text: string }> }).input);
+      }
+    },
+    { persistedThreads: [] },
+  );
+  const params = createSteeringParams();
+  const note = "Local file: delivery.csv";
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    prepareInputAttachments: async (request) => (request.turn ? note : undefined),
+  };
+  // The two surviving prompts leave room for exactly one note when counted as Unicode scalars.
+  const half = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2;
+  const first = "🦞".repeat(64) + "a".repeat(half - 64);
+  const second = "b".repeat(half - note.length - 2);
+  const gate = createAsyncGate();
+  const run = runCodexAppServerAttempt(params);
+  try {
+    await run.waitForTurnAccepted();
+    const handle = registeredRun(params.sessionId)!;
+    const options = { debounceMs: 10, waitForTranscriptCommit: false };
+    const refused = handle.messageInjectionV2!.queueMessageAsync!(
+      "withdrawn",
+      options,
+      {
+        assertCurrent() {},
+        async prepareCurrent() {
+          await gate.wait();
+          throw new Error("steer withdrawn");
+        },
+        compatAssertCurrent() {},
+      },
+      "source-bound",
+    );
+    const rejection = expect(refused).rejects.toThrow("steer withdrawn");
+    const delivered = Promise.all([
+      handle.queueMessage(first, options),
+      handle.queueMessage(second, options),
+    ]);
+    await gate.entered;
+    gate.release();
+    await Promise.all([rejection, delivered]);
+    const [frame] = steeringRequests(harness);
+    await harness.notify(consumedUser(steerClientId(frame)));
+    const input = await received.promise;
+    expect(input.map(({ text }, i) => text.startsWith([first, second][i]!))).toEqual([true, true]);
+    expect(input.map(({ text }, index) => text.slice([first, second][index]!.length))).toEqual([
+      `\n\n${note}`,
+      "",
+    ]);
   } finally {
     gate.release();
     await complete(harness);
