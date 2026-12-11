@@ -45,6 +45,7 @@ import {
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
 import { isNonEmptyString, isRecord, parseEnvValue } from "./shared.js";
 import { listAgentModelsJsonPaths, listSecretsDotEnvPaths } from "./storage-scan.js";
+import type { DiscoveredConfigSecretTarget } from "./target-registry-types.js";
 import { discoverConfigSecretTargets } from "./target-registry.js";
 
 /** Stable finding codes emitted by `openclaw secrets audit`. */
@@ -131,8 +132,10 @@ function collectConfigSecrets(params: {
   collector: AuditCollector;
   env: NodeJS.ProcessEnv;
   plaintextOnly?: boolean;
+  targets?: readonly DiscoveredConfigSecretTarget[];
 }): void {
-  for (const target of discoverConfigSecretTargets(params.config, { env: params.env })) {
+  for (const target of params.targets ??
+    discoverConfigSecretTargets(params.config, { env: params.env })) {
     const { ref, plaintext } = classifyConfigSecretTarget(params.config, target);
     if (!params.plaintextOnly && plaintext && typeof target.value === "string") {
       params.collector.configPlaintextAssignments.push({
@@ -613,13 +616,16 @@ export async function runSecretsAudit(
     for (const backupPath of backupPaths) {
       collector.filesScanned.add(backupPath);
       try {
+        const backup = parseSecretsConfigBackup({
+          raw: readConfigBackupFile(backupPath),
+          backupPath,
+          source,
+          snapshot,
+          env,
+        });
         collectConfigSecrets({
-          config: parseSecretsConfigBackup({
-            raw: readConfigBackupFile(backupPath),
-            backupPath,
-            source,
-            snapshot,
-          }),
+          config: backup.config,
+          targets: backup.targets,
           configPath: backupPath,
           collector,
           env,

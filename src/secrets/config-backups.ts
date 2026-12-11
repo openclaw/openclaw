@@ -1,15 +1,22 @@
 import path from "node:path";
+import {
+  matchesLegacyMemorySearchApiKeySource,
+  migrateLegacyMemorySearch,
+} from "../commands/doctor/shared/legacy-config-migrations.runtime.agents.js";
 import { rewriteConfigBackups } from "../config/backup-rotation.js";
 import { isInternalIncludeWriteTarget, resolveConfigIncludeWritePath } from "../config/includes.js";
+import { projectLegacyAgentRosterMigration } from "../config/legacy.roster.js";
 import { resolveIncludeRoots } from "../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 import { rejectConfigNonFiniteNumbers } from "../config/value-tree.js";
 import { realpathViaExistingPrefixSync } from "../infra/path-containment.js";
+import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { classifyConfigSecretTarget } from "./config-secret-target.js";
 import { deletePathStrict, getPath } from "./path-utils.js";
 import { isRecord } from "./shared.js";
-import { discoverConfigSecretTargets } from "./target-registry.js";
+import type { DiscoveredConfigSecretTarget } from "./target-registry-types.js";
+import { discoverConfigSecretTargets, resolveConfigSecretTargetByPath } from "./target-registry.js";
 
 type ConfigBackupSource = {
   path: string;
@@ -73,7 +80,7 @@ export function listSecretsConfigBackupSources(
   return sources;
 }
 
-export function parseSecretsConfigBackup(params: {
+function parseSecretsConfigBackupSource(params: {
   raw: string;
   backupPath: string;
   source: ConfigBackupSource;
@@ -105,12 +112,67 @@ export function parseSecretsConfigBackup(params: {
   return value;
 }
 
+export function parseSecretsConfigBackup(
+  params: Parameters<typeof parseSecretsConfigBackupSource>[0] & { env: NodeJS.ProcessEnv },
+) {
+  const original = parseSecretsConfigBackupSource(params);
+  const config: Record<string, unknown> = structuredClone(original);
+  const agents = isRecord(config.agents) ? config.agents : undefined;
+  const roster = agents && projectLegacyAgentRosterMigration(agents);
+  if (agents && roster) {
+    agents.entries = Object.fromEntries(roster.entries.map(({ id, config: entry }) => [id, entry]));
+    delete agents.list;
+  }
+  const sourceIndexes = new Map(roster?.entries.map(({ id, sourceIndex }) => [id, sourceIndex]));
+  const sourcePath = (segments: string[]) => {
+    const index = sourceIndexes.get(segments[2] ?? "");
+    return segments[0] === "agents" && segments[1] === "entries" && index !== undefined
+      ? ["agents", "list", String(index), ...segments.slice(3)]
+      : segments;
+  };
+  const memorySources: { source: string[]; target: string[] }[] = [];
+  migrateLegacyMemorySearch(config, [], (source, target) => memorySources.push({ source, target }));
+  const targets: (DiscoveredConfigSecretTarget & { sourcePath: string[] })[] = [];
+  for (const target of discoverConfigSecretTargets(config, { env: params.env })) {
+    const originalPath = sourcePath(target.pathSegments);
+    const value = getPath(original, originalPath);
+    if (value !== undefined) {
+      targets.push({ ...target, value, sourcePath: originalPath });
+    }
+  }
+  for (const memory of memorySources) {
+    const resolved = resolveConfigSecretTargetByPath(memory.target);
+    if (!resolved) {
+      throw new Error("Historical memory API key has no supported secret target.");
+    }
+    const originalPath = sourcePath(memory.source);
+    targets.push({
+      ...resolved,
+      path: formatConcreteConfigPath(resolved.pathTokens, config),
+      value: getPath(original, originalPath),
+      sourcePath: originalPath,
+    });
+  }
+  return { original, config, targets };
+}
+
 type ConfigBackupSelection = {
   snapshot: ConfigFileSnapshot;
   sources: readonly ConfigBackupSource[];
   targetPaths: readonly string[][];
   env: NodeJS.ProcessEnv;
 };
+
+export function isSecretsConfigBackupSourceSelected(
+  source: ConfigBackupSource,
+  targetPaths: readonly string[][],
+): boolean {
+  return targetPaths.some(
+    (segments) =>
+      source.prefix.every((segment, index) => segments[index] === segment) ||
+      matchesLegacyMemorySearchApiKeySource(source.prefix, segments),
+  );
+}
 
 function scrubSecretsConfigBackupSource(
   params: ConfigBackupSelection & {
@@ -121,14 +183,14 @@ function scrubSecretsConfigBackupSource(
   },
 ): string {
   const selectedPaths = new Set(params.targetPaths.map((segments) => JSON.stringify(segments)));
-  const config = parseSecretsConfigBackup(params);
+  const { original, config, targets } = parseSecretsConfigBackup(params);
   let changed = false;
-  for (const target of discoverConfigSecretTargets(config, { env: params.env })) {
+  for (const target of targets) {
     if (
       selectedPaths.has(JSON.stringify(target.pathSegments)) &&
       classifyConfigSecretTarget(config, target).plaintext
     ) {
-      changed = deletePathStrict(config, target.pathSegments) || changed;
+      changed = deletePathStrict(original, target.sourcePath) || changed;
     }
   }
   if (!changed) {
@@ -145,7 +207,7 @@ function scrubSecretsConfigBackupSource(
     throw new Error(`Cannot scrub backups of external config include ${params.source.path}`);
   }
   const value =
-    params.source.prefix.length === 0 ? config : getPath(config, [...params.source.prefix]);
+    params.source.prefix.length === 0 ? original : getPath(original, [...params.source.prefix]);
   rejectConfigNonFiniteNumbers(value);
   return `${JSON.stringify(value ?? null, null, 2)}\n`;
 }
@@ -175,11 +237,7 @@ export function scrubSecretsConfigBackups(
 ): string[] {
   const changedFiles = new Set<string>();
   for (const source of params.sources) {
-    if (
-      !params.targetPaths.some((segments) =>
-        source.prefix.every((segment, index) => segments[index] === segment),
-      )
-    ) {
+    if (!isSecretsConfigBackupSourceSelected(source, params.targetPaths)) {
       continue;
     }
     for (const backupBase of source.backupPaths) {
