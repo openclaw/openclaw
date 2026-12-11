@@ -66,6 +66,36 @@ function fixture(
 function sql(query: string, ...values: SQLInputValue[]) {
   database.db.prepare(query).run(...values);
 }
+function pairingRegistry(channel: string, normalizeAllowEntry?: (entry: string) => string) {
+  return createTestRegistry([
+    {
+      pluginId: channel,
+      source: "test",
+      plugin: {
+        ...createChannelTestPluginBase({ id: channel }),
+        ...(normalizeAllowEntry ? { pairing: { idLabel: "peer", normalizeAllowEntry } } : {}),
+      },
+    },
+  ]);
+}
+
+it("keeps the request-scoped adapter on the first approval attempt", async () => {
+  const channel = "pairing-scoped";
+  const f = fixture(channel, [request("alice")]);
+  const original = captureActivePluginRegistrySnapshot();
+  setActivePluginRegistry(pairingRegistry(channel, (entry) => `root-${entry}`));
+  try {
+    await expect(
+      withPluginRuntimeRegistryScope(
+        pairingRegistry(channel, (entry) => `scoped-${entry}`),
+        () => f.approve({ pairingAdapter: undefined }),
+      ),
+    ).resolves.toMatchObject({ id: "alice" });
+    expect(f.read()).toMatchObject({ requests: [], allowFrom: { alpha: ["scoped-alice"] } });
+  } finally {
+    restoreActivePluginRegistrySnapshot(original);
+  }
+});
 
 it.each(["replaced", "restored", "removed", "no-pairing"] as const)(
   "preserves pairing state after replacement is %s",
@@ -76,18 +106,7 @@ it.each(["replaced", "restored", "removed", "no-pairing"] as const)(
     const previous = createOwnedTestInstance(channel);
     const reached = createDeferredCore();
     const retiredNormalize = previous.wrap((entry: string) => entry);
-    const registry = (normalizeAllowEntry?: (entry: string) => string) =>
-      createTestRegistry([
-        {
-          pluginId: channel,
-          source: "test",
-          plugin: {
-            ...createChannelTestPluginBase({ id: channel }),
-            ...(normalizeAllowEntry ? { pairing: { idLabel: "peer", normalizeAllowEntry } } : {}),
-          },
-        },
-      ]);
-    const first = registry((entry) => {
+    const first = pairingRegistry(channel, (entry) => {
       reached.resolve();
       return retiredNormalize(entry);
     });
@@ -107,7 +126,10 @@ it.each(["replaced", "restored", "removed", "no-pairing"] as const)(
         setActivePluginRegistry(
           outcome === "removed"
             ? createTestRegistry()
-            : registry(outcome === "replaced" ? (entry) => `current-${entry}` : undefined),
+            : pairingRegistry(
+                channel,
+                outcome === "replaced" ? (entry) => `current-${entry}` : undefined,
+              ),
         );
       }
       release();

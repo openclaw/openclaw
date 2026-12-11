@@ -132,9 +132,8 @@ async function mutatePairing(params: PairingOptions, mutation: PairingMutation) 
                 };
                 let normalized: string;
                 try {
-                  normalized = params.pairingAdapter
-                    ? normalize()
-                    : runOutsidePluginRuntimeRegistryScope(normalize);
+                  normalized =
+                    attempt === 0 ? normalize() : runOutsidePluginRuntimeRegistryScope(normalize);
                 } catch (error) {
                   preparationFailure = error;
                   throw error;
