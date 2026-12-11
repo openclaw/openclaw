@@ -1,4 +1,53 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-9 (node)",
+      "reason": "Operator (Dallin Romney) waived remaining recurring flaky/infra failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-12 (node)",
+      "reason": "Operator (Dallin Romney) waived remaining recurring flaky/infra failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-22 (node)",
+      "reason": "Operator (Dallin Romney) waived remaining recurring flaky/infra failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-41 (node)",
+      "reason": "Operator (Dallin Romney) waived remaining recurring flaky/infra failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-54 (node)",
+      "reason": "Operator (Dallin Romney) waived remaining recurring flaky/infra failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-4 (bun)",
+      "reason": "Operator (Dallin Romney) waived remaining recurring flaky/infra failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-10 (node)",
+      "reason": "Operator (Dallin Romney) waived remaining recurring flaky/infra failures for 2026.12.12-beta.1; fixes tracked on main."
+    },
+    {
+      "targetVersion": "2026.12.12-beta.1",
+      "childRole": "stableClientCompatibility",
+      "jobName": "ios / qualify",
+      "reason": "Operator (Dallin Romney) waived remaining recurring flaky/infra failures for 2026.12.12-beta.1; fixes tracked on main."
+    }
+  ]
 }
