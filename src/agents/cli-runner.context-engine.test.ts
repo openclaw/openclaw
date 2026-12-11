@@ -13,6 +13,7 @@ import {
   createContextEngine as createTestContextEngine,
   textMessage,
 } from "./harness/context-engine-lifecycle.test-support.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "./reply-completion.js";
 import { waitForSessionMaintenance } from "./session-maintenance/coordinator.js";
 
 const { executeMock, historyMock, hookHistoryMock, hookRunnerMock, beforeReplyMock, prepareMock } =
@@ -246,14 +247,31 @@ describe("runPreparedCliAgent context engine lifecycle", () => {
     );
   });
 
-  it.each(["", "NO_REPLY"])("rejects a result-required ordinary completion %j", async (text) => {
+  it("rejects an empty result-required ordinary completion", async () => {
     const context = buildPreparedContext(createContextEngine());
     context.params.terminalReplyExpectation = "result-required";
-    executeMock.mockResolvedValue({ text, rawText: text });
+    executeMock.mockResolvedValue({ text: "", rawText: "" });
 
     await expect(runPreparedCliAgent(context)).rejects.toMatchObject({
       reason: "empty_response",
     });
+  });
+
+  it("settles a result-required ordinary completion authored as NO_REPLY", async () => {
+    const context = buildPreparedContext(createContextEngine());
+    context.params.terminalReplyExpectation = "result-required";
+    executeMock.mockResolvedValue({ text: "NO_REPLY", rawText: "NO_REPLY" });
+
+    const result = await runPreparedCliAgent(context);
+
+    expect(result.meta.error).toMatchObject({
+      kind: "incomplete_turn",
+      message: MISSING_REPLY_NOTICE_TEXT,
+      fallbackSafe: false,
+    });
+    expect(result.meta.stopReason).toBe("error");
+    expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+    expect(result.payloads).toBeUndefined();
   });
 
   it("finalizes full post-bootstrap history with transcript turn text", async () => {

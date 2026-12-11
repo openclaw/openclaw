@@ -594,10 +594,19 @@ export function buildCliRunResult(params: {
     (payloadsWithToolMedia?.length ?? 0) > 0 &&
     (payloadsForVisibleCompletion?.length ?? 0) === 0 &&
     resolveReplyCompletion(replyExpectation, "empty").outcome === "missing";
-  const stopReason = presentationHiddenRequiredReply
+  const authoredSilenceRequiresResult =
+    replyExpectation === "result-required" &&
+    !terminalInterruption &&
+    !yielded &&
+    !runParams.controlOperation &&
+    !(runParams.isolatedCompletion === true && runParams.outputTextPolicy === "strict-visible") &&
+    preparedReply.terminalReply.disposition === "silent" &&
+    !hasCompletedSourceReplyDeliveryEvidence(output);
+  const missingRequiredResult = presentationHiddenRequiredReply || authoredSilenceRequiresResult;
+  const stopReason = missingRequiredResult
     ? "error"
     : (terminalInterruption?.reason ?? (yielded ? "end_turn" : "completed"));
-  const resultPayloads = presentationHiddenRequiredReply
+  const resultPayloads = missingRequiredResult
     ? shouldDeliverMissingReplyNotice(runParams)
       ? [createMissingReplyNotice()]
       : undefined
@@ -648,11 +657,9 @@ export function buildCliRunResult(params: {
     meta: {
       durationMs: Date.now() - context.started,
       ...(output.finalPromptText ? { finalPromptText: output.finalPromptText } : {}),
-      ...(!presentationHiddenRequiredReply && finalAssistantVisibleText
-        ? { finalAssistantVisibleText }
-        : {}),
+      ...(!missingRequiredResult && finalAssistantVisibleText ? { finalAssistantVisibleText } : {}),
       ...(rawText ? { finalAssistantRawText: rawText } : {}),
-      terminalReply: presentationHiddenRequiredReply
+      terminalReply: missingRequiredResult
         ? { disposition: "empty" as const }
         : preparedReply.terminalReply,
       terminalReplyExpectation: replyExpectation,
@@ -662,7 +669,7 @@ export function buildCliRunResult(params: {
         ? { finalAssistantMessageRawText: rawFinalText }
         : {}),
       systemPromptReport: context.systemPromptReport,
-      ...(presentationHiddenRequiredReply
+      ...(missingRequiredResult
         ? { stopReason }
         : terminalInterruption
           ? {
@@ -678,23 +685,21 @@ export function buildCliRunResult(params: {
             : {}),
       ...(output.yieldAcknowledgment ? { yieldAcknowledgment: output.yieldAcknowledgment } : {}),
       ...buildCliExecutionMetadata(context, {
-        result: presentationHiddenRequiredReply
-          ? "error"
-          : (terminalInterruption?.reason ?? "success"),
-        ...(presentationHiddenRequiredReply
+        result: missingRequiredResult ? "error" : (terminalInterruption?.reason ?? "success"),
+        ...(missingRequiredResult
           ? { reason: MISSING_REPLY_NOTICE_TEXT }
           : terminalInterruption
             ? { reason: formatCliTerminalInterruption(terminalInterruption) }
             : {}),
       }),
       completion: {
-        finishReason: presentationHiddenRequiredReply
+        finishReason: missingRequiredResult
           ? "error"
           : (terminalInterruption?.reason ?? (yielded ? "end_turn" : "stop")),
         stopReason,
         refusal: false,
       },
-      ...(presentationHiddenRequiredReply
+      ...(missingRequiredResult
         ? {
             error: {
               kind: "incomplete_turn" as const,

@@ -77,6 +77,7 @@ import { persistCliSessionBindingResult } from "./cli-session-store.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "./harness/hook-history.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "./reply-completion.js";
 import { SessionManager } from "./sessions/session-manager.js";
 
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
@@ -1750,14 +1751,15 @@ describe("runCliAgent reliability", () => {
   });
 
   it.each([
-    { text: "   ", expectation: "optional", disposition: "empty" },
-    { text: SILENT_REPLY_TOKEN, expectation: "optional", disposition: "silent" },
-    { text: "   ", expectation: "required", disposition: undefined },
-    { text: "   ", expectation: "result-required", disposition: undefined },
-    { text: SILENT_REPLY_TOKEN, expectation: "result-required", disposition: undefined },
+    { text: "   ", expectation: "optional", outcome: "empty" },
+    { text: SILENT_REPLY_TOKEN, expectation: "optional", outcome: "silent" },
+    { text: SILENT_REPLY_TOKEN, expectation: "required", outcome: "silent" },
+    { text: "   ", expectation: "required", outcome: "empty_response" },
+    { text: "   ", expectation: "result-required", outcome: "empty_response" },
+    { text: SILENT_REPLY_TOKEN, expectation: "result-required", outcome: "missing_result" },
   ] as const)(
     "settles $expectation CLI output $text according to its reply obligation",
-    async ({ text, expectation, disposition }) => {
+    async ({ text, expectation, outcome }) => {
       const hookRunner = createLifecycleHooks(["llm_output"]);
       supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: text }));
 
@@ -1767,16 +1769,30 @@ describe("runCliAgent reliability", () => {
       context.params.messageChannel = "telegram";
       context.params.terminalReplyExpectation = expectation;
       const operation = runPreparedCliAgent(context);
-      if (disposition) {
+      if (outcome === "empty" || outcome === "silent") {
         const result = await operation;
         expect(result.payloads).toBeUndefined();
-        expect(result.meta.terminalReply).toEqual({ disposition });
+        expect(result.meta.terminalReply).toEqual({ disposition: outcome });
         expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
         expect(hookRunner.runLlmOutput).toHaveBeenCalledOnce();
-      } else {
+        return;
+      }
+      if (outcome === "empty_response") {
         await expect(operation).rejects.toMatchObject({ reason: "empty_response" });
         expect(hookRunner.runLlmOutput).not.toHaveBeenCalled();
+        return;
       }
+      const result = await operation;
+      expect(result.meta.error).toMatchObject({
+        kind: "incomplete_turn",
+        message: MISSING_REPLY_NOTICE_TEXT,
+        fallbackSafe: false,
+      });
+      expect(result.meta.stopReason).toBe("error");
+      expect(result.meta.completion?.finishReason).toBe("error");
+      expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+      expect(result.payloads).toBeUndefined();
+      expect(hookRunner.runLlmOutput).toHaveBeenCalledOnce();
     },
   );
 
