@@ -260,7 +260,7 @@ it("models.list selects a native user-home API-key catalog through the prepared 
               baseUrl: "",
               models: [
                 {
-                  id: " openai/synthetic-opaque ",
+                  id: model.id,
                   name: "Synthetic name",
                   api: "openai-responses",
                   baseUrl: "https://host.example.test/v1",
