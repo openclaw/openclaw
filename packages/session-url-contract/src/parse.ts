@@ -32,6 +32,9 @@ export type ControlUiSessionPathTarget =
     };
 
 function decodePathSegment(segment: string): string | null {
+  if (segment === "~empty") {
+    return "";
+  }
   if (segment === "~dot") {
     return ".";
   }
@@ -70,7 +73,7 @@ export function parseControlUiSessionPath(
     }
     const forceLiteral = rawSegments[1] === "~key";
     const restSegments = rawSegments.slice(forceLiteral ? 2 : 1).map(decodePathSegment);
-    if (restSegments.length === 0 || !restSegments.every((segment) => segment !== null)) {
+    if (!restSegments[0] || restSegments.includes(null)) {
       return null;
     }
     const sessionKey = `agent:${agentId}:${restSegments.join(":")}`;
