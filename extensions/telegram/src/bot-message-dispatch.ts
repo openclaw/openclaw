@@ -344,9 +344,14 @@ export const dispatchTelegramMessage = async (
   }
   loadFreshSessionEntry.clear();
   if (isDispatchSuperseded()) {
-    finalizeStatusInBackground("cancelled", "cancelled finalize");
+    if (dispatchContext.clearAckReaction) {
+      void dispatchContext.clearAckReaction();
+    } else {
+      finalizeStatusInBackground("cancelled", "cancelled finalize");
+    }
     return { kind: "completed" };
   }
+  void dispatchContext.startAckReaction?.();
   if (statusReactionController && !isRoomEvent) {
     void statusReactionController.setThinking();
   }
@@ -378,11 +383,21 @@ export const dispatchTelegramMessage = async (
   }
   const dispatchWasSuperseded = isDispatchSuperseded();
   if (turnDispatched === false) {
-    finalizeStatusInBackground("cancelled", "skipped finalize");
+    if (
+      dispatchWasSuperseded &&
+      dispatchContext.clearAckReaction &&
+      !turn.deliveryState.snapshot().delivered
+    ) {
+      void dispatchContext.clearAckReaction();
+    } else {
+      finalizeStatusInBackground("cancelled", "skipped finalize");
+    }
     return { kind: "completed" };
   }
   if (dispatchWasSuperseded) {
-    if (statusReactionController) {
+    if (dispatchContext.clearAckReaction && !turn.deliveryState.snapshot().delivered) {
+      void dispatchContext.clearAckReaction();
+    } else if (statusReactionController) {
       finalizeStatusInBackground("done", "finalize");
     }
     return { kind: "completed" };

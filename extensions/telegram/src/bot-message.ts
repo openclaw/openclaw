@@ -302,6 +302,9 @@ export const createTelegramMessageProcessor = (
           if (phase === "adopted" && finalized.kind === "completed") {
             adopted = true;
           }
+          if (finalized.kind !== "completed" && !adopted) {
+            void context.clearAckReaction?.();
+          }
           settledResult = finalized;
           participant.settle(finalized);
           return finalized;
@@ -333,6 +336,7 @@ export const createTelegramMessageProcessor = (
             turnContext.onTurnDeferred,
             (error) => adopted || error instanceof TelegramMessageDispatchReplayForgetError,
           ),
+          onAdoptionFinalizing: () => drainLifecycle?.onAdoptionFinalizing(),
           onAdopted: async () => {
             if (adopted) {
               return;
@@ -433,6 +437,7 @@ export const createTelegramMessageProcessor = (
             }
           }
           if (turnAbortSignal.aborted && !participant.abortSignal.aborted) {
+            void context.clearAckReaction?.();
             participant.settle(
               abortedProcessingResult(turnAbortSignal, "telegram spooled replay owner cancelled"),
             );

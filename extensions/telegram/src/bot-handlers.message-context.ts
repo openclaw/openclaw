@@ -54,6 +54,45 @@ import {
   TelegramMessageMediaChangedError,
 } from "./message-cache.js";
 import { resolveCompleteTelegramPromptContextProjectionIds } from "./prompt-context-projection.js";
+import {
+  resolveTelegramInboundMediaUri,
+  resolveTelegramPromptMediaPath,
+} from "./prompt-media-path.js";
+
+const HOUR_MS = 60 * 60_000;
+
+export function resolveRetainedTelegramMedia(params: {
+  media?: TelegramResolvedMedia;
+  sourceMessage: Pick<Message, "document" | "audio" | "video" | "animation">;
+  maxBytes?: number;
+  ttlHours?: number;
+}): TelegramMediaRef | undefined {
+  const media = params.media;
+  if (!media || (params.maxBytes !== undefined && media.size > params.maxBytes)) {
+    return undefined;
+  }
+  // The gateway's configured retention sweep owns file expiry. Mirror that
+  // deadline here so reply hydration never polls the filesystem for freshness.
+  if (params.ttlHours !== undefined && media.savedAt + params.ttlHours * HOUR_MS <= Date.now()) {
+    return undefined;
+  }
+  const path = resolveTelegramInboundMediaUri(media.id);
+  const fileName =
+    params.sourceMessage.document?.file_name ??
+    params.sourceMessage.audio?.file_name ??
+    params.sourceMessage.video?.file_name ??
+    params.sourceMessage.animation?.file_name;
+  return path
+    ? {
+        path,
+        kind: media.kind,
+        fileUniqueId: media.fileUniqueId,
+        ...(media.contentType ? { contentType: media.contentType } : {}),
+        ...(fileName ? { fileName } : {}),
+        ...(media.stickerMetadata ? { stickerMetadata: media.stickerMetadata } : {}),
+      }
+    : undefined;
+}
 
 export type TelegramPromptContextMessageSelection = ReadonlyMap<string, Message | "exclude">;
 
@@ -237,7 +276,9 @@ export function createTelegramMessageContextRuntime({
   ownerAgentId,
   opts,
   telegramCfg,
+  mediaMaxBytes,
 }: Pick<RegisterTelegramHandlerParams, "cfg" | "accountId" | "ownerAgentId" | "telegramCfg"> & {
+  mediaMaxBytes?: number;
   opts: Pick<RegisterTelegramHandlerParams["opts"], "botInfo">;
 }) {
   const messageCache = createTelegramMessageCache({
@@ -376,6 +417,9 @@ export function createTelegramMessageContextRuntime({
     options?: TelegramMessageContextOptions,
     mediaByMessageId?: ReadonlyMap<string, TelegramMediaRef>,
     selectedMessageIds?: TelegramPromptContextMessageSelection,
+    resolveHistoryContextMedia?: (
+      nodes: readonly TelegramCachedMessageNode[],
+    ) => Promise<ReadonlyMap<string, TelegramMediaRef> | void>,
   ): Promise<TelegramPromptContextEntry[]> => {
     const textParts = getTelegramTextParts(msg);
     const body = projectTelegramCommandText({
@@ -472,37 +516,71 @@ export function createTelegramMessageContextRuntime({
         conversationContextById.set(node.messageId, { node });
       }
     }
-    const cacheEntries = Array.from(conversationContextById.values())
-      .toSorted((left, right) => Number(left.node.messageId) - Number(right.node.messageId))
-      .map(({ node, isReplyTarget }) => {
-        const media = node.messageId ? mediaByMessageId?.get(node.messageId) : undefined;
-        const selected = node.messageId
-          ? (selectedMessageIds?.get(node.messageId) ??
-            options?.bufferedMessages?.find(
-              (message) => String(message.message_id) === node.messageId,
-            ))
-          : undefined;
-        return {
-          node,
-          message: {
-            message_id: node.messageId,
-            thread_id: node.threadId,
-            sender: resolvePromptSender(node, ctx),
-            sender_id: node.senderId,
-            sender_username: node.senderUsername,
-            timestamp_ms: node.timestamp,
-            body:
-              selected && selected !== "exclude"
-                ? normalizeMessageNode(selected, {}).body
-                : node.body,
-            media_type: media?.contentType ?? media?.kind ?? node.mediaType,
-            media_path: media?.path,
-            media_ref: media?.path ? undefined : node.mediaRef,
-            reply_to_id: node.replyToId,
-            is_reply_target: isReplyTarget === true ? true : undefined,
-          },
-        };
+    const orderedEntries = Array.from(conversationContextById.values()).toSorted(
+      (left, right) => Number(left.node.messageId) - Number(right.node.messageId),
+    );
+    const resolvedMediaByMessageId = new Map<string, TelegramMediaRef>(mediaByMessageId);
+    const missingMediaNodes: TelegramCachedMessageNode[] = [];
+    for (const { node } of orderedEntries) {
+      if (!node.messageId || resolvedMediaByMessageId.has(node.messageId)) {
+        continue;
+      }
+      const retained = resolveRetainedTelegramMedia({
+        media: node.resolvedMedia,
+        sourceMessage: node.sourceMessage,
+        maxBytes: mediaMaxBytes,
+        ttlHours: runtimeCfg.attachments?.ttlHours,
       });
+      const promptMediaPath = retained?.path
+        ? resolveTelegramPromptMediaPath(retained.path)
+        : undefined;
+      if (retained && promptMediaPath) {
+        resolvedMediaByMessageId.set(node.messageId, { ...retained, path: promptMediaPath });
+        continue;
+      }
+      if (node.mediaRef?.startsWith("telegram:file/")) {
+        missingMediaNodes.push(node);
+      }
+    }
+    if (missingMediaNodes.length > 0 && resolveHistoryContextMedia) {
+      const hydrated = await resolveHistoryContextMedia(missingMediaNodes);
+      if (hydrated) {
+        for (const [hydratedMessageId, mediaRef] of hydrated) {
+          if (!resolvedMediaByMessageId.has(hydratedMessageId)) {
+            resolvedMediaByMessageId.set(hydratedMessageId, mediaRef);
+          }
+        }
+      }
+    }
+    const cacheEntries = orderedEntries.map(({ node, isReplyTarget }) => {
+      const media = node.messageId ? resolvedMediaByMessageId.get(node.messageId) : undefined;
+      const selected = node.messageId
+        ? (selectedMessageIds?.get(node.messageId) ??
+          options?.bufferedMessages?.find(
+            (message) => String(message.message_id) === node.messageId,
+          ))
+        : undefined;
+      return {
+        node,
+        message: {
+          message_id: node.messageId,
+          thread_id: node.threadId,
+          sender: resolvePromptSender(node, ctx),
+          sender_id: node.senderId,
+          sender_username: node.senderUsername,
+          timestamp_ms: node.timestamp,
+          body:
+            selected && selected !== "exclude"
+              ? normalizeMessageNode(selected, {}).body
+              : node.body,
+          media_type: media?.contentType ?? media?.kind ?? node.mediaType,
+          media_path: media?.path,
+          media_ref: media?.path ? undefined : node.mediaRef,
+          reply_to_id: node.replyToId,
+          is_reply_target: isReplyTarget === true ? true : undefined,
+        },
+      };
+    });
     const completeProjectionIds = resolveCompleteTelegramPromptContextProjectionIds(
       cacheEntries.map((entry) => entry.node.promptContextProjectionMarker),
     );
@@ -526,6 +604,23 @@ export function createTelegramMessageContextRuntime({
       : [];
   };
 
+  const isHistoryNodeAllowed = async (params: {
+    cfg: OpenClawConfig;
+    chatId: number | string;
+    threadId?: number;
+    botUserId?: number;
+    node: TelegramCachedMessageNode;
+  }) =>
+    await isTelegramHistoryNodeAllowed({
+      cache: messageCache,
+      cfg: params.cfg,
+      accountId,
+      chatId: params.chatId,
+      threadId: params.threadId,
+      botUserId: params.botUserId,
+      node: params.node,
+    });
+
   return {
     recordMessageForReplyChain,
     recordMessageResolvedMedia,
@@ -534,6 +629,7 @@ export function createTelegramMessageContextRuntime({
     getCachedMessage,
     buildReplyChainForMessage,
     toReplyChainEntry,
+    isHistoryNodeAllowed,
     buildPromptContextForMessage,
   };
 }

@@ -139,6 +139,9 @@ export async function maybeHandleResetCommand(
           storePath: resetResult.storePath,
         });
       }
+      if (!resetTail) {
+        await params.opts?.turnAdoptionLifecycle?.onAdopted();
+      }
       params.command.resetHookTriggered = true;
       if (resetTail) {
         applyAcpResetTailContext(params.ctx, resetTail);
@@ -157,6 +160,10 @@ export async function maybeHandleResetCommand(
   }
 
   const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
+
+  if (!resetTail) {
+    await params.opts?.turnAdoptionLifecycle?.onAdopted();
+  }
 
   const hookResult = await emitResetCommandHooks({
     ...params,
