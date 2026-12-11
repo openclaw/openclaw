@@ -17,13 +17,11 @@ import {
   installGitHubPublicationTestHarness,
   root,
 } from "./github-publication.test-support.js";
-import { readGitHubRepositoryPublicationMetadata } from "./github-repository-publication-snapshot.js";
 import { readRepositoryGitHubPublicationInDatabase } from "./github-repository-publication-store.worker.js";
 import {
   createRepositoryPublicationFixture,
   repositoryPublicationTestUrl as url,
 } from "./github-repository-publication.test-support.js";
-import type { PrepareRepositoryPublicationIntegration } from "./repository-publication-integration.js";
 
 const readRepositoryGitHubPublication = (requestId: string) =>
   readRepositoryGitHubPublicationInDatabase(openOpenClawStateDatabase().db, requestId);
@@ -296,68 +294,4 @@ it("returns the reopened receipt while recovery is publishing its checkpoint", a
     pull_request_url: url,
   });
   expect(f.runtime.effects).toEqual(["push", "pull_request"]);
-});
-
-it("reconciles an integrated managed head without replacing the original checkpoint or PR", async () => {
-  const f = await createRepositoryPublicationFixture(checkpoint);
-  const transport = mocks.runCommand.getMockImplementation()!;
-  let first = true;
-  mocks.runCommand.mockImplementation(async (args: string[], options) => {
-    if (first && args.some((arg) => arg.endsWith("/git/blobs"))) {
-      first = false;
-      throw new Error("Temporary fixture outage");
-    }
-    return transport(args, options);
-  });
-  const failed = await f.publish("original-integrated", { body: "Original description" });
-  expect(failed.status).toBe("failed");
-  const accepted = readRepositoryGitHubPublication(failed.requestId)!;
-  const upstream = f.git(["hash-object", "-w", "--stdin"], "upstream change\n");
-  f.git(["read-tree", f.baseTree]);
-  f.git(["update-index", "--add", "--cacheinfo", `100644,${upstream},upstream.txt`]);
-  f.runtime.baseHeadTree = f.git(["write-tree"]);
-  f.runtime.baseHead = f.git(
-    ["commit-tree", f.runtime.baseHeadTree, "-p", f.baseCommit],
-    "Advance main\n",
-  );
-  f.git(["update-index", "--add", "--cacheinfo", `100644,${f.first.sha},counter.txt`]);
-  const integratedTree = f.git(["write-tree"]);
-  expect(integratedTree).not.toBe(accepted.workspace_tree);
-  // The worker response includes an independent upstream file, not just the saved input tree.
-  const integrate: PrepareRepositoryPublicationIntegration = async (_identity, input) => {
-    const { snapshot } = await readGitHubRepositoryPublicationMetadata(
-      input.snapshotRoot,
-      input.snapshotDigest,
-    );
-    input.assertCurrent();
-    return {
-      snapshot: {
-        ...snapshot,
-        baseCommit: input.targetCommit,
-        baseTree: f.runtime.baseHeadTree,
-        workspaceTree: integratedTree,
-      },
-      snapshotRoot: input.snapshotRoot,
-      release: async () => {},
-    };
-  };
-  mocks.prepareRepositoryIntegration.mockImplementation(integrate);
-  expect(
-    (await f.publish("later-integrated", { body: "Keep the published description" })).status,
-  ).toBe("published");
-  const previousHead = f.runtime.head!;
-  const previousBody = f.runtime.pr!.body;
-  f.runtime.interruptPush = true;
-  const retry = await f.publish("original-integrated", { body: "Original description" });
-  expect(retry).toMatchObject({ status: "requested", requestId: failed.requestId });
-  await f.coordinator.resumeSessionRequests();
-  expect(readRepositoryGitHubPublication(failed.requestId)).toMatchObject({
-    status: "published",
-    checkpoint_digest: accepted.checkpoint_digest,
-    workspace_tree: accepted.workspace_tree,
-    previous_head_commit: accepted.previous_head_commit,
-  });
-  expect(f.runtime.pr!.body).toBe(previousBody);
-  expect(f.git(["rev-parse", `${f.runtime.head}^1`])).toBe(previousHead);
-  expect(f.runtime.effects).toEqual(["push", "pull_request", "push"]);
 });

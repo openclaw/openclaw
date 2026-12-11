@@ -1142,7 +1142,6 @@ src/gateway/worker-environments/prepared-pool-presence.ts	1
 src/gateway/worker-environments/project-seed-script.ts	1
 src/gateway/worker-environments/provider-owner-lifecycle.ts	2
 src/gateway/worker-environments/provider-provisioning-cancellation.ts	1
-src/gateway/worker-environments/repository-publication-preparation.ts	2
 src/gateway/worker-environments/repository-workspace-mutation.ts	4
 src/gateway/worker-environments/repository-workspace-snapshot.ts	6
 src/gateway/worker-environments/retained-owner-recovery.ts	2

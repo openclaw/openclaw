@@ -112,8 +112,15 @@ export async function publishGitHubWorktree(params: {
    * refused, except this request's own recorded head when a restart resumes it.
    */
   confirmed?: { sourceHeadCommit: string; workspaceTree: string };
+  /**
+   * A repository checkpoint already built in a temporary blob-less clone (`cwd`): HEAD is its
+   * parent and this tree is its content. Missing objects are fetched on demand as the publisher.
+   */
+  materialized?: { sourceHeadCommit: string; workspaceTree: string };
   /** Refuses continuing a found PR the requester may not write to. */
   assertPullRequestReuse?: (url: string) => Promise<void>;
+  /** Runs once the session branch holds the head, before the pull request step. */
+  recordPush?: (headCommit: string) => Promise<unknown>;
   recordHead?: (facts: {
     sourceHeadCommit: string;
     workspaceTree: string;
@@ -135,7 +142,7 @@ export async function publishGitHubWorktree(params: {
   ) => {
     const result = await runPublicationCommand(argv, {
       ...(argv[0] === "git" ? { cwd } : {}),
-      env: options.env,
+      env: options.env ?? (params.materialized && argv[0] === "git" ? transportEnv : undefined),
       input: options.input,
       timeoutMs: NETWORK_TIMEOUT_MS,
     });
@@ -176,7 +183,8 @@ export async function publishGitHubWorktree(params: {
     ).stdout.split(/\s/u, 1)[0] ?? "";
 
   // Step 4: settle the workspace (sandbox writes, admitted paths) and commit what is left.
-  const snapshot = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
+  const snapshot =
+    params.materialized ?? (await captureGitHubPublicationWorkspaceSnapshot({ cwd }));
   const { confirmed } = params;
   if (
     confirmed &&
@@ -212,6 +220,7 @@ export async function publishGitHubWorktree(params: {
         "--no-tags",
         "--no-write-fetch-head",
         "--recurse-submodules=no",
+        ...(params.materialized ? ["--filter=blob:none"] : []),
         "--",
         baseRemote,
         `refs/heads/${target.baseBranch}`,
@@ -353,6 +362,7 @@ export async function publishGitHubWorktree(params: {
       { env: transportEnv },
     );
   }
+  await params.recordPush?.(headCommit);
 
   // Step 6: the head branch is the idempotency key for the pull request.
   if (existing) {

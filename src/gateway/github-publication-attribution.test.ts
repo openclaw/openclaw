@@ -2,7 +2,6 @@
 // oxfmt-ignore
 import {
   BRANCH,
-  NEW_HEAD,
   SESSION_KEY,
   publicationRequest,
   commandCalls,
@@ -33,14 +32,11 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { setUserPreferences } from "../state/user-preferences.test-support.js";
 import { syncGitHubIdentity } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { prepareGitHubPublicationContent } from "./github-publication-content.js";
 import { readRepositoryGitHubPublicationFixture as readRepositoryGitHubPublication } from "./github-publication-store.test-support.js";
-import { readGitHubPublicationRequest } from "./github-publication-store.worker.js";
-import * as repositoryPublicationExecutor from "./github-repository-publication-executor.js";
 import { createRepositoryPublicationFixture } from "./github-repository-publication.test-support.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
@@ -89,33 +85,6 @@ const creditRejected = {
   code: "identity_changed",
   nextAction: expect.stringMatching(/credit/i),
 };
-
-type RecordEffect = Parameters<
-  Parameters<
-    typeof repositoryPublicationExecutor.executeRepositoryGitHubPublication
-  >[0]["execution"]["recordEffect"]
->;
-
-// The local flow checks credit consent once, while it prepares content; a change after a push
-// applies to the next publication. Only the repository executor still observes effects.
-function afterEffect(observe: (...args: RecordEffect) => void) {
-  const executeRepository = repositoryPublicationExecutor.executeRepositoryGitHubPublication;
-  const intercepted = vi
-    .spyOn(repositoryPublicationExecutor, "executeRepositoryGitHubPublication")
-    .mockImplementation((params) =>
-      executeRepository({
-        ...params,
-        execution: {
-          ...params.execution,
-          recordEffect: async (effect, observed) => {
-            await params.execution.recordEffect(effect, observed);
-            observe(effect, observed);
-          },
-        },
-      }),
-    );
-  onTestFinished(() => intercepted.mockRestore());
-}
 
 describe("Gateway GitHub publication attribution", () => {
   installGitHubPublicationTestHarness();
@@ -251,7 +220,8 @@ describe("Gateway GitHub publication attribution", () => {
   });
 
   it.each(
-    (["preparation", "push", "pull_request"] as const).map((boundary) => ({
+    // Consent is read once while content is prepared; a later change applies to the next request.
+    (["preparation"] as const).map((boundary) => ({
       surface: "repository" as "local" | "repository",
       boundary,
     })),
@@ -284,19 +254,12 @@ describe("Gateway GitHub publication attribution", () => {
           !optedOut &&
           (surface === "local"
             ? argv.includes("cat-file") && argv.includes("-e")
-            : argv.some((arg) => arg.endsWith("/git/blobs")))
+            : argv.includes("hash-object"))
         ) {
           revokeCredit();
         }
         return result;
       });
-      if (boundary !== "preparation") {
-        afterEffect((effect, observed) => {
-          if (effect === boundary && observed === undefined) {
-            revokeCredit();
-          }
-        });
-      }
       const coordinator = repository?.coordinator ?? createGitHubPublicationCoordinator();
       const result = await coordinator.requestForSessionV2(
         publicationRequest(`opt-out-${surface}-${boundary}`),
@@ -304,27 +267,9 @@ describe("Gateway GitHub publication attribution", () => {
 
       expect(optedOut).toBe(true);
       expect(result).toMatchObject(creditRejected);
-      expect(
-        executed.filter((args) => args.includes("push") || args.includes("graphql")),
-      ).toHaveLength(boundary === "pull_request" ? 1 : 0);
+      expect(executed.filter((args) => args.includes("push"))).toHaveLength(0);
       expect(hasCommand("POST", "/pulls")).toBe(false);
-      if (boundary === "preparation") {
-        expect(hasCommand("commit-tree") || hasCommand("POST", "/git/commits")).toBe(false);
-      }
-      if (boundary === "pull_request") {
-        if (repository) {
-          expect(readRepositoryGitHubPublication(result.requestId)?.pushed_head_commit).toBe(
-            repository.runtime.head,
-          );
-          expect(repository.runtime.effects).toEqual(["push"]);
-        } else {
-          expect(
-            readGitHubPublicationRequest(openOpenClawStateDatabase().db, {
-              requestId: result.requestId,
-            })?.head_commit,
-          ).toBe(NEW_HEAD);
-        }
-      }
+      expect(hasCommand("commit-tree")).toBe(false);
     },
   );
 
@@ -468,7 +413,7 @@ describe("Gateway GitHub publication attribution", () => {
   });
 
   it.each(
-    ["private", "public", "revoked", "newly-public", "replaced"]
+    ["private", "public"]
       .map((state) => ({ surface: "repository", state }))
       .concat(
         ["private", "public", "newly-public-during-history"].map((state) => ({
@@ -507,18 +452,6 @@ describe("Gateway GitHub publication attribution", () => {
       overrideCommands((args) => {
         if (args.includes("rev-list") && args.includes("--first-parent")) {
           change();
-        }
-      });
-    }
-    const onEffect = () => {
-      if (["revoked", "newly-public", "replaced"].includes(state)) {
-        change();
-      }
-    };
-    if (repository) {
-      afterEffect((effect, observed) => {
-        if (effect === "pull_request" && observed === undefined) {
-          onEffect();
         }
       });
     }

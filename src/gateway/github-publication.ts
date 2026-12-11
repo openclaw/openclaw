@@ -70,7 +70,6 @@ import {
 } from "./github-publication-store-async.js";
 import { prepareGitHubPublicationTarget } from "./github-publication-target.js";
 import { assertGitHubPublicationWorkflowChangesAllowed } from "./github-publication-workflows.js";
-import type { GitHubRepositoryPublicationRecoveryBackoff } from "./github-repository-publication-recovery.js";
 import { createRepositoryGitHubPublicationCoordinator } from "./github-repository-publication.js";
 import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-sharing.js";
@@ -122,11 +121,9 @@ export type GitHubPublicationCoordinator = ReturnType<typeof createGitHubPublica
 export function createGitHubPublicationCoordinator(params: {
   placements: WorkerSessionPlacementStore;
   environments?: Parameters<typeof createRepositoryGitHubPublicationCoordinator>[0]["environments"];
-  prepareRepositoryIntegration?: import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   assertCurrent?: () => void;
   signal?: AbortSignal;
-  recovery?: { repository: GitHubRepositoryPublicationRecoveryBackoff };
 }) {
   const instanceId = params.placements.workspaceResultInstanceId();
   const scope = createGitHubPublicationWorkerScope(captureOpenClawStateWorkerContext());
@@ -406,7 +403,6 @@ export function createGitHubPublicationCoordinator(params: {
 
   const repository = createRepositoryGitHubPublicationCoordinator({
     ...params,
-    recovery: params.recovery?.repository,
     assertCurrent,
     signal,
   });

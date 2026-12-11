@@ -62,24 +62,6 @@ export class GitHubPublicationApiError extends Error {
   }
 }
 
-/** Shared Git reads and personal publication can have different repository permissions. */
-export function gitHubPublicationWorkerReadFailure(error: unknown): unknown {
-  // GitHub also answers throttled reads with 403, so only 404 proves access is missing.
-  if (error instanceof GitHubPublicationApiError && /HTTP 403/u.test(error.message)) {
-    return new GitHubPublicationKnownFailure(
-      `Worker repository read is unavailable (${error.message}); GitHub may be rate-limiting it`,
-      { code: "unavailable" },
-    );
-  }
-  if (error instanceof GitHubPublicationApiError && /HTTP 404/u.test(error.message)) {
-    return new GitHubPublicationKnownFailure(
-      `The worker GitHub account cannot read the publication repositories (${error.message})`,
-      { code: "identity_unavailable" },
-    );
-  }
-  return error;
-}
-
 export function rejectGitHubPublicationSelection(
   message: string,
   preparation?: GitHubPublicationPreparation,
@@ -157,6 +139,3 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
 }
 
 /** Repository publication keeps its call site; the failure itself is the whole record. */
-export function recordGitHubPublicationFailure(error: unknown): PublicationFailure {
-  return resolveGitHubPublicationFailure(error);
-}
