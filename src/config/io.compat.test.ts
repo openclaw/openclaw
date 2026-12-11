@@ -121,6 +121,7 @@ it.each([undefined, "1"])("reports newer config unless update handoff is %s", as
 
 it("preserves explicit delegation opt-ins through an old updater's post-core config round trip", async () => {
   const agents = {
+    ownership: "explicit",
     entries: {
       legacy: { subagents: { allowAgents: ["worker"], delegateToolsTo: ["worker"] } },
       disabled: { subagents: { delegateToolsWithoutOwnAllowlist: false } },
