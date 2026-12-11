@@ -1,4 +1,4 @@
-import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import { LOCAL_SERVICE_ERROR_CODE, ResponsesPersistentChainError } from "@openclaw/ai/diagnostics";
 import {
   formatReasoningDisabledError,
   REASONING_DISABLED_ERROR_CODE,
@@ -345,6 +345,9 @@ export function formatUserFacingAssistantError(
   if (localFailure?.error?.message) {
     // Display the bounded host diagnostic, never provider prose under a lookalike code.
     return { text: localFailure.error.message };
+  }
+  if (msg.errorCode === ResponsesPersistentChainError.code) {
+    return { text: ResponsesPersistentChainError.userMessage };
   }
   if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
     return { text: formatReasoningDisabledError(msg) };

@@ -161,7 +161,7 @@ async function run(
     signal?: AbortSignal;
     reasoningEffort?: "low" | "medium" | "high";
     transport?: "sse" | "websocket-cached";
-    persistentReasoning?: boolean;
+    persistentReasoning?: OpenAIResponsesOptions["persistentReasoning"];
     asyncToolExecution?: boolean;
     openclawCodeModeToolSurface?: boolean;
   },
@@ -374,7 +374,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       sdkCompletion("resp_normal", "normal"),
     );
     const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: true });
-    const options = { persistentReasoning: true, onPayload };
+    const options = { persistentReasoning: { started: false }, onPayload };
     const tools = [functionTool("lookup")];
     const messages: Context["messages"] = [userMessage("lookup", 1)];
     const first = await run({ messages, tools }, options, persistentModel);
@@ -422,6 +422,55 @@ describe("native OpenAI Responses SSE continuation", () => {
     );
     expect(orphan.errorMessage).toContain("could not retain");
     expect(sseState.requests).toHaveLength(3);
+  });
+
+  it("does not start a second Persistent deadline on an automatic retry", async () => {
+    const persistentModel = { ...astra, id: "gpt-6.3-astra" };
+    const messages = [userMessage("Check progress")];
+    const options = {
+      persistentReasoning: { started: false },
+      onPayload: (payload: Record<string, unknown>) => ({ ...payload, store: true }),
+    };
+    sseState.outcomes.push({
+      response: new Response(null, { status: 200 }),
+      data: (async function* () {
+        yield { type: "response.created", response: { id: "resp_interrupted" } };
+        throw new Error("Connection timed out");
+      })(),
+    });
+    const interrupted = await run({ messages }, options, persistentModel);
+    expect(interrupted.stopReason).toBe("error");
+    const resumed = [...messages, interrupted, userMessage("Continue from the transcript")];
+    const stopped = await run({ messages: resumed }, options, persistentModel);
+    expect(stopped.errorCode).toBe("persistent_response_chain_lost");
+    expect(sseState.requests).toHaveLength(1);
+
+    sseState.outcomes.push(sdkUncitedCompletion("resp_new", "done"));
+    const next = await run(
+      { messages: [...resumed, stopped, userMessage("Continue from the transcript")] },
+      { ...options, persistentReasoning: { started: false } },
+      persistentModel,
+    );
+    expect(next.stopReason).toBe("stop");
+    expect(sseState.requests).toHaveLength(2);
+    expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+    sseState.outcomes.push(sdkUncitedCompletion("resp_separate", "done"));
+    const separate = await run(
+      {
+        messages: [
+          ...resumed,
+          stopped,
+          userMessage("Continue from the transcript"),
+          next,
+          userMessage("New task"),
+        ],
+      },
+      { ...options, persistentReasoning: { started: false } },
+      persistentModel,
+    );
+    expect(separate.stopReason).toBe("stop");
+    expect(sseState.requests).toHaveLength(3);
+    expect(sseState.requests[2]).not.toHaveProperty("previous_response_id");
   });
 
   it("continues after a hosted web search answer with sources through effort and tool turns", async () => {

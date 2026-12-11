@@ -65,7 +65,10 @@ import {
   withResponsesRequestAcceptance,
 } from "./openai-responses-request-lifecycle.js";
 import { projectResponsesSteeringInput } from "./openai-responses-steering.js";
-import { hasOnlyResponsesFunctionTools } from "./openai-responses-stream-errors.js";
+import {
+  hasOnlyResponsesFunctionTools,
+  ResponsesPersistentChainError,
+} from "./openai-responses-stream-errors.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
 import { observeResponsesStream } from "./openai-responses-stream-observer-internal.js";
 import { RESPONSES_BOOKKEEPING_TIMEOUT_MS } from "./openai-responses-stream-slots-internal.js";
@@ -198,7 +201,7 @@ function createResponsesTransportExecutor(config: {
           nativeAstra &&
           options?.asyncToolExecution === true &&
           !responsesOptions?.openclawCodeModeToolSurface;
-        const persistent = responsesOptions?.persistentReasoning === true;
+        const persistent = responsesOptions?.persistentReasoning;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
           const nextParams = await awaitProviderLifecycleCallback(
@@ -330,15 +333,14 @@ function createResponsesTransportExecutor(config: {
             params = (chained ?? params) as typeof params;
           }
         }
+        const needsPersistentChain =
+          persistent && (persistent.started || context.messages.at(-1)?.role === "toolResult");
         if (
           persistent &&
           (!continuationClaim ||
-            (context.messages.at(-1)?.role === "toolResult" &&
-              !continuationClaim.request.previous_response_id))
+            (needsPersistentChain && !continuationClaim.request.previous_response_id))
         ) {
-          throw new Error(
-            "Persistent could not retain the response deadline. Start a new turn or select another thinking level.",
-          );
+          throw new ResponsesPersistentChainError();
         }
         const observePrompt = createResponsesPromptEgressObserver(responsesOptions, context);
         const requestStartedAt = Date.now();
@@ -374,12 +376,15 @@ function createResponsesTransportExecutor(config: {
         let requestedTier: unknown;
         let responseHeaders: Headers | undefined;
         const createSseStream = async (
-          initialRequest = (continuationClaim?.request ?? params) as typeof params,
+          initialRequest = (persistent && !needsPersistentChain
+            ? params
+            : (continuationClaim?.request ?? params)) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
+            persistentReasoning: persistent,
             request: initialRequest,
             requestOptions,
             model,
@@ -388,7 +393,7 @@ function createResponsesTransportExecutor(config: {
             initialAttemptKind,
             buildFullHistoryRequest: () => {
               if (persistent) {
-                throw new Error("Persistent response expired or unavailable. Start a new turn.");
+                throw new ResponsesPersistentChainError();
               }
               return buildRequest();
             },

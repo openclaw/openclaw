@@ -2,6 +2,17 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AssistantMessage } from "../types.js";
 
+export class ResponsesPersistentChainError extends Error {
+  static readonly code = "persistent_response_chain_lost";
+  static readonly userMessage =
+    "Persistent could not retain the response deadline. Check any completed tool actions before starting a new turn, or select another thinking level.";
+  readonly code = ResponsesPersistentChainError.code;
+
+  constructor() {
+    super(ResponsesPersistentChainError.userMessage);
+  }
+}
+
 const OUTPUT_IDENTITY_ERROR_CODE = "responses_output_identity_conflict";
 
 function outputType(type: string) {

@@ -10,6 +10,7 @@ import { prepareModelRequestBody } from "./model-request-body.js";
 import {
   DEFAULT_AZURE_OPENAI_API_VERSION,
   isPreviousResponseRejection,
+  type OpenAIResponsesOptions,
   type OpenAIResponsesRequestParams,
   type ResponsesPromptObservation,
 } from "./openai-responses-contracts.js";
@@ -24,6 +25,7 @@ import {
   isResponsesServiceTierRejection,
   nextResponsesServiceTier,
 } from "./openai-responses-service-tier.js";
+import { ResponsesPersistentChainError } from "./openai-responses-stream-errors.js";
 import { log } from "./openai-transport-shared.js";
 import { decodeSseFrames } from "./transport-stream-shared.js";
 import { redactIdentifier } from "./transport-utils.js";
@@ -190,6 +192,7 @@ export async function resolveNextResponsesEncryptedContentAttempt<
 
 export async function createResponsesStreamWithRecovery(params: {
   client: ResponsesClientLike;
+  persistentReasoning?: OpenAIResponsesOptions["persistentReasoning"];
   request: OpenAIResponsesRequestParams;
   requestOptions: { signal?: AbortSignal; headers?: Record<string, string> } | undefined;
   model: Model;
@@ -389,6 +392,12 @@ export async function createResponsesStreamWithRecovery(params: {
         payloadVariant: attempt.kind,
       });
       const bodyOptions = await encodeBody(attempt.request);
+      if (params.persistentReasoning) {
+        if (params.persistentReasoning.started && !attempt.request.previous_response_id) {
+          throw new ResponsesPersistentChainError();
+        }
+        params.persistentReasoning.started = true;
+      }
       let responseAccepted = false;
       try {
         const { data, response } = await params.client.responses

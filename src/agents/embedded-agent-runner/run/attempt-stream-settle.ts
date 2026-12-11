@@ -576,7 +576,16 @@ export async function prepareEmbeddedAttemptTransport(input: {
     const providerOptions = {
       ...options,
       openclawThinkingExplicit: attempt.thinkingExplicit,
-      ...(persistentReasoning ? { persistentReasoning: true, transport: "sse" as const } : {}),
+      ...(persistentReasoning
+        ? {
+            persistentReasoning: (input.providerPromptState.state.persistentReasoning ??= {
+              started: Boolean(
+                attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage,
+              ),
+            }),
+            transport: "sse" as const,
+          }
+        : {}),
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
       ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),

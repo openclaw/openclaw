@@ -50,6 +50,7 @@ type ProviderPromptSnapshot = {
 };
 
 export type ProviderPromptState = {
+  persistentReasoning?: { started: boolean };
   lastAttempt?: ProviderPromptSnapshot;
   lastRejected?: ProviderPromptSnapshot;
 };
