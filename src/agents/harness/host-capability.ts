@@ -109,6 +109,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  const nativeTools = params.nativeTools && Object.freeze([...params.nativeTools]);
   const loopbackAttempt = Object.freeze({
     ...attempt,
     toolsAllow: attempt.toolsAllow && [...attempt.toolsAllow],
@@ -585,6 +586,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           questionAnswerAuthority: resolveAgentQuestionAnswerAuthority(capabilities),
           skillsSnapshot,
           userTurnEntryId: userTurnEntryId(),
+          nativeTools,
           options,
         }),
       );

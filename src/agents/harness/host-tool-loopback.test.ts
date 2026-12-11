@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   idle: true,
   cleared: 0,
   grantToolsAllow: undefined as string[] | undefined,
+  grantContext: undefined as Record<string, unknown> | undefined,
   contextRun: undefined as Record<string, unknown> | undefined,
 }));
 
@@ -48,8 +49,12 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
       ),
     grantAudience: {},
   }),
-  prepareCliMcpGrant: (_run: unknown, options: { tools: { name: string }[] }) => {
+  prepareCliMcpGrant: (
+    _run: unknown,
+    options: { tools: { name: string }[]; context: Record<string, unknown> },
+  ) => {
     state.grantToolsAllow = options.tools.map((tool) => tool.name);
+    state.grantContext = options.context;
     return {
       mcpGrant: {
         context: { sessionKey: "agent:main:main", senderIsOwner: true },
@@ -103,7 +108,12 @@ const grantOf = ({ headers }: Loopback) => ({
 });
 const resolveGrant = (loopback: Loopback) => resolveMcpLoopbackClientGrant(grantOf(loopback));
 
-async function open(options = {}, attemptOverrides = {}, signal?: AbortSignal) {
+async function open(
+  options = {},
+  attemptOverrides = {},
+  signal?: AbortSignal,
+  nativeTools?: readonly string[],
+) {
   const loopback = await openHarnessToolLoopback({
     attempt: {
       agentId: "main",
@@ -118,6 +128,7 @@ async function open(options = {}, attemptOverrides = {}, signal?: AbortSignal) {
     assertActive: () => {},
     signal,
     questionAnswerAuthority: QUESTION_AUTHORITY as never,
+    nativeTools,
     options,
   });
   if (!loopback || !state.capture) {
@@ -202,6 +213,17 @@ describe("openHarnessToolLoopback", () => {
     });
     expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
     expect(loopback.toolNames).toEqual(["message", "web_fetch"]);
+  });
+
+  it.each([
+    ["an uncontained turn", {}, {}, ["ls", "read", "edit", "exec"]],
+    ["a narrower turn grant", {}, { toolsAllow: ["read", "message"] }, ["read"]],
+    ["an execution-limited turn", {}, { toolExecutionAllow: ["ls", "read"] }, ["ls", "read"]],
+    ["a contained turn", { hostOwnedTools: [] }, {}, undefined],
+  ])("offers children native coding tools for %s", async (_label, options, attempt, native) => {
+    await open(options, attempt, undefined, ["ls", "read", "edit", "exec", "web_search"]);
+    expect(state.grantContext?.nativeSpawnToolAllowlist).toEqual(native);
+    expect(state.grantContext?.nativeCronCreatorToolAllowlist).toBeUndefined();
   });
 
   it("opens no loopback for a settle-batch completion turn", async () => {

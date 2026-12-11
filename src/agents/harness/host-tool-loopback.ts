@@ -40,7 +40,9 @@ import {
   extractMessagingToolSourceReplyPayload,
 } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
+import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
+import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
@@ -97,6 +99,7 @@ export async function openHarnessToolLoopback(params: {
   questionAnswerAuthority?: ReturnType<typeof resolveAgentQuestionAnswerAuthority>;
   skillsSnapshot?: AgentHarnessHostAttempt["skillsSnapshot"];
   userTurnEntryId?: string;
+  nativeTools?: readonly string[];
   options?: HarnessToolLoopbackOptions;
 }): Promise<HarnessToolLoopback | undefined> {
   const { attempt, assertActive } = params;
@@ -136,6 +139,20 @@ export async function openHarnessToolLoopback(params: {
   const excluded = [...(excludedTools ?? []), ...(attempt.disableMessageTool ? ["message"] : [])];
   if (excluded.length) {
     context.excludedToolNames = excluded;
+  }
+  // Uncontained turns keep the harness's own coding tools; children may inherit them, cron may not.
+  if (hostOwnedTools === undefined && params.nativeTools) {
+    context.nativeSpawnToolAllowlist = applyEmbeddedAttemptToolsAllow(
+      params.nativeTools
+        .filter(
+          (name) =>
+            isCoreCodingSurfaceToolName(name) &&
+            (!attempt.toolExecutionAllow ||
+              isToolExecutionAllowed(attempt.toolExecutionAllow, name)),
+        )
+        .map((name) => ({ name })),
+      attempt.toolsAllow ? [...attempt.toolsAllow] : undefined,
+    ).map((tool) => tool.name);
   }
   const hostOwned = new Set(hostOwnedTools?.map(normalizeToolPolicyName));
   const store = attempt.toolAuthProfileStore ?? attempt.authProfileStore;
