@@ -39,7 +39,6 @@ const cases = [
     provider: "nace",
     model: "drex-latest",
     served: "drex-max-v2",
-    // drex-latest is recommended; exact versions stay selectable as pins.
     pinned: ["drex-max-v2", "drex-max-v1.2"],
     url: "https://console.nace.ai/v1/decisions",
     format: "openai",
@@ -191,7 +190,6 @@ it.each(cases)("evaluates $provider through its registered native protocol", asy
 });
 it.each(cases)("rejects $provider route mismatches and native bounds before HTTP", async (row) => {
   const { decision, context } = registered(row);
-  // Nace resolves model IDs itself; the other providers accept only the versions they list.
   if (row.provider !== "nace") {
     expect(
       await decision.evaluate(batch, {

@@ -5,9 +5,6 @@ import type {
 } from "openclaw/plugin-sdk/decisions";
 import { evaluateOpenAICompatibleDecision } from "openclaw/plugin-sdk/decisions-openai-runtime";
 
-// Nace resolves the model ID itself (drex-latest, an exact version, or a retired ID it
-// still answers), so this checks only what the batch needs: text or JSON input and
-// Drex's 255-level Score limit. The shared transport checks the rest.
 export async function evaluateNaceDecision(
   batch: DecisionBatchV2,
   context: DecisionProviderContextV2,
