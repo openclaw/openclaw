@@ -11,7 +11,7 @@ import {
 import { GitHubPublicationKnownFailure } from "./github-publication-failure.js";
 import { matchesGitHubPublicationIdentityRow } from "./github-publication-receipt.js";
 
-export class GitHubPublicationAuthorityLostError extends Error {}
+class GitHubPublicationAuthorityLostError extends Error {}
 
 export type GitHubPublicationIdentityOwner = {
   prepare: () => Promise<PreparedGitHubPublicationIdentity>;
