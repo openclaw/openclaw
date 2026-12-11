@@ -51,6 +51,7 @@ import type { TrajectoryEvent } from "./types.js";
 type TrajectoryRuntimeSinkParams = {
   env: NodeJS.ProcessEnv;
   maxRuntimeFileBytes: number;
+  maxGlobalRuntimeBytes?: number;
   sessionFile?: string;
   sessionId: string;
   sessionKey?: string;
@@ -245,6 +246,7 @@ function buildSqliteTrajectoryRuntimeSink(
               events,
               discardPrevious: batch.discardPrevious,
               maxRuntimeBytes: params.maxRuntimeFileBytes,
+              maxGlobalRuntimeBytes: params.maxGlobalRuntimeBytes,
               sessionId: marker.sessionId,
             },
             params.assertCommitAllowed,

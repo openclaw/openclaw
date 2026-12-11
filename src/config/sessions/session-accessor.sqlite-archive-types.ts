@@ -35,6 +35,8 @@ type SessionColdOversized = {
 };
 export type SessionColdCleanupCursor = { sessionId: string; afterSeq?: number };
 export type SessionColdBatchInput = {
+  detachBeforeMs?: number;
+  detachCursor?: import("./session-cold-storage-selection.js").SessionDetachmentCursor;
   cleanupCursor?: SessionColdCleanupCursor;
   databaseOptions: OpenClawAgentDatabaseOptions & { path: string };
   admissionIdentities: string[];
@@ -45,8 +47,10 @@ export type SessionColdBatchInput = {
   maxBytes: number;
 };
 export type SessionColdBatchPrepared = {
+  detachCandidates?: import("./session-cold-storage-selection.js").SessionDetachmentCandidate[];
   cleanupCursor?: SessionColdCleanupCursor;
   freePages: number;
+  purgePending?: boolean;
   cleanupSessionIds: string[];
   needsReconcile: boolean;
   protectionKeys: string[];

@@ -146,11 +146,12 @@ describe("OpenAI Responses provider", () => {
   it("routes the SDK fetch through the host guard without changing the request or response", async () => {
     const { hostResponse, hostFetch } = guardedResponse("synthetic rejection");
     const result = await runRequest({ apiKey: "sentinel-key" });
-    // Fail before a terminal usage event: zeros are unmeasured, not free.
     expect(result).toMatchObject({
       stopReason: "error",
-      usage: { input: 0, output: 0, totalTokens: 0, usageReport: { state: "unavailable" } },
+      usage: { input: 0, output: 0, totalTokens: 0 },
     });
+    expect(result.usage.usageReport).toBeUndefined();
+    expect(result.usage.contextUsage).toBeUndefined();
     expect(openAiMockState.configs).toHaveLength(1);
     expect(openAiMockState.configs[0]).toMatchObject({ maxRetries: 0 });
     const request = new Request("https://api.openai.com/v1/responses", {
