@@ -41,11 +41,7 @@ import {
   pluginMutationBlockedReason,
   type PluginMutationAction,
 } from "./plugins-page-model.ts";
-import {
-  pluginsRouteLocation,
-  type PluginsInventoryRead,
-  type PluginsRouteData,
-} from "./route-data.ts";
+import type { PluginsInventoryRead, PluginsRouteData } from "./route-data.ts";
 import type { PluginSettingsEditorProps } from "./settings-editor.tsx";
 import type { PluginSettingsTab } from "./settings-view.tsx";
 import { createPluginPreview } from "./skill-preview.tsx";
@@ -290,7 +286,7 @@ export function createPluginsPage(options: {
   const routedDiscoverySelection = projectOwner(
     context.router,
     (router) => {
-      const location = pluginsRouteLocation(router.getState().location);
+      const location = router.getState().location;
       return location.pathname === pathForRoute("plugins", context.basePath)
         ? pluginDiscoverySearch("", pluginDiscoverySelectionFromSearch(location.search))
         : null;
@@ -472,7 +468,7 @@ export function createPluginsPage(options: {
     const detailPluginId = surface === "settings" ? activeRoutePluginId() : null;
     const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
     if (surface === "discovery" && !catalogId) {
-      const current = pluginsRouteLocation(context.router.getState().location);
+      const current = context.router.getState().location;
       discovery.setSelection(
         pluginDiscoverySelectionFromSearch(
           current.pathname === data.location.pathname ? current.search : data.location.search,
@@ -708,7 +704,7 @@ export function createPluginsPage(options: {
   }
 
   function discoveryListLocation(selection: PluginDiscoverySelection = discovery.read()) {
-    const current = pluginsRouteLocation(context.router.getState().location);
+    const current = context.router.getState().location;
     const pathname = pathForRoute("plugins", context.basePath);
     return {
       pathname,
@@ -723,7 +719,7 @@ export function createPluginsPage(options: {
   function updateDiscoveryQuery(query: string) {
     discovery.updateQuery(query);
     const location = discoveryListLocation();
-    if (location.search !== pluginsRouteLocation(context.router.getState().location).search) {
+    if (location.search !== context.router.getState().location.search) {
       context.replace("plugins", location);
     }
   }
