@@ -126,3 +126,38 @@ it("retains a compatible saved recap when rewinding newer unsummarized messages"
     await fixture.cleanup();
   }
 });
+
+it("reads the latest committed recap when ensure receives an older entry", async () => {
+  const fixture = await createActivityRecapSessionFixture();
+  try {
+    await messages(2);
+    const source = await readActivitySummarySource({ scope, assertCurrent() {} });
+    const previous = {
+      version: 1 as const,
+      formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
+      text: "Earlier repair awaiting verification.",
+      updatedAt: 1,
+      sessionId: scope.sessionId,
+      lifecycleRevision: "lifecycle-1",
+      ...source!.watermark,
+      leafEntryId: "message-1",
+      coveredMessages: 2,
+      totalMessages: 2,
+      omittedContent: false,
+    };
+    await upsertSessionEntryCore(scope, { activitySummary: previous });
+    const requestedEntry = loadSessionEntryReadOnly(scope)!;
+    const latest = { ...previous, text: "Repair verified; approval pending.", updatedAt: 2 };
+    await upsertSessionEntryCore(scope, { activitySummary: latest });
+    const service = createSessionActivitySummaries({ getConfig: () => ({}) });
+    expect(await service.ensure(target, requestedEntry)).toMatchObject({
+      state: "current",
+      text: latest.text,
+      updatedAt: latest.updatedAt,
+    });
+    expect(loadSessionEntryReadOnly(scope)?.activitySummary).toEqual(latest);
+  } finally {
+    await waitForSessionTranscriptProjection(scope);
+    await fixture.cleanup();
+  }
+});

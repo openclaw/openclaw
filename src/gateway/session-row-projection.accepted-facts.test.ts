@@ -4,12 +4,14 @@ import { StatementSync } from "node:sqlite";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
+import * as preparedCatalog from "../agents/prepared-model-catalog.js";
 import {
   clearSubagentRunsReadCacheForTest,
   getSubagentSessionListReadSnapshotIdentity,
   prepareSubagentSessionListReadCache,
 } from "../agents/subagents/registry/subagent-registry-state.js";
 import { SqliteBoardStore } from "../boards/sqlite-board-store.js";
+import { normalizePersistedSessionEntryShape } from "../commands/doctor/shared/session-entry-shape.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
@@ -40,7 +42,9 @@ import {
   requestContext,
 } from "./server-methods/sessions-read-cache.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { listSessionFixture } from "./session-list.test-support.js";
 import { defaultPersistDigest } from "./session-observer-model.js";
+import { createHarness, event } from "./session-observer.test-utils.js";
 import * as projectionWork from "./session-projection-work.js";
 import * as databaseFactsRead from "./session-row-database-facts.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
@@ -51,6 +55,7 @@ import { withAcceptedSuffix } from "./session-row-projection.accepted-facts.test
 import { watchRowFacts } from "./session-row-projection.read-fixture.test-support.js";
 import {
   acpProjectionMeta,
+  seedProjectionRow,
   withSessionRowProjectionState,
 } from "./session-row-projection.test-support.js";
 import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
@@ -884,3 +889,86 @@ it("demotes an accepted suffix without rendering it during the bulk drain", asyn
     );
   });
 });
+
+it("shares published utility routes across observer events and resident rows", () =>
+  withSessionRowProjectionState(async (create, _state, cleanup) => {
+    const cfg = {
+      agents: {
+        defaults: { model: "fixture/chat", utilityModel: { fallbacks: ["fixture/small"] } },
+        entries: { main: {}, other: {} },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const sessions = ["main", "other"].flatMap((agentId) =>
+      Array.from({ length: 6 }, (_, index) =>
+        seedProjectionRow(
+          `route-${index}`,
+          {
+            providerOverride: "fixture",
+            modelOverride: "chat",
+            modelOverrideSource: "user",
+            authProfileOverride: `fixture:account-${index % 3}`,
+          },
+          agentId,
+        ),
+      ),
+    );
+    const entries = new Map(sessions.map(({ query, entry }) => [query.key, entry]));
+    const catalogReads = vi.spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot");
+    const { observer, subscribers } = createHarness({
+      config: cfg,
+      subscribe: false,
+      readSession: vi.fn((key: string) => entries.get(key)),
+    });
+    cleanup.defer(() => observer.disposeAsync());
+    observer.setConnectionVisibility("viewer", true);
+    for (const { query } of sessions) {
+      subscribers.subscribe("viewer", query.key)?.commit();
+    }
+    const emit = (stream: string, data: Record<string, unknown>) =>
+      Promise.all(
+        sessions.map(({ query }) =>
+          observer.handleEventAsync(
+            event({
+              runId: query.key,
+              sessionKey: query.key,
+              agentId: query.agentId,
+              stream,
+              data,
+            }),
+          ),
+        ),
+      );
+    await emit("lifecycle", { phase: "start" });
+    const admit = catalogReads.mock.calls.length;
+    for (let index = 0; index < 4; index++) {
+      await emit("assistant", { delta: "working" });
+    }
+    const stream = catalogReads.mock.calls.length - admit;
+    const projection = await create({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    expect(sessions.filter(({ query }) => projection.describe(query))).toHaveLength(
+      sessions.length,
+    );
+    const rows = catalogReads.mock.calls.length - admit - stream;
+    expect({ admit, stream, rows }).toEqual({ admit: 6, stream: 0, rows: 0 });
+  }, true));
+
+it("projects an identityless pending entry through the Activity list", () =>
+  withSessionRowProjectionState(async () => {
+    const key = "agent:main:pending";
+    const entry = normalizePersistedSessionEntryShape(
+      { sessionId: key, updatedAt: 1 },
+      { sessionKey: key },
+    );
+    expect(entry).toMatchObject({ initializationPending: true });
+    expect(entry).not.toHaveProperty("sessionId");
+    const listed = await listSessionFixture({
+      cfg: { agents: { entries: { main: {} } } },
+      storePath: "",
+      store: { [key]: entry! },
+      opts: { includeActivitySummary: true },
+    });
+    expect(listed.sessions).toHaveLength(1);
+    expect(listed.sessions[0]?.activitySummary).toEqual({ state: "unavailable" });
+  }));

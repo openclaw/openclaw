@@ -47,6 +47,7 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
         "--include-default-customizations=false",
       ],
       cwd: path.join(contained, "cwd"),
+      geminiDir: path.join(contained, "gemini"),
     });
     expect(JSON.parse(await fs.readFile(hooks, "utf8"))).toEqual({
       "openclaw-contained": {

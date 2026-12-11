@@ -10,6 +10,7 @@ import {
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -57,6 +58,7 @@ import {
   normalizeThinkingCatalogProviders,
   resolveEffectiveAgentRuntime,
 } from "../thinking-runtime.js";
+import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import {
   createAgentAttemptLifecycleCallbacks,
   resetAgentAttemptLifecycle,
@@ -261,6 +263,15 @@ export async function runEmbeddedAgentAttempt(input: RunEmbeddedAgentAttemptPara
   let attemptMediaTaskIds = liveSwitchMediaTaskIds;
   const currentAttemptCommittedCronMedia = () =>
     hasNewGeneratedMediaTaskForSessionKey(sessionKey, attemptMediaTaskIds, sessionAgentId);
+  const resolveAttemptSessionEntry = (candidateProvider: string, candidateModel: string) =>
+    autoFallbackPrimaryProbe &&
+    candidateProvider === autoFallbackPrimaryProbe.fallbackProvider &&
+    !(
+      candidateProvider === autoFallbackPrimaryProbe.provider &&
+      candidateModel === autoFallbackPrimaryProbe.model
+    )
+      ? sessionEntry
+      : sessionEntryForAttempt;
   for (;;) {
     try {
       liveSwitchMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
@@ -321,6 +332,7 @@ export async function runEmbeddedAgentAttempt(input: RunEmbeddedAgentAttemptPara
           fallbacksOverride: effectiveFallbacksOverride,
           cyberAccessProgram: sessionEntryForAttempt?.cyberAccessProgram,
           resolveConfiguredAuthProfileId,
+          pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntryForAttempt),
           userLockedAuthProfileId:
             resolveSessionAuthProfileOverrideSource(sessionEntryForAttempt) === "user"
               ? sessionEntryForAttempt?.authProfileOverride
@@ -344,6 +356,13 @@ export async function runEmbeddedAgentAttempt(input: RunEmbeddedAgentAttemptPara
               entry: sessionEntryForAttempt,
               cfg,
             }),
+          resolveAuthProfileId: (candidateProvider, candidateModel, configuredFallbackProfileId) =>
+            resolveCommandAuthProfileSelection({
+              sessionEntry: resolveAttemptSessionEntry(candidateProvider, candidateModel),
+              configuredAuthProfileId:
+                configuredFallbackProfileId ??
+                resolveConfiguredAuthProfileId(candidateProvider, candidateModel),
+            })?.id,
         },
         behavior: {
           kind: "command-rpc",
@@ -404,12 +423,7 @@ export async function runEmbeddedAgentAttempt(input: RunEmbeddedAgentAttemptPara
             autoFallbackPrimaryProbe &&
             providerOverride === autoFallbackPrimaryProbe.provider &&
             modelOverride === autoFallbackPrimaryProbe.model;
-          const attemptSessionEntry =
-            autoFallbackPrimaryProbe &&
-            providerOverride === autoFallbackPrimaryProbe.fallbackProvider &&
-            !isAutoFallbackPrimaryProbeCandidate
-              ? sessionEntry
-              : sessionEntryForAttempt;
+          const attemptSessionEntry = resolveAttemptSessionEntry(providerOverride, modelOverride);
           if (isAutoFallbackPrimaryProbeCandidate) {
             markAutoFallbackPrimaryProbe({ probe: autoFallbackPrimaryProbe, sessionKey });
           }

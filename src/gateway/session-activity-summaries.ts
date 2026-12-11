@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/activity-summary.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { withSessionActor } from "../config/sessions/session-actor-scope.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { TranscriptTurnAdmission } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -99,14 +100,18 @@ export function createSessionActivitySummaries(deps: {
         return undefined;
       }
     },
-    async ensure(target, entry) {
+    async ensure(target) {
       const cfg = deps.getConfig();
-      const summary = await prepareSessionActivitySummaryView({
-        ...target,
-        entry,
-        storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: target.agentId }),
+      const storePath = resolveSessionStorePathCore(cfg.session?.store, {
+        agentId: target.agentId,
       });
-      return summary;
+      const entry = await readSessionEntryReadOnlyInWorker({
+        agentId: target.agentId,
+        storePath,
+        sessionKey: target.key,
+        readConsistency: "latest",
+      });
+      return prepareSessionActivitySummaryView({ ...target, entry, storePath });
     },
   };
 }

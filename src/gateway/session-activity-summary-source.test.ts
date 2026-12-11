@@ -1,12 +1,19 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   type SessionActivitySummary,
 } from "../config/sessions/activity-summary.js";
+import {
+  loadSessionEntryReadOnly,
+  replaceSessionEntry,
+  SessionTranscriptProjectionUnavailableError,
+} from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "../config/sessions/session-accessor.sqlite-active-context.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import { seedUnindexedTranscriptForTest } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import {
   createSessionActorReplica,
@@ -15,12 +22,32 @@ import {
 import { seedSessionActorTranscriptContext } from "../config/sessions/session-actor-transcript-replica.js";
 import { summaryFacts } from "../config/sessions/session-actor-transcript.test-support.js";
 import { withActor } from "../config/sessions/session-actor-worker.test-support.js";
+import { getSessionColdStorageStatus } from "../config/sessions/session-cold-storage-status.js";
+import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
 import type { PreparedSessionTranscriptHydration } from "../config/sessions/session-history-read.types.js";
+import { markSessionTranscriptIndexDirtyInTransaction } from "../config/sessions/session-transcript-index.js";
+import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import type { DB } from "../state/openclaw-agent-db.generated.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import {
+  createActivityRecapSessionFixture,
+  messages,
+  scope,
+} from "./session-activity-summaries.test-support.js";
 import { readActivitySummaryBatchFromReplica } from "./session-activity-summary-replica.js";
-import { readActivitySummarySource } from "./session-activity-summary-source.js";
+import {
+  readActivitySummarySource,
+  readActivitySummarySourceFacts,
+} from "./session-activity-summary-source.js";
 import { readActivitySummaryBatch } from "./session-activity-summary-source.worker.js";
+import { prepareSessionActivitySummaryView } from "./session-activity-summary-state.js";
 
 // mock-isolation: The fixture owns its database and transcript maintenance lifetime.
 vi.mock("../config/sessions/session-accessor.sqlite-maintenance-kick.js", () => ({
@@ -184,3 +211,129 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
       replica.close();
     }
   }));
+
+it("automatically restores a cold saved recap without changing archive or activity metadata", async () => {
+  const fixture = await createActivityRecapSessionFixture();
+  try {
+    await messages(2);
+    const source = await readActivitySummarySourceFacts({ scope, assertCurrent() {} });
+    const summary: SessionActivitySummary = {
+      version: 1,
+      formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
+      text: "Repair verified. Approval pending.",
+      updatedAt: 2,
+      sessionId: scope.sessionId,
+      lifecycleRevision: "lifecycle-1",
+      ...source!.watermark,
+      leafEntryId: "message-1",
+      coveredMessages: 2,
+      totalMessages: 2,
+      omittedContent: false,
+    };
+    await replaceSessionEntry(scope, {
+      ...loadSessionEntryReadOnly(scope)!,
+      activitySummary: summary,
+      updatedAt: 1,
+      archivedAt: 1,
+    });
+    expect(loadSessionEntryReadOnly(scope)?.updatedAt).toBe(1);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId });
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => {
+        executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<DB>(db)
+            .updateTable("session_windows")
+            .set({ updated_at: 1, transcript_updated_at: 1 })
+            .where("session_id", "=", scope.sessionId),
+        );
+      },
+      { agentId: scope.agentId },
+    );
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      session: {
+        store: database.path,
+        maintenance: { coldStorage: { enabled: true, afterDays: 30 } },
+      },
+    };
+    expect(await runSessionColdStorageMaintenance({ config })).toMatchObject({
+      archivedTranscripts: 1,
+    });
+    expect((await getSessionColdStorageStatus(config))[0]?.coldTranscripts).toBe(1);
+    const before = loadSessionEntryReadOnly(scope)!;
+    expect(
+      await prepareSessionActivitySummaryView({
+        key: scope.sessionKey,
+        agentId: scope.agentId,
+        storePath: database.path,
+        entry: before,
+      }),
+    ).toMatchObject({ state: "current", text: summary.text });
+    expect((await getSessionColdStorageStatus(config))[0]?.coldTranscripts).toBe(0);
+    expect(loadSessionEntryReadOnly(scope)).toMatchObject({
+      activitySummary: summary,
+      updatedAt: before.updatedAt,
+      archivedAt: before.archivedAt,
+    });
+  } finally {
+    await waitForSessionTranscriptProjection(scope);
+    clearRuntimeConfigSnapshot();
+    await fixture.cleanup();
+  }
+});
+
+it("recovers a dirty imported source projection without changing archive or activity metadata", async () => {
+  const fixture = await createActivityRecapSessionFixture();
+  try {
+    await seedUnindexedTranscriptForTest({
+      ...scope,
+      entry: { sessionId: scope.sessionId, updatedAt: 42, archivedAt: 1 },
+      events: [
+        { type: "session", id: scope.sessionId, version: 3 },
+        {
+          type: "message",
+          id: "request",
+          parentId: null,
+          message: { role: "user", content: "Repair the import." },
+        },
+        {
+          type: "message",
+          id: "answer",
+          parentId: "request",
+          message: { role: "assistant", content: "Repaired the import." },
+        },
+      ].map((event, seq) => ({
+        session_id: scope.sessionId,
+        seq,
+        created_at: seq + 1,
+        event_json: JSON.stringify(event),
+      })),
+    });
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => {
+        markSessionTranscriptIndexDirtyInTransaction(db, scope.sessionId);
+      },
+      { agentId: scope.agentId },
+    );
+    expect(() => readActivitySummaryBatch({ scope })).toThrow(
+      SessionTranscriptProjectionUnavailableError,
+    );
+    const before = loadSessionEntryReadOnly(scope)!;
+    const source = await readActivitySummarySourceFacts({ scope, assertCurrent() {} });
+    expect(source?.snapshot).toMatchObject({ totalMessages: 2, activeLeafEntryId: "answer" });
+    expect(source?.page.events).toMatchObject([
+      { event: { message: { role: "user", content: "Repair the import." } } },
+      { event: { message: { role: "assistant", content: "Repaired the import." } } },
+    ]);
+    expect(() => readActivitySummaryBatch({ scope })).not.toThrow();
+    expect(loadSessionEntryReadOnly(scope)).toMatchObject({
+      updatedAt: before.updatedAt,
+      archivedAt: before.archivedAt,
+    });
+  } finally {
+    await waitForSessionTranscriptProjection(scope);
+    clearRuntimeConfigSnapshot();
+    await fixture.cleanup();
+  }
+});

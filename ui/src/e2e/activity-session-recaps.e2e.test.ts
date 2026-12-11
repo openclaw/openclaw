@@ -13,7 +13,7 @@ const ensureMethod = "sessions.activitySummary.ensure";
 const key = "agent:main:activity-recap";
 const oldText = "Duplicate notification repair needs verification.";
 const newText = "Duplicate notification repair verified and merged.";
-const session = (state: "current" | "stale" | "updating" | "unavailable", text = oldText) => ({
+const session = (state: "current" | "stale" | "unavailable", text = oldText) => ({
   key,
   kind: "direct" as const,
   label: "Repair duplicate notifications",
@@ -23,16 +23,12 @@ const session = (state: "current" | "stale" | "updating" | "unavailable", text =
   updatedAt: Date.now() - 60_000,
   activitySummary: { state, canEnsure: true, text, updatedAt: Date.now() - 120_000 },
 });
-const ensuring = (text = oldText) => ({
-  sessions: [{ key, agentId: "main", activitySummary: session("updating", text).activitySummary }],
-});
 async function openRecap(page: Page, readOnly = false) {
   const gateway = await installMockGateway(page, {
     sessionKey: key,
     ...(readOnly ? { operatorScopes: ["operator.read"] } : {}),
     methodResponses: {
       "sessions.list": chatSessionListResponse([session("stale")]),
-      ...(readOnly ? {} : { [ensureMethod]: ensuring() }),
     },
   });
   await page.goto(`${suite.server.baseUrl}activity`);
@@ -41,7 +37,7 @@ async function openRecap(page: Page, readOnly = false) {
 
 suite.define(() => {
   it.each([1440, 390])(
-    "keeps the recap visible while updating and publishes the final outcome at %s px",
+    "keeps the saved recap visible and publishes ordinary session updates at %s px",
     async (width) => {
       await suite.withPage(
         { viewport: { width, height: 1000 }, colorScheme: "light", locale: "en-US" },
@@ -65,11 +61,11 @@ suite.define(() => {
             await page.clock.runFor(5_001);
           };
           await expectText(recap).toContain(oldText);
-          await expectAttribute(recap, "data-state").toBe("updating");
-          const requests = await gateway.getRequests(ensureMethod);
-          expect(requests.map(({ params }) => asNullableRecord(params)?.sessions)).toEqual([
-            [{ key, agentId: "main" }],
-          ]);
+          await expectAttribute(recap, "data-state").toBe("stale");
+          expect(await gateway.getRequests(ensureMethod)).toEqual([]);
+          expect(
+            await recap.getByRole("button", { name: "Retry recap", exact: true }).count(),
+          ).toBe(0);
           expect(
             (await gateway.getRequests("sessions.list")).some(
               (request) => asNullableRecord(request.params)?.includeActivitySummary === true,
@@ -77,7 +73,7 @@ suite.define(() => {
           ).toBe(true);
           if (captureUiProof) {
             await page.screenshot({
-              path: path.join(suite.artifactDir, `02-updating-${width}.png`),
+              path: path.join(suite.artifactDir, `02-cached-${width}.png`),
             });
           }
           const ordinaryListRequests = async () =>
@@ -104,18 +100,16 @@ suite.define(() => {
           await publishRecap("unavailable");
           await expectAttribute(recap, "data-state").toBe("unavailable");
           expect(await recap.textContent()).toContain(newText);
-          await page.clock.resume();
-          await gateway.setMethodResponse(ensureMethod, ensuring(newText));
-          await recap.getByRole("button", { name: "Retry recap", exact: true }).click();
-          await expect.poll(async () => (await gateway.getRequests(ensureMethod)).length).toBe(2);
-          await expectAttribute(recap, "data-state").toBe("updating");
-          expect(await recap.textContent()).toContain(newText);
+          expect(
+            await recap.getByRole("button", { name: "Retry recap", exact: true }).count(),
+          ).toBe(0);
+          expect(await gateway.getRequests(ensureMethod)).toEqual([]);
         },
       );
     },
   );
 
-  it("keeps the next session link in place while an empty recap updates on a phone", async () => {
+  it("keeps the next session link in place when an empty saved recap becomes unavailable on a phone", async () => {
     await suite.withPage(
       { viewport: { width: 390, height: 844 }, locale: "en-US" },
       async ({ page }) => {
@@ -129,7 +123,6 @@ suite.define(() => {
         };
         const gateway = await installMockGateway(page, {
           sessionKey: key,
-          deferredMethods: [ensureMethod],
           methodResponses: {
             "sessions.list": chatSessionListResponse([session("stale", ""), next]),
           },
@@ -137,16 +130,28 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}activity`);
         const recap = page.locator(`[data-activity-recap="${key}"]`);
         const nextLink = page.locator(`[data-activity-session="${nextKey}"]`);
-        await gateway.waitForRequest(ensureMethod);
         await expectAttribute(recap, "data-state").toBe("stale");
         await nextLink.waitFor();
         const before = await nextLink.boundingBox();
         expect(before).not.toBeNull();
 
-        await gateway.resolveDeferred(ensureMethod, ensuring(""));
-        await expectAttribute(recap, "data-state").toBe("updating");
+        await page.clock.install();
+        await pauseVirtualClock(page);
+        await gateway.setSessionsListResponse(
+          chatSessionListResponse([session("unavailable", ""), next]),
+        );
+        await gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey: key,
+          reason: "activity-summary",
+        });
+        await page.clock.runFor(5_001);
+        await expectAttribute(recap, "data-state").toBe("unavailable");
         expect(await nextLink.boundingBox()).toEqual(before);
-        await recap.getByText("Updating recap…", { exact: true }).waitFor();
+        expect(await gateway.getRequests(ensureMethod)).toEqual([]);
+        expect(await recap.getByRole("button").count()).toBe(0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+          true,
+        );
       },
     );
   });

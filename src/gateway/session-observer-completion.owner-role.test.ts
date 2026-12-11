@@ -27,11 +27,12 @@ afterEach(async () => {
 });
 
 it.each([
-  { allow: ["test/main"], attempts: 0 },
-  { allow: ["test/main", "test/utility"], attempts: 1 },
+  { agents: "*" as const, allow: ["test/main"], attempts: 0 },
+  { agents: "*" as const, allow: ["test/main", "test/utility"], attempts: 1 },
+  { agents: ["other"], allow: ["test/main", "test/utility"], attempts: 0 },
 ])(
-  "decides observation by the session owner's role (allow $allow)",
-  async ({ allow, attempts }) => {
+  "decides observation by the session owner's role (agents $agents, allow $allow)",
+  async ({ agents, allow, attempts }) => {
     // The persisted digest reaches every viewer, so the owner's role applies.
     const profile = await ensureCanonicalUserProfileForEmail("observer-owner@example.test");
     const cfg: OpenClawConfig = {
@@ -41,7 +42,7 @@ it.each([
           default: "member",
           definitions: {
             member: {
-              agents: "*",
+              agents,
               scopes: ["operator.read", "operator.write"],
               sessions: { others: "none" },
               modelPolicy: { allow },
@@ -73,6 +74,7 @@ it.each([
     } else {
       await expect(digest).resolves.toMatchObject({ headline: "Working" });
     }
+    expect(prepareModel).toHaveBeenCalledTimes(attempts);
     expect(completeModel).toHaveBeenCalledTimes(attempts);
     if (attempts) {
       expect(completeModel).toHaveBeenCalledWith(

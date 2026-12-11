@@ -57,3 +57,21 @@ it("prepares activity-summary sharing facts without synchronous request-thread f
     await state.cleanup();
   }
 });
+
+it("rejects a mixed valid and missing recap batch before any ensure work", async () => {
+  const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+  const state = await createActivityRecapSessionFixture(cfg);
+  try {
+    const rpc = request(cfg);
+    await rpc.invoke({ sessions: [target, { key: "agent:main:missing", agentId: "main" }] });
+    expect(rpc.respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST" }),
+    );
+    expect(rpc.ensure).not.toHaveBeenCalled();
+  } finally {
+    clearRuntimeConfigSnapshot();
+    await state.cleanup();
+  }
+});
