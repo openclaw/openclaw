@@ -41,14 +41,14 @@ const cases: Case[] = [
     expected: { availability: true, profileId: "anthropic:work" },
   },
   {
-    name: "env-first",
+    name: "env-first request keeps the env key while views report the profile",
     provider: "anthropic",
     modelId: "claude-sonnet-4-6",
     cfg: {},
     env: { ANTHROPIC_API_KEY: "env-key" },
-    store: authStore(),
+    store: anthropicProfile,
     credentialPrecedence: "env-first",
-    expected: { availability: true, source: /ANTHROPIC_API_KEY/ },
+    expected: { availability: true, source: /ANTHROPIC_API_KEY/, profileId: "anthropic:work" },
   },
   {
     name: "synthetic local auth (Ollama)",
@@ -107,7 +107,9 @@ describe("picker, models status and runtime agree on the selected credential", (
     );
     if (testCase.expected.availability === true) {
       const auth = await runtime;
-      expect(auth.profileId).toBe(testCase.expected.profileId);
+      expect(auth.profileId).toBe(
+        testCase.credentialPrecedence ? undefined : testCase.expected.profileId,
+      );
       if (testCase.expected.source) {
         expect(auth.source).toMatch(testCase.expected.source);
       }
