@@ -340,6 +340,44 @@ describe("createTelegramBot channel_post media", () => {
   );
 
   it.each([
+    {
+      name: "DM selects agent over channel",
+      messageId: 196536,
+      config: { mediaWarnings: "chat", direct: { "1234": { mediaWarnings: "agent" } } },
+      accountId: undefined,
+      warnInChat: false,
+    },
+    {
+      name: "account DM restores chat over account and channel DM",
+      messageId: 196537,
+      config: {
+        mediaWarnings: "agent",
+        direct: { "1234": { mediaWarnings: "agent" } },
+        accounts: {
+          staff: { mediaWarnings: "agent", direct: { "1234": { mediaWarnings: "chat" } } },
+        },
+      },
+      accountId: "staff",
+      warnInChat: true,
+    },
+  ] as const)(
+    "honors direct peer precedence: $name",
+    async ({ messageId, config, accountId, warnInChat }) => {
+      setTelegramConfig({ dmPolicy: "open", allowFrom: ["*"], ...config });
+      saveRemoteMedia.mockRejectedValueOnce(new MediaFetchError("fetch_failed", "download failed"));
+      await createTelegramBot({ accountId });
+      await handleUpdate()(createTelegramPrivateMediaContext({ messageId, fileId: "dm-photo" }));
+      if (warnInChat) {
+        expectTelegramDownloadWarning(messageId);
+      } else {
+        expect(sendMessageSpy).not.toHaveBeenCalled();
+      }
+      expect(replySpy).toHaveBeenCalledOnce();
+      expectUnavailableMediaPayload("image");
+    },
+  );
+
+  it.each([
     ["topic enables group", false, true, true],
     ["topic disables group", true, false, false],
     ["unauthorized prefixed mention-optional command", true, undefined, false],

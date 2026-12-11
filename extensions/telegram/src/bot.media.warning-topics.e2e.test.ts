@@ -671,15 +671,16 @@ describe("Telegram media failure notices", () => {
 
   it.each([undefined, "agent"] as const)("partial album warnings (%s)", async (mediaWarnings) => {
     const firstId = mediaWarnings ? 930 : 920;
-    const config = telegramBotDepsForTest.getRuntimeConfig();
-    telegramBotDepsForTest.getRuntimeConfig = () => ({
-      ...config,
-      channels: { telegram: { ...config.channels?.telegram, mediaWarnings } },
-    });
-    const { handler, replySpy } = await createBotHandlerWithOptions({});
+    const prevGetRuntimeConfig = telegramBotDepsForTest.getRuntimeConfig;
+    const config = prevGetRuntimeConfig();
     const setTimeoutSpy = holdTelegramMediaTimeouts(TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs);
     const enqueueSpy = vi.spyOn(keyedAsyncQueue, "enqueueKeyedTask");
     try {
+      telegramBotDepsForTest.getRuntimeConfig = () => ({
+        ...config,
+        channels: { ...config.channels, telegram: { ...config.channels?.telegram, mediaWarnings } },
+      });
+      const { handler, replySpy } = await createBotHandlerWithOptions({});
       mockTelegramPngDownload();
       readRemoteMediaBufferSpy.mockRejectedValueOnce(
         new Error("Telegram media exceeds 8 MB limit"),
@@ -729,6 +730,7 @@ describe("Telegram media failure notices", () => {
         }),
       ]);
     } finally {
+      telegramBotDepsForTest.getRuntimeConfig = prevGetRuntimeConfig;
       setTimeoutSpy.mockRestore();
       enqueueSpy.mockRestore();
     }

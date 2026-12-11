@@ -86,6 +86,10 @@ export const telegramChannelConfigUiHints = {
     label: "Telegram Dangerously Allow Private Network",
     help: "Dangerous opt-in for trusted fake-IP or transparent-proxy environments where Telegram media downloads resolve api.telegram.org to private/internal/special-use addresses.",
   },
+  mediaWarnings: {
+    label: "Telegram Media Download Warnings",
+    help: 'Use "chat" (default) to warn addressed chats when inbound media cannot be downloaded, or "agent" to keep the failure details in the agent context without posting a fixed warning.',
+  },
   silentErrorReplies: {
     label: "Telegram Silent Error Replies",
     help: "When true, Telegram bot replies marked as errors are sent silently (no notification sound). Default: false.",

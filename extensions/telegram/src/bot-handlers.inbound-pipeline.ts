@@ -173,7 +173,7 @@ export function createTelegramInboundPipeline({
         dmPolicy,
         resolvedThreadId,
         storeAllowFrom,
-        groupConfig,
+        groupConfig: peerConfig,
         topicConfig,
         effectiveGroupAllow,
         threadSpec,
@@ -208,7 +208,7 @@ export function createTelegramInboundPipeline({
         warnInChat:
           !isChannelPost &&
           (topicConfig?.mediaWarnings ??
-            groupConfig?.mediaWarnings ??
+            peerConfig?.mediaWarnings ??
             gate.context.telegramCfg.mediaWarnings) !== "agent",
         authorizationCfg: gate.context.cfg,
         ctx: syntheticContext,
@@ -220,7 +220,7 @@ export function createTelegramInboundPipeline({
         senderId,
         effectiveGroupAllow,
         effectiveDmAllow,
-        groupConfig: isGroup ? (groupConfig as TelegramGroupConfig | undefined) : undefined,
+        groupConfig: isGroup ? (peerConfig as TelegramGroupConfig | undefined) : undefined,
         topicConfig,
         dispatchDedupeClaims,
         ...promptContextBoundaryOptions(promptContextMinTimestampMs, promptContextAmbientWatermark),
