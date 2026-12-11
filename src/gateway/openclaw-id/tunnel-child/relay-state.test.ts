@@ -51,7 +51,6 @@ it("reports a new home while connecting, without waiting for admission", () => {
   expect(nextRelayState(next, [])).toEqual(next);
 });
 
-// The native watcher supplies the stable classification only for newer relays.
 it("retains the protocol diagnostic during retry and clears it on recovery", () => {
   const failed = nextRelayState(initial, [
     { url: URL, connected: false, protocolIncompatible: true },

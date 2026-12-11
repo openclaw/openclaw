@@ -54,7 +54,6 @@ export type TunnelSupervisorStatus =
       relayUrl: string;
       relayOnline: boolean;
       relayDenied: string | null;
-      /** Actionable connection diagnostic, without raw relay error details. */
       relayError?: string | null;
       connections: number;
       restarts: number;
