@@ -1,5 +1,5 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { CurrentInboundPromptContext } from "../agents/internal-runtime-context.js";
+import type { SteeringInboundContext } from "../agents/internal-runtime-context.js";
 import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
@@ -38,7 +38,7 @@ export type {
 
 export type ReplyBackendQueueMessageOptions = {
   /** Prepared context for this queue item, separate from its transcript and answer text. */
-  currentInboundContext?: CurrentInboundPromptContext;
+  currentInboundContext?: SteeringInboundContext;
   steeringMode?: "all";
   /** True when this queue item came from the channel's current user turn. */
   isInboundUserMessage?: boolean;

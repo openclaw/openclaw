@@ -131,6 +131,7 @@ export function createCodexSteeringQueue(params: {
     assertCurrent: () => void,
   ) => Promise<{
     input: CodexUserInput[];
+    inputAtSubmission?: () => CodexUserInput[];
     message: AgentMessage;
   }>;
   onConsumed?: (items: readonly CodexSteeringCommitItem[]) => void;
@@ -146,6 +147,7 @@ export function createCodexSteeringQueue(params: {
   };
   type PreparedSteerMessage = PendingSteerMessage & {
     prepared: Awaited<ReturnType<typeof params.prepareMessage>>;
+    submittedInput?: CodexUserInput[];
   };
   const acceptedMessages: AgentMessage[] = [];
   let batchedMessages: PendingSteerMessage[] = [];
@@ -377,7 +379,10 @@ export function createCodexSteeringQueue(params: {
           // A later preparation or overload retry can revoke earlier items.
           // Rebuild only surviving material immediately before each physical write.
           liveItems = liveItems.filter(isCurrent);
-          request.input = liveItems.flatMap((item) => item.prepared.input);
+          request.input = liveItems.flatMap(
+            (item) =>
+              (item.submittedInput ??= item.prepared.inputAtSubmission?.() ?? item.prepared.input),
+          );
           dispatchedBatches.set(request.clientUserMessageId, liveItems);
           if (liveItems.length === 0) {
             skippedRevokedBatch = true;
