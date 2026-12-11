@@ -37,7 +37,6 @@ type CreateSessionGoalOptions = SessionGoalStoreOptions & {
 type UpdateSessionGoalStatusOptions = SessionGoalStoreOptions & {
   status: Extract<SessionGoalStatus, "active" | "paused" | "blocked" | "complete">;
   note?: string;
-  expected?: Pick<SessionGoal, "id" | "objective">;
 };
 
 export const MODEL_UPDATABLE_SESSION_GOAL_STATUSES = ["complete", "blocked"] as const;
@@ -181,10 +180,12 @@ export async function updateSessionGoalStatus(
   return updateSessionGoal(
     options,
     (entry, now) => {
-      const expected = options.expected;
+      const goal = entry.goal;
       if (
-        expected &&
-        (entry.goal?.id !== expected.id || entry.goal.objective !== expected.objective)
+        options.actor?.type === "agent" &&
+        entry.startedAt !== undefined &&
+        goal &&
+        goal.updatedAt > Math.max(entry.startedAt, goal.createdAt)
       ) {
         throw new SessionGoalTransitionError("goal changed after this turn started");
       }

@@ -49,7 +49,6 @@ import {
   finishGoalContinuationSettlement,
   adoptGoalContinuationReturn,
   revokeGoalContinuationReturn,
-  readGoalToolBinding,
 } from "./goal-continuation-return.js";
 import {
   enqueueTurnSuccessor,
@@ -540,7 +539,6 @@ describe("Goal return from committed child custody", () => {
         agentId: mode === "other agent" ? "other" : "main",
         storePath: mode === "other store" ? "/other/sessions.json" : f.params.storePath,
         goalId: identity.goalId,
-        objective: "Finish the checklist",
       };
       bindCreatedGoalContinuation(created);
       if (mode === "replacement Goal") {
@@ -823,42 +821,6 @@ describe("Goal return from committed child custody", () => {
     );
     await f.finish();
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
-  });
-
-  it("binds a settlement turn's update_goal by run id and rebinds it to a goal it creates", async () => {
-    const f = retainedGoal();
-    f.retain();
-    f.operation.complete();
-    const sessionEntry = entry();
-    const scope = {
-      runId: "settle-run",
-      sessionKey: f.params.sessionKey,
-      agentId: "main",
-      storePath: f.params.storePath,
-    };
-    withGoalContinuationSettlement(
-      [f.child],
-      "settle-run",
-      () => true,
-      () => {
-        prepareGoalContinuationContext({ ...scope, sessionEntry });
-        expect(readGoalContinuationContext(scope)).toBeDefined();
-      },
-    );
-    expect(readGoalToolBinding("settle-run")).toEqual({
-      id: sessionEntry.goal!.id,
-      objective: sessionEntry.goal!.objective,
-    });
-    bindCreatedGoalContinuation({ ...scope, goalId: "successor", objective: "Next goal" });
-    expect(readGoalToolBinding("settle-run")).toEqual({ id: "successor", objective: "Next goal" });
-    recordGoalContinuationSettlement({
-      runId: "settle-run",
-      sessionKey: scope.sessionKey,
-      result: normal,
-      succeeded: true,
-    });
-    expect(readGoalToolBinding("settle-run")).toBeUndefined();
-    await f.finish();
   });
 
   it("releases an obsolete return when a newer requester owns the same child cohort", async () => {

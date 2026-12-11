@@ -1,7 +1,6 @@
 import { Type } from "typebox";
 import {
   bindCreatedGoalContinuation,
-  readGoalToolBinding,
   releaseCompletedGoalContinuation,
 } from "../../auto-reply/reply/goal-continuation-return.js";
 import { SessionGoalTransitionError } from "../../config/sessions/goals-transitions.js";
@@ -118,12 +117,7 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         objective,
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
       });
-      bindCreatedGoalContinuation({
-        ...scope,
-        runId: options.runId,
-        goalId: goal.id,
-        objective: goal.objective,
-      });
+      bindCreatedGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
       return jsonResult({ status: "created", goal });
     },
   };
@@ -156,7 +150,6 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
           actor: { type: "agent", id: scope.sessionKey },
           status,
           ...(note ? { note } : {}),
-          expected: readGoalToolBinding(options.runId),
         });
         if (goal.status === "complete") {
           releaseCompletedGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });

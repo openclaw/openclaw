@@ -2,7 +2,6 @@ import path from "node:path";
 import { Value } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { updateSessionGoalStatus } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -50,7 +49,6 @@ async function createStoreConfig(runSessionKey = "global", entry: Partial<Sessio
     { sessionId: "sess-global", updatedAt: 1, ...entry },
   );
   return {
-    storePath,
     options: { agentSessionKey: "global", runSessionKey, sessionAgentId: "research", config },
     readGoal: (agentId?: string) =>
       loadSessionEntry({
