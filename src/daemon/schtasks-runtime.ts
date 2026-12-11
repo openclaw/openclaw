@@ -17,6 +17,7 @@ import {
   ignoreNonCleanupCommandError,
 } from "../process/exec-result.js";
 import { spawnAndWait } from "../process/spawn-utils.js";
+import { spawnOutsideRetainedProcessJob } from "../process/supervisor/service-child-windows-job-native.js";
 import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
@@ -200,6 +201,12 @@ export async function isRegisteredScheduledTask(env: GatewayServiceEnv): Promise
   }
 }
 
+function launcherParentEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^OPENCLAW_(?:UPDATE_|NO_RESPAWN$)/iu.test(key)),
+  );
+}
+
 export async function launchFallbackTaskScript(
   env: GatewayServiceEnv,
   installedCommand?: GatewayServiceCommandConfig | null,
@@ -223,7 +230,7 @@ export async function launchFallbackTaskScript(
         : command.programArguments;
     options = {
       cwd: command.workingDirectory || undefined,
-      env: mergeProcessEnv([process.env, command.environment]),
+      env: mergeProcessEnv([launcherParentEnv(), command.environment]),
     };
     const executable = argv[0];
     if (executable && isWindowsBatchCommand(executable)) {
@@ -268,7 +275,7 @@ export async function launchFallbackTaskScript(
     // Node's verbatim /s shell contract preserves inner quotes; percent expansion is nonrecursive.
     argv = [getWindowsCmdExePath(), "/d", "/s", "/v:off", "/c", '""%OPENCLAW_TASK_SCRIPT%""'];
     options = {
-      env: { ...process.env, OPENCLAW_TASK_SCRIPT: scriptPath },
+      env: { ...launcherParentEnv(), OPENCLAW_TASK_SCRIPT: scriptPath },
       windowsVerbatimArguments: true,
     };
   }
@@ -276,6 +283,7 @@ export async function launchFallbackTaskScript(
     assertCurrent,
     argv,
     options: { detached: true, stdio: "ignore", windowsHide: true, ...options },
+    spawnImpl: spawnOutsideRetainedProcessJob,
   });
   child.unref();
 }
