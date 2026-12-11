@@ -24,6 +24,7 @@ export const TEST_SCHEDULED_EXECUTION: MintedScheduledExecution = {
 
 /** An occurrence for tests that exercise executors below the cron service's admission. */
 export const TEST_SCHEDULED_OCCURRENCE: ScheduledOccurrence = {
+  admitRequester: async () => {},
   mint: async () => TEST_SCHEDULED_EXECUTION,
   release() {},
 };

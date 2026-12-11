@@ -406,6 +406,9 @@ records `status: "ok"` and `completionStatus: "succeeded"` with the summary
 `Automation scratch is explicitly empty`, with no "did not start" notice or
 skipped-run alert. Removing scratch with `--unset` is different: missing scratch does
 not suppress a run. Disable the job when it should stop regardless of scratch.
+With [Decision assistance](/concepts/decision-models#proactive-checks) on, a
+scheduled run also asks the Decision Model whether a non-empty checklist has
+anything to do, and completes the same way when it does not.
 
 ### Command payloads
 

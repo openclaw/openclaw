@@ -184,6 +184,7 @@ export async function executeJobCore(
   let sessionPreparation: CronSessionRunPreparation | undefined;
   let occurrence: ScheduledOccurrence | undefined;
   let settleSavedNotices: (() => Promise<void>) | undefined;
+  let idleChecklist: string | undefined;
   try {
     if (preparesCronSessionEvents(job)) {
       const target = state.deps.resolveSessionEventTarget?.({
@@ -231,6 +232,9 @@ export async function executeJobCore(
           deliveryAttempted: false,
           deliverySuppressionReason: "empty",
         };
+      }
+      if (!sessionPreparation?.notices.events.length) {
+        idleChecklist = snapshot?.state.scratch?.content;
       }
     }
     const execTargetRecoveryError = resolveCronToolsAllowExecTargetRecoveryError({
@@ -283,6 +287,43 @@ export async function executeJobCore(
       return paused;
     }
     assertCurrent();
+    if (
+      idleChecklist &&
+      agentId &&
+      state.deps.decideProactiveCheck &&
+      !job.trigger &&
+      !job.operatorSource &&
+      !job.requiresOperatorSource &&
+      !options?.manualRun &&
+      options?.streamBatch === undefined &&
+      (await occurrence.admitRequester(agentId).then(
+        () => true,
+        () => false,
+      ))
+    ) {
+      assertCurrent();
+      const decision = await state.deps.decideProactiveCheck({
+        job,
+        agentId,
+        checklist: idleChecklist,
+        nowMs: state.deps.nowMs(),
+        timeZone: state.deps.resolveUserTimezone?.(),
+        signal: abortSignal,
+        assertCurrent,
+      });
+      assertCurrent();
+      sessionPreparation?.notices.assertCurrent();
+      if (decision === "skip") {
+        return {
+          status: "ok",
+          summary: "Decision model found nothing to do",
+          executionStarted: false,
+          delivered: false,
+          deliveryAttempted: false,
+          deliverySuppressionReason: "empty",
+        };
+      }
+    }
     let effectiveJob = job;
     let triggerEval: CronTriggerEvalOutcome | undefined;
     if (job.trigger) {

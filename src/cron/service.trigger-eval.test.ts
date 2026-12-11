@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
+import { enqueueAutomationSystemEvent, resetSystemEventsForTest } from "../infra/system-events.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import type { CronEvent } from "./service.js";
 import { CronService } from "./service.js";
 import {
@@ -19,6 +21,7 @@ import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
 import { waitForCronRunQueue } from "./service/run-queue.js";
 import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
 import { createCronServiceState, type CronServiceDeps } from "./service/state.js";
+import { executeJobCore } from "./service/timer-execution.js";
 import { isRunnableJob } from "./service/timer-runnable.js";
 import { loadCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
@@ -73,6 +76,9 @@ function expectUnevaluated(job: ReturnType<CronService["getJob"]>) {
 async function createHarness(
   params: {
     evaluateCronTrigger?: Evaluator;
+    admitScheduledOccurrence?: CronServiceDeps["admitScheduledOccurrence"];
+    decideProactiveCheck?: CronServiceDeps["decideProactiveCheck"];
+    resolveSessionEventTarget?: CronServiceDeps["resolveSessionEventTarget"];
     runIsolatedAgentJob?: CronServiceDeps["runIsolatedAgentJob"];
     runScriptJob?: CronServiceDeps["runScriptJob"];
     sendCronWebhook?: CronServiceDeps["sendCronWebhook"];
@@ -1153,6 +1159,153 @@ describe("cron webhook optional output", () => {
       summary: "Automation scratch is explicitly empty",
       deliveryStatus: "not-requested",
     });
+  });
+
+  it("lets the decision model skip a scheduled scratch-gated run", async () => {
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, summary: "ran" }));
+    const decideProactiveCheck = vi.fn<NonNullable<CronServiceDeps["decideProactiveCheck"]>>(
+      async () => "skip",
+    );
+    const h = await createHarness({
+      admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
+      runIsolatedAgentJob,
+      decideProactiveCheck,
+    });
+    const job = await h.cron.add(
+      watcher({
+        agentId: "ops",
+        trigger: undefined,
+        payload: { kind: "agentTurn", message: "Check the scratch", skipIfScratchEmpty: true },
+      }),
+    );
+    await h.cron.writeScratch(job.id, { content: "Idle: nothing pending." });
+
+    await runWhenDue(h.cron, job.id);
+    expect(decideProactiveCheck).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        agentId: "ops",
+        checklist: "Idle: nothing pending.",
+        job: expect.objectContaining({ id: job.id }),
+      }),
+    );
+    expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+    expect(h.events.findLast((event) => event.action === "finished")).toMatchObject({
+      status: "ok",
+      summary: "Decision model found nothing to do",
+    });
+
+    decideProactiveCheck.mockResolvedValueOnce("run");
+    await runWhenDue(h.cron, job.id);
+    expect(runIsolatedAgentJob).toHaveBeenCalledOnce();
+
+    const ran = createDeferred();
+    runIsolatedAgentJob.mockImplementationOnce(async () => {
+      ran.resolve();
+      return { status: "ok", summary: "ran" };
+    });
+    await h.cron.enqueueRun(job.id, "force");
+    await ran.promise;
+    expect(decideProactiveCheck).toHaveBeenCalledTimes(2);
+    expect(runIsolatedAgentJob).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { name: "a removed owner", patch: { ownerProfileId: "deleted-profile" }, runs: false },
+    { name: "a refused requester", refused: true },
+    { name: "a condition trigger", patch: { trigger: { script: "json({ fire: true })" } } },
+    { name: "a saved operator source", patch: { requiresOperatorSource: true as const } },
+    { name: "stream input", options: { streamBatch: "new item" } },
+    { name: "a manual run", options: { manualRun: true } },
+  ])(
+    "does not ask the decision model for $name",
+    async ({ patch, options, refused, runs = true }) => {
+      const { storePath } = await makeStorePath();
+      const decideProactiveCheck = vi.fn<NonNullable<CronServiceDeps["decideProactiveCheck"]>>(
+        async () => "skip",
+      );
+      const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+      const { cron, state } = createCronServiceWithStateForTest({
+        scheduler: createTestGatewayScheduler(),
+        nowMs: () => Date.now(),
+        storePath,
+        cronEnabled: true,
+        log: logger,
+        cronConfig: { triggers: { enabled: true } },
+        enqueueSystemEvent: vi.fn(),
+        runSessionEvent: vi.fn(async () => ({ status: "ok" as const })),
+        runIsolatedAgentJob,
+        decideProactiveCheck,
+        evaluateCronTrigger: async () => evaluated(true),
+        admitScheduledOccurrence: async () => ({
+          ...TEST_SCHEDULED_OCCURRENCE,
+          ...(refused
+            ? {
+                admitRequester: async () => {
+                  throw new Error("The requester's role does not allow this agent.");
+                },
+              }
+            : {}),
+        }),
+      });
+      await cron.start();
+      try {
+        const job = await cron.add(
+          watcher({
+            agentId: "ops",
+            trigger: undefined,
+            payload: { kind: "agentTurn", message: "Check the scratch", skipIfScratchEmpty: true },
+          }),
+        );
+        await cron.writeScratch(job.id, { content: "Idle: nothing pending." });
+        const stored = await readStoredJob(storePath, job.id);
+        if (!stored) {
+          throw new Error("test job was not stored");
+        }
+
+        const result = await executeJobCore(state, { ...stored, ...patch }, undefined, options);
+
+        expect(decideProactiveCheck).not.toHaveBeenCalled();
+        expect(result.status).toBe(runs ? "ok" : "error");
+        expect(runIsolatedAgentJob).toHaveBeenCalledTimes(runs ? 1 : 0);
+      } finally {
+        cron.stop();
+      }
+    },
+  );
+
+  it("does not ask the decision model while the job has a pending notice", async () => {
+    const sessionKey = "agent:ops:main";
+    const decideProactiveCheck = vi.fn<NonNullable<CronServiceDeps["decideProactiveCheck"]>>(
+      async () => "skip",
+    );
+    const h = await createHarness({
+      admitScheduledOccurrence: async () => TEST_SCHEDULED_OCCURRENCE,
+      decideProactiveCheck,
+      resolveSessionEventTarget: () => ({ agentId: "ops", sessionKey }),
+    });
+    try {
+      const job = await h.cron.add(
+        watcher({
+          agentId: "ops",
+          trigger: undefined,
+          sessionTarget: `session:${sessionKey}`,
+          payload: { kind: "agentTurn", message: "Check the scratch", skipIfScratchEmpty: true },
+        }),
+      );
+      await h.cron.writeScratch(job.id, { content: "Idle: nothing pending." });
+      enqueueAutomationSystemEvent(
+        "The deploy check finished with a failure.",
+        { sessionKey },
+        { jobId: job.id, assertCurrent: () => {} },
+      );
+
+      await runWhenDue(h.cron, job.id);
+
+      expect(decideProactiveCheck).not.toHaveBeenCalled();
+      expect(h.runSessionEvent).toHaveBeenCalledOnce();
+    } finally {
+      resetSystemEventsForTest();
+    }
   });
 
   it.each([

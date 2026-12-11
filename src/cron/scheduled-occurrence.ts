@@ -64,6 +64,7 @@ export type ScheduledOccurrence = Readonly<{
     /** Set with `binding`; aborts once the parent is reset or removed. */
     signal?: AbortSignal;
   }>;
+  admitRequester: (agentId: string) => Promise<void>;
   /** Admit current ownership when this trigger or payload starts, then fix its run facts. */
   mint: (run: ScheduledOccurrenceRun) => Promise<MintedScheduledExecution>;
   /** Releases the parent generation; the occurrence owner calls it once the occurrence settles. */
@@ -82,7 +83,13 @@ export function failedScheduledExecution(error: string): MintedScheduledExecutio
 
 /** An occurrence whose admission could not run; every run it mints is a `fail` result. */
 export function unadmittedScheduledOccurrence(error: string): ScheduledOccurrence {
-  return { mint: async () => failedScheduledExecution(error), release() {} };
+  return {
+    admitRequester: async () => {
+      throw new Error(error);
+    },
+    mint: async () => failedScheduledExecution(error),
+    release() {},
+  };
 }
 
 /** The single notice a paused job sends; names the parent and the repair. */
