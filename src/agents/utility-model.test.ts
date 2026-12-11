@@ -317,7 +317,7 @@ it.each([
   {
     name: "unavailable first fallback",
     ids: ["backup", "primary"],
-    expected: "fixture/backup@work",
+    expected: "fixture/backup",
   },
   {
     name: "failed catalog",
@@ -470,7 +470,7 @@ it.each([
     modelId: "gpt-6-luna",
     profileId: "backup",
   },
-  { fallback: "anthropic/backup", provider: "anthropic", modelId: "backup", profileId: "session" },
+  { fallback: "anthropic/backup", provider: "anthropic", modelId: "backup" },
   { fallback: "gpt-6-luna", provider: "openai", modelId: "gpt-6-luna", agentOverride: true },
   {
     fallback: "gpt-6-luna",
@@ -561,7 +561,7 @@ it("keeps an automatically selected configured fallback on its own runtime", () 
     .spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot")
     .mockReturnValue(owner);
   expect(resolveStatusUtilityModel({ cfg, agentId: "main" })).toMatchObject({
-    ref: "anthropic/backup@work",
+    ref: "anthropic/backup",
     source: "config",
   });
   expect(

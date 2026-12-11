@@ -9,21 +9,19 @@ import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metada
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 
 const runIsolatedCompletion = vi.hoisted(() => vi.fn());
-const resolveSimpleCompletionSelectionForAgent = vi.hoisted(() => vi.fn());
 
 vi.mock("../../agents/isolated-completion.js", () => ({ runIsolatedCompletion }));
-// mock-isolation: Keep label fallback tests independent of real provider and catalog state.
-vi.mock("../../agents/simple-completion-selection.js", () => ({
-  resolveSimpleCompletionSelectionForAgent,
-}));
-
 import {
   generateConversationLabel,
   generateConversationLabelWithFallback,
   type ConversationLabelParams,
 } from "./conversation-label-generator.js";
 
-const baseParams = { userMessage: "Message", prompt: "Prompt", cfg: {} };
+const baseParams = {
+  userMessage: "Message",
+  prompt: "Prompt",
+  cfg: modelConfig("openai/gpt-main@work", "openai/gpt-mini@work", []),
+};
 const params = {
   ...baseParams,
   userMessage: "Need help with invoices",
@@ -57,28 +55,8 @@ function modelConfig(
   };
 }
 
-function resolveSelection({ modelRef, useUtilityModel, agentDir }: Record<string, unknown>) {
-  const ref =
-    typeof modelRef === "string"
-      ? modelRef
-      : useUtilityModel
-        ? "openai/gpt-mini@work"
-        : "openai/gpt-main@work";
-  const [rawModel, profileId] = ref.split("@");
-  const model = rawModel ?? "";
-  const slash = model.indexOf("/");
-  return {
-    provider: model.slice(0, slash),
-    modelId: model.slice(slash + 1),
-    profileId,
-    agentDir: typeof agentDir === "string" ? agentDir : "/tmp/openclaw-agent",
-  };
-}
-
 beforeEach(() => {
   runIsolatedCompletion.mockReset();
-  resolveSimpleCompletionSelectionForAgent.mockReset();
-  resolveSimpleCompletionSelectionForAgent.mockImplementation(resolveSelection);
   runIsolatedCompletion.mockResolvedValue({ text: "Topic label" });
 });
 
@@ -167,6 +145,32 @@ describe("generateConversationLabel", () => {
       });
       expect(attemptedRoutes("provider", "model", "authProfileId")).toEqual([
         refused ? ["local", "chat", "local:owner"] : ["backup", "small", undefined],
+      ]);
+    },
+  );
+
+  it.each([true, false])(
+    "tries the configured backup before the pinned chat (backup succeeds: %s)",
+    async (backupSucceeds) => {
+      runIsolatedCompletion.mockRejectedValueOnce(unavailable());
+      if (!backupSucceeds) {
+        runIsolatedCompletion.mockRejectedValueOnce(unavailable());
+      }
+      await expect(
+        generate({
+          agentId: "main",
+          cfg: modelConfig("agent/main", "down/small", ["up/small"]),
+          sessionEntry: {
+            providerOverride: "local",
+            modelOverride: "chat",
+            authProfileOverride: "local:session",
+          },
+        }),
+      ).resolves.toBe("Topic label");
+      expect(attemptedRoutes("provider", "model", "authProfileId")).toEqual([
+        ["down", "small", undefined],
+        ["up", "small", undefined],
+        ...(backupSucceeds ? [] : [["local", "chat", "local:session"]]),
       ]);
     },
   );
@@ -374,7 +378,7 @@ describe("generateConversationLabelWithFallback", () => {
   it("does not repeat a regular model already attempted by the utility chain", async () => {
     runIsolatedCompletion.mockRejectedValue(unavailable());
     await expect(
-      fallback({ cfg: modelConfig(undefined, "openai/gpt-mini", ["openai/gpt-main"]) }),
+      fallback({ cfg: modelConfig(undefined, "openai/gpt-mini", ["openai/gpt-main@work"]) }),
     ).rejects.toThrow("conversation label generation failed");
     expect(attemptedModels()).toEqual(["gpt-mini", "gpt-main"]);
   });
@@ -483,9 +487,9 @@ describe("generateConversationLabelWithFallback", () => {
   });
 
   it.each([
-    { utilityModelRef: "openai/gpt-mini", provider: "openai", runtime: "codex", profile: "work" },
+    { utilityModelRef: "openai/gpt-mini", provider: "openai", runtime: "codex" },
     { utilityModelRef: "anthropic/claude-haiku", provider: "anthropic" },
-  ])("preserves compatible runtime and profile for $utilityModelRef fallback", async (row) => {
+  ])("does not transfer the regular account to $utilityModelRef", async (row) => {
     if (row.provider === "openai") {
       runIsolatedCompletion.mockResolvedValueOnce({ text: "<think>private" });
     } else {
@@ -496,7 +500,7 @@ describe("generateConversationLabelWithFallback", () => {
       fallback({ utilityModelRef: row.utilityModelRef, agentHarnessRuntimeOverride: "codex" }),
     ).resolves.toBe("Primary title");
     expect(attemptedRoutes("provider", "agentHarnessRuntimeOverride", "authProfileId")).toEqual([
-      [row.provider, row.runtime, row.profile],
+      [row.provider, row.runtime, undefined],
       ["openai", "codex", "work"],
     ]);
   });

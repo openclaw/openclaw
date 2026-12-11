@@ -145,9 +145,7 @@ export async function runUtilityCompletion(
         model,
         ...(options?.modelRoutingProvenance.stage === "fallback"
           ? {
-              authProfileId:
-                options.configuredFallbackProfileId ??
-                (provider === params.provider ? params.authProfileId : undefined),
+              authProfileId: options.configuredFallbackProfileId,
               agentHarnessRuntimeOverride: undefined,
             }
           : {}),
@@ -292,14 +290,16 @@ export async function hasAvailableUtilityCompletionAuth(
       preparedRuntimeAuthModes: snapshot.authModes,
       preparedRuntimeAuthMaterializations: getPreparedModelRuntimeAuthMaterializations(snapshot),
     };
-    for (const [index, candidate] of candidates.entries()) {
+    for (const candidate of candidates) {
       const prepared = {
         ...params,
         ...candidate,
         authProfileId:
-          candidate.configuredFallbackProfileId ??
-          (candidate.provider === params.provider ? params.authProfileId : undefined),
-        agentHarnessRuntimeOverride: index === 0 ? params.agentHarnessRuntimeOverride : undefined,
+          candidate.routeOrigin === "requested"
+            ? params.authProfileId
+            : candidate.configuredFallbackProfileId,
+        agentHarnessRuntimeOverride:
+          candidate.routeOrigin === "requested" ? params.agentHarnessRuntimeOverride : undefined,
       };
       if (await resolveUtilityCompletionRuntimeForAgent(runtimeParams, prepared)) {
         return true;

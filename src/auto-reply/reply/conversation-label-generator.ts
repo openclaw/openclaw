@@ -13,10 +13,7 @@ import {
   runUtilityCompletion,
   type UtilityCompletionAttempt,
 } from "../../agents/utility-completion.js";
-import {
-  resolveAutomaticUtilityRuntimeOverride,
-  resolveUtilityModelSelectionForAgent,
-} from "../../agents/utility-model.js";
+import { resolveAutomaticUtilityRuntimeOverride } from "../../agents/utility-model.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
@@ -71,7 +68,7 @@ function resolvePositiveInteger(value: number | undefined, fallback: number): nu
 }
 
 function resolveAttemptSelection(
-  params: ConversationLabelParams & { agentId: string },
+  params: RoutedLabelParams & { agentId: string },
   attempt: ConversationLabelAttempt,
 ) {
   return resolveSimpleCompletionSelectionForAgent({
@@ -79,15 +76,10 @@ function resolveAttemptSelection(
     agentId: params.agentId,
     agentDir: params.agentDir,
     modelRef: attempt.modelRef,
-    useUtilityModel: attempt.useUtilityModel,
+    useUtilityModel: attempt.useUtilityModel ? "required" : false,
+    sessionPrimary: params.sessionPrimary,
+    modelPolicy: params.operatorAuthority?.modelPolicy,
   });
-}
-
-function resolveRawModelProvider(modelRef: string | undefined): string | undefined {
-  const model = splitTrailingAuthProfile(modelRef?.trim() ?? "").model;
-  const separator = model.indexOf("/");
-  const provider = separator > 0 ? model.slice(0, separator).trim().toLowerCase() : "";
-  return provider || undefined;
 }
 
 function resolveAttemptPlan(
@@ -153,7 +145,7 @@ async function runLabelAttempts(
   for (const attempt of params.attempts) {
     assertCurrent();
     const plan = resolveAttemptPlan(params, attempt);
-    if (seen.has(plan.key)) {
+    if ((attempt.useUtilityModel && !plan.selection) || seen.has(plan.key)) {
       continue;
     }
     seen.add(plan.key);
@@ -256,39 +248,13 @@ export async function generateConversationLabel(
   const agentId = params.agentId ?? resolveDefaultAgentId(params.cfg);
   const primary =
     params.sessionEntry && resolveSessionUtilityPrimary(params.cfg, agentId, params.sessionEntry);
-  const utility = params.modelRef
-    ? undefined
-    : resolveUtilityModelSelectionForAgent({
-        cfg: params.cfg,
-        agentId,
-        ...primary,
-        modelPolicy: params.operatorAuthority?.modelPolicy,
-      });
-  const roleRefusesUtility = utility && "disabled" in utility && utility.disabled === "role-policy";
-  if (params.modelRef || roleRefusesUtility) {
-    return await runLabelAttempts({
-      ...params,
-      agentId,
-      sessionPrimary: primary,
-      attempts: [
-        { modelRef: params.modelRef || primary?.primaryModelRef, phase: "primary fallback" },
-      ],
-    });
-  }
-  if (primary) {
-    return await generateConversationLabelWithFallback({
-      ...params,
-      agentId,
-      sessionPrimary: primary,
-      utilityModelRef: utility && "modelRef" in utility ? utility.modelRef : undefined,
-      regularModelRef: primary.primaryModelRef,
-    });
-  }
-  const attempts: ConversationLabelAttempt[] = [
-    { useUtilityModel: true, phase: "utility" },
-    { useUtilityModel: false, phase: "primary fallback" },
-  ];
-  return await runLabelAttempts({ ...params, agentId, attempts });
+  const attempts: ConversationLabelAttempt[] = params.modelRef
+    ? [{ modelRef: params.modelRef, phase: "primary fallback" }]
+    : [
+        { useUtilityModel: true, phase: "utility" },
+        { modelRef: primary?.primaryModelRef, phase: "primary fallback" },
+      ];
+  return await runLabelAttempts({ ...params, agentId, sessionPrimary: primary, attempts });
 }
 
 /** Tries the utility chain, then the regular model once when needed. */
@@ -302,27 +268,9 @@ export async function generateConversationLabelWithFallback(
     phase: "primary fallback",
   };
   const utilityRef = params.utilityModelRef?.trim();
-  let utilityAttempt: ConversationLabelAttempt | undefined;
-  if (utilityRef) {
-    const candidate: ConversationLabelAttempt = { modelRef: utilityRef, phase: "utility" };
-    const resolvedParams = { ...params, agentId };
-    const utilitySelection = resolveAttemptSelection(resolvedParams, candidate);
-    const regularSelection = resolveAttemptSelection(resolvedParams, regularAttempt);
-    const utilityAuthProvider = utilitySelection?.provider ?? resolveRawModelProvider(utilityRef);
-    const regularAuthProvider =
-      regularSelection?.provider ?? resolveRawModelProvider(params.regularModelRef);
-    const utilityRawProfile = splitTrailingAuthProfile(utilityRef).profile;
-    const inheritsRegularProfile =
-      params.preferredProfile &&
-      !utilitySelection?.profileId &&
-      !utilityRawProfile &&
-      utilityAuthProvider &&
-      utilityAuthProvider === regularAuthProvider;
-    utilityAttempt = inheritsRegularProfile
-      ? { ...candidate, modelRef: `${utilityRef}@${params.preferredProfile}` }
-      : candidate;
-  }
-  const utilityAttempts = utilityAttempt ? [utilityAttempt] : [];
+  const utilityAttempts: ConversationLabelAttempt[] = utilityRef
+    ? [{ modelRef: utilityRef, phase: "utility" }]
+    : [];
   return await runLabelAttempts({
     ...params,
     agentId,

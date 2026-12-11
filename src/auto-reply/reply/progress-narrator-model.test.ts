@@ -108,8 +108,8 @@ it("prepares the current narration route and skips a denied fallback after a ret
       authProfileId,
     ]),
   ).toEqual([
-    ["local", "first", "local:session"],
-    ["local", "backup", "local:session"],
+    ["local", "first", undefined],
+    ["local", "backup", undefined],
   ]);
 });
 

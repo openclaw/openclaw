@@ -596,7 +596,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         notifyPreparedModelRuntimePublication({ phase: "catalog-published" });
       } else {
         await patchSessionEntryCore(scope, () => ({ authProfileOverride: "test:alternate" }));
-        expected = "test/small@test:alternate";
+        expected = "test/small";
       }
       expect(() => complete.mock.calls[0]![0].assertCurrent?.()).toThrow(
         "Activity recap lifecycle or utility model changed",

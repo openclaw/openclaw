@@ -88,7 +88,7 @@ it.each([
   },
 );
 
-it("prepares the permitted Auto fallback on the session account before predicting", async () => {
+it("prepares an unpinned configured fallback on its default account before predicting", async () => {
   const params = input("utility", {
     model: "primary/chat",
     utilityModel: { fallbacks: ["denied/small", "example/spare"] },
@@ -107,7 +107,7 @@ it("prepares the permitted Auto fallback on the session account before predictin
     expect.objectContaining({
       provider: "example",
       model: "spare",
-      authProfileId: params.entry.authProfileOverride,
+      authProfileId: undefined,
     }),
   );
 });

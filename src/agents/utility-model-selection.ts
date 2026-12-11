@@ -207,18 +207,17 @@ export function resolveAutomaticUtilityModel(
         continue;
       }
       const fallbackProvider = normalizeProviderId(resolved.ref.provider);
-      // Match execution's existing same-provider profile inheritance without
-      // transferring a primary account to a different provider or overriding a pin.
-      const profile = ref.profile || (fallbackProvider === provider ? primary?.profile : undefined);
       if (refused({ provider: fallbackProvider, model: resolved.ref.model })) {
         roleRefused = true;
         continue;
       }
-      if (isUtilityModelOffered(catalog, fallbackProvider, resolved.ref.model, profile) === false) {
+      if (
+        isUtilityModelOffered(catalog, fallbackProvider, resolved.ref.model, ref.profile) === false
+      ) {
         continue;
       }
       return {
-        modelRef: profile && !ref.profile ? ref.model + "@" + profile : raw.trim(),
+        modelRef: raw.trim(),
         source: "fallback",
       };
     }

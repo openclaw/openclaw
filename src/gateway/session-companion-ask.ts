@@ -366,9 +366,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
               if (options?.modelRoutingProvenance.stage !== "fallback") {
                 return runSessionCompanionModel(runParams);
               }
-              const profile =
-                options.configuredFallbackProfileId ??
-                (provider === selection.provider ? selection.profileId : undefined);
+              const profile = options.configuredFallbackProfileId;
               return runSessionCompanionModel({
                 ...runParams,
                 cliPrimary: undefined,
