@@ -414,7 +414,6 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             preparedTargetSnapshot: prepared.targetSnapshot,
           };
           const historicalArchivedTranscripts: SessionLifecycleArchivedTranscript[] = [];
-          let historicalColdFilesPending = false;
           for (const generation of prepareHistoricalGenerationDeletions({
             ...validation,
             sessionIds: prepared.historicalGenerationIds,
@@ -499,7 +498,6 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             if (archivedGeneration.deleted) {
               markCommitted();
             }
-            historicalColdFilesPending ||= archivedGeneration.coldFilesPending === true;
             // Publish each committed generation immediately: a later archive or
             // transaction failure aborts the deletion, and observers must still see
             // the removals that already happened (retry completes the remainder).
@@ -524,6 +522,9 @@ async function deleteSqliteSessionEntryLifecycleLocked(
               kind: "entry",
               materializedPlans,
               preparedTargetSnapshot: prepared.targetSnapshot,
+              ...("purgeOwnedGenerationIds" in prepared && {
+                purgeOwnedGenerationIds: prepared.purgeOwnedGenerationIds,
+              }),
             };
             const onWorkerResult = (_result: unknown, databaseIdentity: string | symbol) => {
               committedDatabaseIdentity = databaseIdentity;
@@ -531,6 +532,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             // Empty state needs no reclamation connection; the writer still validates its snapshots.
             const reclaimed =
               execution &&
+              !params.reclaimColdWithoutArchive &&
               materializedPlans.every(
                 ({ snapshot }) =>
                   snapshot.lastSeq === null &&
@@ -578,9 +580,6 @@ async function deleteSqliteSessionEntryLifecycleLocked(
           // Historical generations were emitted per commit above; merge them into
           // the result after the final emit so callers still see every archive.
           result.archivedTranscripts.push(...historicalArchivedTranscripts);
-          if (historicalColdFilesPending) {
-            result.coldFilesPending = true;
-          }
           return result;
         },
         {
