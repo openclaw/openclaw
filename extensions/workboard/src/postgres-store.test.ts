@@ -117,8 +117,8 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
       { grant_hash: createHash("sha256").update(issued.grant).digest("hex") },
     ]);
     const outcomes = await Promise.allSettled([
-      consumerA.consume(issued.grant, bindings, () => {}),
-      consumerB.consume(issued.grant, bindings, () => {}),
+      consumerA.consume(issued.grant, bindings),
+      consumerB.consume(issued.grant, bindings),
     ]);
     expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.filter((result) => result.status === "rejected")).toHaveLength(1);

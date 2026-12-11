@@ -21,7 +21,6 @@ type WorkboardSqliteTestStores = Omit<
 
 type WorkboardSqliteTestOptions = {
   dbPath?: string;
-  dbPath?: string;
   createStores?: (dbPath: string) => WorkboardSqliteTestStores;
   beforeCardWrite?: (key: string, value: PersistedWorkboardCard) => void | Promise<void>;
   beforeCardLookup?: (key: string) => void | Promise<void>;

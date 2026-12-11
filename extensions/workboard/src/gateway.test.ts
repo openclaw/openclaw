@@ -67,6 +67,37 @@ function conflict(card: Record<string, unknown>) {
 }
 
 describe("workboard gateway methods", () => {
+  it("checks the admitted publication request authority once before its effect", async () => {
+    const { invoke, store } = createGateway();
+    const card = await store.create({ title: "Single authorization decision" });
+    await store.claim(card.id, { ownerId: "worker", ttlSeconds: 60 });
+    const assertCurrent = vi.fn();
+    const admin = {
+      client: { connect: { scopes: ["operator.admin"] } },
+      sessionMutationCommitGuard: assertCurrent,
+    };
+    const bindings = {
+      id: card.id,
+      channel: "instagram",
+      assetSha256: "a".repeat(64),
+      revision: "r1",
+      ttlSeconds: 30,
+    };
+
+    const issued = await invoke("publicationApproval.grant", bindings, admin);
+    expect(issued.ok).toBe(true);
+    expect(assertCurrent).toHaveBeenCalledTimes(1);
+
+    assertCurrent.mockClear();
+    const consumed = await invoke(
+      "publicationApproval.consume",
+      { ...bindings, grant: issued.data?.grant },
+      admin,
+    );
+    expect(consumed.ok).toBe(true);
+    expect(assertCurrent).toHaveBeenCalledTimes(1);
+  });
+
   it("issues and consumes a bound one-use publication approval only for current admins and claims", async () => {
     const { invoke, store, methods } = createGateway();
     expect(methods.get("workboard.publicationApproval.grant")?.opts.scope).toBe("operator.admin");
@@ -76,15 +107,11 @@ describe("workboard gateway methods", () => {
     const admin = { client: { connect: { scopes: ["operator.admin"] } } };
     const bindings = {
       id: card.id,
-      channel: "instagram",
-      assetSha256: "a".repeat(64),
-      revision: "copy-r1",
+      channel: " instagram ",
+      assetSha256: "A".repeat(64),
+      revision: " copy-r1 ",
       ttlSeconds: 30,
     };
-    const denied = await invoke("publicationApproval.grant", bindings, {
-      client: { connect: { scopes: ["operator.write"] } },
-    });
-    expect(denied.ok).toBe(false);
     const unclaimed = await store.create({ title: "Unclaimed publication approval" });
     const noClaim = await invoke(
       "publicationApproval.grant",
@@ -117,6 +144,7 @@ describe("workboard gateway methods", () => {
     expect(consumed.data).toMatchObject({
       cardId: card.id,
       channel: "instagram",
+      assetSha256: "a".repeat(64),
       revision: "copy-r1",
     });
     const replay = await invoke("publicationApproval.consume", { ...bindings, grant }, admin);

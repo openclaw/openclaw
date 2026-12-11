@@ -21,10 +21,10 @@ describe("Workboard publication approvals persistence", () => {
     const issuer = new WorkboardPublicationApprovals(store.publicationApprovals);
     const issued = await issuer.issue(bindings, current!.metadata!.claim!, 30);
     const restarted = new WorkboardPublicationApprovals(store.publicationApprovals);
-    await expect(restarted.consume(issued.grant, bindings, () => {})).resolves.toMatchObject({
+    await expect(restarted.consume(issued.grant, bindings)).resolves.toMatchObject({
       cardId: card.id,
     });
-    await expect(restarted.consume(issued.grant, bindings, () => {})).rejects.toThrow(
+    await expect(restarted.consume(issued.grant, bindings)).rejects.toThrow(
       "unknown, expired, unbound, or already consumed",
     );
     await store.close();

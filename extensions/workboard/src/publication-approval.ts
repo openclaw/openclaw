@@ -4,6 +4,15 @@ import type { WorkboardPublicationApprovalStore } from "./persistence-types.js";
 type Claim = { token?: string; ownerId?: string; expiresAt?: number };
 type Bindings = { cardId: string; channel: string; assetSha256: string; revision: string };
 
+function normalizeBindings(bindings: Bindings): Bindings {
+  return {
+    ...bindings,
+    channel: bindings.channel.trim(),
+    assetSha256: bindings.assetSha256.toLowerCase(),
+    revision: bindings.revision.trim(),
+  };
+}
+
 /** Shared-store one-use approvals; only a SHA-256 bearer digest is persisted. */
 export class WorkboardPublicationApprovals {
   constructor(private readonly store: WorkboardPublicationApprovalStore) {}
@@ -14,12 +23,7 @@ export class WorkboardPublicationApprovals {
     }
     const now = Date.now();
     const grant = randomBytes(32).toString("base64url");
-    const canonical = {
-      ...bindings,
-      channel: bindings.channel.trim(),
-      assetSha256: bindings.assetSha256.toLowerCase(),
-      revision: bindings.revision.trim(),
-    };
+    const canonical = normalizeBindings(bindings);
     const expiresAt = now + ttlSeconds * 1000;
     const grantHash = createHash("sha256").update(grant).digest("hex");
     await this.store.issue({
@@ -35,14 +39,13 @@ export class WorkboardPublicationApprovals {
     return { grant, ...canonical, expiresAt };
   }
 
-  async consume(grant: string, bindings: Bindings, assertCurrent: () => void) {
-    assertCurrent();
+  async consume(grant: string, bindings: Bindings) {
+    const canonical = normalizeBindings(bindings);
     const grantHash = createHash("sha256").update(grant).digest("hex");
-    const consumed = await this.store.consume(grantHash, bindings, Date.now());
+    const consumed = await this.store.consume(grantHash, canonical, Date.now());
     if (!consumed) {
       throw new Error("publication grant is unknown, expired, unbound, or already consumed.");
     }
-    assertCurrent();
-    return bindings;
+    return canonical;
   }
 }

@@ -9,6 +9,7 @@ import {
   captureLocalStateMutationGuard,
   ErrorCodes,
   errorShape,
+  readGatewayRequestMutationAuthority,
 } from "openclaw/plugin-sdk/gateway-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -288,15 +289,7 @@ export function registerWorkboardGatewayMethods(params: {
   }
   const publicationApprovals = new WorkboardPublicationApprovals(store.publicationApprovals);
   const assertAdminCallerCurrent = (request: GatewayMethodContext) => {
-    const scopes = request.client?.connect?.scopes;
-    if (!Array.isArray(scopes) || !scopes.includes(ADMIN_SCOPE)) {
-      throw new Error("operator.admin is required.");
-    }
-    if (request.hasCurrentClientAuthority?.() === false) {
-      throw new Error("Caller authority is no longer active.");
-    }
-    request.sessionAccessAuthority?.assertCurrent();
-    request.sessionMutationAuthorization?.assertCurrent();
+    readGatewayRequestMutationAuthority(request).assertCurrent();
   };
   const register = (
     method: string,
@@ -530,7 +523,6 @@ export function registerWorkboardGatewayMethods(params: {
       throw new Error("publication approval bindings are invalid.");
     }
     const card = await store.get(cardId);
-    assertAdminCallerCurrent(request);
     return publicationApprovals.issue(
       { cardId, channel, assetSha256, revision },
       card?.metadata?.claim ?? {},
@@ -553,7 +545,6 @@ export function registerWorkboardGatewayMethods(params: {
         assetSha256: String(input.assetSha256 ?? ""),
         revision: String(input.revision ?? ""),
       },
-      () => assertAdminCallerCurrent(request),
     );
   });
   cardMutation("heartbeat", (id, input) => store.heartbeat(id, input));
