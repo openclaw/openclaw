@@ -146,7 +146,10 @@ export function createControlUiPluginHost(
               listener(frame.payload);
             }
           },
-          { includeMessageBodies: event === "session.message" },
+          {
+            includeMessageBodies: event === "session.message",
+            ...(event === "sessions.changed" && { rosterEvents: true }),
+          },
         ),
       );
     },

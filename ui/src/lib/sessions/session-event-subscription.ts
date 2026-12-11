@@ -7,13 +7,22 @@ import { formatUiError } from "../format-error.ts";
 import { isAgentDatabaseInspectionPendingError } from "../gateway-availability.ts";
 import type { SessionConnectionScope } from "./session-types.ts";
 
-/** Keeps one acknowledged broad session observer alive for its connection generation. */
 export function createSessionEventSubscriptionOwner(params: {
+  eventSessionKeys: () => string[] | undefined;
+  invalidateRoster: () => void;
+  catchUpKeyReaders: (keys?: ReadonlySet<string>) => void;
   isCurrent: (scope: SessionConnectionScope) => boolean;
-  onError: (scope: SessionConnectionScope, error: string | null) => void;
+  onError: (
+    scope: SessionConnectionScope,
+    error: string | null,
+    coverageRestored?: boolean,
+  ) => void;
   retryDelayMs: (error: unknown) => number | null;
 }) {
-  let confirmed: SessionConnectionScope | null = null;
+  let scope: SessionConnectionScope | null = null;
+  let sent: string | null = null;
+  let limited = false;
+  let covered: Set<string> | undefined = new Set();
   let pending: Promise<void> | null = null;
   let retryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 
@@ -24,20 +33,28 @@ export function createSessionEventSubscriptionOwner(params: {
     }
   };
 
-  const ensure = (scope: SessionConnectionScope): Promise<void> => {
-    if (confirmed?.client === scope.client && confirmed.epoch === scope.epoch) {
-      return Promise.resolve();
+  const synchronize = (afterPending = false) => {
+    const owner = scope;
+    if (!owner || !params.isCurrent(owner) || pending) {
+      return;
     }
-    if (pending) {
-      return pending;
+    const eventSessionKeys = params.eventSessionKeys();
+    const demand = JSON.stringify(eventSessionKeys ?? null);
+    if (sent === demand) {
+      return;
     }
+    const lostCoverage = sent === "null";
+    limited ||= eventSessionKeys !== undefined;
+    sent = demand;
     clearRetry();
     const request = (async () => {
       try {
-        const response = await scope.client.request<{
+        const response = await owner.client.request<{
           subscribed?: boolean;
-        }>("sessions.subscribe", {}, { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS });
-        if (!params.isCurrent(scope)) {
+        }>("sessions.subscribe", eventSessionKeys ? { eventSessionKeys } : {}, {
+          timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+        });
+        if (!params.isCurrent(owner)) {
           return;
         }
         if (response?.subscribed !== true) {
@@ -47,12 +64,21 @@ export function createSessionEventSubscriptionOwner(params: {
             retryable: true,
           });
         }
-        confirmed = scope;
-        params.onError(scope, null);
+        const previous = covered;
+        covered = eventSessionKeys && new Set(eventSessionKeys);
+        const restored = limited && !eventSessionKeys;
+        limited = eventSessionKeys !== undefined;
+        params.onError(owner, null, restored && afterPending);
+        if (afterPending && previous && (eventSessionKeys || restored) && params.isCurrent(owner)) {
+          params.catchUpKeyReaders(
+            eventSessionKeys && new Set(eventSessionKeys.filter((key) => !previous.has(key))),
+          );
+        }
       } catch (error) {
-        if (!params.isCurrent(scope)) {
+        if (!params.isCurrent(owner)) {
           return;
         }
+        covered = new Set();
         // A connected transport can outlive an application acknowledgement.
         // Only this idempotent observer turns its typed deadline into a retry.
         const failure =
@@ -64,36 +90,51 @@ export function createSessionEventSubscriptionOwner(params: {
               })
             : error;
         params.onError(
-          scope,
+          owner,
           isAgentDatabaseInspectionPendingError(failure) ? null : formatUiError(failure),
         );
         const delayMs = params.retryDelayMs(failure);
-        if (delayMs === null || !params.isCurrent(scope)) {
+        if (delayMs === null || !params.isCurrent(owner)) {
           return;
         }
         // A retired connection must never revive an observer on its replacement.
         retryTimer = globalThis.setTimeout(() => {
           retryTimer = null;
-          if (params.isCurrent(scope)) {
-            void ensure(scope);
+          if (params.isCurrent(owner)) {
+            sent = null;
+            synchronize(true);
           }
         }, delayMs);
       }
     })().finally(() => {
       if (pending === request) {
         pending = null;
+        synchronize(true);
       }
     });
     pending = request;
-    return request;
+    if (lostCoverage) {
+      params.invalidateRoster();
+    }
   };
 
   const reset = () => {
     // The connection owner retires its scope before reset or disposal.
-    confirmed = null;
+    sent = null;
+    limited = false;
+    covered = new Set();
+    scope = null;
     pending = null;
     clearRetry();
   };
 
-  return { ensure, reset, dispose: reset };
+  return {
+    start(current: SessionConnectionScope) {
+      scope = current;
+      synchronize();
+    },
+    synchronize,
+    reset,
+    dispose: reset,
+  };
 }

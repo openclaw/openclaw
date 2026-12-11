@@ -27,7 +27,7 @@ import {
 import {
   canCopySessionMarkdown,
   runSessionNavigationAction,
-} from "../../lib/sessions/session-menu-navigation.ts";
+} from "../../lib/sessions/session-navigation-actions.ts";
 import { pluginSessionMenuActions } from "../../plugins/control-ui-actions.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 

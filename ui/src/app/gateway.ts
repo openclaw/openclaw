@@ -77,6 +77,7 @@ export type ApplicationGatewayOptions = {
   ownsWarmBoot?: boolean;
   resourceBasePath?: string;
   bootstrapProfile?: ControlUiBootstrapProfileHint;
+  retainRosterEvents?: (key?: string, catchUp?: () => void) => () => void;
   getModelCatalogTarget?: (gatewayUrl: string) => ModelCatalogTarget | undefined;
   clientOptions?: Pick<
     GatewayBrowserClientOptions,
@@ -119,7 +120,11 @@ export type ApplicationGateway = {
   subscribeEventLog: (listener: (events: readonly EventLogEntry[]) => void) => () => void;
   subscribeEvents: (
     listener: GatewayEventListener,
-    options?: { includeMessageBodies?: boolean },
+    options?: {
+      includeMessageBodies?: boolean;
+      rosterEvents?: true | string;
+      catchUpRoster?: () => void;
+    },
   ) => () => void;
   loadSelfProfile: () => Promise<UserProfile | null>;
   updateSelfUser?: (patch: Partial<Omit<AuthenticatedUser, "id">>) => void;

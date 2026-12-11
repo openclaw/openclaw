@@ -3,6 +3,7 @@ import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/bro
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
+import { GatewayRequestError, type GatewayHelloOk } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import {
   createAgentSelectionCapability,
@@ -20,6 +21,12 @@ import {
   sessionsResult,
 } from "./session-capability.test-support.ts";
 
+const capableHello: GatewayHelloOk = {
+  type: "hello-ok",
+  protocol: 1,
+  auth: { role: "operator", scopes: [] },
+  features: { capabilities: ["session-roster-event-demand-v1"] },
+};
 const requireRecord = createRequireRecord("object", "expected-label");
 type Sessions = ReturnType<typeof createSubscriptionHydrationHarness>["sessions"];
 
@@ -68,6 +75,194 @@ function recordAgents(sessions: Sessions) {
 describe("session selection hydration", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+  it("redeclares closed roster interest across reconnects without replaying an in-flight open", async () => {
+    const first = createDeferred<{ subscribed: boolean }>();
+    const subscriptions: unknown[] = [];
+    const client = createTestGatewayClient(async (method, params) => {
+      if (method !== "sessions.subscribe") {
+        return sessionsResult([]);
+      }
+      subscriptions.push(params);
+      return subscriptions.length === 1 ? first.promise : { subscribed: true };
+    });
+    const h = createGatewayHarness(client, undefined, {
+      initial: {
+        hello: capableHello,
+      },
+    });
+    const sessions = createSessionCapability(
+      h.gateway,
+      { state: { selectedId: "main" }, subscribe: () => () => {} },
+      { initialRosterVisible: false },
+    );
+    onTestFinished(() => sessions.dispose());
+    h.publish(true);
+    expect(subscriptions).toEqual([{ eventSessionKeys: [] }]);
+    sessions.setNavigationRosterVisible(true);
+    h.publish(false);
+    sessions.setNavigationRosterVisible(false);
+    h.publish(true);
+    first.resolve({ subscribed: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const stop = sessions.subscribeList({ agentId: "main" }, () => {});
+    sessions.setNavigationRosterVisible(true);
+    stop();
+    await vi.advanceTimersByTimeAsync(0);
+    sessions.setNavigationRosterVisible(false);
+    expect(subscriptions).toEqual([
+      { eventSessionKeys: [] },
+      { eventSessionKeys: [] },
+      {},
+      { eventSessionKeys: [] },
+    ]);
+  });
+  it("isolates row and discovery interest from a replacement signed profile and a legacy hello", async () => {
+    const declarations: unknown[] = [];
+    const client = createTestGatewayClient(async (method, params) => {
+      if (method === "sessions.subscribe") {
+        declarations.push(params);
+        return { subscribed: true };
+      }
+      return sessionsResult([]);
+    });
+    const h = createGatewayHarness(client, undefined, {
+      selfUser: { id: "first" },
+      initial: { hello: capableHello },
+    });
+    const sessions = createSessionCapability(
+      h.gateway,
+      { state: { selectedId: "main" }, subscribe: () => () => {} },
+      { initialRosterVisible: false },
+    );
+    onTestFinished(() => sessions.dispose());
+    const settle = () => vi.advanceTimersByTimeAsync(0);
+    h.publish(true);
+    await settle();
+    const first = sessions.observeRow({ key: "global", agentId: "a" }, () => {});
+    const second = sessions.observeRow({ key: "global", agentId: "b" }, () => {});
+    await settle();
+    expect(declarations.at(-1)).toEqual({ eventSessionKeys: ["agent:a:global", "agent:b:global"] });
+    const children = sessions.observeList({ spawnedBy: "agent:a:global" }, () => {});
+    await children.refresh();
+    await settle();
+    expect(declarations.at(-1)).toEqual({ eventSessionKeys: ["agent:a:global", "agent:b:global"] });
+    children.dispose();
+    const release = sessions.retainRosterEvents("agent:first:report");
+    const list = sessions.observeList({ archivedFilter: "all" }, () => {});
+    await settle();
+    expect(declarations.at(-1)).toEqual({});
+    list.dispose();
+    await settle();
+    expect(declarations.at(-1)).toEqual({
+      eventSessionKeys: ["agent:a:global", "agent:b:global", "agent:first:report"],
+    });
+    h.update({ selfUser: { id: "next" } });
+    await settle();
+    expect(declarations.at(-1)).toEqual({ eventSessionKeys: [] });
+    first.dispose();
+    second.dispose();
+    release();
+    h.publish(false);
+    h.update({ hello: null, phase: "connected" });
+    await settle();
+    const legacyStart = declarations.length;
+    expect(declarations.at(-1)).toEqual({});
+    sessions.setNavigationRosterVisible(true);
+    sessions.setNavigationRosterVisible(false);
+    await settle();
+    expect(declarations).toHaveLength(legacyStart);
+  });
+  it.each([false, true])(
+    "revalidates a previously broad roster after an unobserved closed interval (retry: %s)",
+    async (retry) => {
+      let latest = 1;
+      let reads = 0;
+      let broad = 0;
+      const client = createTestGatewayClient(async (method, params) => {
+        if (method === "sessions.subscribe") {
+          if (JSON.stringify(params) === "{}" && ++broad === 2 && retry) {
+            throw new GatewayRequestError({
+              code: "UNAVAILABLE",
+              message: "Database inspection pending",
+              retryable: true,
+              retryAfterMs: 100,
+              details: { code: "agent-database-inspection-pending" },
+            });
+          }
+          return { subscribed: true };
+        }
+        reads++;
+        return sessionsResult([row("agent:main:elsewhere", latest)]);
+      });
+      const h = createGatewayHarness(client, undefined, { initial: { hello: capableHello } });
+      const sessions = createSessionCapability(
+        h.gateway,
+        { state: { selectedId: "main" }, subscribe: () => () => {} },
+        { initialRosterVisible: false },
+      );
+      onTestFinished(() => sessions.dispose());
+      h.publish(true);
+      await vi.advanceTimersByTimeAsync(0);
+      sessions.setNavigationRosterVisible(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toBe(1);
+      sessions.setNavigationRosterVisible(false);
+      latest = 9;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(reads).toBe(1);
+      sessions.setNavigationRosterVisible(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.state.result?.sessions[0]?.updatedAt).toBe(latest);
+      expect(reads).toBe(2);
+      if (retry) {
+        latest = 10;
+        await vi.advanceTimersByTimeAsync(100);
+        expect(sessions.state.result?.sessions[0]?.updatedAt).toBe(latest);
+        expect(reads).toBe(3);
+      }
+    },
+  );
+  it("catches up a scoped reader only after its queued declaration is acknowledged", async () => {
+    const initial = createDeferred<{ subscribed: boolean }>();
+    const next = createDeferred<{ subscribed: boolean }>();
+    const declarations: unknown[] = [];
+    const client = createTestGatewayClient(async (method, params) => {
+      if (method !== "sessions.subscribe") {
+        return sessionsResult([]);
+      }
+      declarations.push(params);
+      return declarations.length === 1 ? initial.promise : next.promise;
+    });
+    const h = createGatewayHarness(client, undefined, { initial: { hello: capableHello } });
+    const sessions = createSessionCapability(
+      h.gateway,
+      { state: { selectedId: "main" }, subscribe: () => () => {} },
+      { initialRosterVisible: false },
+    );
+    onTestFinished(() => sessions.dispose());
+    h.publish(true);
+    const caughtUp = vi.fn();
+    const rowCaughtUp = vi.fn();
+    const rowObserver = sessions.observeRow(
+      { key: "agent:main:summary", agentId: "main" },
+      () => {},
+      { onInvalidate: rowCaughtUp },
+    );
+    const release = sessions.retainRosterEvents("agent:main:summary", caughtUp);
+    initial.resolve({ subscribed: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(declarations).toEqual([
+      { eventSessionKeys: [] },
+      { eventSessionKeys: ["agent:main:summary"] },
+    ]);
+    expect(caughtUp).not.toHaveBeenCalled();
+    next.resolve({ subscribed: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(caughtUp).toHaveBeenCalledOnce();
+    expect(rowCaughtUp).toHaveBeenCalledOnce();
+    rowObserver.dispose();
+    release();
+  });
   it("drops a previous profile's admitted drawer read when the new profile is hidden", async () => {
     const old = createDeferred<SessionsListResult>();
     let reads = 0;
@@ -97,12 +292,16 @@ describe("session selection hydration", () => {
   });
   it("parks hidden roster reads without retiring an in-flight window or an explicit consumer", async () => {
     const pending = createDeferred<SessionsListResult>();
-    const agents: unknown[] = [];
+    const agents: string[] = [];
     const request = listRequest((params) => {
-      agents.push(params?.agentId);
+      const agentId = params?.agentId;
+      if (typeof agentId !== "string") {
+        throw new Error("Expected selected agent");
+      }
+      agents.push(agentId);
       return agents.length === 1
         ? pending.promise
-        : sessionsResult([row(`agent:${params?.agentId}:active`)]);
+        : sessionsResult([row(`agent:${agentId}:active`)]);
     });
     const h = createSubscriptionHydrationHarness(request, "main", { initialRosterVisible: false });
     onTestFinished(() => h.sessions.dispose());

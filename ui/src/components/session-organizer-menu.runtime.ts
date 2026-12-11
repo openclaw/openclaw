@@ -1,6 +1,6 @@
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
-import type { runSessionNavigationAction } from "../lib/sessions/session-menu-navigation.ts";
+import type { runSessionNavigationAction } from "../lib/sessions/session-navigation-actions.ts";
 import {
   storeSidebarSessionStatusFilter,
   storeSidebarSessionsGrouping,

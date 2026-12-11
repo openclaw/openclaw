@@ -22,7 +22,7 @@ import {
   isPinnableUiSessionRow,
   isNativeCatalogAdoptionSessionKey,
 } from "../../lib/sessions/session-key.ts";
-import { runSessionNavigationAction } from "../../lib/sessions/session-menu-navigation.ts";
+import { runSessionNavigationAction } from "../../lib/sessions/session-navigation-actions.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import type {
   ChatHeaderSessionActionSource,

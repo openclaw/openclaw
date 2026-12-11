@@ -5,7 +5,7 @@ import { copyToClipboard } from "../clipboard.ts";
 import { readSessionMethodAccess } from "../session-method-access.ts";
 import { resolveSessionNavigationAgentId } from "./route-navigation.ts";
 import { parseAgentSessionKey } from "./session-key.ts";
-import type { SessionNavigationTarget } from "./session-menu-navigation.ts";
+import type { SessionNavigationTarget } from "./session-navigation-actions.ts";
 
 export async function copySessionMarkdown<TRouteId extends string>(
   params: SessionNavigationTarget<TRouteId>,

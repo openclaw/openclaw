@@ -6,12 +6,11 @@ import { t } from "../../i18n/index.ts";
 import type { ChatHistoryResult } from "../../pages/chat/chat-history-snapshot.ts";
 import { copyToClipboard } from "../clipboard.ts";
 import { showToast } from "../toast.ts";
+import { canSplitSessionView, registerSessionSplitHost } from "./session-menu-navigation.ts";
 import {
-  canSplitSessionView,
-  registerSessionSplitHost,
   runSessionNavigationAction,
   type SessionNavigationTarget,
-} from "./session-menu-navigation.ts";
+} from "./session-navigation-actions.ts";
 
 vi.mock("../clipboard.ts", () => ({ copyToClipboard: vi.fn(async () => true) }));
 vi.mock("../toast.ts", () => ({ showToast: vi.fn() }));

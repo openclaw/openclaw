@@ -522,31 +522,35 @@ export function createSystems(context: ApplicationContext) {
           }
           notify();
         }),
-        context.gateway.subscribeEvents((event) => {
-          const placement =
-            event.event === "sessions.changed" ? placementFact(event.payload) : undefined;
-          const placementChanged =
-            placement !== undefined && (placements.get(placement[0]) ?? UNPLACED) !== placement[1];
-          if (placementChanged) {
-            placements.set(placement[0], placement[1]);
-          }
-          if (
-            placementChanged ||
-            event.event === "presence" ||
-            event.event === "node.pair.resolved" ||
-            event.event === "node.runnerInventory.changed" ||
-            event.event === "config.changed"
-          ) {
-            void refresh();
-          } else if (
-            event.event === "node.hostStats" &&
-            isRecord(event.payload) &&
-            typeof event.payload.nodeId === "string" &&
-            state.selectedId === `node:${event.payload.nodeId}`
-          ) {
-            void refreshTelemetry();
-          }
-        }),
+        context.gateway.subscribeEvents(
+          (event) => {
+            const placement =
+              event.event === "sessions.changed" ? placementFact(event.payload) : undefined;
+            const placementChanged =
+              placement !== undefined &&
+              (placements.get(placement[0]) ?? UNPLACED) !== placement[1];
+            if (placementChanged) {
+              placements.set(placement[0], placement[1]);
+            }
+            if (
+              placementChanged ||
+              event.event === "presence" ||
+              event.event === "node.pair.resolved" ||
+              event.event === "node.runnerInventory.changed" ||
+              event.event === "config.changed"
+            ) {
+              void refresh();
+            } else if (
+              event.event === "node.hostStats" &&
+              isRecord(event.payload) &&
+              typeof event.payload.nodeId === "string" &&
+              state.selectedId === `node:${event.payload.nodeId}`
+            ) {
+              void refreshTelemetry();
+            }
+          },
+          { rosterEvents: true },
+        ),
         // Rebuild session-to-machine bindings synchronously for selection, telemetry, and shared inventory readers.
         context.sessions.subscribe(() => {
           projectRows();

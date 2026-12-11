@@ -26,11 +26,11 @@ import {
   canDeleteSessionRows,
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
+import { canSplitSessionView } from "../lib/sessions/session-menu-navigation.ts";
 import {
   canCopySessionMarkdown,
-  canSplitSessionView,
   runSessionNavigationAction,
-} from "../lib/sessions/session-menu-navigation.ts";
+} from "../lib/sessions/session-navigation-actions.ts";
 import { showToast } from "../lib/toast.ts";
 import { shareAgentAsTemplate } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";

@@ -33,6 +33,7 @@ export function createSessionPrimaryWindows(
   open: (scope: SessionListScope) => ManagedSessionList,
   onRetired: (agentIds: ReadonlySet<string>) => void,
   readPrimary: () => SessionListSnapshot,
+  demandChanged: () => void,
 ) {
   let invalidationRevision = 0;
   const release = (entry: ManagedSessionList) => {
@@ -73,14 +74,20 @@ export function createSessionPrimaryWindows(
     listener: (snapshot: SessionListSnapshot) => void,
     pageActive: boolean,
   ) => {
-    const subscribed = (snapshot: SessionListSnapshot) =>
+    const subscribed = (snapshot: SessionListSnapshot) => {
+      if (entry.scope.spawnedBy) {
+        demandChanged();
+      }
       listener(presentedSnapshot(entry, snapshot));
+    };
     entry.listeners.add(subscribed);
+    demandChanged();
     // Observed queries own independent membership rather than a primary warm lease.
     retireWarmLists((candidate) => candidate === entry);
     entry.coordinator.setActive(pageActive);
     return () => {
       entry.listeners.delete(subscribed);
+      demandChanged();
       if (entry.listeners.size > 0 || managedLists.get(entry.key) !== entry) {
         return;
       }

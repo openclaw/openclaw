@@ -36,7 +36,7 @@ import { SessionOwnerAvatar, SessionOwnerChip } from "./session-owner-chip.tsx";
 type SessionRunVisibility = typeof sessionRunVisibility;
 export { sessionRunVisibility };
 
-function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size: number }) {
+export function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size: number }) {
   const parts = createMemo(() => sessionAttentionTooltipParts(props.attention, t));
   const label = () =>
     [parts().status, parts().preview, parts().more].filter(Boolean).join("\n") || undefined;
@@ -306,96 +306,6 @@ export function summarizeTeamSessionSlots(
     failed ||= row.status === "failed" || row.status === "timeout";
   }
   return { attention, active, queued, unread, failed };
-}
-
-export type TeamSessionSlotsProps = {
-  rows: readonly SidebarRecentSession[];
-  includeChildren: boolean;
-  childCount: number;
-  groupConflicts?: number;
-  runVisibility?: SessionRunVisibility;
-  statusOnly?: boolean;
-};
-
-export function TeamSessionSlots(props: TeamSessionSlotsProps) {
-  const summary = createMemo(() => summarizeTeamSessionSlots(props.rows, props.includeChildren));
-  const hasState = createMemo(
-    () =>
-      summary().attention.kind !== "none" ||
-      summary().failed ||
-      Boolean(props.groupConflicts) ||
-      (!props.statusOnly && summary().active > 0),
-  );
-  return (
-    <Show
-      when={(!props.statusOnly && (props.childCount > 0 || summary().unread > 0)) || hasState()}
-    >
-      <span class="sidebar-session-team-state">
-        <Show when={!props.statusOnly && (props.childCount > 0 || summary().unread > 0)}>
-          <span class="sidebar-session-team-state__counts">
-            <Show when={props.childCount > 0}>
-              <span
-                class="sidebar-child-session-toggle__count"
-                role="img"
-                aria-label={t("sessionsView.childSessions") + ": " + props.childCount}
-              >
-                {sessionIcon("gitFork")}
-                {props.childCount}
-              </span>
-            </Show>
-            <Show when={summary().unread > 0}>
-              <span
-                class={
-                  summary().unread === 1 ? "session-unread-dot" : "sidebar-agent-roster__unread"
-                }
-                role="img"
-                aria-label={t("sessionsView.unread")}
-                title={t("sessionsView.unread")}
-              >
-                {summary().unread > 1 ? summary().unread : undefined}
-              </span>
-            </Show>
-          </span>
-        </Show>
-        <Show when={hasState()}>
-          <span class="sidebar-session-team-state__status">
-            <Switch>
-              <Match when={summary().attention.kind !== "none"}>
-                <SessionAttentionIcon attention={summary().attention} size={12} />
-              </Match>
-              <Match when={summary().failed}>
-                <span
-                  class="sidebar-session-team-state__failure"
-                  role="img"
-                  aria-label={t("sessionsView.statusFailed")}
-                >
-                  {sessionIcon("alertTriangle")}
-                </span>
-              </Match>
-              <Match when={props.groupConflicts}>
-                <span
-                  role="img"
-                  aria-label={t("sessionsView.cloudWorkerDescendantConflicts", {
-                    count: String(props.groupConflicts),
-                  })}
-                >
-                  {sessionIcon("globe")}
-                </span>
-              </Match>
-              <Match when={!props.statusOnly && summary().active > 0}>
-                <SessionGlyph
-                  content={undefined}
-                  running={true}
-                  queued={summary().active === summary().queued}
-                  runVisibility={props.runVisibility}
-                />
-              </Match>
-            </Switch>
-          </span>
-        </Show>
-      </span>
-    </Show>
-  );
 }
 
 export function SessionIcon(props: { icon: string; inlineGlyph?: boolean }) {
