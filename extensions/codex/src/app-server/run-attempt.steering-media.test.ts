@@ -7,6 +7,7 @@ import {
   runAgentHarnessGatewayQuestion,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  prepareAgentWorkspaceAttachments,
   registerAgentWorkspaceAccess,
   type AgentWorkspaceAccess,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
@@ -308,6 +309,44 @@ function registerSteeringWorkspace(
 }
 
 describe("Codex active-run steering media", () => {
+  it("keeps a managed document path when supplementary characters fit the steering limit", async () => {
+    const fixture = await createMediaFixture("offloaded", true);
+    const { params } = fixture;
+    const file = path.join(path.dirname(fixture.canonicalMedia[0]!.path!), "data.csv");
+    await fs.writeFile(file, "name,value\na,1\n");
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAttachments: ({ turn, maxChars, assertCurrent }) =>
+        prepareAgentWorkspaceAttachments({
+          workspaceDir: params.workspaceDir,
+          turn: { ...turn, timeoutMs: params.timeoutMs },
+          localExecution: { readAllowed: true, maxChars },
+          assertCurrent,
+        }),
+    };
+    const harness = createStartedThreadHarness();
+    const prompt = "😀".repeat(524_288);
+    await withActiveMediaTurn(fixture, harness, async () => {
+      const accepted = createDeferred<boolean>();
+      expect(
+        queueAgentHarnessMessage(params.sessionId, prompt, {
+          debounceMs: 0,
+          isInboundUserMessage: true,
+          toolAuthorityFingerprint: params.toolAuthorityFingerprint,
+          media: [{ path: file, contentType: "text/csv" }],
+          onQueueAccepted: accepted.resolve,
+        }),
+      ).toBe(true);
+      expect(await accepted.promise).toBe(true);
+      const steer = harness.requests.find((entry) => entry.method === "turn/steer")
+        ?.params as SteerRequest;
+      const input = steer.input[0];
+      const text = input?.type === "text" ? input.text : "";
+      expect(text.startsWith(prompt)).toBe(true);
+      expect(text.slice(prompt.length)).toContain(JSON.stringify(await fs.realpath(file)));
+    });
+  });
+
   it.each([
     { source: "session", accepted: true },
     { source: "sibling", accepted: false },
