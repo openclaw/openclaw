@@ -56,7 +56,7 @@ config path remains an advanced opt-out, not a Labs requirement. It does not
 disable bundled views or backend operations.
 
 <a id="templates" />Templates has graduated from Labs and is available by
-default at **ClawHub → Templates**, with no replacement settings switch. The
+default at **Customize → Templates**, with no replacement settings switch. The
 historical `gateway.controlUi.experimental.templates` key remains an advanced
 opt-out: existing explicit `false` stays off, while unset or `true` enables
 discovery and Add. Existing agents are unaffected. Installation still requires

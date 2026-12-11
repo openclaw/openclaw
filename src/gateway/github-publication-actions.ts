@@ -106,8 +106,7 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   resources.defer(admitted.release);
   // Rights come from the tool caller's turn grant (or this direct request's admission).
   if (
-    !ownPublicationAction &&
-    !(params.action === "ready" && params.publishingSessionKey === undefined) &&
+    params.action === "merge" &&
     !captureGitHubPublicationActionAuthority(admitted.requester).operatorWrite
   ) {
     throw new OperatorRefusalError("role-denies", {
