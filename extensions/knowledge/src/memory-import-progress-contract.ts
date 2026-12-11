@@ -13,34 +13,27 @@ const reviewed = Type.Object(
 );
 const diaryObservation = Type.Object(
   {
-    ...Type.Omit(RememberItem, ["text", "kind", "origin", "about"]).properties,
-    about: Type.String({
-      minLength: 1,
-      maxLength: 200,
-      description:
-        "The specific person, activity or thing this entry makes an observation about. Copy the name or phrase from the supporting passage.",
-    }),
-    observation: Type.String({
-      ...RememberItem.properties.text,
-      description: "Verbatim words of one observation in this diary, including its uncertainty.",
-    }),
+    ...Type.Pick(RememberItem, ["occurred_at", "due_at", "valid_from", "expires_at"]).properties,
+    about: Type.String({ minLength: 1, maxLength: 200 }),
+    observation: Type.String({ minLength: 1, maxLength: 500 }),
     excerpt: RememberInput.properties.excerpt,
   },
-  { additionalProperties: false },
+  {
+    additionalProperties: false,
+    description:
+      "Copy the subject and the observation about it from the supporting diary passage, preserving uncertainty.",
+  },
 );
 const diaryReviewed = Type.Object(
-  {
-    noGroundedObservations: Type.String({
-      ...reviewed.properties.noDurableFacts,
-      description: "Why the entry has no substantive observation to retain.",
-    }),
-  },
+  { noGroundedObservations: reviewed.properties.noDurableFacts },
   { additionalProperties: false },
 );
 const file = Type.Object(
   { path: MemoryImportPath, sha256: Type.Optional(hash) },
   { additionalProperties: false },
 );
+const importOutcome = Type.Union([learning, diaryObservation, reviewed, diaryReviewed]);
+
 export const MemoryImportProgressInput = Type.Union([
   Type.Object(
     {
@@ -50,43 +43,34 @@ export const MemoryImportProgressInput = Type.Union([
     },
     { additionalProperties: false },
   ),
-  Type.Object(
-    {
-      operation: Type.Literal("complete"),
-      file: Type.Object({ path: MemoryImportPath, sha256: hash }, { additionalProperties: false }),
-      result: Type.Optional(Type.Union([learning, reviewed, diaryObservation, diaryReviewed])),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      operation: Type.Literal("save"),
-      file: Type.Object(
-        { path: MemoryImportPath, sha256: Type.Optional(hash) },
-        { additionalProperties: false },
-      ),
-      result: Type.Union([learning, diaryObservation]),
-    },
-    { additionalProperties: false },
-  ),
+  Type.Intersect([
+    Type.Object(
+      {
+        operation: Type.Union([Type.Literal("save"), Type.Literal("complete")]),
+        file,
+        result: Type.Optional(importOutcome),
+      },
+      { additionalProperties: false },
+    ),
+    Type.Union([
+      Type.Object({ operation: Type.Literal("complete"), file: Type.Object({ sha256: hash }) }),
+      Type.Object({
+        operation: Type.Literal("save"),
+        result: Type.Object({ excerpt: Type.String() }),
+      }),
+    ]),
+  ]),
 ]);
 export function memoryImportResult(
   path: string,
-  result: NonNullable<
-    Exclude<Static<typeof MemoryImportProgressInput>, { operation: "check" }>["result"]
-  >,
+  result: Static<typeof importOutcome>,
 ): Static<typeof learning> | Static<typeof reviewed> | Static<typeof diaryReviewed> {
   if (path === "DREAMS.md") {
     if ("observation" in result) {
       const { observation, excerpt, ...details } = result;
-      if (!observation.trim() || !excerpt.includes(observation)) {
+      if (![details.about, observation].every((quote) => quote.trim() && excerpt.includes(quote))) {
         throw new Error(
-          "The observation does not occur in the supporting passage. Quote the diary's exact words.",
-        );
-      }
-      if (!details.about.trim() || !excerpt.includes(details.about)) {
-        throw new Error(
-          "The subject must occur in the supporting passage. If the entry makes no observation about a specific subject, complete with result.noGroundedObservations.",
+          "The subject or observation does not occur in the supporting passage. Quote both from the diary, or explain why there are no grounded observations.",
         );
       }
       return { excerpt, items: [{ ...details, text: observation, kind: "belief" }] };

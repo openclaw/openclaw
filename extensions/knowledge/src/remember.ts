@@ -51,14 +51,9 @@ function citationContains(
   passage: ReturnType<EvidenceInspector["inspect"]>,
   text: string,
 ) {
-  if (citation.quote) {
-    return citation.quote.includes(text);
-  }
-  if (passage.excerpt.includes(text)) {
-    return true;
-  }
-  if (!passage.excerptTruncated) {
-    return false;
+  const contains = (citation.quote ?? passage.excerpt).includes(text);
+  if (contains || citation.quote || !passage.excerptTruncated) {
+    return contains;
   }
   try {
     inspector.inspect({ ...citation, quote: text });
@@ -71,80 +66,82 @@ function citationContains(
   }
 }
 
-type CitedObservation = { record: LoadedRecord; requiresDate: boolean };
-
-export function claimsCitingImport(
-  data: Snapshot,
-  input: { attribution: string; excerpt: string; items: readonly RetainedRememberItem[] },
-  root: string,
-  file: string,
-  creation: (id: string) => { agent_id: string | null; raw: string } | undefined,
-  agentId: string,
+export function planDiaryObservation(
+  records: readonly LoadedRecord[],
+  active: LoadedRecord[],
+  input: { items: readonly RetainedRememberItem[]; attribution: string; excerpt: string },
+  plan: PlannedItem,
+  {
+    root,
+    file,
+    agentId,
+    creation,
+  }: {
+    root: string;
+    file: string;
+    agentId: string;
+    creation: (id: string) => { agent_id: string | null; raw: string } | undefined;
+  },
 ) {
-  const texts = new Set(input.items.map((item) => normalize(item.text)));
+  const item = input.items[0]!;
+  const text = normalize(item.text);
+  const entities = plan.subjectId ? [plan.subjectId] : [];
+  const sameSubject = (record: LoadedRecord) => sameSet(record.metadata.entities ?? [], entities);
   const inspector = new EvidenceInspector(root);
   const quote = input.excerpt.replaceAll("\r\n", "\n");
-  const cited: CitedObservation[] = [];
+  const cited: LoadedRecord[] = [];
   const supported = new Set<string>();
-  for (const record of data.records) {
+  for (const record of records) {
     if (
       record.kind !== "claim" ||
       !record.valid ||
       record.metadata.record_class === "fixture" ||
-      !texts.has(normalize(record.body))
+      normalize(record.body) !== text
     ) {
       continue;
     }
     const occurrence = readClaimOccurrence(record.metadata);
     const date = recordOccurrence(record.metadata, occurrence);
     const partial = occurrence?.originalPeriod || isOccurrencePeriod(date);
+    const evidence = record.metadata.evidence ?? [];
+    const legacy = (citation: Evidence) =>
+      citation.attribution === file ||
+      citation.filename === file ||
+      citation.path.endsWith(`/${file}`);
+    const history = evidence.some(legacy) ? creation(record.id) : undefined;
+    const sameAgent = !history?.agent_id || history.agent_id === agentId;
     let sameObservation = false;
-    let created: ReturnType<typeof creation>;
-    let legacyAgent: boolean | undefined;
-    for (const citation of record.metadata.evidence ?? []) {
-      const attributed = citation.attribution === input.attribution;
-      if (!attributed) {
-        if (
-          citation.attribution !== file &&
-          citation.filename !== file &&
-          !citation.path.endsWith(`/${file}`)
-        ) {
-          continue;
-        }
-        if (legacyAgent === undefined) {
-          created = creation(record.id);
-          legacyAgent = !created?.agent_id || created.agent_id === agentId;
-        }
-        if (!legacyAgent) {
-          continue;
-        }
+    for (const citation of evidence) {
+      if (citation.attribution !== input.attribution && !(sameAgent && legacy(citation))) {
+        continue;
       }
       const passage = inspector.inspect(citation, quote.length);
-      const covers = citationContains(inspector, citation, passage, quote);
-      if (covers) {
+      if (citationContains(inspector, citation, passage, quote)) {
         supported.add(record.id);
+        sameObservation = true;
+        break;
       }
       const retained = citation.quote ?? (!passage.excerptTruncated ? passage.excerpt : "");
       const observation = record.body.trim();
       sameObservation ||=
-        covers ||
         Boolean(retained.trim() && quote.includes(retained)) ||
-        Boolean(
-          observation &&
-          quote.includes(observation) &&
-          citationContains(inspector, citation, passage, observation),
-        );
-      if (sameObservation && supported.has(record.id)) {
-        break;
-      }
+        (quote.includes(observation) &&
+          citationContains(inspector, citation, passage, observation));
     }
-    if (!sameObservation) {
+    if (
+      !sameObservation ||
+      assertionKey(record.metadata, date, item.origin) !==
+        assertionKey(item, item.occurred_at ?? date, item.origin)
+    ) {
       continue;
     }
-    let sameOccurrence = false;
-    let primary = date ? occurrenceEvidence(record.metadata, occurrence?.citation) : undefined;
-    if (date && !primary && !occurrence?.citation && record.revision > 1) {
-      created ??= creation(record.id);
+    if (!partial && (!date || item.occurred_at)) {
+      cited.push(record);
+      continue;
+    }
+    let primary = occurrenceEvidence(record.metadata, occurrence?.citation);
+    if (!primary && !occurrence?.citation && record.revision > 1) {
+      const created = history ?? creation(record.id);
       const header =
         created && /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(created.raw);
       if (header) {
@@ -160,19 +157,29 @@ export function claimsCitingImport(
     }
     if (primary) {
       const passage = inspector.inspect(primary, quote.length);
-      sameOccurrence =
+      if (
         (!passage.excerptTruncated &&
           Boolean(passage.excerpt.trim()) &&
           (partial
             ? `\n${quote}\n`.includes(`\n${passage.excerpt}\n`)
             : quote.includes(passage.excerpt))) ||
-        (!partial && citationContains(inspector, primary, passage, quote));
-    }
-    if (!partial || sameOccurrence) {
-      cited.push({ record, requiresDate: Boolean(date && !sameOccurrence) });
+        (!partial && citationContains(inspector, primary, passage, quote))
+      ) {
+        cited.push(record);
+      }
     }
   }
-  return { cited, supported };
+  const prior =
+    cited.find((r) => recordOccurrence(r.metadata) === item.occurred_at && sameSubject(r)) ??
+    (cited.length === 1 ? cited[0] : undefined);
+  const duplicateOf = prior?.id ?? plan.duplicateOf;
+  return {
+    plan: [prior ? { ...plan, duplicateOf } : plan],
+    support:
+      duplicateOf && !supported.has(duplicateOf)
+        ? active.find((r) => r.id === duplicateOf)
+        : undefined,
+  };
 }
 
 /** Preserve source precision and assertion scope instead of treating equal words as equal facts. */
@@ -188,9 +195,10 @@ const assertionKey = (
     | "owner"
   >,
   occurrence = metadata.occurred_at,
+  origin = metadata.assertion_origin,
 ) =>
   JSON.stringify([
-    metadata.assertion_origin ?? "source",
+    origin ?? "source",
     occurrence,
     metadata.due_at,
     metadata.valid_from,
@@ -200,7 +208,7 @@ const assertionKey = (
   ]);
 
 function itemAssertionKey(item: RetainedRememberItem) {
-  return assertionKey({ ...item, assertion_origin: item.origin });
+  return assertionKey(item, item.occurred_at, item.origin);
 }
 
 /** Match a suppressed item only when it made the same historical subject lookup. */
@@ -414,7 +422,6 @@ export function planRemember(
     excerpt?: string;
   },
   withdrawn: Set<string>,
-  cited: readonly CitedObservation[] = [],
 ): PlannedItem[] {
   const claims = active.filter((r) => r.kind === "claim" && r.lifecycle === "active");
   const planned: PlannedItem[] = [];
@@ -435,28 +442,6 @@ export function planRemember(
     let correction: LoadedRecord | null | undefined;
     const matches = (record: LoadedRecord) =>
       normalize(record.body) === text && sameSet(record.metadata.entities ?? [], entities);
-    const fromSource = cited.flatMap(({ record, requiresDate }) => {
-      const occurrence = recordOccurrence(record.metadata);
-      return (!requiresDate || item.occurred_at) &&
-        normalize(record.body) === text &&
-        assertionKey({ ...record.metadata, assertion_origin: item.origin }, occurrence) ===
-          assertionKey({ ...item, assertion_origin: item.origin }, item.occurred_at ?? occurrence)
-        ? [record]
-        : [];
-    });
-    const unique = fromSource.length === 1 ? fromSource[0] : undefined;
-    const retained =
-      fromSource.find(
-        (record) => matches(record) && recordOccurrence(record.metadata) === item.occurred_at,
-      ) ??
-      (unique && (unique.lifecycle !== "active" || !item.subject?.trim() || matches(unique))
-        ? unique
-        : undefined);
-    if (retained) {
-      keys.push(undefined);
-      planned.push({ ...resolution, duplicateOf: retained.id });
-      continue;
-    }
     for (const r of claims) {
       if (r.metadata.claim_kind !== item.kind || !matches(r)) {
         continue;

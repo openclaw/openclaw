@@ -378,8 +378,7 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const selection = tool.toolBindings?.knowledge_scribe;
-        const finishing =
-          input.operation === "complete" || input.operation === "save" ? input : undefined;
+        const finishing = input.operation === "check" ? undefined : input;
         const decision =
           finishing?.result && memoryImportResult(finishing.file.path, finishing.result);
         const learning = decision && "items" in decision ? decision : undefined;
@@ -403,17 +402,20 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            let verifiedExcerpt = learning?.excerpt;
+            let verified = learning;
             if (finishing && decision) {
               if (!hasMemorySourceSelection(selection)) {
                 throw new Error("Use the file-only import workflow for this source.");
               }
-              verifiedExcerpt = await verifyMemoryImportSource(
+              const excerpt = await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
                 context.signal,
               );
+              if (learning && excerpt !== undefined && excerpt !== learning.excerpt) {
+                verified = { ...learning, excerpt };
+              }
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
               if (
@@ -442,24 +444,22 @@ export function createKnowledgeService(
                 if (sha256 && (await progress.lookup(sourceKey)) === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (!learning && !reviewed && hasMemorySourceSelection(selection)) {
-                  const outcome = diary
-                    ? "Give result.about, result.observation and their supporting result.excerpt, or explain why the diary contains no grounded observations in result.noGroundedObservations."
-                    : "Give result.excerpt and result.items, or explain why there are no durable facts in result.noDurableFacts.";
-                  throw new Error(`Cannot complete ${path} without a source outcome. ${outcome}`);
+                if (!decision && hasMemorySourceSelection(selection)) {
+                  throw new Error(
+                    `Cannot complete ${path} without a source outcome. Use the result described by the file check.`,
+                  );
                 }
                 let counts;
-                if (learning) {
-                  const verified = { ...learning, excerpt: verifiedExcerpt ?? learning.excerpt };
+                if (verified) {
                   const requestId = publicationRequestId(
                     canonical(["memory-import", sourceKey, sha256, verified]),
                   );
                   const saved = await runtime.client.call("remember", access, {
                     value: { ...verified, attribution: path, requestId },
-                    ...(diary ? { assertion: { kind: "belief", origin: "agent_inference" } } : {}),
+                    diaryImport: diary || undefined,
                   });
                   if (
-                    saved.items.length !== learning.items.length ||
+                    saved.items.length !== verified.items.length ||
                     (saved.receipt && saved.receipt.state !== "published")
                   ) {
                     throw new Error(

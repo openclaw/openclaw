@@ -117,11 +117,14 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
     requestId: randomUUID(),
     attribution: file.path,
     excerpt: fresh,
-    items: [{ text: fresh, kind: "fact" as const, occurred_at: "2026-12" }],
+    items: [{ text: fresh, kind: "belief" as const, occurred_at: "2026-12" }],
   };
-  const options = { assertion: { kind: "belief", origin: "agent_inference" } } as const;
+  const options = { diaryImport: true } as const;
   await expect(interrupted.remember(input, access, "agent", options)).rejects.toThrow(
     "interrupted evidence publication",
+  );
+  expect((await tool("knowledge_mutation", { requestId: input.requestId })).receipt.state).toBe(
+    "accepted",
   );
   await expect(
     restarted.remember(

@@ -38,6 +38,7 @@ import {
 } from "./page-extract.js";
 import { PublicationFiles } from "./publication-files.js";
 import { recordPath } from "./record-path.js";
+import type { PlannedItem } from "./remember.js";
 import { withinBudget } from "./response-budget.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
 import { encodeRecordEvidence, readSourceDescriptor } from "./source-records.js";
@@ -462,7 +463,7 @@ export class StorageEdits extends StoragePublication {
     input: AnnotateInput,
     access: VaultAccess,
     actor: string,
-    intentPrefix = "",
+    remember?: { intent: string; plan: PlannedItem[] },
   ): Promise<Receipt> {
     const annotations = input?.annotations ?? {};
     if (
@@ -486,7 +487,7 @@ export class StorageEdits extends StoragePublication {
     }
     await this.initialize(access);
     const scope = scopeKey(access.scope),
-      intent = intentPrefix + digest(canonical({ operation: "annotate", input }));
+      intent = remember?.intent ?? digest(canonical({ operation: "annotate", input }));
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
       this.checkReplay(prior, intent);
@@ -623,6 +624,7 @@ export class StorageEdits extends StoragePublication {
         snapshot,
         artifacts: encoded.descriptors,
         requiredDescriptors: encoded.requiredDescriptors,
+        batch: remember && { items: [], rememberPlan: remember.plan },
         annotation: true,
         annotationEvidence: extra,
         annotationReferences: input.entities,

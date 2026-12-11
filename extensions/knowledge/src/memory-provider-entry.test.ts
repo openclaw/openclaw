@@ -425,7 +425,7 @@ it.each([
         { ...complete, result: { observation: text, excerpt: passages[0]!, about: "Night shift" } },
         f.tool,
       ),
-    ).rejects.toThrow(/subject must occur/);
+    ).rejects.toThrow(/subject or observation/);
     await f.service.memory_import_progress(
       {
         operation: "save",
