@@ -57,6 +57,7 @@ describe("Podman network mode policy", () => {
     "pasta:--log-file,-T,-T,none",
     "pasta:--log-file,--tcp-ns,--tcp-ns,none",
     "pasta:--no-map-gw,-T,none,--log-file",
+    "pasta:--dhcp-boot=bootfile,-T,none",
     "slirp4netns:mtu=1500,enable_ipv6=false",
     "pasta",
     "ns:/proc/1/ns/net",

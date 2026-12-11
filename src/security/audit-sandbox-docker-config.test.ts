@@ -1,6 +1,8 @@
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SandboxDockerSettings } from "../config/types.sandbox.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -123,6 +125,49 @@ it.each([
     ).not.toContain("dangerouslyAllowContainerNamespaceJoin");
   }
   expect(collect(sandboxConfig(docker))).not.toContainEqual(finding("dangerous_network_mode"));
+});
+
+it("directs shared Podman network remediation to effective defaults", () => {
+  const sandbox = { docker: { network: "pasta:--map-gw" }, dangerous_network_mode: false };
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: { sandbox },
+      entries: {
+        ops: {
+          sandbox: {
+            backend: "podman",
+            scope: "shared",
+            docker: { network: "none" },
+            dangerous_network_mode: true,
+          },
+        },
+      },
+    },
+  };
+  const networkFinding = collectSandboxDangerousConfigFindings(cfg).find(
+    (entry) => entry.checkId === "sandbox.dangerous_network_mode",
+  );
+  expect(networkFinding?.remediation).toContain("agents.defaults.sandbox.docker.network");
+  expect(networkFinding?.remediation).toContain(
+    "agents.defaults.sandbox.dangerous_network_mode=true",
+  );
+  expect(networkFinding?.remediation).not.toContain("agents.entries.ops");
+  sandbox.dangerous_network_mode = true;
+  const resolved = resolveSandboxConfigForAgent(cfg, "ops");
+  expect(
+    getBlockedNetworkModeReason({
+      network: resolved.docker.network,
+      backend: resolved.backend,
+      allowDangerousNetworkMode: resolved.dangerous_network_mode,
+    }),
+  ).toBeNull();
+  expect(collectSandboxDangerousConfigFindings(cfg)).toContainEqual(
+    finding("dangerous_network_mode", { severity: "critical" }),
+  );
+  sandbox.docker.network = "none";
+  expect(collectSandboxDangerousConfigFindings(cfg)).not.toContainEqual(
+    finding("dangerous_network_mode"),
+  );
 });
 
 it("audits effective Podman networks without flagging safe or Docker overrides", () => {

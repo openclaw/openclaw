@@ -8,7 +8,7 @@ export function normalizeNetworkMode(network: string | undefined): string | unde
 }
 
 const PASTA_ARGUMENT_OPTIONS = new Set(
-  "log-file socket fd ns-ifname pcap pid mtu address netmask mac-addr gateway interface outbound dns search hostname tcp-ports udp-ports tcp-ns udp-ns userns netns ns-mac-addr dns-forward runas log-size outbound-if4 outbound-if6 map-host-loopback map-guest-addr dns-host socket-path fqdn repair-path stats conf-path".split(
+  "log-file socket fd ns-ifname pcap pid mtu address netmask mac-addr gateway interface outbound dns search hostname dhcp-boot tcp-ports udp-ports tcp-ns udp-ns userns netns ns-mac-addr dns-forward runas log-size outbound-if4 outbound-if6 map-host-loopback map-guest-addr dns-host socket-path fqdn repair-path stats conf-path".split(
     " ",
   ),
 );
@@ -140,7 +140,7 @@ export function isDangerousNetworkMode(network: string | undefined, backend?: st
 export function formatPodmanNetworkBlockedMessage(network: string | undefined): string {
   return (
     `Creating a Podman sandbox with network mode "${network}" is blocked because it can reach services on the host. ` +
-    "To allow new sandboxes, set sandbox.dangerous_network_mode=true for this agent or in agents.defaults. " +
+    "To allow new sandboxes, set sandbox.dangerous_network_mode=true for this agent or in agents.defaults. Shared sandboxes require the agents.defaults setting. " +
     'Otherwise choose a safe sandbox.docker.network such as "none" or "bridge" and retry. ' +
     "Existing sandboxes keep running until they are removed or recreated."
   );
