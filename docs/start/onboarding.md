@@ -160,11 +160,11 @@ On a fresh setup, verifying a primary model opens **🦞 Welcome to OpenClaw**, 
 conversation with Molty, your default agent. OpenClaw gives the agent that name
 and the lobster avatar unless you named it during setup. The conversation opens
 empty, then your configured model introduces itself. You don’t need to type first.
-On a supported local Mac, the welcome
-can show up to three optional plugin cards for apps on that Mac. OpenClaw compares
-app names on the Mac with OpenClaw-published document, productivity, inbox and
-scheduling plugins in the public ClawHub catalog, and shows the most downloaded
-matches. The comparison runs locally. It does not send your app list to
+When the Mac app connects to a local Gateway, the welcome can show up to three
+optional plugin cards for apps on the Gateway’s Mac. The app does not need to
+start the Gateway itself. OpenClaw compares app names with OpenClaw-published
+document, productivity, inbox and scheduling plugins in the public ClawHub
+catalog, and shows the most downloaded matches. The comparison runs locally. It does not send your app list to
 ClawHub or the model, install a plugin, or sign in to an app without your choice. If there are
 no matches, the welcome gives general examples instead. You can type immediately
 or return to the conversation from the sidebar. A utility-only model cannot run

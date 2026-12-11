@@ -64,15 +64,6 @@ extension GatewayProcessManager {
         return listenerPID == managedServicePID || parentPID(listenerPID) == managedServicePID
     }
 
-    /// A loopback WebSocket may be an SSH forward, not a Gateway running on this Mac.
-    func ownsLocalListener(at url: URL) async -> Bool {
-        guard url.host.map(LoopbackHost.isLoopbackHost) == true, let port = url.port,
-              let listener = await PortGuardian.shared.describe(port: port) else { return false }
-        if listener.pid == self.childSupervisor.processIdentifier { return true }
-        return await Self.serviceOwnsListener(
-            listenerPID: listener.pid, managedServicePID: GatewayLaunchAgentManager.runningGatewayPID())
-    }
-
     nonisolated static func parentPID(_ pid: Int32) -> Int32? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride

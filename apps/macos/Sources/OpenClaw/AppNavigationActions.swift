@@ -88,12 +88,7 @@ enum AppNavigationActions {
                 guard isCurrent() else { return }
                 let supportsCards = !state.nativeExperienceEnabled ||
                     !AppDefaults.standard.bool(forKey: nativeConversationForcedKey)
-                let localMacCards = if state.connectionMode == .local, supportsCards {
-                    await GatewayProcessManager.shared.ownsLocalListener(at: source.route.url)
-                } else {
-                    false
-                }
-                guard isCurrent() else { return }
+                let localMacCards = supportsCards && source.route.url.host.map(LoopbackHost.isLoopbackHost) == true
                 let data = try await connection.request(
                     method: "openclaw.setup.welcome",
                     params: localMacCards ? ["localMacCards": AnyCodable(true)] : [:],
