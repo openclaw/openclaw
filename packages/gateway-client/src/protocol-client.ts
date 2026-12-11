@@ -395,7 +395,8 @@ export class GatewayProtocolClient<TPlan> {
   }
 
   private sendConnectPlan(socket: GatewayProtocolSocket, generation: number, plan: TPlan): void {
-    if (!this.isConnectCurrent(socket, generation)) {
+    const current = () => this.isConnectCurrent(socket, generation);
+    if (!current()) {
       return;
     }
     const context = {
@@ -415,10 +416,10 @@ export class GatewayProtocolClient<TPlan> {
           this.recordTiming("request-sent", generation, plan);
         },
       })
-      .then((hello) => {
+      .then(async (hello) => {
         // Closing transports remain current until their close callback runs;
         // a late response must not publish readiness or reset reconnect backoff.
-        if (!this.isConnectCurrent(socket, generation)) {
+        if (!current()) {
           return;
         }
         this.helloReceived = true;
@@ -427,26 +428,20 @@ export class GatewayProtocolClient<TPlan> {
         this.clearHandshakeTimer();
         this.connectFailure = undefined;
         this.recordTiming("hello", generation, plan);
-        const publishHello = () => {
-          if (!this.isConnectCurrent(socket, generation)) {
-            return;
-          }
-          this.reconnectSupervisor.reset();
-          this.invoke("hello", () => this.opts.onHello?.(hello));
-          if (!this.isConnectCurrent(socket, generation)) {
-            return;
-          }
-          // Keep reentrant hello/onSent requests behind earlier held work.
-          this.requests.releaseHeldRequests(() => this.isConnectCurrent(socket, generation));
-          if (this.isConnectCurrent(socket, generation)) {
-            this.readyForRequests = true;
-          }
-        };
         const accepted = this.opts.onConnectHello?.(hello, context);
         if (accepted instanceof Promise) {
-          return accepted.then(publishHello);
+          await accepted;
         }
-        return publishHello();
+        if (!current()) {
+          return;
+        }
+        this.reconnectSupervisor.reset();
+        this.invoke("hello", () => this.opts.onHello?.(hello));
+        // Keep reentrant hello/onSent requests behind earlier held work.
+        this.requests.releaseHeldRequests(current);
+        if (current()) {
+          this.readyForRequests = true;
+        }
       })
       .catch((error: unknown) => {
         if (!this.isActive(socket, generation)) {
@@ -484,7 +479,7 @@ export class GatewayProtocolClient<TPlan> {
         return applyFailure(outcome);
       })
       .catch((error: unknown) => {
-        if (!this.isConnectCurrent(socket, generation)) {
+        if (!current()) {
           return;
         }
         this.opts.onConnectError?.(toStringifiedError(error));

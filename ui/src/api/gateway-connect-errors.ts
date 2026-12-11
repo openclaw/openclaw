@@ -26,12 +26,13 @@ export type GatewayBrowserCloseInfo = {
 };
 
 export class GatewayRequestError extends GatewayProtocolRequestError {
-  constructor(error: ErrorShape) {
-    const details = enrichProtocolMismatchDetails(error.message, error.details);
+  constructor(error: Partial<ErrorShape>) {
+    const message = error.message ?? "request failed";
+    const details = enrichProtocolMismatchDetails(message, error.details);
     super({
       ...error,
       details,
-      message: formatConnectErrorMessage({ message: error.message, details }),
+      message: formatConnectErrorMessage({ message, details }),
     });
     this.name = "GatewayRequestError";
   }
@@ -56,15 +57,15 @@ export function isTrustedRetryEndpoint(url: string): boolean {
 
 export function resolveBrowserGatewayClose(
   context: GatewayProtocolCloseContext,
-  nativeAuthError: GatewayRequestError | null,
+  localConnectError: GatewayRequestError | null,
   pairingFailure: GatewayRequestError | null,
   pendingDeviceTokenRetry: boolean,
 ) {
-  if (nativeAuthError) {
+  if (localConnectError) {
     return {
-      retry: nativeAuthError.retryable,
+      retry: localConnectError.retryable,
       notify: true,
-      pendingError: nativeAuthError,
+      pendingError: localConnectError,
     };
   }
   const accessDenial = readGatewayOperatorAccessClose(context.code, context.reason);
@@ -76,15 +77,11 @@ export function resolveBrowserGatewayClose(
     return { retry: true, notify: true, reconnectDelayMs: startupDelay, pendingError: error };
   }
   const connectError = error instanceof GatewayRequestError ? error : undefined;
-  const connectErrorCode = resolveGatewayErrorDetailCode(connectError);
-  // This decision drives both scheduling and the store's reconnect rendering.
-  const retry =
-    connectErrorCode === ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH
-      ? pendingDeviceTokenRetry
-      : !shouldPauseGatewayReconnect({
-          details: connectError?.details,
-          protocolMismatchIsTerminal: true,
-        });
+  const retry = !shouldPauseGatewayReconnect({
+    details: connectError?.details,
+    tokenMismatchIsTerminal: !pendingDeviceTokenRetry,
+    protocolMismatchIsTerminal: true,
+  });
   return {
     retry,
     notify: true,
