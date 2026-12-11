@@ -3,7 +3,12 @@ import { isPidDefinitelyDeadAsync } from "../../shared/pid-alive.js";
 import { sleep } from "../../utils/sleep.js";
 import { readCommandProcessStartTime } from "../command-process-identity.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
-import { sendProcessSignal, type ProcessSignalResult } from "./process-signals.js";
+import {
+  sendProcessSignal,
+  type ProcessSignalResult,
+  type StopOutcome,
+} from "./process-signals.js";
+export type { StopOutcome } from "./process-signals.js";
 
 export type ProcessTarget = {
   pid: number;
@@ -37,9 +42,6 @@ export async function isSameLiveProcess(entry: ProcessTarget): Promise<boolean |
   const current = await readProcessTargetStartTime(entry.pid);
   return current === undefined ? undefined : current === startTime;
 }
-
-/** Stopping is confirmed only by observing that the recorded process identity is gone. */
-export type StopOutcome = { status: "stopped" } | { status: "uncertain"; reason: string };
 
 export const KILL_CONFIRM_TIMEOUT_MS = 2_000;
 

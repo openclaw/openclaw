@@ -1,4 +1,4 @@
-import type { StopOutcome } from "./process-target-stop.js";
+export type StopOutcome = { status: "stopped" } | { status: "uncertain"; reason: string };
 
 export type ProcessSignalResult = { result: "sent" | "gone" } | { failed: string };
 export type ProcessSignalReservation = {

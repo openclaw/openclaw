@@ -1,7 +1,7 @@
 import type { WindowsJobExtinction } from "../../../scripts/lib/managed-windows-job.mts";
 import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
-import type { StopOutcome } from "./process-target-stop.js";
+import type { StopOutcome } from "./process-signals.js";
 
 export type ReleasedProcess = {
   pid: number;
