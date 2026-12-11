@@ -714,7 +714,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           }
           chatLog.addSystem(result.text);
           tui.requestRender();
-          const update = await result.readUpdate?.(signal);
+          const update = await result.readUpdate?.();
           if (update && isCurrent()) {
             chatLog.addSystem(update);
             tui.requestRender();

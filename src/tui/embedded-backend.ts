@@ -94,6 +94,7 @@ import {
 import { defaultRuntime } from "../runtime.js";
 import { getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
 import { waitForQueueDebounce } from "../utils/queue-helpers.js";
 import {
@@ -155,6 +156,8 @@ export class EmbeddedTuiBackend implements TuiBackend {
   private seq = 0;
   private readonly pendingLifecycleErrors = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly scheduler = new GatewayScheduler();
+  private readonly costReads = new Set<Promise<unknown>>();
+  private readonly trackCostRead = createPendingPromiseTracker(this.costReads);
   private readonly emitBrokerEvent = (event: { event: string; payload: unknown }) => {
     if (!this.scheduler.signal.aborted) {
       this.emit(event.event, event.payload);
@@ -246,6 +249,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
     // Abort is a cancellation request, not settlement. Keep the runtime and
     // session projection alive until every owned run finishes its cleanup.
     await Promise.allSettled([...this.runs.values()].flatMap((run) => run.promise ?? []));
+    await Promise.allSettled(this.costReads);
     this.unbindSessionProjection?.();
     this.unbindSessionProjection = undefined;
     const projection = this.sessionProjection;
@@ -792,23 +796,35 @@ export class EmbeddedTuiBackend implements TuiBackend {
   }
 
   async runUsageCostCommand(opts: Parameters<NonNullable<TuiBackend["runUsageCostCommand"]>>[0]) {
+    const signal = this.scheduler.signal;
+    signal.throwIfAborted();
+    const { text, readUpdate } = await this.trackCostRead(
+      this.loadUsageCostReport(opts.sessionKey, opts.agentId),
+    );
+    return {
+      text,
+      signal,
+      readUpdate: readUpdate && (() => this.trackCostRead(readUpdate(signal))),
+    };
+  }
+
+  private async loadUsageCostReport(sessionKey: string, requestedAgentId?: string) {
     await this.ready;
     const { cfg, agentId, canonicalKey, storePath, entry } =
       await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: getRuntimeConfig(),
-        key: opts.sessionKey,
-        ...(opts.agentId ? { agentId: opts.agentId } : {}),
+        key: sessionKey,
+        ...(requestedAgentId ? { agentId: requestedAgentId } : {}),
       });
     const { getSessionUsageCostReport } =
       await import("../auto-reply/reply/commands-session-cost.runtime.js");
-    const { text, readUpdate } = await getSessionUsageCostReport({
+    return getSessionUsageCostReport({
       cfg,
       sessionKey: canonicalKey,
       agentId,
       sessionEntry: entry,
       storePath,
     });
-    return { text, readUpdate, signal: this.scheduler.signal };
   }
 
   private abortSessionRuns(params: { sessionKey: string; agentId?: string }) {

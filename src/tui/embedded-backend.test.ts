@@ -1096,8 +1096,11 @@ describe("EmbeddedTuiBackend", () => {
       });
       const command = tui.handleCommand("/usage cost");
       const signal = await started.promise;
-      const stopping = stop ? backend.stop() : undefined;
+      const stopped = vi.fn();
+      const stopping = stop ? backend.stop().then(stopped) : undefined;
+      await vi.advanceTimersByTimeAsync(0);
       updated.resolve("Updated total");
+      expect(stopped).not.toHaveBeenCalled();
       await command;
       await stopping;
       expect(tui.addSystem.mock.calls).toEqual(
