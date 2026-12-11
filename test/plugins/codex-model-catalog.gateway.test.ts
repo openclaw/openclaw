@@ -213,13 +213,16 @@ it("models.list selects a native user-home API-key catalog through the prepared 
           };
           const rows =
             owner.readFullModelCatalog?.()?.entries.filter((row) => row.id === model.id) ?? [];
-          const configured = (cfg = owner.observationConfig) =>
+          const configured = (
+            cfg = owner.observationConfig,
+            view: "configured" | "all" = "configured",
+          ) =>
             listModels({
               ...scope,
               cfg,
               pluginRegistry: owner.pluginRegistry,
               catalog: rows,
-              view: "configured",
+              view,
               preparedOnly: true,
             });
           const result = await registeredList();
@@ -278,10 +281,12 @@ it("models.list selects a native user-home API-key catalog through the prepared 
             const hostConfig = { ...owner.observationConfig, models: { providers: { openai } } };
             await harness.loadModelCatalog({ ...scope, config: hostConfig });
             expect(readiness(hostConfig)).toEqual({ accountType: "apiKey", authMode: "api_key" });
-            expect(
-              (await configured(hostConfig)).models[0]?.available,
-              `host route ${routeIndex}`,
-            ).toBe(false);
+            // The configured picker may omit a row that the explicit host route
+            // makes unavailable. The all view retains the supplied catalog row.
+            const hostRow = (await configured(hostConfig, "all")).models.find(
+              (row) => row.provider === "openai" && row.id === model.id,
+            );
+            expect(hostRow, `host route ${routeIndex}`).toMatchObject({ available: false });
           }
           expect(requests).not.toContain("account/login/start");
           for (const socket of server.clients) {

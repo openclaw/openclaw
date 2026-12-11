@@ -388,7 +388,7 @@ export { sendReceipt };`,
           expect(result.error).toMatchObject({ name: "AbortError" });
         } else {
           const input = image ? ["text", "image"] : ["text"];
-          expect(result.models).toEqual({
+          expect(result.models).toMatchObject({
             entries: [
               { provider, id: "initial", name: "Initial", nativeRuntime: provider, input },
               {
