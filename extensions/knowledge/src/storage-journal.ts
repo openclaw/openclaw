@@ -20,7 +20,6 @@ import { appendActivity } from "./session-activity.js";
 import { StorageBase } from "./storage-base.js";
 import type { StorageTables } from "./storage-tables.js";
 import {
-  blocked,
   scopeKey,
   type DuplicateRememberPlan,
   type JournalPlan,
