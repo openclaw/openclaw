@@ -4,6 +4,7 @@ import {
   copyInternalToolResultState,
   getInternalToolResultProvenance,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import type { AgentToolResult } from "../../packages/agent-core/src/types.js";
 
 /** Host-owned effect provenance for one completed tool lifecycle. */
 export type ToolEffectReceipt = Readonly<{
@@ -15,6 +16,7 @@ type ToolExecutionRefusal = Readonly<{
   kind: "gated" | "blocked";
   reason: string;
   pureGate?: true;
+  held?: () => AgentToolResult<unknown>;
 }>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 

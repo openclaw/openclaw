@@ -9,6 +9,7 @@ import { GatewayClientRequestError } from "../../packages/gateway-client/src/req
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { getChannelAgentToolMeta } from "../agents/channel-tool-metadata.js";
 import { readEmbeddedMessageDeliveryFact } from "../agents/embedded-agent-message-delivery.js";
@@ -572,7 +573,7 @@ async function invokeGatewayToolWithSignal(
         : args;
     assertInvocationCurrent();
     if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
-      const result = await tool.execute?.(toolCallId, toolArgs, params.signal);
+      const result = await executeAgentToolGate(tool, toolCallId, toolArgs, params.signal);
       return failure(
         403,
         "tool_call_blocked",

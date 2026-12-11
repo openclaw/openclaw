@@ -177,9 +177,7 @@ function resolveApprovalRequestRecipientConnIds<TPayload>(params: {
       excludeConnId: params.excludeConnId,
       record: params.record,
       filter: (client) =>
-        (params.approvalKind === "exec"
-          ? canResolveParticipationExecApproval(params.record, client)
-          : undefined) ??
+        canResolveParticipationExecApproval(params.record, client) ??
         isApprovalRecordVisibleToClient({
           record: params.record,
           client,

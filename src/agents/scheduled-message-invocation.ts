@@ -70,6 +70,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
     scope: "turn" | "session" = "turn",
     // A fixed listing also offers tools this turn's own facts withhold; the turn gates them.
     listing?: { profileAlsoAllow: readonly string[]; includeRuntimeToolPolicy: boolean },
+    includeParticipation = true,
   ): AnyAgentTool[] => {
     const currentPolicies =
       currentProfile === params.capabilityProfile && !listing
@@ -97,6 +98,7 @@ export function createEmbeddedMessageInvocationPolicy(params: {
               : policies.inheritedToolPolicy,
         },
         includeRuntimeToolPolicy: listing?.includeRuntimeToolPolicy ?? true,
+        includeParticipation,
         unavailableCoreToolReason,
       }),
       declaredToolAllowlist,

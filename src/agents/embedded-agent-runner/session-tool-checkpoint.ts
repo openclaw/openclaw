@@ -6,6 +6,7 @@ import type { AnyAgentTool } from "../agent-tools.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
 import {
+  participationPermission,
   participationToolConstraints,
   type ParticipationCeiling,
 } from "../participation-ceiling.js";
@@ -72,8 +73,8 @@ function selectToolSurfaceCheckpoint<T extends { type: string }>(
 export function resolveSessionToolPolicyDigest(
   config: OpenClawConfig | undefined,
   agentId: string,
-  participationCeiling?: ParticipationCeiling,
   toolBindings?: Readonly<Record<string, unknown>>,
+  participantSeries?: ParticipationCeiling,
 ) {
   const scribe = toolBindings?.knowledge_scribe;
   return sha256Hex(
@@ -87,14 +88,13 @@ export function resolveSessionToolPolicyDigest(
       // Start a new pin when entering or leaving a Scribe, including pre-scope pins
       // that listed its tools in ordinary chats. Never key on volatile callback bindings.
       isKnowledgeScribeScope(scribe) ? scribe : null,
-      // Hard participation ceilings must not revive the creator's pinned tools or
-      // leave the next creator turn pinned to a participant's narrower inventory.
-      ...(participationCeiling
+      ...(participantSeries
         ? [
             {
-              participation: participationToolConstraints(participationCeiling).map((allow) =>
+              participation: participationToolConstraints(participantSeries).map((allow) =>
                 [...new Set(allow)].toSorted(),
               ),
+              permission: participationPermission(participantSeries),
             },
           ]
         : []),

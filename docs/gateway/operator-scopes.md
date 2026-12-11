@@ -521,7 +521,43 @@ Or keep the defaults and add browser access:
 
 Both lists use ordinary tool-policy names, groups, and wildcards. Core, plugin,
 and MCP tools are eligible when otherwise offered and authorized; there is no
-fixed upper allowlist. Agent tool policy and each tool's authorization checks
+fixed upper allowlist.
+
+A participant's turn lists the same tools as the session owner's turn, and
+tool search shows the session's whole catalog. The participant tool list
+applies when a tool is called. Each participant turn tells the agent which tools
+that participant can call. A call to a tool no participant can use, such as
+`openclaw`, never runs and returns a refusal whose `participation.status` is
+`not_grantable`. A tool that sender, group, agent, sandbox, run, or owner-only
+policy also denies keeps that ordinary refusal, which the session creator cannot
+waive. Those calls are never held for the creator.
+
+When the invitation is the only reason a listed tool is refused, the call is held,
+and the session creator gets an access request in their connected approval
+clients, such as the Control UI. The request names the participant, the tool, and
+the call's arguments. Long arguments are shortened on the request and marked as
+truncated; an allowed call still runs with the full arguments. Only the session
+creator can answer it; administrators and other approval reviewers can't, and it
+is not sent to chat channels or push notifications. Tools reached through tool
+search or `dispatch_action` are refused rather than held.
+
+- **Allow once** runs that exact call, with those arguments, in the participant's
+  turn. The participant's permission mode, file root, and other restrictions
+  still apply, and the next call to the tool is held again.
+- **Deny** returns a refusal, and the call does not run.
+- With no answer within two minutes, the call returns a refusal saying access
+  was requested with no response. The expired request stays in approval history
+  without actions. If the creator has no approval client connected, the refusal
+  comes immediately.
+- While one request is pending, another call to the same tool by the same
+  participant in that session does not open a second request or wait for the
+  first answer. It returns a refusal that names the pending request.
+- Stopping the run cancels its pending request.
+
+These refusals have `participation.status: "requestable"` and a
+`participation.access` of `denied`, `no_response`, `no_reviewer`, `pending`,
+`cancelled`, or `unavailable`, plus the request's `approvalId` when there is
+one. Agent tool policy and each tool's authorization checks
 still apply. Listing a tool does not make an unavailable or agent-denied tool
 available. The `openclaw` tool is always denied, and participants cannot mutate
 Gateway configuration, roles, or membership, or restart the Gateway, even with
@@ -555,7 +591,9 @@ child rows or source bindings never restore owner authority. The retained spawn
 record can require current completion custody; it cannot reconstruct that custody
 or serve as a second restart mechanism.
 
-Include the discovery tools when the participant needs deferred tools. Explicitly
+Include the discovery tools when the participant needs deferred tools. Without
+`tool_search`, `tool_describe`, and `dispatch_action`, tools the session defers
+to search are listed but cannot be reached. Explicitly
 allowing tools delegates the agent's or Gateway's capabilities intentionally.
 Existing role and scope checks use the admitted participant, not the session
 creator. Plugin JavaScript, MCP servers, desktop access, and channel credentials

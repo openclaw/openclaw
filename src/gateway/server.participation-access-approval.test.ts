@@ -1,0 +1,260 @@
+import fs from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it, vi } from "vitest";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
+import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+
+const timing = vi.hoisted(() => ({ approvalTimeoutMs: 120_000 }));
+
+vi.mock("../infra/plugin-approvals.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/plugin-approvals.js")>();
+  return {
+    ...actual,
+    get DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS() {
+      return timing.approvalTimeoutMs;
+    },
+  };
+});
+
+type Requested = { id: string; canDecide?: boolean; request: Record<string, unknown> };
+
+function writeToolCalls(response: ServerResponse, calls: [string, Record<string, unknown>][]) {
+  const items = calls.map(([name, args], index) => ({
+    type: "function_call",
+    id: `fc_parallel_${index}`,
+    call_id: `call_parallel_${index}`,
+    name,
+    arguments: JSON.stringify(args),
+    status: "completed",
+  }));
+  writeOpenAiResponsesSse(response, [
+    ...items.flatMap((item, index) => [
+      {
+        type: "response.output_item.added",
+        output_index: index,
+        item: { ...item, status: "in_progress", arguments: "" },
+      },
+      {
+        type: "response.function_call_arguments.done",
+        item_id: item.id,
+        output_index: index,
+        arguments: item.arguments,
+      },
+      { type: "response.output_item.done", output_index: index, item },
+    ]),
+    {
+      type: "response.completed",
+      response: {
+        id: "resp_parallel",
+        status: "completed",
+        output: items,
+        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+      },
+    },
+  ]);
+}
+
+it("holds a participant's call outside their access for the session creator", async ({
+  signal,
+}) => {
+  const requests: Requested[] = [];
+  const outputsSeen: string[] = [];
+  const resolved: string[] = [];
+  let notifyRequested: (() => void) | undefined;
+  const nextRequest = async (count: number, terminal: Promise<unknown>) => {
+    while (requests.length < count) {
+      const raised = new Promise<void>((resolve) => {
+        notifyRequested = resolve;
+      });
+      await awaitGateBeforeSettlement(
+        raised,
+        terminal.then((value) => {
+          throw new Error(
+            `Run ended before access request ${count}: ${JSON.stringify(value)} ${JSON.stringify(outputsSeen)}`,
+          );
+        }),
+        `Run ended before access request ${count}`,
+      );
+    }
+    return requests[count - 1]!;
+  };
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, invited, gateway, carol, providerReplies, state, events }) => {
+      const { key } = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Access requests", visibility: "shared", permissionMode: "full" },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey: key };
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: carol.id, access: "send" },
+        { signal },
+      );
+      const outputs: string[] = [];
+      let script: ((response: ServerResponse) => void)[] = [];
+      providerReplies.reply = (body, response) => {
+        const input = (JSON.parse(body) as { input: { type?: string; output?: string }[] }).input;
+        const output = input.findLast((item) => item.type === "function_call_output")?.output;
+        if (output && !outputs.includes(output)) {
+          outputs.push(output);
+          outputsSeen.push(output);
+        }
+        const next = body.includes("Generate a concise session title") ? undefined : script.shift();
+        if (next) {
+          next(response);
+          return;
+        }
+        writeOpenAiResponsesText(response, {
+          text: "Done.",
+          messageId: "access-reply",
+          responseId: "access-response",
+        });
+      };
+      const participantTurn = async (runId: string) => {
+        await invited.request(
+          "chat.send",
+          { ...target, message: `Participant turn ${runId}`, idempotencyKey: runId },
+          { signal },
+        );
+        return sender.request<{ status?: string }>("agent.wait", { runId }, { signal });
+      };
+      const fileA = path.join(state.workspaceDir, "allowed-once.txt");
+      const fileB = path.join(state.workspaceDir, "denied.txt");
+      const longContent = `ALLOWED_ONCE${"x".repeat(20_000)}`;
+
+      script = [
+        (response) => writeToolCall(response, "write", { path: fileA, content: longContent }),
+        (response) => writeToolCall(response, "write", { path: fileB, content: "DENIED" }),
+      ];
+      const first = participantTurn("access-allow-then-deny");
+      const allowCard = await nextRequest(1, first);
+      expect(allowCard).toMatchObject({
+        canDecide: true,
+        request: { toolName: "write", turnActor: { id: carol.id } },
+      });
+      const detail = String(allowCard.request.detail);
+      expect(detail).toContain("ALLOWED_ONCE");
+      expect(Array.from(detail).length).toBeLessThanOrEqual(16_384);
+      expect(detail.endsWith("…[truncated]")).toBe(true);
+      expect(allowCard.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(events.invited.some((event) => event.event === "plugin.approval.requested")).toBe(
+        false,
+      );
+      for (const client of [invited, gateway.client]) {
+        for (const [method, params] of [
+          ["plugin.approval.resolve", { id: allowCard.id, decision: "allow-once" }],
+          ["approval.resolve", { id: allowCard.id, decision: "allow-once" }],
+        ] as const) {
+          await expect(client.request(method, params, { signal })).rejects.toThrow();
+        }
+      }
+      await expect(fs.access(fileA)).rejects.toThrow();
+      await sender.request(
+        "plugin.approval.resolve",
+        { id: allowCard.id, decision: "allow-once" },
+        { signal },
+      );
+      const denyCard = await nextRequest(2, first);
+      expect(denyCard.id).not.toBe(allowCard.id);
+      expect(await fs.readFile(fileA, "utf8")).toBe(longContent);
+      await sender.request(
+        "plugin.approval.resolve",
+        { id: denyCard.id, decision: "deny" },
+        { signal },
+      );
+      await expect(first).resolves.toMatchObject({ status: "ok" });
+      await expect(fs.access(fileB)).rejects.toThrow();
+      expect(outputs.at(-1)).toMatch(/session creator denied this call to write/);
+
+      script = [(response) => writeToolCall(response, "openclaw", { message: "Restart." })];
+      await expect(participantTurn("access-not-grantable")).resolves.toMatchObject({
+        status: "ok",
+      });
+      expect(outputs.at(-1)).toMatch(/^openclaw is outside the tools this run allows/);
+      expect(requests).toHaveLength(2);
+
+      script = [
+        (response) =>
+          writeToolCalls(response, [
+            ["ls", { path: state.workspaceDir }],
+            ["ls", { path: state.workspaceDir }],
+          ]),
+      ];
+      const coalesced = participantTurn("access-coalesced");
+      const lsCard = await nextRequest(3, coalesced);
+      expect(lsCard.request.toolName).toBe("ls");
+      await sender.request(
+        "plugin.approval.resolve",
+        { id: lsCard.id, decision: "deny" },
+        { signal },
+      );
+      await expect(coalesced).resolves.toMatchObject({ status: "ok" });
+      expect(requests).toHaveLength(3);
+      const lsOutputs = outputs.slice(-2).join("\n");
+      expect(lsOutputs).toMatch(/already asked the session creator for access to ls/);
+
+      script = [
+        (response) => writeToolCall(response, "write", { path: fileB, content: "STOPPED" }),
+      ];
+      const stopped = participantTurn("access-stopped");
+      const stopCard = await nextRequest(4, stopped);
+      await sender.request("chat.abort", { ...target, runId: "access-stopped" }, { signal });
+      await stopped;
+      await expect.poll(() => resolved.includes(stopCard.id), { timeout: 10_000 }).toBe(true);
+      await expect(
+        sender.request(
+          "plugin.approval.resolve",
+          { id: stopCard.id, decision: "allow-once" },
+          {
+            signal,
+          },
+        ),
+      ).rejects.toThrow();
+      await expect(fs.access(fileB)).rejects.toThrow();
+
+      timing.approvalTimeoutMs = 1_500;
+      script = [(response) => writeToolCall(response, "write", { path: fileB, content: "LATE" })];
+      const timedOut = participantTurn("access-timeout");
+      const timeoutCard = await nextRequest(5, timedOut);
+      await expect(timedOut).resolves.toMatchObject({ status: "ok" });
+      expect(outputs.at(-1)).toMatch(/there was no response, so the call did not run/);
+      await expect(
+        sender.request(
+          "plugin.approval.resolve",
+          { id: timeoutCard.id, decision: "allow-once" },
+          { signal },
+        ),
+      ).rejects.toThrow();
+      await expect(fs.access(fileB)).rejects.toThrow();
+    },
+    {
+      maxInvitedAccess: "send",
+      invitedTools: ["read"],
+      tools: {
+        allow: ["read", "write", "ls", "openclaw"],
+        codeMode: { enabled: false },
+        toolSearch: false,
+      },
+      onSenderEvent: (event) => {
+        if (!isRecord(event.payload) || typeof event.payload.id !== "string") {
+          return;
+        }
+        if (event.event === "plugin.approval.requested") {
+          requests.push(event.payload as Requested);
+          notifyRequested?.();
+        } else if (event.event === "plugin.approval.resolved") {
+          resolved.push(event.payload.id);
+        }
+      },
+    },
+  );
+});

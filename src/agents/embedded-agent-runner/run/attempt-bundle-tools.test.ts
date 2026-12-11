@@ -151,6 +151,38 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     },
   );
 
+  it("lists the session's MCP tools to a participant and refuses calls outside its ceiling", async () => {
+    const input = createInput();
+    input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };
+    input.preparedToolBase.fixedListing = true;
+    input.attempt.admittedRunContext = await prepareParticipationTestRun({
+      kind: "send",
+      profileId: "participant",
+      sessionKey: "agent:main:participant",
+    }).preparedRunAdmission.admit("embedded");
+    input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+      config: input.attempt.config,
+      pluginExecutionAuthority: readAdmittedRunOperatorAuthority(input.attempt.admittedRunContext),
+    });
+    const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
+      "../effective-tool-policy.js",
+    );
+    mocks.applyFinalEffectiveToolPolicy.mockImplementation(actual.applyFinalEffectiveToolPolicy);
+    const read = pluginTool("fixture__read", "bundle-mcp");
+    const execute = vi.spyOn(read, "execute");
+    mockMcp([read]);
+    const result = await prepare(input);
+    expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledTimes(1);
+    expect(toolNames(result.uncompactedEffectiveTools)).toEqual(["fixture__read"]);
+    const listed = result.uncompactedEffectiveTools[0]!;
+    expect(isAgentToolExecutionAvailable(listed)).toBe(false);
+    expect((await listed.execute("participant", {})).details).toMatchObject({
+      gated: true,
+      participation: { status: "requestable", tool: "fixture__read" },
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("lists MCP tools on a fixed listing whose run allowlist omits them, and refuses them", async () => {
     const input = createInput();
     input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };

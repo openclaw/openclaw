@@ -1,4 +1,4 @@
-import { markToolExecutionRefused } from "./tool-effect-receipt.js";
+import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { createToolExecutionMatcher } from "./tool-policy-shared.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { textResult } from "./tools/tool-results.js";
@@ -75,17 +75,41 @@ export function isAgentToolRunPolicyDenied(tool: object): boolean {
   return availabilityBindings.get(tool)?.runPolicyDenied === true;
 }
 
+type GatedToolResult = Awaited<ReturnType<AnyAgentTool["execute"]>>;
+
+export type HeldAgentToolCall = {
+  toolCallId: string;
+  params: unknown;
+  signal?: AbortSignal;
+  onUpdate?: Parameters<AnyAgentTool["execute"]>[3];
+  refuse: (message?: string, details?: Record<string, unknown>) => GatedToolResult;
+};
+
 /**
  * Keeps a tool's definition, so every turn of a session shares one prompt prefix,
  * while this turn may not run it.
  */
-export function gateAgentToolExecution<T extends AnyAgentTool>(tool: T, message: string): T {
-  const execute: T["execute"] = async () =>
-    markToolExecutionRefused(textResult(message, { gated: true }), {
+export function gateAgentToolExecution<T extends AnyAgentTool>(
+  tool: T,
+  message: string,
+  details?: Record<string, unknown>,
+  hold?: (call: HeldAgentToolCall) => Promise<GatedToolResult>,
+): T {
+  const refuse = (reason = message, extra?: Record<string, unknown>) =>
+    markToolExecutionRefused(textResult(reason, { ...details, ...extra, gated: true }), {
       kind: "gated",
-      reason: message,
+      reason,
     });
-  markToolExecutionRefused(execute, { kind: "gated", reason: message, pureGate: true });
+  const execute: T["execute"] = hold
+    ? async (toolCallId, params, signal, onUpdate) =>
+        await hold({ toolCallId, params, signal, onUpdate, refuse })
+    : async () => refuse();
+  markToolExecutionRefused(execute, {
+    kind: "gated",
+    reason: message,
+    pureGate: true,
+    ...(hold ? { held: () => refuse() } : {}),
+  });
   return markAgentToolExecutionUnavailable(
     copyAgentToolAvailability(tool, {
       ...tool,
@@ -98,6 +122,19 @@ export function gateAgentToolExecution<T extends AnyAgentTool>(tool: T, message:
       execute,
     }),
   );
+}
+
+export function isInertAgentToolGate(tool: Pick<AnyAgentTool, "execute">): boolean {
+  const refusal = readToolExecutionRefusal(tool.execute);
+  return refusal?.pureGate === true && refusal.held === undefined;
+}
+
+export async function executeAgentToolGate(
+  tool: Pick<AnyAgentTool, "execute">,
+  ...args: Parameters<AnyAgentTool["execute"]>
+): Promise<GatedToolResult> {
+  const held = readToolExecutionRefusal(tool.execute)?.held;
+  return held ? held() : await tool.execute(...args);
 }
 
 /** Finalize owner-controlled affordances after filtering; never rebind or grant tools. */
