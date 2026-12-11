@@ -120,6 +120,7 @@ function assertCronSelfRemoveScope(
   opts: CronToolOptions | undefined,
   action: string,
   params: Record<string, unknown>,
+  nextCheckEnabled: boolean,
 ) {
   const selfRemoveOnlyJobId = readCronSelfRemoveOnlyJobId(opts);
   if (!selfRemoveOnlyJobId || CRON_SELF_SCOPE_ALWAYS_ALLOWED.includes(action)) {
@@ -132,7 +133,7 @@ function assertCronSelfRemoveScope(
       return;
     }
   }
-  throw new Error(formatCronSelfScopeError());
+  throw new Error(formatCronSelfScopeError(nextCheckEnabled));
 }
 
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
@@ -201,7 +202,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
         );
       }
-      assertCronSelfRemoveScope(opts, action, params);
+      assertCronSelfRemoveScope(opts, action, params, nextCheckEnabled);
       if (action === "plan") {
         return jsonResult(creationPlans.declare(params.slots, params.names));
       }
