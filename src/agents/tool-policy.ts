@@ -9,6 +9,7 @@ import { toolPolicyNames } from "./tool-operation-identity.js";
 import {
   attachToolAllowlistIntersection,
   expandToolGroups,
+  attachToolExecutionAllowlist,
   isToolExecutionAllowlist,
   normalizeToolList,
   normalizeToolPolicyName,
@@ -324,14 +325,20 @@ export function analyzeAllowlistByToolType(
 
 export function mergeAlsoAllowPolicy<TPolicy extends { allow?: string[] }>(
   policy: TPolicy | undefined,
-  alsoAllow?: string[],
+  alsoAllow?: readonly string[] | "source-bound-message",
 ): TPolicy | undefined {
-  // An empty allowlist already permits every tool; extras would turn it into a restriction.
-  if (!policy?.allow?.length || !alsoAllow?.length) {
+  const additions = alsoAllow === "source-bound-message" ? ["message"] : alsoAllow;
+  if (!policy?.allow?.length || !additions?.length) {
     return policy;
   }
-  const extend = (allow: string[]) =>
-    isToolExecutionAllowlist(allow) ? allow : uniqueStrings([...allow, ...alsoAllow]);
+  const extend = (allow: string[]) => {
+    if (isToolExecutionAllowlist(allow)) {
+      return alsoAllow === "source-bound-message"
+        ? attachToolExecutionAllowlist(uniqueStrings([...allow, "message"]))
+        : allow;
+    }
+    return uniqueStrings([...allow, ...additions]);
+  };
   const allow = extend(policy.allow);
   const restrictions = readToolAllowlistIntersection(policy.allow);
   return {

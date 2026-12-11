@@ -14,7 +14,7 @@ import {
 } from "./gateway.sessions-send-provenance.provider-test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-it.each(["ordinary", "named", "wildcard"])(
+it.each(["ordinary", "named", "wildcard", "unrestricted requester"])(
   "enforces independent sessions_create tool limits (%s)",
   { timeout: 90_000 },
   async (mode) => {
@@ -47,18 +47,27 @@ it.each(["ordinary", "named", "wildcard"])(
               ownership: "explicit",
               entries: {
                 main: {
-                  tools: { allow: ["sessions_create", "ls", "write"] },
+                  ...(mode !== "unrestricted requester" && {
+                    tools: { allow: ["sessions_create", "ls", "write"] },
+                  }),
                   subagents: {
                     allowAgents: ["worker"],
                     ...(mode !== "ordinary" && {
-                      delegateToolsTo: [mode === "wildcard" ? "*" : "worker"],
+                      delegateToolsTo: [mode === "named" ? "worker" : "*"],
                     }),
                   },
                 },
                 worker: { workspace: state.workspaceDir, tools: { allow: ["read", "ls"] } },
               },
             },
-            tools: { profile: "full", toolSearch: false, codeMode: false },
+            tools: {
+              profile: "full",
+              toolSearch: false,
+              codeMode: false,
+              ...(mode === "unrestricted requester" && {
+                allow: ["sessions_create", "ls", "read"],
+              }),
+            },
             plugins: { slots: { memory: "none" } },
           }),
           respond: async (raw, _session, response) => {
@@ -108,12 +117,13 @@ it.each(["ordinary", "named", "wildcard"])(
                 timeoutMs: 30_000,
               }),
             ).toMatchObject({ status: "ok" });
-            expect(
-              loadSessionEntryReadOnly({
-                agentId: "worker",
-                sessionKey: String(receipt?.sessionKey),
-              }),
-            ).toMatchObject({ spawnedBy: parent, createdIndependently: true });
+            const entry = loadSessionEntryReadOnly({
+              agentId: "worker",
+              sessionKey: String(receipt?.sessionKey),
+            });
+            expect(entry).toMatchObject({ spawnedBy: parent, createdIndependently: true });
+            if (mode === "unrestricted requester")
+              expect(entry?.delegatedToolPolicy).toBeUndefined();
             expect(fixture.errors).toEqual([]);
             if (mode === "ordinary") {
               expect(JSON.stringify(readOutput)).toMatch(deniedTool);

@@ -314,17 +314,22 @@ export function prepareDelegatedToolDenyFloor(
   const withoutOwnAllowlist = continuation
     ? continuation.allow !== undefined
     : policy.delegatesLocalAllowlist;
+  if (!policy.agentId || policy.inheritedToolPolicySource === "sender") {
+    return undefined;
+  }
   if (
-    !policy.agentId ||
-    policy.inheritedToolPolicySource === "sender" ||
+    !continuation &&
+    !policy.agentPolicy?.deny?.length &&
+    !hasRestrictiveAllowPolicy(policy.agentPolicy)
+  ) {
+    return null;
+  }
+  if (
     (!withoutOwnAllowlist && policy.runtimeToolPolicyForInheritance?.allow.length === 0) ||
     (!continuation &&
       !withoutOwnAllowlist &&
       policy.inheritancePolicies.some(hasRestrictiveAllowPolicy))
   ) {
-    return undefined;
-  }
-  if (!continuation && !withoutOwnAllowlist && !policy.agentPolicy?.deny?.length) {
     return undefined;
   }
   const completionPolicy =

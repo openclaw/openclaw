@@ -97,9 +97,10 @@ it use its own tools beyond the requester's local `tools.allow` and `tools.deny`
 Use `sessions_create` with its `agentId` for a standalone session or
 `sessions_spawn` for a supervised helper. The requester keeps its local limits.
 
-`delegateToolsTo: ["*"]` grants this permission to every configured agent
+`delegateToolsTo: ["*"]` grants this permission to every other configured agent
 the requester may start under `allowAgents`. If both lists contain `"*"`,
-the grant also covers agents you configure in the future.
+the grant also covers agents you configure in the future. When the requester
+has no local tool limits to waive, the session inherits its ordinary limits.
 
 The tool profiles and global, provider, sender, conversation, sandbox, Gateway,
 runtime, inherited, and target-agent restrictions still apply. A handoff that

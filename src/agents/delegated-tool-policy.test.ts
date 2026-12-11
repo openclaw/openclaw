@@ -10,7 +10,10 @@ import {
   prepareDelegatedToolDenyFloor as prepareFloor,
   resolveConversationCapabilityProfile as resolveProfile,
 } from "./conversation-capability-profile.js";
-import { projectConversationToolNames } from "./conversation-tool-policy-pipeline.js";
+import {
+  projectConversationToolNames,
+  resolveConversationToolPolicies,
+} from "./conversation-tool-policy-pipeline.js";
 import {
   captureDelegatedToolPolicyAssertion,
   readDelegatedToolPolicy,
@@ -119,6 +122,22 @@ it("caps nested completion by the target's captured allow floor after revocation
   expect(project(completion(), ["read", "exec"])).toEqual(["read", "exec"]);
   cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
   expect(project(completion(), ["read", "exec"])).toEqual(["read"]);
+});
+
+it("admits a source-bound reply from a captured requester while keeping explicit denies", () => {
+  const { cfg, store } = capturedChain(["sessions_spawn"]);
+  const completion = () => completionProfile(cfg, child, requester, "parent-id", store);
+  const canReply = () => {
+    const { inheritedToolPolicy } = resolveConversationToolPolicies({
+      capabilityProfile: completion(),
+      additionalInheritedAllow: ["message"],
+    });
+    return createToolPolicyMatcher(inheritedToolPolicy)("message");
+  };
+  expect(project(completion(), ["message"])).toEqual([]);
+  expect(canReply()).toBe(true);
+  store[child]!.delegatedToolPolicy!.requesterDeny.push("message");
+  expect(canReply()).toBe(false);
 });
 
 it("keeps an empty captured requester ceiling on completion", () => {

@@ -1,5 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { executeMcpAppOperation } from "../gateway/mcp-app-operations.js";
 import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../gateway/session-row-projection.test-support.js";
@@ -368,6 +372,61 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     await expect(result.tools[0]!.execute("call", {})).resolves.toBeDefined();
     expect(requestInteractiveCodexApproval).toHaveBeenCalledTimes(approvalCalls);
     await result.dispose();
+  });
+
+  it("enforces the delegated ceiling after interactive MCP approval", async () => {
+    const sessionKey = "agent:worker:dashboard:approval";
+    const root = "agent:intake:main";
+    const cfg = {
+      agents: {
+        entries: {
+          intake: {
+            tools: { allow: ["read"] },
+            subagents: { allowAgents: ["worker"], delegateToolsTo: ["worker"] },
+          },
+          worker: {},
+        },
+      },
+    };
+    const runtime = makeStaticRuntime("approved-tool");
+    runtime.peekCatalog()!.servers["user-mail"]!.codexApprovalMode = "prompt";
+    const callTool = vi.spyOn(runtime, "callTool");
+    setRuntimeConfigSnapshot(cfg);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const result = await staticTools("approved-tool", {
+      cfg,
+      policyContext: {
+        config: cfg,
+        sessionKey,
+        agentId: "worker",
+        preparedSessionCapabilityStore: {
+          [sessionKey]: {
+            sessionId: "approved-tool",
+            spawnedBy: root,
+            spawnDepth: 1,
+            inheritedToolPolicyVersion: 1,
+            inheritedToolAllow: ["read"],
+            delegatedToolPolicy: {
+              requesterSessionKey: root,
+              targetAgentId: "worker",
+              allow: [],
+              requesterAllow: ["read"],
+              deny: [],
+              requesterDeny: [],
+            },
+          },
+        },
+      },
+      requestInteractiveCodexApproval: async () => {
+        const revoked = structuredClone(cfg);
+        revoked.agents.entries.intake.subagents.delegateToolsTo = [];
+        setRuntimeConfigSnapshot(revoked);
+      },
+    });
+    onTestFinished(() => result.dispose());
+    const tool = result.tools.find((item) => item.name === "user-mail__inbox");
+    await expect(tool!.execute("approved", {})).rejects.toThrow("authorization changed");
+    expect(callTool).not.toHaveBeenCalled();
   });
 
   it("excludes unsafe auto app tools while allowing read-only app calls", async () => {

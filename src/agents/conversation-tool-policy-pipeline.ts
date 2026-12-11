@@ -10,12 +10,12 @@ import { mergeAlsoAllowPolicy, type ToolPolicyLike } from "./tool-policy.js";
 
 function mergePolicyAllowlist<TPolicy extends ToolPolicyLike>(
   policy: TPolicy | undefined,
-  alsoAllow: readonly string[] | undefined,
+  alsoAllow: readonly string[] | "source-bound-message" | undefined,
 ): TPolicy | undefined {
   if (isFrozenTemplateToolAllowPolicy(policy)) {
     return policy;
   }
-  return mergeAlsoAllowPolicy(policy, alsoAllow ? [...alsoAllow] : undefined);
+  return mergeAlsoAllowPolicy(policy, alsoAllow);
 }
 
 /**
@@ -26,7 +26,7 @@ export function resolveConversationToolPolicies(params: {
   capabilityProfile: Pick<ResolvedConversationCapabilityProfile, "policy">;
   additionalProfileAllow?: readonly string[];
   additionalPolicyAllow?: readonly string[];
-  additionalInheritedAllow?: readonly string[];
+  additionalInheritedAllow?: readonly ["message"];
 }) {
   const policy = params.capabilityProfile.policy;
   const profileAllow = [
@@ -57,7 +57,9 @@ export function resolveConversationToolPolicies(params: {
     runtimeToolPolicy: policy.runtimeToolPolicyForInheritance,
     inheritedToolPolicy: mergePolicyAllowlist(
       policy.inheritedToolPolicy,
-      params.additionalInheritedAllow,
+      params.additionalInheritedAllow && policy.requesterPolicySource === "completion-handoff"
+        ? "source-bound-message"
+        : undefined,
     ),
   };
 }

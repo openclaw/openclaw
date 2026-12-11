@@ -1,5 +1,4 @@
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { bindAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
@@ -9,39 +8,13 @@ import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isToolWrappedWithBeforeToolCallHook } from "./before-tool-call-metadata.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
-import { captureDelegatedToolPolicyAssertion } from "./delegated-tool-policy.js";
+import { createDelegatedToolExecutionAssertion } from "./delegated-tool-policy.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
-import { createToolPolicyMatcher } from "./tool-policy-match.js";
-import {
-  buildPluginToolGroups,
-  expandPolicyWithPluginGroups,
-  normalizeToolPolicyName,
-  toolPolicyRestrictsTools,
-} from "./tool-policy.js";
+import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "./tool-policy.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
 } from "./tools/gateway-caller-context.js";
-
-export function createDelegatedToolExecutionAssertion(params: {
-  config?: OpenClawConfig;
-  capabilityProfile: ResolvedConversationCapabilityProfile;
-}) {
-  const delegatedPolicy = params.capabilityProfile.policy.delegatedToolPolicy;
-  if (!delegatedPolicy) {
-    return undefined;
-  }
-  if (!params.config) {
-    throw new Error("Delegated execution requires its source configuration.");
-  }
-  const assertCurrent = captureDelegatedToolPolicyAssertion(params.config, delegatedPolicy);
-  const fallback = params.capabilityProfile.policy.inheritedToolPolicyForSpawn;
-  return (tool: Parameters<typeof getPluginToolMeta>[0]) => {
-    const groups = buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta });
-    const allowed = createToolPolicyMatcher(expandPolicyWithPluginGroups(fallback, groups));
-    return toolPolicyNames(tool).every(allowed) ? undefined : assertCurrent;
-  };
-}
 
 /** Carries the coding surface's prepared policy and requesting route into plugin delegation. */
 export function createCodingToolsGatewayCaller(params: {

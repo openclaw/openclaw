@@ -39,7 +39,13 @@ export function runWithSessionMcpToolCallAuthority<T>(
   assertCurrent: (() => void) | undefined,
   run: () => T,
 ): T {
-  return assertCurrent ? callAuthorities.run(assertCurrent, run) : run();
+  if (!assertCurrent) return run();
+  const outer = callAuthorities.getStore();
+  if (!outer || outer === assertCurrent) return callAuthorities.run(assertCurrent, run);
+  return callAuthorities.run(() => {
+    outer();
+    assertCurrent();
+  }, run);
 }
 
 /** Process-owned work must not inherit the launching tool call's liveness check. */

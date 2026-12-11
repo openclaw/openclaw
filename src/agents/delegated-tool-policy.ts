@@ -2,11 +2,17 @@ import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coe
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { listAgentIds, resolveAgentConfig } from "./agent-scope.js";
+import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { normalizeInheritedToolDenylist } from "./inherited-tool-deny.js";
 import { resolveSubagentTargetPolicy } from "./subagents/spawn/subagent-target-policy.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
+import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
+  buildPluginToolGroups,
+  expandPolicyWithPluginGroups,
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
   hasRestrictiveAllowPolicy,
@@ -28,7 +34,7 @@ export type DelegatedToolPolicyContext = {
   inheritedToolPolicySource?: "sender";
 };
 
-export type DelegatedToolDenyFloor = {
+export type DelegatedToolDenyFloor = null | {
   policyAgentId: string;
   requesterAllow?: string[];
   allow?: string[][];
@@ -77,6 +83,26 @@ export function captureDelegatedToolPolicyAssertion(
   };
 }
 
+export function createDelegatedToolExecutionAssertion(params: {
+  config?: OpenClawConfig;
+  capabilityProfile: ResolvedConversationCapabilityProfile;
+}) {
+  const delegatedPolicy = params.capabilityProfile.policy.delegatedToolPolicy;
+  if (!delegatedPolicy) {
+    return undefined;
+  }
+  if (!params.config) {
+    throw new Error("Delegated execution requires its source configuration.");
+  }
+  const assertCurrent = captureDelegatedToolPolicyAssertion(params.config, delegatedPolicy);
+  const fallback = params.capabilityProfile.policy.inheritedToolPolicyForSpawn;
+  return (tool: Parameters<typeof getPluginToolMeta>[0]) => {
+    const groups = buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta });
+    const allowed = createToolPolicyMatcher(expandPolicyWithPluginGroups(fallback, groups));
+    return toolPolicyNames(tool).every(allowed) ? undefined : assertCurrent;
+  };
+}
+
 /** Only trusted native spawn callers receive the separately prepared deny floor. */
 export function selectDelegatedToolPolicy(params: {
   config: OpenClawConfig;
@@ -91,6 +117,7 @@ export function selectDelegatedToolPolicy(params: {
   const continuation = params.floor?.continuation;
   const requesterSessionKey = continuation?.requesterSessionKey ?? params.requesterSessionKey;
   if (
+    params.floor === null ||
     params.inheritedToolPolicySource !== undefined ||
     (continuation &&
       (params.requesterAgentId !== continuation.targetAgentId ||

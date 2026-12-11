@@ -13,10 +13,8 @@ import {
   readWebchatMcpRequester,
 } from "../../agent-bundle-mcp-webchat-requester.js";
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
-import { bindAgentToolSourceExecutionGuard } from "../../agent-tool-source-execution-guard.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
-import { createDelegatedToolExecutionAssertion } from "../../agent-tools.caller.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
@@ -273,25 +271,13 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       );
     }
     phases.mark("attempt.bundle-tools.bundle-normalize");
-    const delegationAssertionForTool = createDelegatedToolExecutionAssertion({
-      config: params.attempt.config,
-      capabilityProfile: runtimeCapabilityProfile,
-    });
     const normalizedBundledTools = (
       filteredBundledTools.length > 0
         ? await withRuntimeToolSchemaQuarantine((record) =>
             normalizeTools(filteredBundledTools, record),
           )
         : filteredBundledTools
-    ).map((tool) => {
-      const assertDelegationCurrent = delegationAssertionForTool?.(tool);
-      return wrapToolWithBeforeToolCallHook(
-        assertDelegationCurrent
-          ? bindAgentToolSourceExecutionGuard(tool, assertDelegationCurrent)
-          : tool,
-        params.preparedToolBase.toolHookContext,
-      );
-    });
+    ).map((tool) => wrapToolWithBeforeToolCallHook(tool, params.preparedToolBase.toolHookContext));
     const projectTools = (
       coreTools: typeof toolsRaw,
       recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
