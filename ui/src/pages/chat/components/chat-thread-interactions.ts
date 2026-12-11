@@ -90,6 +90,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onRetryQueuedMessage"
       | "onSteerNow"
       | "onRewindMessage"
+      | "onUndoReset"
       | "onFocusComposer"
       | "loadFullAssistantMessage"
       | "personActivity"
@@ -191,6 +192,8 @@ export type ChatThreadProps = Omit<
     startupLabel?: string;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
+    onUndoReset?: (boundaryId: string) => void;
+    undoResetPending?: boolean;
     onStartNewSession?: (runId: string, summary: string) => void;
     failureActionsRunId?: string;
     onDismissPendingInput?: (inputId: string) => void;

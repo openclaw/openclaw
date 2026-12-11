@@ -118,10 +118,6 @@ const enChatSession = {
       branches: "Versions",
       branchSwitchUnavailable: "Wait for the agent to finish before switching versions.",
     },
-    board: {
-      resetTitle: "Reset conversation?",
-      resetDescription: "The conversation context resets. Your dashboard stays.",
-    },
     view: {
       menu: "View",
       speechBubbles: "Speech bubbles",

@@ -213,9 +213,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       getSnapshot: () => this.context.gateway.snapshot,
       state,
       sessionParticipationBlocked,
+      sessionArchived: selectedSessionArchived,
+      undoResetPending: this.history.undoResetPending,
       onDenied: (reason) => this.publishHeaderError(reason, undefined, true),
       onAbort: () => void state.handleAbortChat({ preserveDraft: true }),
       onRewind: (entryId) => this.rewindToMessage(entryId),
+      onUndoReset: (boundaryId, ownsAction) => void this.handleUndoReset(boundaryId, ownsAction),
       onFork: (entryId) => this.forkFromMessage(entryId),
     });
     const setReply = (target: ChatProps["replyTarget"]) => {

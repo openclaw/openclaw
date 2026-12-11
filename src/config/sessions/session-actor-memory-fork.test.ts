@@ -129,6 +129,66 @@ async function readParentEntry(actor: SessionActor) {
 }
 
 describe("memory actor fork and cut", () => {
+  it("undoes a reset in the incognito actor without offering editor data or retiring the transcript", async () => {
+    const boundary = {
+      type: "reset",
+      id: "manual-reset",
+      parentId: "a2",
+      reason: "reset",
+      context: "clear",
+      timestamp: "2026-01-01T00:00:05.000Z",
+    };
+    const events = [
+      ...transcript,
+      boundary,
+      message("u3", boundary.id, 6, { role: "user", content: "Later question" }),
+    ];
+    const { parent, acquire } = await fixture({}, events);
+    const actor = storage(parent);
+    const drained = await readMemory(actor, "session.history.raw-delta", { limits: {} });
+    assert(drained.kind === "page", "Raw delta page failed");
+    const result = await commitMemory(actor, "session.messageCut", {
+      intent: {
+        canonicalSourceKey: parentKey,
+        sourceKey: parentKey,
+        targetKey: parentKey,
+        entryId: boundary.id,
+        expectedState: { sessionId: "parent-session", lifecycleRevision: "parent-lifecycle" },
+        mode: "rewind",
+        undoReset: true,
+      },
+    });
+    assert(result.status === "created", "Undo failed");
+    expect(result.entry).toMatchObject({ sessionId: "parent-session", incognito: true });
+    expect(result.entry.lifecycleRevision).not.toBe("parent-lifecycle");
+    expect(result).not.toHaveProperty("editorText");
+    expect(result).not.toHaveProperty("editorAttachments");
+    const current = storage(await acquire());
+    expect(
+      await readMemory(current, "session.history.raw-delta", {
+        limits: { cursor: drained.cursor },
+      }),
+    ).toMatchObject({
+      kind: "reset",
+      reason: "generation_mismatch",
+    });
+    const hydrated = await readMemory(current, "session.history.hydrate", {
+      sessionId: "parent-session",
+    });
+    assert(hydrated.kind === "full");
+    expect(hydrated.snapshot.events).toMatchObject([
+      ...events,
+      { type: "leaf", parentId: "u3", targetId: "a2", undoResetId: boundary.id },
+    ]);
+    const branch = await readMemory(current, "session.parentFork.source", {});
+    expect(branch?.branchEntries).toMatchObject([
+      { id: "u1" },
+      { id: "a1" },
+      { id: "u2" },
+      { id: "a2" },
+    ]);
+  });
+
   it.each([false, true])(
     "forks current bindings and child audience (preserve visibility=%s)",
     async (preserveVisibility) => {

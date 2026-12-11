@@ -34,6 +34,7 @@ import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-cha
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
 import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
+import { registerChatResetConfirmationEnglish } from "../../ui/src/i18n/locales/en-chat-reset-confirmation.ts";
 import { registerChatSessionOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionSharingEnglish } from "../../ui/src/i18n/locales/en-chat-session-sharing.ts";
 import { registerChatSessionEnglish } from "../../ui/src/i18n/locales/en-chat-session.ts";
@@ -135,6 +136,7 @@ const localesDir = path.resolve(
 const sourceFiles = [
   "en-chat-permissions.ts",
   "en-chat-composer-menu.ts",
+  "en-chat-reset-confirmation.ts",
   "en-chat-session-optional.ts",
   "en-chat-session-sharing.ts",
   "en-session-progress.ts",
@@ -686,6 +688,11 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         sidebar,
         clawhub: registerPluginManagementEnglish.catalog.chat.clawhub,
         ...registerChatSessionEnglish.catalog.chat,
+        board: registerChatResetConfirmationEnglish.catalog.chat.board,
+        sessionReset: {
+          ...en.chat.sessionReset,
+          ...registerChatResetConfirmationEnglish.catalog.chat.sessionReset,
+        },
         ...registerChatSessionOptionalEnglish.catalog.chat,
         ...registerSessionNavigationEnglish.catalog.chat,
         sidePanel: mergeControlUiTranslationMaps(

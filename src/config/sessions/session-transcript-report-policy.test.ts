@@ -3,7 +3,29 @@ import {
   CODE_MODE_STORE_CUSTOM_TYPE,
   collectCodeModeStoreWrites,
 } from "../../agents/code-mode-session-store-replay.js";
+import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
 import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
+
+it("replays report navigation on the selected side of an undone reset", () => {
+  const timestamp = "2026-01-01T00:00:00.000Z";
+  const navigation = new TranscriptReportNavigation(
+    [
+      { type: "message", id: "first", parentId: null, message: { role: "user", content: "First" } },
+      { type: "reset", id: "boundary", parentId: "first", reason: "reset" },
+      {
+        type: "message",
+        id: "later",
+        parentId: "boundary",
+        message: { role: "user", content: "Later" },
+      },
+      { type: "leaf", id: "undo", parentId: "later", targetId: "first", undoResetId: "boundary" },
+    ].map((entry, seq) => ({
+      seq,
+      facts: projectSessionTranscriptReportFacts({ ...entry, timestamp }),
+    })),
+  );
+  expect(navigation.facts().path.map(({ id }) => id)).toEqual(["first"]);
+});
 
 it("folds each historical store snapshot before reading the next payload", () => {
   const navigation = new TranscriptReportNavigation(

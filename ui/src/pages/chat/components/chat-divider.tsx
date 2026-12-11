@@ -57,11 +57,13 @@ function SystemLine(props: {
   label: string;
   children?: JSX.Element;
   metric?: string;
+  action?: JSX.Element;
+  interactive?: boolean;
 }) {
   return (
     <div
       class="chat-divider__rule"
-      role="separator"
+      role={props.interactive ? "group" : "separator"}
       aria-label={props.metric ? `${props.label}, ${props.metric}` : props.label}
     >
       <span class="chat-divider__line" />
@@ -80,20 +82,47 @@ function SystemLine(props: {
           </span>
           <span class="chat-divider__metric">{props.metric}</span>
         </Show>
+        {props.action}
       </span>
       <span class="chat-divider__line" />
     </div>
   );
 }
 
-export function ChatDivider(props: { item: Extract<ChatItem, { kind: "divider" }> }) {
+export function ChatDivider(props: {
+  item: Extract<ChatItem, { kind: "divider" }>;
+  onUndoReset?: (boundaryId: string) => void;
+  undoResetPending?: boolean;
+}) {
   return (
     <div
       class="chat-divider"
       data-chat-row-key={props.item.key}
       data-ts={String(props.item.timestamp)}
     >
-      <SystemLine icon={props.item.icon} label={props.item.label} metric={props.item.metric} />
+      <SystemLine
+        icon={props.item.icon}
+        label={props.item.label}
+        metric={props.item.metric}
+        interactive={Boolean(props.item.boundaryId && props.onUndoReset)}
+        action={
+          props.item.boundaryId && props.onUndoReset ? (
+            <button
+              type="button"
+              class="btn btn--sm btn--ghost"
+              disabled={props.undoResetPending}
+              aria-busy={props.undoResetPending ? "true" : undefined}
+              onClick={() => {
+                if (props.item.boundaryId && !props.undoResetPending) {
+                  props.onUndoReset?.(props.item.boundaryId);
+                }
+              }}
+            >
+              {t("common.undo")}
+            </button>
+          ) : undefined
+        }
+      />
       <Show when={props.item.description}>
         <div class="chat-divider__details">
           <span class="chat-divider__description">{props.item.description}</span>

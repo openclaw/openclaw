@@ -17,6 +17,7 @@ import { retireSqliteDatabaseAdmissionForPath } from "../../infra/sqlite-databas
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
 import {
   getTranscriptControlParent,
+  getTranscriptResetAncestor,
   scanSessionTranscriptNavigation,
   selectSessionTranscriptActiveEntryIndexes,
   visitSessionTranscriptTreePathNodes,
@@ -333,7 +334,11 @@ class TranscriptArchiveSelection {
       }
     }
     const tree = scanSessionTranscriptNavigation(records(), {
-      byId: { ...byId, controlParent: (id) => getTranscriptControlParent(byId.get(id)) },
+      byId: {
+        ...byId,
+        controlParent: (id) => getTranscriptControlParent(byId.get(id)),
+        resetAncestor: (id) => getTranscriptResetAncestor(byId.get(id)),
+      },
       addNode: () => {},
       resetDescendantIds: diskSet("reset"),
       invalidLeafControlIds: diskSet("invalid"),

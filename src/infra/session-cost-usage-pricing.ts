@@ -69,6 +69,7 @@ const usageEventFields = [
   "appendParentId",
   "appendMode",
   "billsDisplaced",
+  "undoResetId",
   "supersedesEntryId",
   "inheritedThrough",
   "timestamp",

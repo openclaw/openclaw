@@ -45,6 +45,9 @@ export function createTranscriptActions(
     onRewindMessage: props.onRewindMessage
       ? (entryId) => context.actions?.onRewindMessage?.(entryId) ?? false
       : undefined,
+    onUndoReset: props.onUndoReset
+      ? (boundaryId) => context.actions?.onUndoReset?.(boundaryId)
+      : undefined,
     loadFullAssistantMessage: props.loadFullAssistantMessage
       ? async (request) => context.actions?.loadFullAssistantMessage?.(request)
       : undefined,

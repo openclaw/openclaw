@@ -37,6 +37,7 @@ const opaqueLeafEntrySchema = z.object({
   id: z.string().min(1),
   parentId: z.union([z.string(), z.null()]),
   targetId: z.union([z.string(), z.null()]),
+  undoResetId: z.unknown().optional(),
   appendParentId: z.union([z.string(), z.null()]).optional(),
   appendMode: z.literal("side").optional(),
   billsDisplaced: z.literal(true).optional(),
@@ -209,6 +210,7 @@ export function parseOpaqueLeafEntry(record: unknown):
       id: string;
       parentId: string | null;
       targetId: string | null;
+      undoResetId?: string;
       appendParentId?: string | null;
       appendMode?: "side";
       billsDisplaced?: true;
@@ -223,6 +225,7 @@ export function parseOpaqueLeafEntry(record: unknown):
     id: leaf.id,
     parentId: leaf.parentId,
     targetId: leaf.targetId,
+    ...(typeof leaf.undoResetId === "string" ? { undoResetId: leaf.undoResetId } : {}),
     ...(leaf.appendParentId !== undefined ? { appendParentId: leaf.appendParentId } : {}),
     ...(leaf.appendMode === "side" ? { appendMode: leaf.appendMode } : {}),
     ...(leaf.billsDisplaced ? { billsDisplaced: true as const } : {}),

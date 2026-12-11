@@ -9,6 +9,7 @@ const navigationFields = {
   id: true,
   parentId: true,
   targetId: true,
+  undoResetId: true,
   appendParentId: true,
   appendMode: true,
   firstKeptEntryId: true,

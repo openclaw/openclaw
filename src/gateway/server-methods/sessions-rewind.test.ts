@@ -77,6 +77,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  loadTranscriptEvents,
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
@@ -323,6 +324,69 @@ async function archiveSourceSession(storePath?: string): Promise<void> {
 }
 
 describe("session message-cut methods", () => {
+  it("undoes an eligible reset in place without returning editor data", async () => {
+    await appendTranscriptEvent(transcriptScope, {
+      type: "reset",
+      id: "manual-reset",
+      parentId: "assistant-entry",
+      reason: "reset",
+      context: "clear",
+      timestamp: "2026-07-18T01:00:00.000Z",
+    });
+    const before = await loadTranscriptEvents(transcriptScope);
+    const entry = await readEntry();
+    const response = await invoke("sessions.rewind", "manual-reset", {
+      params: { sessionKey, entryId: "manual-reset", undoReset: true },
+    });
+    expectCutReply(response, {});
+    const restored = await readEntry();
+    expect(restored).toMatchObject({ sessionId: sourceSessionId });
+    expect(restored?.lifecycleRevision).not.toBe(entry?.lifecycleRevision);
+    expect(await loadTranscriptEvents(transcriptScope)).toEqual([
+      ...before,
+      expect.objectContaining({
+        type: "leaf",
+        targetId: "assistant-entry",
+        undoResetId: "manual-reset",
+      }),
+    ]);
+  });
+
+  it.each(["queued", "unadopted"])(
+    "rejects reset undo with %s input without changing history or work",
+    async (phase) => {
+      await appendTranscriptEvent(transcriptScope, {
+        type: "reset",
+        id: "manual-reset",
+        parentId: "assistant-entry",
+        reason: "reset",
+        timestamp: "2026-07-18T01:00:00.000Z",
+      });
+      const entry = await readEntry();
+      const events = await loadTranscriptEvents(transcriptScope);
+      const queued = phase === "queued" ? enqueueSessionWork("undo-reset") : undefined;
+      const source = queued?.rpcSource ?? registerSource("unadopted-undo-reset").entry;
+      const depth = getFollowupQueueDepth(sessionKey);
+      const inputPhase = source.input.phase;
+      try {
+        const response = await invoke("sessions.rewind", "manual-reset", {
+          params: { sessionKey, entryId: "manual-reset", undoReset: true },
+        });
+        expectCutFailure(response, {
+          code: ErrorCodes.UNAVAILABLE,
+          message: "Undo reset is unavailable while input is queued.",
+        });
+        expect(await readEntry()).toEqual(entry);
+        expect(await loadTranscriptEvents(transcriptScope)).toEqual(events);
+        expect(getFollowupQueueDepth(sessionKey)).toBe(depth);
+        expect(isRpcSourceRegistered(source)).toBe(true);
+        expect(source.input.phase).toBe(inputPhase);
+        expect(source.input.custody.cancellationRetired).toBeFalsy();
+      } finally {
+        clearQueuedSessionWork(sourceTarget());
+      }
+    },
+  );
   it("rejects a disallowed agent fork without restricting existing-session rewind", async () => {
     const { options } = await restrictedOperator(
       "restricted-fork-creator@example.com",
@@ -632,12 +696,23 @@ describe("upstream session message-cut methods", () => {
     expectCutReply(listed, { branches: [] });
   });
 
-  it.each(["sessions.rewind", "sessions.branches.switch"] as const)(
-    "rejects %s for upstream-linked sessions even with a fork-capable harness",
-    async (method) => {
+  it.each([
+    ["sessions.rewind", false],
+    ["sessions.rewind", true],
+    ["sessions.branches.switch", false],
+  ] as const)(
+    "rejects %s for upstream-linked sessions even with a fork-capable harness (Undo=%s)",
+    async (method, undoReset) => {
       installUpstreamForkHarness();
-      expectExternalOwner(await invoke(method));
+      const before = await loadTranscriptEvents(transcriptScope);
+      const response = undoReset
+        ? await invoke(method, "user-entry", {
+            params: { sessionKey, entryId: "user-entry", undoReset },
+          })
+        : await invoke(method);
+      expectExternalOwner(response);
       expect(mocks.upstreamFork).not.toHaveBeenCalled();
+      expect(await loadTranscriptEvents(transcriptScope)).toEqual(before);
     },
   );
 

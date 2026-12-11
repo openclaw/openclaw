@@ -1,6 +1,10 @@
 // Transcript tree helpers keep append-only leaf controls consistent across readers.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import {
+  createTranscriptResetFence,
+  type TranscriptResetAncestor,
+} from "./transcript-reset-fence.js";
 
 type TranscriptRecord = Record<string, unknown>;
 
@@ -34,6 +38,7 @@ export type SessionTranscriptTree<T> = {
   hasLeafUpdate: boolean;
   hasExplicitLeafUpdate: boolean;
   hasInvalidLeafControl: boolean;
+  reopenedResetIds: ReadonlySet<string>;
 };
 
 function isCanonicalSessionEntryType(value: unknown): boolean {
@@ -142,6 +147,17 @@ function parseParentlessCanonicalEntry(
     : undefined;
 }
 
+export function getTranscriptResetAncestor(
+  node: SessionTranscriptTreeNode<unknown> | undefined,
+): TranscriptResetAncestor | undefined {
+  return (
+    node && {
+      parentId: node.parentId,
+      isReset: isRecord(node.entry) && node.entry.type === "reset",
+    }
+  );
+}
+
 export function getTranscriptControlParent<T>(
   node: SessionTranscriptTreeNode<T> | undefined,
 ): string | null | undefined {
@@ -183,6 +199,7 @@ type TranscriptNavigationSet = { has(id: string): boolean; add(id: string): void
 export type SessionTranscriptNavigationStorage<T> = {
   byId: {
     controlParent(this: void, id: string): string | null | undefined;
+    resetAncestor(this: void, id: string): TranscriptResetAncestor | undefined;
     has(id: string): boolean;
     set(id: string, node: SessionTranscriptTreeNode<T>): void;
   };
@@ -197,6 +214,7 @@ export function scanSessionTranscriptTree<T>(entries: Iterable<T>): SessionTrans
   const storage: SessionTranscriptNavigationStorage<T> = {
     byId: {
       controlParent: (id) => getTranscriptControlParent(byId.get(id)),
+      resetAncestor: (id) => getTranscriptResetAncestor(byId.get(id)),
       has: (id) => byId.has(id),
       set: (id, node) => {
         byId.set(id, node);
@@ -227,7 +245,7 @@ export function scanSessionTranscriptNavigation<T>(
   let hasLeafUpdate = false;
   let hasExplicitLeafUpdate = false;
   let hasInvalidLeafControl = false;
-  let latestResetId: string | undefined;
+  const resetFence = createTranscriptResetFence(byId.resetAncestor, resetDescendantIds);
 
   let nextIndex = 0;
   for (const entry of entries) {
@@ -235,12 +253,23 @@ export function scanSessionTranscriptNavigation<T>(
     let explicitTreeEntry = parseSessionTranscriptTreeEntry(entry);
     const isLeafControl =
       explicitTreeEntry !== undefined && isRecord(entry) && entry.type === "leaf";
+    const isKnownLeafReference = (id: string | null): boolean =>
+      id === null || (byId.has(id) && !invalidLeafControlIds.has(id));
     if (
-      latestResetId &&
+      isLeafControl &&
+      isRecord(entry) &&
+      typeof entry.undoResetId === "string" &&
+      explicitTreeEntry?.leafId !== undefined &&
+      isKnownLeafReference(explicitTreeEntry.leafId) &&
+      isKnownLeafReference(explicitTreeEntry.appendParentId)
+    ) {
+      resetFence.authorizeLeaf(explicitTreeEntry.leafId, entry.undoResetId);
+    }
+    if (
       leafId !== null &&
       explicitTreeEntry?.leafId !== undefined &&
       isLeafControl &&
-      (explicitTreeEntry.leafId === null || !resetDescendantIds.has(explicitTreeEntry.leafId))
+      resetFence.crosses(explicitTreeEntry.leafId)
     ) {
       explicitTreeEntry = {
         ...explicitTreeEntry,
@@ -249,8 +278,6 @@ export function scanSessionTranscriptNavigation<T>(
         appendParentId: leafId,
       };
     }
-    const isKnownLeafReference = (id: string | null): boolean =>
-      id === null || (byId.has(id) && !invalidLeafControlIds.has(id));
     const invalidLeafControl =
       explicitTreeEntry?.leafId !== undefined &&
       isLeafControl &&
@@ -283,9 +310,7 @@ export function scanSessionTranscriptNavigation<T>(
         !byId.has(treeEntry.parentId) &&
         leafId !== null;
       const crossesResetBoundary =
-        latestResetId !== undefined &&
-        treeEntry.appendMode !== "side" &&
-        (treeEntry.parentId === null || !resetDescendantIds.has(treeEntry.parentId));
+        treeEntry.appendMode !== "side" && resetFence.crosses(treeEntry.parentId);
       const logicalParentId = crossesResetBoundary
         ? leafId
         : treeEntry.appendMode !== "side" && canonicalParentIsStale
@@ -316,19 +341,16 @@ export function scanSessionTranscriptNavigation<T>(
     storage.addNode(node);
     byId.set(node.id, node);
     if (isRecord(entry) && entry.type === "reset") {
-      latestResetId = node.id;
-      resetDescendantIds.clear();
-      resetDescendantIds.add(node.id);
-    } else if (
-      latestResetId !== undefined &&
-      node.parentId !== null &&
-      resetDescendantIds.has(node.parentId)
-    ) {
-      resetDescendantIds.add(node.id);
+      resetFence.reset(node.id);
+    } else {
+      resetFence.recordChild(node.id, node.parentId);
     }
     appendParentId = node.appendParentId;
     if (node.leafId !== undefined) {
       leafId = node.leafId;
+      if (isLeafControl) {
+        resetFence.selectLeaf(leafId);
+      }
       hasLeafUpdate = true;
       if (explicitTreeEntry) {
         hasExplicitLeafUpdate = true;
@@ -346,6 +368,7 @@ export function scanSessionTranscriptNavigation<T>(
     hasLeafUpdate,
     hasExplicitLeafUpdate,
     hasInvalidLeafControl,
+    reopenedResetIds: resetFence.reopenedResetIds,
   };
 }
 

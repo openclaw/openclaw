@@ -25,6 +25,8 @@ import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-t
 import {
   isDegradedCompactionEvent,
   planInPlaceSessionMessageCut,
+  readSessionMessageCutBranchSwitch,
+  readSessionMessageCutResetUndo,
   summarizeSelectedCompactions,
   type SessionMessageCutReader,
 } from "./session-message-cut-plan.js";
@@ -43,10 +45,7 @@ import {
 } from "./session-transcript-index.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { readTranscriptPayload, transcriptPredicateSql } from "./transcript-payload.js";
-import {
-  selectSessionTranscriptTreePathNodes,
-  selectSessionTranscriptTreeTipNodes,
-} from "./transcript-tree.js";
+import { selectSessionTranscriptTreePathNodes } from "./transcript-tree.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 type MessageCutProjection = {
@@ -76,14 +75,22 @@ function createSessionMessageCutReader(
   let scanned:
     | {
         targetId: string | null;
+        undoResetId?: string;
         tree: ReturnType<typeof scanSessionTranscriptNavigationTree>["tree"];
       }
     | undefined;
-  const resolve = (targetId: string | null) => {
-    if (!scanned || scanned.targetId !== targetId) {
-      const control = { type: "leaf", id: controlEventId(), parentId: tailEventId(), targetId };
+  const resolve = (targetId: string | null, undoResetId?: string) => {
+    if (!scanned || scanned.targetId !== targetId || scanned.undoResetId !== undoResetId) {
+      const control = {
+        type: "leaf",
+        id: controlEventId(),
+        parentId: tailEventId(),
+        targetId,
+        undoResetId,
+      };
       scanned = {
         targetId,
+        undoResetId,
         tree: scanSessionTranscriptNavigationTree(database, sessionId, [control]).tree,
       };
     }
@@ -192,6 +199,20 @@ function createSessionMessageCutReader(
         .where("identity.session_id", "=", sessionId)
         .where("identity.event_id", "=", entryId),
     );
+  const readBudgetedEvent = (seq: number): unknown => {
+    const payload = executeSqliteQueryTakeFirstSync(
+      database.db,
+      db
+        .selectFrom("transcript_events")
+        .select(["event_json", "event_zstd", "event_utf8_bytes"])
+        .where("session_id", "=", sessionId)
+        .where("seq", "=", seq)
+        .where(transcriptEventReadBytesSql(), "<=", SESSION_MESSAGE_CUT_MAX_BYTES),
+    );
+    return payload && (payload.event_json !== null || payload.event_zstd !== null)
+      ? JSON.parse(readTranscriptPayload(payload))
+      : undefined;
+  };
   return {
     readTarget(entryId) {
       const row = readIdentity(entryId);
@@ -233,41 +254,24 @@ function createSessionMessageCutReader(
           : undefined;
       return asRecord(event?.message);
     },
-    isBranchTip(entryId) {
-      // Raw child links are not canonical, and a tip the canonical owner cannot
-      // select is not offerable: resolving the planned control answers both. Tips
-      // are listed against the pre-cut leaf, because this tree already contains
-      // the control that would move it.
-      const tree = resolve(entryId);
-      return (
-        tree.leafId === entryId &&
-        selectSessionTranscriptTreeTipNodes(tree, activeLeafEventId()).some(
-          (tip) => tip.id === entryId,
-        )
+    readResetUndo(entryId) {
+      return readSessionMessageCutResetUndo(
+        scanSessionTranscriptNavigationTree(database, sessionId).tree,
+        entryId,
+        (entry) => entry && readBudgetedEvent(entry.seq),
       );
     },
-    selectedCompactions(targetId) {
+    readBranchSwitch: (entryId) =>
+      readSessionMessageCutBranchSwitch(entryId, activeLeafEventId(), resolve),
+    selectedCompactions(targetId, undoResetId) {
       // One compaction payload at a time, bounded by the per-event read budget.
       // A payload the reader cannot verify (missing, or over the budget) counts
       // as not degraded: compaction payloads are summaries, far under the budget
       // in practice, and the cut must not fail for a flag it cannot see.
-      const isDegradedCompactionSeq = (seq: number): boolean => {
-        const payload = executeSqliteQueryTakeFirstSync(
-          database.db,
-          db
-            .selectFrom("transcript_events")
-            .select(["event_json", "event_zstd", "event_utf8_bytes"])
-            .where("session_id", "=", sessionId)
-            .where("seq", "=", seq)
-            .where(transcriptEventReadBytesSql(), "<=", SESSION_MESSAGE_CUT_MAX_BYTES),
-        );
-        if (!payload || (payload.event_json === null && payload.event_zstd === null)) {
-          return false;
-        }
-        return isDegradedCompactionEvent(JSON.parse(readTranscriptPayload(payload)));
-      };
-      if (scanned?.targetId === targetId || hasResetAfterSelection(targetId)) {
-        const tree = resolve(targetId);
+      const isDegradedCompactionSeq = (seq: number) =>
+        isDegradedCompactionEvent(readBudgetedEvent(seq));
+      if (undoResetId || scanned?.targetId === targetId || hasResetAfterSelection(targetId)) {
+        const tree = resolve(targetId, undoResetId);
         return tree.leafId === targetId
           ? summarizeSelectedCompactions(
               selectSessionTranscriptTreePathNodes(tree, targetId),
@@ -298,10 +302,11 @@ function createSessionMessageCutReader(
         (row) => isDegradedCompactionSeq(row.event_seq),
       );
     },
-    canonicalBranchPathSeqs(leafEventId) {
-      return selectSessionTranscriptTreePathNodes(resolve(leafEventId), leafEventId).flatMap(
-        (node) => (typeof node.entry?.seq === "number" ? [node.entry.seq] : []),
-      );
+    canonicalBranchPathSeqs(leafEventId, undoResetId) {
+      return selectSessionTranscriptTreePathNodes(
+        resolve(leafEventId, undoResetId),
+        leafEventId,
+      ).flatMap((node) => (typeof node.entry?.seq === "number" ? [node.entry.seq] : []));
     },
     activeLeafEventId,
     tailEventId,
@@ -381,7 +386,7 @@ export function installInPlaceSessionMessageCut(
     database.db,
     sessionId,
     plan.leafTargetId,
-    (leafEventId) => reader.canonicalBranchPathSeqs?.(leafEventId),
+    (leafEventId) => reader.canonicalBranchPathSeqs?.(leafEventId, plan.leafEvent.undoResetId),
   );
   const appended = appendTranscriptEventsInTransaction(
     database,

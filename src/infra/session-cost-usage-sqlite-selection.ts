@@ -64,7 +64,14 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       projectUsageScanFields(event, fields);
       canonical = isCanonicalSessionTranscriptEntry(fields);
       // An ill-typed property may matter by presence, but its contents do not.
-      for (const name of ["id", "parentId", "targetId", "appendParentId", "appendMode"] as const) {
+      for (const name of [
+        "id",
+        "parentId",
+        "targetId",
+        "appendParentId",
+        "appendMode",
+        "undoResetId",
+      ] as const) {
         if (
           Object.hasOwn(fields, name) &&
           fields[name] !== null &&
@@ -158,6 +165,9 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
     select() {
       flush();
       const lookup = prepare("SELECT parent FROM nodes WHERE id = ? AND control = 1");
+      const resetAncestor = prepare(
+        "SELECT nodes.parent, records.fields FROM nodes JOIN records USING (seq) WHERE nodes.id = ?",
+      );
       const exists = prepare("SELECT 1 FROM nodes WHERE id = ?");
       const add = prepare(`
         INSERT INTO nodes (id, parent, seq, control) VALUES (?, ?, ?, ?)
@@ -195,6 +205,20 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         }
         return scanSessionTranscriptNavigation(records(), {
           byId: {
+            resetAncestor(id) {
+              const row = resetAncestor.get(key(id));
+              if (!row) {
+                return undefined;
+              }
+              const fields: unknown =
+                typeof row.fields === "string" ? JSON.parse(row.fields) : null;
+              const parent: unknown =
+                typeof row.parent === "string" ? JSON.parse(row.parent) : null;
+              return {
+                parentId: typeof parent === "string" ? parent : null,
+                isReset: isRecord(fields) && fields.type === "reset",
+              };
+            },
             controlParent(id) {
               const row = lookup.get(key(id));
               if (!row || row.parent === null) {

@@ -5,6 +5,7 @@ import { readMessageWorkContext } from "../../chat/work-context.js";
 import { assertModelSelectionUnlocked } from "../../sessions/model-overrides.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
+import { isManualSessionResetBoundary } from "./reset-policy.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { SessionMessageCutMutationResult } from "./session-accessor.types.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
@@ -17,10 +18,10 @@ import type {
 } from "./session-message-cut.types.js";
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
-  isSessionTranscriptLeafControl,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
+  type SessionTranscriptTree,
 } from "./transcript-tree.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 import { MIN_READABLE_SESSION_VERSION } from "./version.js";
@@ -46,7 +47,7 @@ export type SessionMessageCutInPlacePlan =
   | Exclude<SessionMessageCutResult, { status: "created" }>
   | {
       status: "prepared";
-      leafEvent: TranscriptEvent;
+      leafEvent: Record<string, unknown> & { undoResetId?: string };
       /** Selected active tip after the repoint; null restores an empty branch. */
       leafTargetId: string | null;
       result: Extract<SessionMessageCutResult, { status: "created" }>;
@@ -68,17 +69,73 @@ export type SessionMessageCutReader = {
    * returns its editor text and attachments. Over-budget payloads are refused.
    */
   readEditorMessage(entryId: string): Record<string, unknown> | undefined;
-  /** True when the canonical navigation owner lists this entry as a selectable tip. */
-  isBranchTip(entryId: string): boolean;
+  readResetUndo(entryId: string): ResetUndoSelection;
+  readBranchSwitch(entryId: string): { undoResetId?: string } | undefined;
   /** Compaction facts on the canonical target path, or undefined if a reset invalidates the target. */
-  selectedCompactions(targetId: string | null): { count: number; degraded: boolean } | undefined;
+  selectedCompactions(
+    targetId: string | null,
+    undoResetId?: string,
+  ): { count: number; degraded: boolean } | undefined;
   /** Canonical path to this leaf, as physical sequences; indexed readers only. */
-  canonicalBranchPathSeqs?(leafEventId: string): readonly number[] | undefined;
+  canonicalBranchPathSeqs?(
+    leafEventId: string,
+    undoResetId?: string,
+  ): readonly number[] | undefined;
   activeLeafEventId(): string | null;
   /** Physical append cursor: the newest identity row, which the leaf control chains onto. */
   tailEventId(): string | null;
   allocateEventId(): string;
 };
+
+type ResetUndoSelection =
+  | { status: "selected"; targetId: string }
+  | { status: "not-latest-reset" | "missing-reset-history" };
+
+export function readSessionMessageCutResetUndo<T>(
+  tree: SessionTranscriptTree<T>,
+  entryId: string,
+  readBoundary: (entry: T) => unknown,
+): ResetUndoSelection {
+  const path = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
+  const index = path.findLastIndex(({ entry }) => asRecord(entry)?.type === "reset");
+  const boundary = path[index];
+  if (
+    !boundary ||
+    boundary.id !== entryId ||
+    !isManualSessionResetBoundary(readBoundary(boundary.entry))
+  ) {
+    return { status: "not-latest-reset" };
+  }
+  if (
+    boundary.parentId === null ||
+    !path.some(({ entry }, i) => i < index && asRecord(entry)?.type === "message")
+  ) {
+    return { status: "missing-reset-history" };
+  }
+  return { status: "selected", targetId: boundary.parentId };
+}
+
+export function readSessionMessageCutBranchSwitch<T>(
+  entryId: string,
+  activeLeafId: string | null,
+  resolve: (entryId: string, undoResetId?: string) => SessionTranscriptTree<T>,
+): { undoResetId?: string } | undefined {
+  let tree = resolve(entryId);
+  let undoResetId: string | undefined;
+  if (tree.leafId !== entryId && tree.reopenedResetIds.size > 0) {
+    const reset = selectSessionTranscriptTreePathNodes(tree, activeLeafId).findLast(
+      ({ entry }) => asRecord(entry)?.type === "reset",
+    );
+    if (reset && tree.reopenedResetIds.has(reset.id)) {
+      undoResetId = reset.id;
+      tree = resolve(entryId, undoResetId);
+    }
+  }
+  return tree.leafId === entryId &&
+    selectSessionTranscriptTreeTipNodes(tree, activeLeafId).some((tip) => tip.id === entryId)
+    ? { undoResetId }
+    : undefined;
+}
 
 export function summarizeSelectedCompactions<T>(
   events: Iterable<T>,
@@ -134,10 +191,16 @@ export function createMemorySessionMessageCutReader(
   };
   // The scanner resolves a control in file order, so the only honest answer to
   // "what will this cut select" comes from rescanning with the planned control.
-  const resolve = (targetId: string | null) =>
+  const resolve = (targetId: string | null, undoResetId?: string) =>
     scanSessionTranscriptTree([
       ...events,
-      { type: "leaf", id: allocateEventId(), parentId: tree.nodes.at(-1)?.id ?? null, targetId },
+      {
+        type: "leaf",
+        id: allocateEventId(),
+        parentId: tree.nodes.at(-1)?.id ?? null,
+        targetId,
+        undoResetId,
+      },
     ]);
   return {
     readTarget(entryId) {
@@ -155,17 +218,10 @@ export function createMemorySessionMessageCutReader(
       };
     },
     readEditorMessage: (entryId) => asRecord(asRecord(tree.byId.get(entryId)?.entry)?.message),
-    isBranchTip(entryId) {
-      const node = tree.byId.get(entryId);
-      return (
-        node !== undefined &&
-        !isSessionTranscriptLeafControl(node.entry) &&
-        resolve(entryId).leafId === entryId &&
-        selectSessionTranscriptTreeTipNodes(tree).some((tip) => tip.id === entryId)
-      );
-    },
-    selectedCompactions(targetId) {
-      const selected = resolve(targetId);
+    readResetUndo: (entryId) => readSessionMessageCutResetUndo(tree, entryId, (entry) => entry),
+    readBranchSwitch: (entryId) => readSessionMessageCutBranchSwitch(entryId, tree.leafId, resolve),
+    selectedCompactions(targetId, undoResetId) {
+      const selected = resolve(targetId, undoResetId);
       return selected.leafId === targetId
         ? summarizeSelectedCompactions(
             selectSessionTranscriptTreePathNodes(selected, targetId),
@@ -261,40 +317,60 @@ export function planInPlaceSessionMessageCut(
     return refusal;
   }
   const currentEntry = entry!;
-  const target = reader.readTarget(params.entryId);
-  if (!target) {
-    return { status: "missing-entry" };
-  }
+  const undoReset = params.mode === "rewind" && params.undoReset;
   let message: Record<string, unknown> | undefined;
   let repointTargetId: string | null;
-  if (params.mode === "switch") {
-    if (target.eventType === "leaf" || !reader.isBranchTip(params.entryId)) {
-      return { status: "not-branch-tip" };
+  let undoResetId: string | undefined;
+  if (undoReset) {
+    const reset = reader.readResetUndo(params.entryId);
+    if (reset.status !== "selected") {
+      return reset;
     }
-    if (reader.activeLeafEventId() === params.entryId) {
-      return { status: "already-active" };
-    }
-    repointTargetId = params.entryId;
+    repointTargetId = reset.targetId;
+    undoResetId = params.entryId;
   } else {
-    if (target.eventType !== "message" || target.messageRole !== "user") {
-      return { status: "not-user-message" };
+    const target = reader.readTarget(params.entryId);
+    if (!target) {
+      return { status: "missing-entry" };
     }
-    if (!target.onActivePath) {
-      return { status: "off-active-path" };
+    if (params.mode === "switch") {
+      const branch =
+        target.eventType === "leaf" ? undefined : reader.readBranchSwitch(params.entryId);
+      if (!branch) {
+        return { status: "not-branch-tip" };
+      }
+      if (reader.activeLeafEventId() === params.entryId) {
+        return { status: "already-active" };
+      }
+      repointTargetId = params.entryId;
+      undoResetId = branch.undoResetId;
+    } else {
+      if (target.eventType !== "message" || target.messageRole !== "user") {
+        return { status: "not-user-message" };
+      }
+      if (!target.onActivePath) {
+        return { status: "off-active-path" };
+      }
+      repointTargetId = target.repointTargetId;
     }
-    repointTargetId = target.repointTargetId;
   }
   // A later reset re-roots navigation, so the canonical owner would rewrite this
   // control onto the current leaf and ignore the request. Refuse it instead.
-  const compactions = reader.selectedCompactions(repointTargetId);
+  const compactions = reader.selectedCompactions(repointTargetId, undoResetId);
   if (!compactions) {
-    return { status: params.mode === "switch" ? "not-branch-tip" : "off-active-path" };
+    return {
+      status: undoReset
+        ? "missing-reset-history"
+        : params.mode === "switch"
+          ? "not-branch-tip"
+          : "off-active-path",
+    };
   }
   if (settledWorkspaceConflicts(currentEntry, params)) {
     return { status: "conflict" };
   }
   // Validated: the rewind's editor payload is the only body this path reads.
-  if (params.mode === "rewind") {
+  if (params.mode === "rewind" && !undoReset) {
     message = reader.readEditorMessage(params.entryId);
   }
   return {
@@ -306,6 +382,7 @@ export function planInPlaceSessionMessageCut(
       parentId: reader.tailEventId(),
       timestamp: new Date().toISOString(),
       targetId: repointTargetId,
+      ...(undoResetId ? { undoResetId } : {}),
       // Usage bills this control's displaced branch: before in-place cuts a retired copy did.
       billsDisplaced: true,
     },

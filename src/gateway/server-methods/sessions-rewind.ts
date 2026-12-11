@@ -17,6 +17,7 @@ import {
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { SessionMessageCutResult as MessageCutMutationResult } from "../../config/sessions/session-message-cut.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   captureSessionTarget,
@@ -59,6 +60,7 @@ import { emitSessionsChanged } from "./session-change-event.js";
 import { prepareSessionForkFilesystemRoot } from "./session-create-root.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { resolveEditorMediaAttachments } from "./session-rewind-editor-media.js";
+import { resolveSessionMessageCutError } from "./session-rewind-error.js";
 import { rejectSessionMessageCutFailure } from "./session-rewind-failure-log.js";
 import { prepareRewindRepositoryEntries } from "./session-rewind-repository-entries.js";
 import { waitForTerminalSessionRunSettlement } from "./session-run-settlement.js";
@@ -161,6 +163,7 @@ async function mutatePreparedSessionAtMessage({
   assertSourceCurrent: () => void;
 }): Promise<void> {
   const { params, respond, context, client } = options;
+  const undoReset = action === "rewind" && "undoReset" in params && params.undoReset === true;
   const memory = getSessionActorStorageBinding({
     sessionKey: initial.canonicalKey,
     agentId: initial.agentId,
@@ -254,6 +257,13 @@ async function mutatePreparedSessionAtMessage({
     agentId: requestedAgentId,
   });
   let queuedWork: SessionControllerStopCapture | undefined;
+  const pendingUndo = new Error("Undo reset is unavailable while input is queued.");
+  const assertHistoryMutationCurrent = () => {
+    assertMutationCurrent();
+    if (undoReset && queuedWork?.selectPendingInputs().length) {
+      throw pendingUndo;
+    }
+  };
   await runSessionMutation({
     target: controllerTarget,
     prepare: async () => {
@@ -292,6 +302,10 @@ async function mutatePreparedSessionAtMessage({
       // A queued sharing mutation can revoke participation without rotating the source identity.
       // Revalidate under the shared lifecycle fence before delegating or writing history.
       assertMutationCurrent();
+      if (undoReset && queuedWork?.selectPendingInputs().length) {
+        reject(pendingUndo.message, ErrorCodes.UNAVAILABLE);
+        return;
+      }
       if (blockedByActiveRun) {
         reject(
           action === "switch"
@@ -319,7 +333,7 @@ async function mutatePreparedSessionAtMessage({
       }
       upstreamContext.assertCurrent();
       const archived = current.entry.archivedAt !== undefined;
-      if ((archived || upstreamLink) && action !== "fork") {
+      if (action !== "fork" && (archived || preparedUpstream.current())) {
         const message = archived
           ? `${action === "switch" ? "Branch switch" : "Rewind"} is unavailable for archived sessions.`
           : EXTERNAL_CONVERSATION_ERROR;
@@ -485,7 +499,7 @@ async function mutatePreparedSessionAtMessage({
           : undefined;
       const mutationParams = {
         agentId: current.agentId,
-        commitGuard: assertMutationCurrent,
+        commitGuard: assertHistoryMutationCurrent,
         sessionKey: current.canonicalKey,
         sessionStoreKey: current.canonicalKey,
         storePath: current.storePath,
@@ -555,7 +569,7 @@ async function mutatePreparedSessionAtMessage({
           creation: { ...creation, sandbox },
         };
         result = await mutateSqliteSessionAtMessage(
-          action === "fork" ? forkParams : { ...mutationParams, entryId },
+          action === "fork" ? forkParams : { ...mutationParams, entryId, undoReset },
           action,
           memory ? undefined : expectedState,
           {
@@ -572,6 +586,10 @@ async function mutatePreparedSessionAtMessage({
         }
         if (error instanceof SessionMutationAuthorizationChangedError) {
           throw error;
+        }
+        if (undoReset && collectNestedErrorCandidates(error).includes(pendingUndo)) {
+          reject(pendingUndo.message, ErrorCodes.UNAVAILABLE);
+          return;
         }
         rejectSessionMessageCutFailure(action, "local mutation", error, reject);
         return;
@@ -592,28 +610,13 @@ async function mutatePreparedSessionAtMessage({
         }
       }
       if (result.status !== "created") {
-        const actionLabel = action === "switch" ? "branch switch" : action;
-        const message = {
-          conflict: `Session changed; retry ${action}.`,
-          "missing-session": "session not found",
-          "missing-entry": `${action === "switch" ? "branch" : "message"} entry not found: ${entryId}`,
-          "not-branch-tip": `entry is not a branch tip: ${entryId}`,
-          "already-active": `branch is already active: ${entryId}`,
-          "not-user-message": `entry is not a user message: ${entryId}`,
-          "off-active-path": `message entry is not on the active path: ${entryId}`,
-          "unsupported-storage": `chat history storage does not support ${actionLabel}`,
-          failed: `failed to ${actionLabel} session`,
-        }[result.status];
-        reject(
-          message,
-          result.status === "failed" ? ErrorCodes.UNAVAILABLE : ErrorCodes.INVALID_REQUEST,
-        );
+        respond(false, undefined, resolveSessionMessageCutError(result, action, entryId));
         return;
       }
       const committedResult = result;
       const complete = async () => {
         const editorAttachments =
-          action === "switch"
+          action === "switch" || undoReset
             ? []
             : [
                 ...("editorAttachments" in committedResult
@@ -627,7 +630,7 @@ async function mutatePreparedSessionAtMessage({
               ];
         if (action !== "fork") {
           // The committed cut retires captured inputs while the mutation still fences claims.
-          if (queuedWork) {
+          if (queuedWork && !undoReset) {
             cancelCapturedSessionControllerSource(queuedWork, { cause: "rewind" });
           }
         } else {
@@ -639,7 +642,7 @@ async function mutatePreparedSessionAtMessage({
         }
         respond(
           true,
-          action === "switch"
+          action === "switch" || undoReset
             ? {}
             : {
                 ...(action === "fork" ? { sessionKey: committedResult.key } : {}),

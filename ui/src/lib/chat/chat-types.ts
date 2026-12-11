@@ -294,6 +294,7 @@ export type ChatItem =
   | {
       kind: "divider";
       key: string;
+      boundaryId?: string;
       systemEvent?: "info";
       label: string;
       icon?: IconName;

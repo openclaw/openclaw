@@ -613,6 +613,7 @@ export abstract class ChatPaneStateOwner {
     pending:
       | {
           scopeKey: string;
+          undoReset?: boolean;
           promise: Promise<boolean>;
           resolve: (confirmed: boolean) => void;
         }
@@ -674,6 +675,7 @@ export abstract class ChatPaneStateOwner {
     catalogPreviewImage: SessionsCatalogReadResult["previewImage"];
     catalogMessages: unknown[];
     catalogLoading: boolean;
+    undoResetPending: boolean;
     loadingOlder: boolean;
     olderError: { message: string; retryMessage?: boolean } | null;
     catalogCursor: string | undefined;
@@ -683,6 +685,7 @@ export abstract class ChatPaneStateOwner {
     catalogPreviewImage: undefined,
     catalogMessages: [],
     catalogLoading: false,
+    undoResetPending: false,
     loadingOlder: false,
     olderError: null,
     catalogCursor: undefined,

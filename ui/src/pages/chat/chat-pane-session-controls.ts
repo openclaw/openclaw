@@ -49,7 +49,13 @@ type SessionActionAccess = ReturnType<typeof readChatSessionActionAccess>;
 type SessionAction = keyof SessionActionAccess;
 type SessionActionCallbacks = Pick<
   ChatProps,
-  "onAbort" | "onCompact" | "onForkMessage" | "onRewindMessage" | "onQueueCopy"
+  | "onAbort"
+  | "onCompact"
+  | "onForkMessage"
+  | "onRewindMessage"
+  | "onQueueCopy"
+  | "onUndoReset"
+  | "undoResetPending"
 >;
 
 type PendingPermissionChange = {
@@ -521,9 +527,12 @@ export function createChatPaneSessionActionCallbacks(params: {
   getSnapshot: () => ApplicationGatewaySnapshot;
   state: ChatPageHost;
   sessionParticipationBlocked: boolean;
+  sessionArchived?: boolean;
+  undoResetPending?: boolean;
   onDenied: (reason: string) => void;
   onAbort: () => void;
   onRewind: (entryId: string) => Promise<boolean>;
+  onUndoReset?: (boundaryId: string, ownsAction: () => boolean) => void;
   onFork: (entryId: string) => Promise<void>;
 }): SessionActionCallbacks {
   const { state } = params;
@@ -585,7 +594,11 @@ export function createChatPaneSessionActionCallbacks(params: {
     params.onDenied(current.reason);
     return false;
   };
+  const canRewind = () =>
+    !params.sessionArchived && !selectedChatSessionRow(state)?.archived && requireCurrent("rewind");
+  const canUndoReset = () => ownsActionTarget() && canRewind();
   return {
+    undoResetPending: params.undoResetPending,
     onQueueCopy: (id) =>
       void mutateChatPendingInput(state, {
         kind: "copy",
@@ -609,9 +622,18 @@ export function createChatPaneSessionActionCallbacks(params: {
             }
           }
         : undefined,
-    onRewindMessage: access.rewind.allowed
-      ? (entryId) => (requireCurrent("rewind") ? params.onRewind(entryId) : false)
-      : undefined,
+    onUndoReset:
+      !params.sessionParticipationBlocked &&
+      !params.sessionArchived &&
+      !parseCatalogSessionKey(sessionKey) &&
+      access.rewind.allowed &&
+      params.onUndoReset
+        ? (boundaryId) => params.onUndoReset?.(boundaryId, canUndoReset)
+        : undefined,
+    onRewindMessage:
+      !params.sessionArchived && access.rewind.allowed
+        ? (entryId) => (canRewind() ? params.onRewind(entryId) : false)
+        : undefined,
     onForkMessage: access.fork.allowed
       ? (entryId) => (requireCurrent("fork") ? params.onFork(entryId) : undefined)
       : undefined,

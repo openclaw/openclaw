@@ -11,6 +11,7 @@ import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts"
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
+import { currentResetBoundaryId } from "../chat-progress.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
@@ -571,9 +572,15 @@ export function projectChatTranscript(
     });
   }
   const transcriptRows = projectTranscriptRows(rows, contentRows, !searchFiltering);
+  const undoResetBoundaryId = actions.onUndoReset && currentResetBoundaryId(props.messages);
   const renderDependencies = createTranscriptRenderDependencies(
     state.transcriptRenderDependencies,
     (item) => {
+      if (item.kind === "divider") {
+        return undoResetBoundaryId && item.boundaryId === undoResetBoundaryId
+          ? [true, props.undoResetPending]
+          : [];
+      }
       const groups = chatItemGroups(item);
       const hasTools = groups.some((group) =>
         group.messages.some(({ message }) => extractToolCardsCached(message).length > 0),
@@ -666,7 +673,13 @@ export function projectChatTranscript(
       };
     }
     if (item.kind === "divider") {
-      return { kind: "divider", item };
+      return {
+        kind: "divider",
+        item,
+        ...(undoResetBoundaryId && item.boundaryId === undoResetBoundaryId
+          ? { onUndoReset: actions.onUndoReset, undoResetPending: props.undoResetPending }
+          : {}),
+      };
     }
     if (item.kind === "notice") {
       return {

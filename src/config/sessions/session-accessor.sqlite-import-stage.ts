@@ -16,6 +16,7 @@ import { equivalentLegacySessionHeaders, isIndexedSessionEntry } from "./session
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import {
   getTranscriptControlParent,
+  getTranscriptResetAncestor,
   scanSessionTranscriptNavigation,
   isSessionTranscriptLeafControl,
   isCanonicalSessionTranscriptEntry,
@@ -247,6 +248,7 @@ export class SqliteSessionImportStage {
     const navigation = scanSessionTranscriptNavigation<Record<string, unknown>>(entries(), {
       byId: {
         controlParent: (id) => getTranscriptControlParent(lookup(id)),
+        resetAncestor: (id) => getTranscriptResetAncestor(lookup(id)),
         has: (id) => get.get(id) !== undefined,
         set: (id, node) => {
           // A later duplicate can hide a different original payload during branch selection.

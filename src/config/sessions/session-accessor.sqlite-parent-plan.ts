@@ -11,6 +11,7 @@ import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
+import { TRANSCRIPT_NAVIGATION_KEYS } from "./transcript-navigation-fields.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 // Enumerable symbols survive the resolver's shallow normalization copies, but
@@ -30,12 +31,7 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
     return null;
   }
   const entry = pick(event, [
-    "type",
-    "id",
-    "parentId",
-    "targetId",
-    "appendParentId",
-    "appendMode",
+    ...TRANSCRIPT_NAVIGATION_KEYS,
     "timestamp",
     "version",
     "cwd",
