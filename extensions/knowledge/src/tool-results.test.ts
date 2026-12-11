@@ -221,6 +221,27 @@ it.each([false, true])(
   },
 );
 
+it("keeps an expanded journaled observation pending until the additional finding is saved", async () => {
+  const { diaryPath, progress, tool } = selectDiary(await registered());
+  const first = "The gate stuck during rehearsal.";
+  const second = "The gate opened smoothly during testing.";
+  const both = `${first} ${second}`;
+  writeFileSync(diaryPath, both);
+  const check = () => progress({ operation: "check" });
+  const { sha256 } = (await check()).files[0];
+  const save = { operation: "record_observation", about: "gate" };
+  expect((await progress({ ...save, observation: first })).saved).toBe(1);
+  await expect(progress({ ...save, observation: both, sha256 })).rejects.toThrow(
+    /additional finding/,
+  );
+  expect((await check()).completed).toEqual([]);
+  expect(await progress({ ...save, observation: second, sha256 })).toMatchObject({
+    saved: 1,
+    completed: ["DREAMS.md"],
+  });
+  expect((await tool("knowledge_grep", { query: "gate", kind: "claim" })).hits).toHaveLength(2);
+});
+
 it.each([true, false])(
   "preserves distinct observations in one legacy paragraph (verbatim: %s)",
   async (verbatim) => {

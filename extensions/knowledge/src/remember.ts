@@ -63,6 +63,16 @@ export type DiaryObservation = { item: RememberItem; entry: DiaryPosition };
 
 const diarySentences = new Intl.Segmenter("und", { granularity: "sentence" });
 
+function retainedDiaryQuoteOffset(retained: string, quote: string): number {
+  const offset = retained.indexOf(quote);
+  if (offset < 0 && quote.includes(retained)) {
+    throw new Error(
+      "The observation adds text beyond a retained assertion. Record the additional finding separately before completing DREAMS.md.",
+    );
+  }
+  return offset;
+}
+
 function matchesLegacyDiaryCitation(
   inspector: EvidenceInspector,
   citation: Evidence,
@@ -99,9 +109,9 @@ function matchesLegacyDiaryCitation(
   }
   const { item, entry } = observation;
   const quote = item.text.trim().replaceAll("\r\n", "\n");
-  const quotedAt = words.indexOf(quote);
+  const quotedAt = retainedDiaryQuoteOffset(words, quote);
   if (quotedAt < 0) {
-    return quote.includes(words) ? pending() : false;
+    return false;
   }
   if ((!verbatim && words !== quote) || words.includes(quote, quotedAt + 1)) {
     return pending();
@@ -211,18 +221,19 @@ export function planDiaryObservations(
       }
       const { entry } = observation;
       const quote = observation.item.text.trim();
+      const sameSource = saved.sha256 === entry.sha256;
       if (
         !sameSubject ||
         saved.anchor !== entry.anchor ||
-        (!body.includes(quote) && !quote.includes(body))
+        (sameSource && (entry.end <= saved.start || saved.end <= entry.start))
       ) {
         return false;
       }
-      if (saved.sha256 === entry.sha256) {
-        return (
-          (saved.start <= entry.start && entry.end <= saved.end) ||
-          (entry.start <= saved.start && saved.end <= entry.end)
-        );
+      if (retainedDiaryQuoteOffset(body, quote) < 0) {
+        return false;
+      }
+      if (sameSource) {
+        return saved.start <= entry.start && entry.end <= saved.end;
       }
       return Boolean(saved.unique && entry.unique) || pending();
     }
