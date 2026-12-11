@@ -194,8 +194,12 @@ describe("configured speed defaults", () => {
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
 
-  it("refuses Ultrafast on GPT-6.3 Astra before sending a Responses request", async () => {
-    const astra = { ...model, id: "gpt-6.3-astra" };
+  it("refuses a tier excluded by the selected model before sending a Responses request", async () => {
+    const astra = {
+      ...model,
+      id: "fast-only-model",
+      compat: { supportedServiceTiers: ["default", "priority"] },
+    };
     for (const extraParams of [
       { fastMode: () => "ultrafast" },
       { serviceTier: "ultrafast" },
@@ -213,6 +217,36 @@ describe("configured speed defaults", () => {
       const output = await stream(astra, { messages: [] }, { apiKey: "synthetic-test-key" });
       expect((await output.result()).errorMessage).toContain("does not support Ultrafast");
       expect(params).toHaveLength(before);
+    }
+  });
+
+  it("adopts the declared tiers without substituting a paid tier on withdrawal", async () => {
+    for (const allowed of [["priority"], ["priority", "ultrafast"], [], ["priority"]]) {
+      const selected = {
+        ...model,
+        id: "future-platform-model",
+        compat: { supportedServiceTiers: allowed },
+      };
+      for (const tier of ["ultrafast", "priority", "default"]) {
+        const send = wrapOpenAIResponsesStream({
+          provider: "openai",
+          modelId: selected.id,
+          model: selected,
+          streamFn: streamSimple,
+          nativeWebSearchAllowedByToolPolicy: false,
+          extraParams: { serviceTier: tier },
+        });
+        const before = params.length;
+        const result = await (
+          await send(selected, { messages: [] }, { apiKey: "synthetic-test-key" })
+        ).result();
+        if (tier === "default" || allowed.includes(tier)) {
+          expect(params.slice(before)).toMatchObject([{ service_tier: tier }]);
+        } else {
+          expect(result.errorMessage).toContain("does not support");
+          expect(params).toHaveLength(before);
+        }
+      }
     }
   });
 

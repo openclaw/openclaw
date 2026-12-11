@@ -20,11 +20,12 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
   const tierPolicy = ctx.model
     ? resolveOpenAIServiceTierPolicy({
         modelId: ctx.model.id,
+        supportedServiceTiers: ctx.model.compat?.supportedServiceTiers,
         api: ctx.model.api,
         baseUrl: ctx.model.baseUrl,
       })
     : undefined;
-  if (tierPolicy?.rejectUltrafast) {
+  if (tierPolicy?.enforceDeclaredTiers) {
     const underlying = ctx.streamFn ?? streamSimple;
     streamContext = {
       ...ctx,
@@ -34,8 +35,14 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
           onPayload: wrapProviderPayloadHook(
             options?.onPayload,
             (payload, transformed) => {
-              if (asOptionalRecord(transformed ?? payload)?.service_tier === "ultrafast") {
-                throw new Error(`${model.id} does not support Ultrafast. Choose Standard or Fast.`);
+              const tier = asOptionalRecord(transformed ?? payload)?.service_tier;
+              if (
+                (tier === "ultrafast" || tier === "priority") &&
+                !tierPolicy.tiers.includes(tier)
+              ) {
+                throw new Error(
+                  `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
+                );
               }
               return transformed;
             },

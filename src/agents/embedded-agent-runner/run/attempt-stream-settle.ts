@@ -19,6 +19,7 @@ import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-sea
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
+import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
 import { configuredModelSupportsNativeVideo } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
@@ -648,6 +649,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
     senderE164: attempt.senderE164,
   };
 
+  const policyModel = await applyAccountModelServiceTiers({
+    model: attempt.model,
+    runtime,
+    profileId,
+    credential,
+    route: attempt.runtimePlan?.auth.modelRoute,
+  });
   const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
@@ -658,7 +666,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       input.providerThinkingLevel,
       input.sessionAgentId,
       input.workspaceDir,
-      attempt.model,
+      policyModel,
       input.agentDir,
       resolvedTransport,
       {
@@ -727,6 +735,9 @@ export async function prepareEmbeddedAttemptTransport(input: {
         authScope: input.agentDir,
         accountRoute: selectedCredential.identityKey,
       },
+      policyModel.compat && "supportedServiceTiers" in policyModel.compat
+        ? policyModel.compat.supportedServiceTiers
+        : undefined,
     );
   }
   return {

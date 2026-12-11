@@ -31,7 +31,17 @@ describe("OpenAI selected Fast capability", () => {
   });
 });
 
-it.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest", "gpt-6.3-astra"])(
+it("uses current model metadata only on the matching platform route", () => {
+  for (const tiers of [["priority"], ["priority", "ultrafast"], []]) {
+    const model = { ...request, modelId: "future-platform-model", supportedServiceTiers: tiers };
+    expect(resolveServiceTiers(model)).toEqual(tiers);
+    expect(resolveFastModeSupport(model)).toBe(tiers.includes("priority"));
+    expect(resolveServiceTiers({ ...model, runtimeId: "codex" })).toBeUndefined();
+    expect(resolveServiceTiers({ ...model, baseUrl: "https://proxy.example/v1" })).toBeUndefined();
+  }
+});
+
+it.each(["gpt-daybreak-blue-latest", "gpt-daybreak-red-latest"])(
   "publishes verified tier capabilities for %s without constraining other routes",
   (modelId) => {
     const context = { ...request, modelId };

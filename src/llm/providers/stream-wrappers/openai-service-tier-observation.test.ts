@@ -186,6 +186,23 @@ it("bounds persistent rejections across 30 model calls and probes after 20 coold
   ]);
 });
 
+it("does not hide a withdrawn tier from the provider guard during an active cooldown", async () => {
+  const scope = { ...attribution, accountRoute: "profile:openai:withdrawn" };
+  await providerTurn(scope);
+  await providerTurn(scope);
+  let tier: unknown;
+  const base: StreamFn = async (selected, _ctx, options) => {
+    const body = { service_tier: "ultrafast" };
+    await options?.onPayload?.(body, selected);
+    tier = body.service_tier;
+    return createAssistantMessageEventStream();
+  };
+  await createOpenAIServiceTierObservationWrapper(base, () => true, scope, ["priority"])(model, {
+    messages: [],
+  });
+  expect(tier).toBe("ultrafast");
+});
+
 it("probes after ten minutes, resets on success, and keeps the cooldown for later runs", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(1_000);

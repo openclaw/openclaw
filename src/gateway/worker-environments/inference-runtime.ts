@@ -276,6 +276,9 @@ export const executePreparedWorkerInference = async (
               ? `profile:${prepared.auth.profileId}`
               : "direct:openai",
           },
+          providerModel.compat && "supportedServiceTiers" in providerModel.compat
+            ? providerModel.compat.supportedServiceTiers
+            : undefined,
         )
       : streamAgent.streamFn;
     const model = providerModel;
