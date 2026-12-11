@@ -847,7 +847,7 @@ describe("openclaw-board-view", () => {
     expect(applyOps).not.toHaveBeenCalled();
   });
 
-  it("places excess tabs in an accessible overflow menu", async () => {
+  it("leaves tabs accessible when layout cannot be measured", async () => {
     const source = snapshot({
       tabs: Array.from({ length: 8 }, (_entry, position) => ({
         tabId: `tab-${position}`,
@@ -863,13 +863,10 @@ describe("openclaw-board-view", () => {
       activeTabId: "tab-7",
       callbacks: callbacks({ selectTab }),
     });
-    expect(view.querySelector(".board-tabs__overflow-trigger")?.getAttribute("aria-label")).toBe(
-      "More dashboard tabs",
-    );
-    await openBoardMenu(view, ".board-tabs__overflow-trigger");
-    expect(view.querySelectorAll(".board-tabs__overflow-item")).toHaveLength(2);
-    const firstOverflowTab = view.querySelector<HTMLButtonElement>(".board-tabs__overflow-item")!;
-    firstOverflowTab.click();
-    await vi.waitFor(() => expect(selectTab).toHaveBeenCalledWith(firstOverflowTab.dataset.value));
+    const tabs = [...view.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    expect(tabs).toHaveLength(8);
+    expect(tabs.at(-1)?.getAttribute("aria-selected")).toBe("true");
+    tabs[6]!.click();
+    await vi.waitFor(() => expect(selectTab).toHaveBeenCalledWith("tab-6"));
   });
 });
