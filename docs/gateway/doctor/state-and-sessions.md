@@ -215,9 +215,11 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
 
   </Accordion>
   <Accordion title="5. Model auth health (OAuth expiry)">
-    Doctor inspects OAuth profiles in the auth store, warns when tokens are expiring/expired, and can refresh them when safe. If the Anthropic OAuth/token profile is stale, it suggests an Anthropic API key or the Anthropic setup-token path. Refresh prompts only appear when running interactively (TTY); `--non-interactive` skips refresh attempts.
+    Doctor inspects saved accounts in the auth store. Automatically renewable OAuth stays healthy even when its access token expires. If the provider supplies a refresh-grant expiry, Doctor warns within 24 hours and reports the account as expired when the grant ends. Sign in again by the displayed date.
 
-    When an OAuth refresh fails permanently (for example `refresh_token_reused`, `invalid_grant`, or a provider telling you to sign in again), doctor reports that re-auth is required and prints the exact `openclaw models auth login --provider ...` command to run.
+    OAuth without automatic refresh and static tokens still warn or expire based on their access-token expiry. Doctor can refresh credentials when safe. If the Anthropic OAuth/token profile is stale, it suggests an Anthropic API key or the Anthropic setup-token path. Refresh prompts only appear when running interactively (TTY). `--non-interactive` skips refresh attempts.
+
+    When an OAuth refresh fails permanently (for example `refresh_token_reused`, `invalid_grant`, or a provider telling you to sign in again), Doctor reports `refresh_failed` and prints the exact `openclaw models auth login --provider ...` command to run.
 
     Doctor also reports auth profiles that are temporarily unusable due to short cooldowns (rate limits/timeouts/auth failures) or longer disables (billing/credit failures).
 

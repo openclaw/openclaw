@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionsGoalMutationResult } from "../../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionGoal } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsOptionalEnglish } from "../../i18n/locales/en-chat-goals-optional.ts";
 import { goalOperationExpired } from "../../lib/chat/goal-operation-storage.ts";
@@ -286,7 +287,9 @@ export async function confirmChatGoalReplacement(
 ): Promise<boolean | { id: string; updatedAt: number }> {
   const { goal, expectedRunId, scopeIsCurrent, sessionKey, agentId } = capture;
   const { id: goalId, objective: previousObjective, status, updatedAt } = goal;
-  const { showConfirmDialog } = await import("../../components/confirm-dialog.ts");
+  const { showConfirmDialog } = await retryControlUiImport(
+    () => import("../../components/confirm-dialog.ts"),
+  );
   if (!scopeIsCurrent()) {
     return false;
   }

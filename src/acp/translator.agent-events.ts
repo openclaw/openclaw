@@ -204,12 +204,22 @@ export class AcpTranslatorAgentEvents {
         if (phase === "result") {
           pending.toolCalls?.delete(toolCallId);
         }
+        const content = extractToolCallContent(result);
+        const outputTruncated = data.outputTruncated === true;
         update = {
           sessionUpdate: "tool_call_update",
           toolCallId,
           status: phase === "update" ? "in_progress" : data.isError ? "failed" : "completed",
-          rawOutput: result,
-          content: extractToolCallContent(result),
+          rawOutput: outputTruncated ? undefined : result,
+          content: outputTruncated
+            ? [
+                ...(content ?? []),
+                {
+                  type: "content",
+                  content: { type: "text", text: "The full output is unavailable." },
+                },
+              ]
+            : content,
           locations: extractToolCallLocations(toolState?.locations, result),
         };
       } else {

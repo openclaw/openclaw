@@ -33,15 +33,13 @@ import {
   hydrateSqliteParentForkEvent,
   planSqliteParentForkSource,
 } from "./session-accessor.sqlite-parent-plan.js";
-import {
-  loadTranscriptEventsFromDatabase,
-  readTranscriptEventAtSeqInTransaction,
-} from "./session-accessor.sqlite-read.js";
+import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
 import {
   formatLegacySqliteSessionMarkerForScope,
   type ResolvedSqliteScope,
 } from "./session-accessor.sqlite-scope.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { preserveSqliteSameKeySessionRolloverLineage } from "./session-entry-lineage.js";

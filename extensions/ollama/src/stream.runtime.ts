@@ -322,6 +322,7 @@ export function buildAssistantMessage(
       ? rawText
       : sanitizeOllamaFinalVisibleContent({
           modelId: modelInfo.id,
+          provider: modelInfo.provider,
           text: rawText,
         });
   if (text) {
@@ -614,7 +615,10 @@ function createRawOllamaStreamFn(
             reasoning: model.reasoning,
           };
           const shouldEmitThinking = model.reasoning;
-          const visibleContentSanitizer = createOllamaVisibleContentSanitizer(model.id);
+          const visibleContentSanitizer = createOllamaVisibleContentSanitizer(
+            model.id,
+            model.provider,
+          );
           const cooperativeScheduler = createOllamaStreamCooperativeScheduler(options?.signal);
           let streamStarted = false;
           let thinkingStarted = false;

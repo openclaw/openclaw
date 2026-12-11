@@ -52,6 +52,7 @@ import {
   startDurableExecProcess,
 } from "./bash-process-durable.js";
 import { launchdDurableSupervisor } from "./bash-process-launchd.js";
+import { readBackgroundProcesses } from "./bash-process-observation.js";
 import {
   getSession,
   getFinishedSession,
@@ -225,7 +226,13 @@ async function scenario(
   });
 }
 
-async function launch(state: OpenClawTestState, notifyOnExit: boolean, signal?: AbortSignal) {
+async function launch(
+  state: OpenClawTestState,
+  notifyOnExit: boolean,
+  signal?: AbortSignal,
+  title?: string,
+  command = "printf worker --credential synthetic-command-secret",
+) {
   const tool = createExecTool({
     host: "gateway",
     security: "full",
@@ -251,7 +258,8 @@ async function launch(state: OpenClawTestState, notifyOnExit: boolean, signal?: 
   const result = await tool.execute(
     "durable-launch",
     {
-      command: "printf worker --credential synthetic-command-secret",
+      command,
+      title,
       background: true,
       timeoutSeconds: 60,
     },
@@ -405,6 +413,49 @@ void it("settles an accepted durable kill when Gateway close interrupts observat
     });
   });
 });
+
+for (const variant of ["titled", "untitled", "sensitive", "indirect", "legacy"] as const) {
+  void it(`restores the ${variant} process name without keeping command arguments`, async () => {
+    await scenario(async (state) => {
+      await initializeDurableProcesses();
+      const title =
+        variant === "sensitive"
+          ? "Authorization: Bearer synthetic-command-secret"
+          : variant === "titled" || variant === "legacy"
+            ? "Serve preview files"
+            : undefined;
+      const { id } = await launch(
+        state,
+        false,
+        undefined,
+        title,
+        variant === "indirect" ? "EXAMPLE=synthetic-command-secret printf worker" : undefined,
+      );
+      const name = () =>
+        readBackgroundProcesses({ agentId: "main", scopeKeys: [sessionKey] }).processes.find(
+          (row) => row.processId === id,
+        )?.name;
+      const expected =
+        variant === "titled" || variant === "legacy"
+          ? "Serve preview files"
+          : `${variant === "indirect" ? "Background process" : "printf"} · ${id}`;
+      assert.equal(name(), expected);
+      const store = createDurableProcessStore();
+      const [record] = await store.list();
+      assert.ok(record);
+      assert.doesNotMatch(JSON.stringify(record), /synthetic-|--credential/);
+      assert.equal(record.title, expected);
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+      if (variant === "legacy") {
+        delete record.title;
+        await store.upsert(record);
+      }
+      await initializeDurableProcesses();
+      assert.equal(name(), variant === "legacy" ? "Durable background" : expected);
+    });
+  });
+}
 
 void it("re-adopts persisted work with scoped list/log/poll/kill and restart admission", async () => {
   await scenario(async (state, managerFile) => {

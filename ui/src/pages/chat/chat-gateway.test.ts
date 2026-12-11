@@ -1577,7 +1577,8 @@ describe("loadChatHistory retry handling", () => {
     expect(state.chatVerboseLevel).toBeNull();
     expect(getChatHistoryLoadState(state)).toMatchObject({
       phase: "failed",
-      message: "Couldn’t view session history. Ask an admin to grant read access.",
+      message:
+        "This connection doesn’t have read access to chat history. Ask the person who manages your access to grant it.",
       retryable: false,
     });
     expect(state.lastError).toBeNull();

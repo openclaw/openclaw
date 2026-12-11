@@ -138,3 +138,34 @@ it.each<[AudioCase, Expected]>([
     { reason: 'No credentials found for profile "missing-profile"' },
   ],
 ])("runCapability media auth case %# (%j): %j", checkAudioCase);
+
+it("keeps the profile when pinning an implicit video default", async () => {
+  authControl.forceMissingProvider = false;
+  authControl.store = {
+    version: 1,
+    profiles: { "google:work": { type: "api_key", provider: "google", key: "profile-key" } },
+  };
+  const keys: string[] = [];
+  await withTestDir({ prefix: "openclaw-video-profile-" }, async (agentDir) => {
+    const result = await runMediaFixture("video", "openclaw-video-profile", {
+      agentDir,
+      cfg: {
+        models: { providers: { google: { ...remoteProvider, apiKey: "provider-key" } } },
+        tools: { media: { models: [{ provider: "google", profile: "google:work" }] } },
+      },
+      request: { modelOverride: { provider: "google", model: "gemini-3-flash-preview" } },
+      providerRegistry: buildProviderRegistry({
+        google: {
+          id: "google",
+          capabilities: ["video"],
+          describeVideo: async ({ apiKey }) => {
+            keys.push(apiKey);
+            return { text: "A blue frame." };
+          },
+        },
+      }),
+    });
+    expect(result.decision.outcome).toBe("success");
+    expect(keys).toEqual(["profile-key"]);
+  });
+});

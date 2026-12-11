@@ -98,6 +98,12 @@ openclaw config set plugins.entries.acpx.config.nonInteractivePermissions fail
 With the default hybrid reload mode, these changes automatically reload the ACPX
 plugin. See [Config hot reload](/gateway/configuration/hot-reload) for other modes.
 
+Native `acp-…` chat runtimes follow the chat's access instead: in a **Full access**
+chat their tool permission requests run without an OpenClaw approval prompt.
+Without Full access, or with a turn-level exec tightening, each request still
+asks for approval. See
+[Permissions for native chat runtimes](/tools/acp-agents-setup#permissions-for-native-chat-runtimes).
+
 Use `approve-all` as the ACPX break-glass equivalent of a no-prompt harness session. For setup details and failure modes, see [ACP agents setup](/tools/acp-agents-setup#permission-configuration).
 
 ## Choosing a mode

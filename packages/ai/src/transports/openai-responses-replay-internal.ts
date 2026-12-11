@@ -45,25 +45,25 @@ function isEmittedResponsesItem(item: unknown, failedSnapshot = false): boolean 
   );
 }
 
-export function readResponsesRecoveryEvent(event: unknown) {
-  const record = isRecord(event) ? event : undefined;
-  const response = isRecord(record?.response) ? record.response : undefined;
-  return {
-    failure:
-      record?.type === "response.failed"
-        ? response?.error
-        : record?.type === "error"
-          ? (record.error ?? record)
-          : undefined,
-    hasResponseOutput:
-      (Array.isArray(response?.output) &&
-        response.output.some((item) =>
-          isEmittedResponsesItem(item, record?.type === "response.failed"),
-        )) ||
-      isEmittedResponsesItem(record?.item) ||
-      (typeof record?.type === "string" &&
-        (record.type.endsWith(".delta") || record.type.includes("_call"))),
-  };
+export function readResponsesRecoveryFailure(event: Record<string, unknown> | undefined): unknown {
+  return event?.type === "response.failed" && isRecord(event.response)
+    ? event.response.error
+    : event?.type === "error"
+      ? (event.error ?? event)
+      : undefined;
+}
+
+export function hasRecoveryOutput(event: Record<string, unknown> | undefined): boolean {
+  const response = isRecord(event?.response) ? event.response : undefined;
+  return (
+    (Array.isArray(response?.output) &&
+      response.output.some((item) =>
+        isEmittedResponsesItem(item, event?.type === "response.failed"),
+      )) ||
+    isEmittedResponsesItem(event?.item) ||
+    (typeof event?.type === "string" &&
+      (event.type.endsWith(".delta") || event.type.includes("_call")))
+  );
 }
 
 export function isInvalidEncryptedContentError(error: unknown): boolean {
@@ -214,7 +214,7 @@ export async function createResponsesStreamWithRecovery(params: {
     const reader = body.getReader();
     let terminal = false;
     let firstFrame = true;
-    const decoder = decodeSseFrames();
+    const decoder = decodeSseFrames((frame) => frame);
     try {
       // Frame parsing stays synchronous within each read; this owner retains terminal draining.
       frames: for (let next = decoder.next(); !next.done;) {
@@ -222,7 +222,7 @@ export async function createResponsesStreamWithRecovery(params: {
           next = decoder.next(await reader.read());
           continue;
         }
-        const { frame } = next.value;
+        const frame = next.value;
         let eventName: string | null = null;
         let data: string | undefined;
         let start = 0;
@@ -485,8 +485,9 @@ export async function createResponsesStreamWithRecovery(params: {
               ? await params.wrapStream({ ...current, stream: providerStream })
               : providerStream;
             for await (const event of preparedStream) {
-              const { failure, hasResponseOutput } = readResponsesRecoveryEvent(event);
-              outputObserved ||= hasResponseOutput;
+              const record = isRecord(event) ? event : undefined;
+              outputObserved ||= hasRecoveryOutput(record);
+              const failure = readResponsesRecoveryFailure(record);
               if (
                 isRecord(failure) &&
                 params.canRetryStream?.() === true &&

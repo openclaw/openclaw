@@ -83,6 +83,7 @@ export type SessionEventReceipt = {
 export type SessionEventTarget = {
   /** A queued manual wake must still meet its creating RPC's grant at the fresh start. */
   requiredQueuedStartScope?: "operator.write";
+  capturedEmptyDefaultMain?: true;
   /** Host-captured producer authority, never a structural plugin input. */
   assertCurrent?: () => void;
   /** Captured internal-only completion policy for a retained producer. */

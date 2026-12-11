@@ -200,7 +200,7 @@ const QA_TELEGRAM_PREPARED_DELIVERY_RE = /Telegram prepared delivery QA: (\{[^\n
 const QA_TELEGRAM_POLICY_HOT_RELOAD_RE =
   /^Write (40|12) numbered plain-text lines\. Every line must contain (TG-RELOAD-(?:root|account)-[0-9a-f]{8}(?:-NEXT)?) and the words ((?:hot reload|new policy) keeps this conversation connected)\. Finish with a separate final line containing \2-END\. Do not use tools, Markdown, or explicit reply tags\.$/u;
 
-function readTelegramPolicyHotReloadPrompt(prompt: string) {
+export function readTelegramPolicyHotReloadPrompt(prompt: string) {
   const match = QA_TELEGRAM_POLICY_HOT_RELOAD_RE.exec(stripInboundMetadata(prompt));
   const lineCount = Number(match?.[1]);
   const marker = match?.[2];
@@ -226,11 +226,10 @@ function buildTelegramPolicyHotReloadEvents(prompt: string): StreamEvent[] | und
     (_, index) => `${index + 1}. ${marker} ${phrase}`,
   );
   const text = [...lines, `${marker}-END`].join("\n");
-  return buildStreamingFinalAnswerEvents(
-    "msg_mock_telegram_policy_hot_reload",
-    text,
-    lineCount === 40 ? lines[0] : text,
-  );
+  const id = "msg_mock_telegram_policy_hot_reload";
+  return lineCount === 40
+    ? buildAssistantEvents([{ id, phase: "final_answer", streamDeltas: lines.slice(0, 1), text }])
+    : buildStreamingFinalAnswerEvents(id, text);
 }
 
 export function resolveTelegramChannelStreamingPause(

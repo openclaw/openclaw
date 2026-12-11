@@ -8,6 +8,7 @@ import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider
 import { normalizeTalkTransport } from "../../../../../src/talk/talk-session-controller.js";
 import { VOICE_TRANSCRIPT_QUEUE_POLICY } from "../../../../../src/talk/voice-transcript.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
@@ -118,7 +119,9 @@ export class RealtimeTalkSession {
       this.closed = false;
       this.callbacks.onStatus?.("connecting", t("chat.voice.preparing"));
       if (this.localOptions.talkChimes) {
-        const { TalkChimes: Chimes } = await import("./chimes.ts").catch(() => ({
+        const { TalkChimes: Chimes } = await retryControlUiImport(
+          () => import("./chimes.ts"),
+        ).catch(() => ({
           TalkChimes: undefined,
         }));
         if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
@@ -132,7 +135,7 @@ export class RealtimeTalkSession {
         }
       }
       if (this.localOptions.split) {
-        const { SplitTalkTransport } = await import("./split.ts");
+        const { SplitTalkTransport } = await retryControlUiImport(() => import("./split.ts"));
         if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {
           return;
         }
@@ -168,7 +171,7 @@ export class RealtimeTalkSession {
         return;
       }
       const [{ createRealtimeTalkTransport }, providerVideoCapable] = await Promise.all([
-        import("./transport.runtime.ts"),
+        retryControlUiImport(() => import("./transport.runtime.ts")),
         this.resolveVideoCapability(),
       ]);
       if (this.closed || lifecycleGeneration !== this.lifecycleGeneration) {

@@ -4,6 +4,7 @@ import {
   serializeDiscordAudioError,
   type DiscordAudioCommand,
   type DiscordAudioEvent,
+  type DiscordAudioFrame,
   type DiscordAudioWorkerOptions,
 } from "./audio-worker-protocol.js";
 import { createDiscordOpusPlaybackStream, decodeOpusStreamChunks } from "./audio.js";
@@ -401,7 +402,7 @@ export class DiscordAudioWorker {
     this.finalizeLater(capture, true);
     const input = new PassThrough({ objectMode: true });
     const recordingClock = new BigInt64Array(recordingEpoch);
-    const receipts = new WeakMap<Buffer, { receivedAt: number; recordingEpoch: bigint }>();
+    const receipts = new WeakMap<Buffer, Omit<DiscordAudioFrame, "pcm">>();
     let failed = false;
     let abortReported = false;
     let decodedFrames = 0;
@@ -458,8 +459,9 @@ export class DiscordAudioWorker {
       }
       capture.pendingPackets += 1;
       capture.pendingBytes += packet.length;
-      const owned = Buffer.from(packet);
+      const owned = Buffer.from(new Uint8Array(packet).buffer);
       receipts.set(owned, {
+        packet: owned,
         receivedAt: Date.now(),
         recordingEpoch: Atomics.load(recordingClock, 0),
       });
@@ -486,7 +488,7 @@ export class DiscordAudioWorker {
             this.post({
               type: "capture-frame",
               id,
-              frame: { pcm, packet, ...receipt },
+              frame: { pcm, ...receipt },
             });
           }
           // A socket backlog must yield to the SDK packet clock, not drain in an

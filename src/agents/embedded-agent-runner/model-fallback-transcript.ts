@@ -4,7 +4,10 @@ import { getActiveAgentRunDelegatedAuthority } from "../../infra/agent-run-regis
 import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
-import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
+import {
+  MODEL_FALLBACK_NOTICE_KIND,
+  type ModelFallbackNotice,
+} from "../../shared/model-fallback-notice.js";
 import type { FailoverReason } from "../failover/signal.js";
 import type { EmbeddedAgentRunEntryParams } from "./run-entry.types.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
@@ -14,7 +17,14 @@ const log = createSubsystemLogger("model-fallback");
 /** Record an operational fact through the existing run owner, never a provider input. */
 export async function persistModelFallbackTranscriptNotice(
   params: EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,
-  notice: { from: string; to: string; backup?: string; reason?: FailoverReason; position: number },
+  notice: {
+    from: string;
+    to: string;
+    backup?: string;
+    reason?: FailoverReason;
+    position: number;
+    requestedFastMode?: ModelFallbackNotice["requestedFastMode"];
+  },
   assertRunCurrent: () => void,
 ): Promise<boolean> {
   const { identity, preparedRunAdmission } = params;
@@ -79,6 +89,9 @@ export async function persistModelFallbackTranscriptNotice(
               runId: identity.runId,
               fromModel,
               toModel,
+              ...(notice.requestedFastMode !== undefined
+                ? { requestedFastMode: notice.requestedFastMode }
+                : {}),
               ...(reason ? { reason } : {}),
             },
       }),

@@ -6,7 +6,10 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
-import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import {
+  resolveCompatibleAgentRuntimeForProvider,
+  resolveSessionRuntimeOverrideForProvider,
+} from "../../agents/session-runtime-compat.js";
 import {
   resolveAgentIdFromSessionKey,
   resolveFreshSessionTotalTokens,
@@ -187,6 +190,7 @@ export async function runMemoryFlushIfNeeded(
 
   const shouldFlushMemory =
     params.recoveryContextTokenBudget !== undefined ||
+    params.compactionPending === true ||
     shouldRunPreflightCompaction({
       entry,
       tokenCount: tokenCountForFlush,
@@ -286,6 +290,7 @@ export async function runMemoryFlushIfNeeded(
       sourceSessionKey: params.sessionKey,
       sourceSessionId: entry?.sessionId,
     });
+    const pinnedHarnessId = resolveSessionPinnedHarnessId(entry);
     const flushExecution = await runEmbeddedAgentEntry({
       preparedRunAdmission,
       modelResolve: {
@@ -315,7 +320,7 @@ export async function runMemoryFlushIfNeeded(
         resolveRuntimeOverride: (provider) =>
           resolveSessionRuntimeOverrideForProvider({
             provider,
-            entry,
+            entry: { agentRuntimeOverride: entry?.agentRuntimeOverride },
             cfg: params.cfg,
           }),
       },
@@ -325,6 +330,9 @@ export async function runMemoryFlushIfNeeded(
       runCandidate: async (provider, model, runOptions) => {
         stallGuard?.setModel(provider, model);
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
+        const keepPin =
+          !sessionRuntimeOverride ||
+          (sessionRuntimeOverride === pinnedHarnessId && sessionRuntimeOverride !== "openclaw");
         const candidateThinking = resolveRunThinkingForFallbackCandidate({
           sessionThinkLevel: entry?.thinkingLevel,
           cfg: params.cfg,
@@ -358,7 +366,13 @@ export async function runMemoryFlushIfNeeded(
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
           ...stallGuard?.runObservers(deferredLifecycle.signal),
-          agentHarnessId: resolveSessionPinnedHarnessId(entry),
+          agentHarnessId: keepPin
+            ? resolveCompatibleAgentRuntimeForProvider({
+                provider,
+                runtime: pinnedHarnessId,
+                cfg: params.cfg,
+              })
+            : undefined,
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           sandboxSessionKey: sourcePolicySessionKey,
           memoryAudience: flushMemoryAudience,
@@ -417,7 +431,9 @@ export async function runMemoryFlushIfNeeded(
     ) {
       throw new Error("no persistence tool call succeeded");
     }
-    return await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
+    return params.compactionPending
+      ? { sessionEntry: entry, outcome: "completed" }
+      : await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
   } catch (error) {
     if (error instanceof MemoryFlushToolsUnavailableError) {
       memoryFlushLog.debug(error.message);

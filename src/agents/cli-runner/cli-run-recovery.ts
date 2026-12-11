@@ -1,4 +1,6 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
+import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import {
   isCliSessionInvalidatingFailoverReason,
   resolveCliSessionAuthMismatch,
@@ -7,10 +9,11 @@ import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
 import { runCliCleanup } from "./cleanup.js";
 import { isCliReusedProcessAuthFailure } from "./exit-error.js";
+import { CLI_FORK_HISTORY_REFUSAL } from "./history-boundary.js";
 import { cliBackendLog } from "./log.js";
 import {
-  buildCliSessionHistoryPrompt,
   loadCliSessionPromptContext,
+  prepareCliSessionHistoryInput,
   resolveAutoCliSessionReseedHistoryChars,
 } from "./session-history.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
@@ -126,15 +129,16 @@ export async function runCliRecovery<TAttempt>(params: {
       return deliveredFailure;
     }
     runParams.assertCurrent?.();
-    if (
+    const restoreFork =
       runParams.controlOperation === "fork" &&
       runParams.sessionManager &&
       isFailoverError(err) &&
-      isCliSessionInvalidatingFailoverReason(err.reason)
-    ) {
+      isCliSessionInvalidatingFailoverReason(err.reason);
+    const prepareForkHistory = async (signal?: AbortSignal) => {
       const { reseedMessages } = await loadCliSessionPromptContext({
         sessionManager: runParams.sessionManager,
-        abortSignal: runParams.abortSignal,
+        abortSignal: signal,
+        recoverForkImages: context.executionTarget.kind === "plugin",
         rawTranscriptReseedReason: resolveCliSessionAuthMismatch({
           binding: runParams.cliSessionBinding,
           authProfileId: context.effectiveAuthProfileId,
@@ -142,14 +146,21 @@ export async function runCliRecovery<TAttempt>(params: {
           authEpochVersion: context.authEpochVersion,
         }),
       });
-      context.openClawHistoryPrompt = buildCliSessionHistoryPrompt({
+      const historyInput = await prepareCliSessionHistoryInput({
         messages: reseedMessages,
         prompt: runParams.prompt,
+        workspaceDir: context.workspaceDir,
+        config: runParams.config,
+        abortSignal: signal,
         maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(
           context.contextWindowInfo?.tokens ?? 0,
         ),
       });
-    }
+      if (!historyInput) {
+        throw err;
+      }
+      Object.assign(context, historyInput);
+    };
     let recoveryError = err;
     let forkAttempted = false;
     for (const forkResume of [true, false]) {
@@ -178,7 +189,7 @@ export async function runCliRecovery<TAttempt>(params: {
         : resumeRefused ||
           shouldRetryFreshCliSessionAfterFailover({
             error: recoveryError,
-            hasHistoryPrompt: Boolean(context.openClawHistoryPrompt),
+            hasHistoryPrompt: Boolean(context.openClawHistoryPrompt || restoreFork),
             recoveryPolicy: context.preparedBackend.backend.freshSessionRecovery,
           });
       if (!eligible) {
@@ -197,6 +208,22 @@ export async function runCliRecovery<TAttempt>(params: {
           return remaining;
         };
         let retryTimeoutMs = remainingBudget();
+        if (restoreFork && !forkResume) {
+          if (runParams.cliForkHistorySource && !context.cliHistoryAdmission?.replaysHistory) {
+            throw new Error(CLI_FORK_HISTORY_REFUSAL, { cause: err });
+          }
+          const deadline = buildTimeoutAbortSignal({
+            timeoutMs: retryTimeoutMs,
+            signal: runParams.abortSignal,
+            logTimeout: false,
+          });
+          await racePromiseWithAbortSignal(
+            () => prepareForkHistory(deadline.signal),
+            deadline.signal,
+            () => runParams.abortSignal?.reason ?? recoveryError,
+          ).finally(deadline.cleanup);
+          retryTimeoutMs = remainingBudget();
+        }
         if (
           prepareRetry &&
           !(await prepareRetry.call(runParams, {

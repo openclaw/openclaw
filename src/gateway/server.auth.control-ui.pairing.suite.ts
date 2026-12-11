@@ -404,6 +404,88 @@ export function registerControlUiPairingSuite(): void {
     restoreGatewayToken(prevToken);
   });
 
+  test.each([
+    { name: "direct loopback", proxied: false, autoApproveLocal: undefined, approved: true },
+    { name: "trusted proxy", proxied: true, autoApproveLocal: undefined, approved: false },
+    {
+      name: "local auto-approval disabled",
+      proxied: false,
+      autoApproveLocal: false,
+      approved: false,
+    },
+  ])(
+    "handles Control UI metadata upgrades with $name",
+    async ({ proxied, autoApproveLocal, approved }) => {
+      const { mutateConfigFile } = await import("../config/config.js");
+      const { getPairedDevice, listDevicePairing } = await import("../infra/device-pairing.js");
+      const proxyOrigin = "http://127.0.0.1:18789";
+      if (proxied) {
+        testState.gatewayControlUi = { allowedOrigins: [proxyOrigin] };
+      }
+      await mutateConfigFile({
+        mutate(config) {
+          config.gateway = {
+            ...config.gateway,
+            ...(proxied
+              ? { trustedProxies: ["127.0.0.1"], controlUi: { allowedOrigins: [proxyOrigin] } }
+              : {}),
+            nodes: { ...config.gateway?.nodes, pairing: { autoApproveLocal } },
+          };
+        },
+        afterWrite: { mode: "auto" },
+      });
+      const { identity, identityPath } = await seedApprovedOperatorReadPairing({
+        identityPrefix: "openclaw-control-ui-metadata-",
+        clientId: CONTROL_UI_CLIENT.id,
+        clientMode: CONTROL_UI_CLIENT.mode,
+        displayName: "control-ui-metadata-upgrade",
+        platform: "previous-platform",
+      });
+
+      await withControlUiServer(async ({ port }) => {
+        const socket = await openWs(port, {
+          origin: proxied ? proxyOrigin : originForPort(port),
+          ...(proxied ? { "x-forwarded-for": "203.0.113.50" } : {}),
+        });
+        try {
+          const response = await connectReq(socket, {
+            token: "secret",
+            scopes: ["operator.read"],
+            client: CONTROL_UI_CLIENT,
+            device: await buildSignedDeviceForIdentity({
+              identityPath,
+              client: CONTROL_UI_CLIENT,
+              scopes: ["operator.read"],
+              nonce: await readConnectChallengeNonce(socket),
+            }),
+          });
+          expect(response.ok).toBe(approved);
+          const pending = (await listDevicePairing()).pending.filter(
+            (entry) => entry.deviceId === identity.deviceId,
+          );
+          const paired = await getPairedDevice(identity.deviceId);
+          if (approved) {
+            expect(pending).toHaveLength(0);
+            expect(paired?.platform).toBe(CONTROL_UI_CLIENT.platform);
+          } else {
+            expect(response.error?.details).toMatchObject({
+              code: "PAIRING_REQUIRED",
+              reason: "metadata-upgrade",
+            });
+            expect(pending).toHaveLength(1);
+            expect(pending[0]).toMatchObject({
+              platform: CONTROL_UI_CLIENT.platform,
+              silent: false,
+            });
+            expect(paired?.platform).toBe("previous-platform");
+          }
+        } finally {
+          socket.close();
+        }
+      });
+    },
+  );
+
   test("silently repairs malformed persisted access lists on local re-approval", async () => {
     const { getPairedDevice } = await import("../infra/device-pairing.js");
     const { identity, identityPath } = await seedApprovedOperatorReadPairing({

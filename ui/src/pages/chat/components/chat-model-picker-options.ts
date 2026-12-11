@@ -168,6 +168,7 @@ export function prepareChatModelPickerPanel(
     keys: readonly string[];
     opening: { keys: readonly string[]; selected: string; favoritesTab?: boolean };
   },
+  modelOrder?: ReadonlyMap<string, readonly string[]>,
 ) {
   const defaultModelOption = params.modelOptions.find((option) => option.isDefault);
   const activeModelOption = params.modelOptions.find((option) =>
@@ -225,6 +226,18 @@ export function prepareChatModelPickerPanel(
     ]);
     group.lead = [...promoted, ...group.lead.filter((option) => !promoted.has(option))];
     group.more = group.more.filter((option) => !promoted.has(option));
+    const order = modelOrder?.get(provider);
+    if (order?.length) {
+      const positions = new Map(order.map((ref, index) => [ref, index]));
+      const rank = (option: ChatModelPickerOption) => positions.get(option.value) ?? order.length;
+      const leadLength = group.lead.length;
+      const sorted = [...group.lead, ...group.more].toSorted(
+        (left, right) =>
+          Number(right.isDefault) - Number(left.isDefault) || rank(left) - rank(right),
+      );
+      group.lead = sorted.slice(0, leadLength);
+      group.more = sorted.slice(leadLength);
+    }
   }
   const orderedProviderGroups = [...providerGroups];
   const leadingProvider = leadingModelOption && groupProvider(leadingModelOption);

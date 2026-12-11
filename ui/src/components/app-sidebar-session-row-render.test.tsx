@@ -116,6 +116,38 @@ function mountObservedHost(
   return observed.update;
 }
 
+it("keeps ordinary child-load retries for folded children when expanded", async () => {
+  const key = "agent:main:thread";
+  const folded = "agent:main:subagent:research";
+  const child = {
+    ...projectSidebarSession({ key: "agent:main:notes", label: "Research notes" }),
+    isChild: true,
+  };
+  const { host, container, current, setCurrent } = mountRow(
+    { key },
+    {
+      children: [child],
+      childSessionKeys: [child.key],
+      childLoadParentKeys: [key, folded],
+    },
+  );
+  host.sessionData.childSessionErrorsByParent = new Map([
+    [key, "Could not load child chats"],
+    [folded, "Could not load child chats"],
+  ]);
+  const retry = vi.spyOn(host.sessionData, "retryChildSessions").mockImplementation(() => {});
+  const button = (parentKey: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-retry-child-sessions="${parentKey}"]`);
+  await waitForSolid(() => expect(button(key)).toBeNull());
+  expect(button(folded)).toBeNull();
+  host.sessionProjection.children.toggle(key);
+  setCurrent({ ...current() });
+  await waitForSolid(() => expect(button(folded)).not.toBeNull());
+  expect(button(key)).not.toBeNull();
+  button(folded)!.click();
+  expect(retry).toHaveBeenCalledWith(folded);
+});
+
 it("paints the restored roster and workspace before live data arrives", async () => {
   const { host, dom } = await createCachedHost();
   host.sidebarAgentsMode = "roster";

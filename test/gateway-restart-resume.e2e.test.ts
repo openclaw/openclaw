@@ -2051,6 +2051,24 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           expect(children.sessions).toHaveLength(1);
           expect(children.sessions[0]?.hasActiveRun).toBe(false);
           expect(["queued", "running", "interrupted"]).not.toContain(children.sessions[0]?.status);
+          if (mode === "managed") {
+            const logs = instance.logs();
+            const outcomes = [
+              ...logs.matchAll(/startup restart resume outcome: (\{[^\n]*\})/gu),
+            ].map((match) => JSON.parse(match[1]!));
+            expect(outcomes).toEqual(
+              expect.arrayContaining([
+                { agentId: "other", sessionKey: key(cycle, "tool"), outcome: "resumed" },
+                {
+                  agentId: "main",
+                  sessionKey: key(cycle, "parent"),
+                  outcome: "parked",
+                  reason: "yield-waiting",
+                },
+              ]),
+            );
+            expect(logs).toMatch(/startup restart resume: .*"parked":[1-9]/u);
+          }
           if (cycle === 1) {
             const summary = provider.summaries.find(
               (request) => request.cycle === cycle && request.name === "compact",

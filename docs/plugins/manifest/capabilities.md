@@ -288,6 +288,11 @@ Every plugin should set `activation.onStartup` intentionally. Set it to `true` o
 | `onConfigPaths`    | No       | `string[]`                                           | Root-relative config paths that should include this plugin in startup/load plans when the path is present and not explicitly disabled.                                                      |
 | `onCapabilities`   | No       | `Array<"provider" \| "channel" \| "tool" \| "hook">` | Broad capability hints used by control-plane activation planning. Prefer narrower fields when possible.                                                                                     |
 
+With `activation.agentHarnessesUseProviderId: true`, an unloaded harness in
+`onAgentHarnesses` retains its saved runtime for the provider with the same ID.
+For a different provider, the route policy must explicitly list the runtime in
+`compatibleIds`. Once registered, the harness’s `supports` method checks the selected route.
+
 Activation planner consumers:
 
 - Gateway startup planning uses `activation.onStartup` for explicit startup import.

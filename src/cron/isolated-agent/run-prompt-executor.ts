@@ -28,6 +28,7 @@ import {
 import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
@@ -244,6 +245,12 @@ export function createCronPromptExecutor(
       prompt: promptText,
       messageChannel,
     });
+    const speedModel =
+      resolveSessionSpeedModelRef(
+        params.cfgWithAgentDefaults,
+        params.cronSession.sessionEntry,
+        params.agentId,
+      ) ?? params.liveSelection;
     const fallbackResult = await runEmbeddedAgentEntry({
       preparedRunAdmission: cronAdmission.preparedRunAdmission,
       modelResolve,
@@ -412,6 +419,7 @@ export function createCronPromptExecutor(
           model: modelOverride,
           agentId: params.agentId,
           sessionEntry: params.cronSession.sessionEntry,
+          sessionModel: speedModel,
         });
         // Snapshot mutable session and transcript facts only when the runtime is invoked.
         const buildCommonRunParams = () =>

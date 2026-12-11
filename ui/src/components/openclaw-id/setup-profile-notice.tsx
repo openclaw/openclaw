@@ -6,6 +6,7 @@
 import { createSignal } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { resolveControlUiPaths } from "../../app/browser.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerProfileEnglish } from "../../i18n/locales/en-profile.ts";
 import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
@@ -16,7 +17,7 @@ registerEnglishCatalog(registerOpenClawIdDialogsEnglish);
 registerEnglishCatalog(registerProfileEnglish);
 
 // The device sign-in dialog loads on demand.
-const loadDeviceSignIn = () => import("./device-sign-in-dialog.tsx");
+const loadDeviceSignIn = () => retryControlUiImport(() => import("./device-sign-in-dialog.tsx"));
 
 /** Why the admin's profile isn't linked after setup, and whether a sign-in here can link it. */
 export type ProfileNotice = { message: string; canLink: boolean };

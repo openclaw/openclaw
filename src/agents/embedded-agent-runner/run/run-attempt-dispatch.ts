@@ -90,8 +90,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   params.assertModelInput?.(effectiveModel);
-  const { resumeAfterEngineCompaction } = sessionPromptState.activePrompt;
+  const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
   delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
+  delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
     startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.workspace);
@@ -505,6 +506,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     // the accepted candidate boundary to that owner.
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     skipPreparedUserTurnMessage,
+    afterRepetition,
     replayCurrentTranscript: sessionPromptState.activePrompt.replayCurrentTranscript,
     currentInboundEventKind: params.currentInboundEventKind,
     currentInboundContext: params.currentInboundContext,

@@ -2,12 +2,13 @@ import { asNullableRecord, readStringField } from "@openclaw/normalization-core/
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import type { ChannelAccountSnapshot } from "../../api/types.ts";
+import type { OpenClawModalDialog } from "../../components/modal-dialog.tsx";
 import { ChannelIcon } from "../../components/solid/channel-icon.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import "../../components/modal-dialog.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { channelSnapshotEntryIsActive, resolveChannelAccounts } from "../../lib/channels/index.ts";
-import "../../components/modal-dialog.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -283,18 +284,30 @@ export function renderChannelDetail(params: {
   label: string;
   pluginIconUrl?: string;
   props: ChannelsProps;
+  returnFocusTarget?: () => HTMLButtonElement | null;
   onClose: () => void;
   onSetup: () => void;
 }): JSX.Element {
   const owned = () => params.props.presentation.details.has(params.channelId);
+  let dialog: OpenClawModalDialog;
+  function closeDetail() {
+    const target = params.returnFocusTarget?.();
+    if (target) {
+      dialog.setReturnFocusTarget(target);
+    }
+    params.onClose();
+  }
   return (
     <openclaw-modal-dialog
+      ref={(element) => {
+        dialog = element;
+      }}
       label={params.label}
       style={{ "--openclaw-modal-width": "640px" }}
       onModal-cancel={(event: Event) => {
         // The selected channel owns this dialog; closing may still ask about unsaved edits.
         event.preventDefault();
-        params.onClose();
+        closeDetail();
       }}
     >
       <div class="oc-dialog channels-detail">
@@ -314,7 +327,7 @@ export function renderChannelDetail(params: {
             icon="x"
             label={t("common.close")}
             tooltip={false}
-            onClick={() => params.onClose()}
+            onClick={closeDetail}
           />
           <ChannelDetailStatus channelId={params.channelId} props={params.props} />
         </div>

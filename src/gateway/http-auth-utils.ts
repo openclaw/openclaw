@@ -74,7 +74,7 @@ import {
   hasGatewayDelegationClaim,
 } from "./trusted-proxy-delegation.js";
 
-export { getBearerToken, getHeader } from "./http-header-value.js";
+export { getHeader } from "./http-header-value.js";
 
 export type AuthorizedGatewayHttpRequest = AuthenticatedHttpUserProfile & {
   authMethod?: GatewayAuthResult["method"];

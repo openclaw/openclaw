@@ -161,7 +161,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
 const RETAINED_WITH_NAVIGATION = 1;
 
 function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_events">) {
-  return (
+  return [
     eb
       .case()
       .when(eb.and([eb("event_json", "is", null), eb("event_zstd", "is", null)]))
@@ -174,8 +174,14 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
       .when(eb(eb.fn<number>("octet_length", ["event_json"]), "<=", MAX_COMPRESSED_EVENT_BYTES))
       .then(eb.ref("event_json"))
       .end()
-      .as("candidate")
-  );
+      .as("candidate"),
+    eb
+      .case()
+      .when(eb.and([eb("event_json", "is", null), eb("navigation_json", "is", null)]))
+      .then(eb.ref("event_utf8_bytes"))
+      .end()
+      .as("event_utf8_bytes"),
+  ];
 }
 
 /** Bound discovery even when no archive needs cleanup; cursors wrap to revisit interrupted work. */
@@ -238,7 +244,7 @@ function selectSessionColdCleanupSessions(
         .orderBy("seq")
         .limit(remainingRows);
       // Apply the row budget before filtering so stripped events still advance discovery.
-      const page = events.select(["seq", "event_utf8_bytes"]);
+      const page = events.select("seq");
       const rows = filterCleanupPage
         ? iterateSqliteQuerySync(
             database.db,

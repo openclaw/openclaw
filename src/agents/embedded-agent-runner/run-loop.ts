@@ -164,7 +164,7 @@ export async function runPreparedEmbeddedLoop(
   let lastRunPromptUsage: ReturnType<typeof normalizeUsage> | undefined;
   let overloadProfileRotations = 0;
   const terminalRetryState = createEmbeddedRunTerminalRetryState(
-    params.toolBindings?.knowledge_scribe === "memory",
+    params.toolBindings?.knowledge_scribe,
   );
   // Keep the idle-timeout cost breaker across attempts and auth-profile retries.
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };

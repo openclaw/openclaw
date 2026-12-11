@@ -274,9 +274,12 @@ export async function resolveInstalledPackageFrontend(root: string) {
     !("packageRoot" in resident) ||
     frontend.packageRoot === resident.packageRoot ||
     !selected.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep) ||
-    (await resolveUpdateInstallKind(root)) !== "package" ||
-    (await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, 10_000)) !== "npm"
+    (await resolveUpdateInstallKind(root)) !== "package"
   ) {
+    return undefined;
+  }
+  const manager = await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, 10_000);
+  if (manager !== "npm" && manager !== "bun") {
     return undefined;
   }
   const [version, selectedVersion, buildId, selectedBuildId] = await Promise.all([

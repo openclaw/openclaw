@@ -213,12 +213,17 @@ it.each(["finished", "new turn"])(
     row.goal.status = "active";
     host.chatRunId = "original-turn";
     host.chatSending = true;
+    const draft = host.chatMessage;
     const pending = dialogs.track(handleSendChat(host));
     await waitForConfirmDialogActions();
     host.chatRunId = transition === "finished" ? null : "newer-turn";
     host.chatSending = transition !== "finished";
     await answer("Replace objective");
     expect(await pending).toBe(false);
+    expect(host.chatError).toBe(
+      "OpenClaw left your draft unchanged because the goal or the active reply changed. Review this chat before trying again.",
+    );
+    expect(host.chatMessage).toBe(draft);
     expect(requestCalls(host.request, "sessions.goal.update")).toHaveLength(0);
   },
 );

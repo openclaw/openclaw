@@ -5,6 +5,8 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { coerceConfig, resolveConfigForRead } from "../config/io.read-helpers.js";
+import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { inspectLocalAudioSelection } from "../media-understanding/local-audio.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
@@ -975,26 +977,53 @@ describe("capability cli", () => {
     },
   );
 
-  it("cancels pending audio probe execution before transcription", async () => {
-    const scope = new AsyncWorkScope();
-    const probe = await import("../media/media-probe.js");
-    const { spawnCommand } = await import("../process/exec-spawn.js");
-    let canceled = false;
-    vi.spyOn(probe, "probeAudioWebmMime").mockImplementationOnce(async () => {
-      const child = spawnCommand([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
-        reject: false,
-        stdio: "ignore",
-        timeout: 2_000,
-      });
-      scope.beginClose();
-      canceled = (await child).isCanceled;
-      return undefined;
+  it("routes audio-only MP4 to transcription", async () => {
+    const { selectAttachments } = await import("../media-understanding/attachments.select.js");
+    const ffmpeg = await import("../media/ffmpeg-exec.js");
+    vi.spyOn(ffmpeg, "runFfprobe").mockResolvedValueOnce(
+      JSON.stringify({ streams: [{ index: 0, codec_type: "audio" }] }),
+    );
+    const filePath = path.join(tempDirs.make("infer-audio-mp4-"), "recording.mp4");
+    await fs.writeFile(filePath, "audio fixture");
+    mocks.transcribeAudioFile.mockImplementationOnce(async ({ filePath: selectedPath, mime }) => ({
+      text: selectAttachments({
+        capability: "audio",
+        attachments: [{ index: 0, path: selectedPath, mime }],
+      }).selected.length
+        ? "meeting notes"
+        : undefined,
+    }));
+    await runCapability("audio", "transcribe", "--file", filePath, "--json");
+    expect(firstJsonOutput()).toMatchObject({
+      outputs: [{ text: "meeting notes", kind: "audio.transcription" }],
     });
-    await scope.track(() => runCapability("audio", "transcribe", "--file", "memo.webm", "--json"));
-    expect(canceled).toBe(true);
-    expect(mocks.transcribeAudioFile).not.toHaveBeenCalled();
-    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
   });
+
+  it.each(["webm", "mp4"])(
+    "cancels pending %s audio probe execution before transcription",
+    async (extension) => {
+      const scope = new AsyncWorkScope();
+      const probe = await import("../media/media-probe.js");
+      const { spawnCommand } = await import("../process/exec-spawn.js");
+      let canceled = false;
+      vi.spyOn(probe, "probeAudioContainerMime").mockImplementationOnce(async () => {
+        const child = spawnCommand([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+          reject: false,
+          stdio: "ignore",
+          timeout: 2_000,
+        });
+        scope.beginClose();
+        canceled = (await child).isCanceled;
+        return undefined;
+      });
+      await scope.track(() =>
+        runCapability("audio", "transcribe", "--file", `memo.${extension}`, "--json"),
+      );
+      expect(canceled).toBe(true);
+      expect(mocks.transcribeAudioFile).not.toHaveBeenCalled();
+      expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+    },
+  );
 
   it("defaults tts status to gateway transport", async () => {
     await runCapability("tts", "status", "--json");
@@ -1018,6 +1047,7 @@ describe("capability cli", () => {
 
   it.each<[string, string[], string?, string?, number?]>([
     ["describe", ["https://cdn.example.com/clip%2Emp4?download=1#preview"]],
+    ["describe", ["https://example.com/photo.png"], "ollama/qwen2.5vl:7b"],
     [
       "describe",
       ["https://example.com/photo.png"],
@@ -1064,16 +1094,39 @@ describe("capability cli", () => {
     },
   );
 
-  it("resolves the configured vision header before describing the image", async () => {
+  it.each(["default", "header", "bearer"])("uses the selected vision %s", async (auth) => {
+    const separate = auth !== "default";
     const ref = { source: "env", provider: "default", id: "TEST_VISION_HEADER" } as const;
-    mocks.loadConfig.mockReturnValue({
-      tools: { media: { image: { request: { headers: { Authorization: ref } } } } },
-    });
+    const request =
+      auth === "bearer"
+        ? {
+            headers: { authorization: "$UNUSED_VISION_HEADER" },
+            auth: { mode: "authorization-bearer", token: "fixture-vision-header" },
+          }
+        : { headers: { Authorization: ref } };
+    const image = {
+      baseUrl: "https://default.example",
+      request: {
+        headers: {
+          Authorization: separate ? { ...ref, id: "UNUSED_VISION_HEADER" } : "$TEST_VISION_HEADER",
+        },
+      },
+    };
+    const model = {
+      provider: "ollama",
+      model: "vision",
+      capabilities: ["image"],
+      ...(separate && { baseUrl: "https://selected.example", request }),
+    };
+    const read = resolveConfigForRead({ tools: { media: { image, models: [model] } } }, {});
+    const config = coerceConfig(read.resolvedConfigRaw);
+    setConfigResolutionFacts(config, read.resolutionFacts);
+    mocks.loadConfig.mockReturnValue(config);
     const { resolveCommandConfigWithSecrets } = await vi.importActual<
       typeof import("./command-config-resolution.js")
     >("./command-config-resolution.js");
     const resolver = await import("./command-config-resolution.js");
-    vi.mocked(resolver.resolveCommandConfigWithSecrets).mockImplementationOnce((params) =>
+    vi.mocked(resolver.resolveCommandConfigWithSecrets).mockImplementation((params) =>
       resolveCommandConfigWithSecrets({ ...params, localGatewayAbsent: true }),
     );
     const { redactCaptureText } = await import("../proxy-capture/header-redaction.js");
@@ -1081,6 +1134,7 @@ describe("capability cli", () => {
       await import("../logging/secret-redaction-registry.js");
     const previous = captureSecretRedactionRegistrySnapshot();
     vi.stubEnv("TEST_VISION_HEADER", "Bearer fixture-vision-header");
+    vi.stubEnv("UNUSED_VISION_HEADER", undefined);
     try {
       await runCapability(
         "image",
@@ -1091,10 +1145,22 @@ describe("capability cli", () => {
         "ollama/vision",
         "--json",
       );
+      const call = firstImageDescribeWithModelCall();
+      const media = call?.cfg.tools?.media;
+      const { resolveImageRequestEndpoint } = await import("../media-understanding/resolve.js");
       expect(
-        firstImageDescribeWithModelCall()?.cfg.tools?.media?.image?.request?.headers?.Authorization,
-      ).toBe("Bearer fixture-vision-header");
-      expect(redactCaptureText("echo: fixture-vision-header")).toBe("echo: [REDACTED]");
+        await resolveImageRequestEndpoint(
+          media?.image,
+          media?.models?.[0],
+          call?.resolveModelRequest,
+        ),
+      ).toEqual({
+        baseUrl: model.baseUrl ?? image.baseUrl,
+        headers: { Authorization: "Bearer fixture-vision-header" },
+      });
+      if (auth !== "bearer") {
+        expect(redactCaptureText("echo: fixture-vision-header")).toBe("echo: [REDACTED]");
+      }
     } finally {
       installSecretRedactionRegistrySnapshot(previous);
       vi.unstubAllEnvs();

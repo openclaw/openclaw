@@ -17,6 +17,7 @@ type CronStatusState = Pick<
   | "cronAgentId"
   | "cronEditingJob"
   | "cronStatus"
+  | "cronStatusError"
   | "cronError"
   | "cronMutations"
 >;
@@ -89,6 +90,7 @@ export async function loadCronStatus(
     const res = await readCronStatus(client);
     if (isCurrent()) {
       state.cronStatus = res;
+      state.cronStatusError = null;
     }
   } catch (err) {
     if (!isCurrent() || !request.reportErrors || (opts?.coalesce && request.queued)) {
@@ -103,11 +105,11 @@ export async function loadCronStatus(
         return;
       }
       state.cronStatus = null;
-      state.cronError = message;
+      state.cronStatusError = message;
     } else {
-      state.cronError = formatUiError(err);
+      state.cronStatusError = formatUiError(err);
     }
-    return state.cronError;
+    return state.cronStatusError;
   } finally {
     await selectedJobRead;
     const reload = isCurrent();

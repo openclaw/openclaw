@@ -159,6 +159,11 @@ it("names the pane's agent in Browser and keeps a localized fallback when access
   await expectDescription("the agent");
   expect(mount.querySelector("openclaw-browser-panel")).toBe(panel);
   state.browserPanelAvailable = false;
+  state.browserPanelUnavailableReason = "disconnected";
+  expect(
+    sidebarPanelDefinitions(sidebarPanelFixtureParams(state)).find(({ slot }) => slot === "browser")
+      ?.unavailableReason,
+  ).toBe("This Browser panel needs a Gateway connection to open.");
   await render("writer");
   await expectDescription("the agent");
   expect(mount.querySelector("openclaw-browser-panel")).toBeNull();
@@ -625,14 +630,16 @@ it.each(["Files", "minimized"] as const)(
     expect(state.sidebarLayout).toEqual(layout);
     expect(isSidebarSlotVisible(state.sidebarLayout, "detail")).toBe(false);
     if (presentation === "Files") {
-      expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
-        "Attachment in Files",
+      await waitForSolid(() =>
+        expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
+          "Attachment in Files",
+        ),
       );
     }
     state.sessionWorkspaceState!.activePreviewId = `file:${preview.file.path}`;
     state.updateSidebarLayout(openSlot(state.sidebarLayout, "workspace"));
     await renderPanels();
-    expect(previewAlt()).toBe("preview.png");
+    await waitForSolid(() => expect(previewAlt()).toBe("preview.png"));
   },
 );
 
@@ -773,7 +780,7 @@ it("shows why a file could not open instead of falling back to the session diff"
   const notice = query(".review-unavailable");
   expect(notice?.getAttribute("role")).toBe("alert");
   expect(notice?.classList.contains("danger")).toBe(true);
-  expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t open file");
+  expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t load this view");
   expect(notice?.querySelector("span")?.textContent).toBe(message);
   expect(notice?.querySelector("img")).toBeNull();
   expect(query("openclaw-session-diff")).toBeNull();

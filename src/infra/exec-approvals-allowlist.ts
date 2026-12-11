@@ -1036,7 +1036,11 @@ async function collectAllowAlwaysPatterns(
   }
   if (isInterpreterLikeAllowlistPattern(candidatePath)) {
     const effectiveArgv = segment.resolution?.effectiveArgv ?? segment.argv;
-    if (params.strictInlineEval !== true || detectInlineEvalArgv(effectiveArgv) !== null) {
+    const strictInlineEval = params.strictInlineEval === true;
+    if (
+      (!strictInlineEval && normalizeExecutableToken(candidatePath) !== "git") ||
+      (strictInlineEval && detectInlineEvalArgv(effectiveArgv) !== null)
+    ) {
       return;
     }
   }

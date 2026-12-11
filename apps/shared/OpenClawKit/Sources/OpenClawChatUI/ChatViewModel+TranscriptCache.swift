@@ -124,20 +124,26 @@ extension OpenClawChatViewModel {
         return self.displayedStreamingAssistantTextUntracked != nil
     }
 
-    func streamingTextShape(_ text: String?) -> [Bool] {
-        let live = self.liveText(text)
-        return [text != nil] + [true, false].map { thinking in
-            live.map { AssistantTextParser.hasVisibleContent(in: $0, includeThinking: thinking) } ?? false
-        }
+    func streamingTextShape(_ text: String?, transcript: inout [OpenClawChatMessage]?) -> [Bool] {
+        let live = self.liveText(text, transcript: &transcript)
+        let segments = live.map { AssistantTextParser.segments(from: $0) } ?? []
+        return [text != nil, !segments.isEmpty, segments.contains { $0.kind == .response }]
     }
 
     func liveText(_ streaming: String?) -> String? {
+        var transcript: [OpenClawChatMessage]?
+        return self.liveText(streaming, transcript: &transcript)
+    }
+
+    private func liveText(_ streaming: String?, transcript: inout [OpenClawChatMessage]?) -> String? {
         guard let text = streaming else { return nil }
         let live = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !live.isEmpty else { return text }
+        let currentTranscript = transcript ?? self.transcriptMessages
+        transcript = currentTranscript
         // Exact recorded text also covers narration and durable-before-stream delivery.
         // Only the partial-prefix case below needs a newly arrived completed reply.
-        let exact = self.transcriptMessages.reversed().prefix { $0.role.lowercased() != "user" }.contains {
+        let exact = currentTranscript.reversed().prefix { $0.role.lowercased() != "user" }.contains {
             $0.role.lowercased() == "assistant" && $0.rawText == live &&
                 (self.streamingAssistantRunID == nil || $0.workRunID == nil ||
                     $0.workRunID == self.streamingAssistantRunID)
@@ -192,12 +198,10 @@ extension OpenClawChatViewModel {
     {
         let transcriptCache = self.transcriptCache
         let outbox = self.outbox
-        let scope = self.outboxBranchScope(for: session)
-        let tip = messages.reversed().compactMap {
-            ChatPayloadDecoding.trimmedNonEmptyString($0.transcriptMessageID)
-        }.first
-        guard transcriptCache != nil || (outbox != nil && scope != nil && tip != nil) else { return }
-        let branchStateTask: Task<OpenClawChatOutboxBranchState?, Never>? = if let outbox, let scope {
+        let scope = outbox == nil ? nil : self.outboxBranchScope(for: session)
+        let tip = scope == nil ? nil : Self.transcriptLeafEntryID(in: messages)
+        guard transcriptCache != nil || tip != nil else { return }
+        let branchStateTask: Task<OpenClawChatOutboxBranchState?, Never>? = if let outbox, let scope, tip != nil {
             Task { await outbox.branchState(for: scope) }
         } else {
             nil
@@ -228,6 +232,15 @@ extension OpenClawChatViewModel {
         }
     }
 
+    private static func transcriptLeafEntryID(in messages: [OpenClawChatMessage]) -> String? {
+        for message in messages.reversed() {
+            if let entryID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) {
+                return entryID
+            }
+        }
+        return nil
+    }
+
     func persistSessionsToCache(_ sessions: [OpenClawChatSessionEntry], agentID: String?) {
         guard let transcriptCache else { return }
         let durableSessions = sessions.map(Self.durableSessionCacheProjection)
@@ -242,7 +255,7 @@ extension OpenClawChatViewModel {
     /// while the live requests are in flight (or failing while offline).
     /// Live history replaces the painted rows wholesale via the normal
     /// applyHistoryPayload reconciliation path.
-    func paintFromCacheIfNeeded(session: SessionSnapshot) {
+    func paintFromCacheIfNeeded(session: SessionSnapshot, transcriptAlreadyRead: Bool = false) {
         guard let transcriptCache else { return }
         if sessions.isEmpty, !hasAppliedLiveSessions {
             let rosterRead = self.sidebarData?.beginRead()
@@ -284,17 +297,22 @@ extension OpenClawChatViewModel {
                 }
             }
         }
-        guard messages.isEmpty, !hasAppliedLiveHistory else { return }
+        guard !transcriptAlreadyRead, messages.isEmpty, !hasAppliedLiveHistory else { return }
         let agentID = Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID)
-        // The cache owns the read; it need not wait for another main-actor turn to start.
-        Task.detached(priority: .userInitiated) { [weak self] in
+        self.transcriptCacheReadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard !Task.isCancelled else { return }
             let cached = await transcriptCache.loadTranscript(sessionKey: session.key, agentID: agentID)
-            guard !cached.isEmpty else { return }
+            guard !Task.isCancelled, !cached.isEmpty else { return }
             await self?.paintCachedTranscript(cached, session: session)
         }
     }
 
-    private func paintCachedTranscript(_ cached: [OpenClawChatMessage], session: SessionSnapshot) {
+    func cancelTranscriptCacheRead() {
+        self.transcriptCacheReadTask?.cancel()
+        self.transcriptCacheReadTask = nil
+    }
+
+    func paintCachedTranscript(_ cached: [OpenClawChatMessage], session: SessionSnapshot) {
         guard self.isCurrentSession(session), !self.hasAppliedLiveHistory, self.messages.isEmpty else { return }
         self.replaceMessages(cached)
         self.isShowingCachedTranscript = true

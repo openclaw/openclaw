@@ -441,7 +441,7 @@ describe("session controller executable pilot", () => {
               case "crash": {
                 // Release test-process resources without changing accepted rows.
                 // No session resume marker or queued-input source map is persisted.
-                const captured = await captureSessionQueuedInputsForRestart(target);
+                const captured = await captureSessionQueuedInputsForRestart(target, [target]);
                 captured.preserve();
                 for (const [id, receipt] of receipts) {
                   await releaseClaim(id);

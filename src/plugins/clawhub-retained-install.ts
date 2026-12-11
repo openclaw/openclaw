@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
+import { readInstalledPackageManifest } from "../infra/package-update-utils.js";
 import { installPluginFromSourceDir } from "./install-package.js";
 import type {
   InstallPluginResult,
@@ -8,13 +9,14 @@ import type {
   PluginInstallPolicyRequest,
 } from "./install-types.js";
 import { auditDeclaredOpenClawHostDependency } from "./plugin-peer-link.js";
+import {
+  buildManagedPluginDependencyStatus,
+  normalizePluginDependencySpecs,
+} from "./status-dependencies-core.js";
+import type { PluginDependencySpecMap } from "./status-dependencies.types.js";
 
-/** Keep retained installs behind the same source policy and installed-package validation. */
 export async function prepareClawHubInstalledRetention(params: {
-  install: Pick<
-    PackageInstallCommonParams,
-    "mode" | "dryRun" | "expectedPluginId" | "onInstallPolicyWarning" | "config" | "logger"
-  > & {
+  install: PackageInstallCommonParams & {
     spec: string;
     retainInstalled?: { record: PluginInstallRecord; installPath: string };
   };
@@ -37,6 +39,7 @@ export async function prepareClawHubInstalledRetention(params: {
     },
   };
   let retainedResult: Extract<InstallPluginResult, { ok: true }> | undefined;
+  let repairDependencies: PluginDependencySpecMap | undefined;
   const retained = params.install.retainInstalled;
   // File-list-only releases still require extraction and verification; a saved
   // observed digest alone is not an attested artifact identity.
@@ -59,7 +62,6 @@ export async function prepareClawHubInstalledRetention(params: {
     const validated = await installPluginFromSourceDir({
       ...params.install,
       sourceDir: retained.installPath,
-      extensionsDir: path.dirname(retained.installPath),
       dryRun: true,
       requirePluginManifest: true,
       trustedSourceLinkedOfficialInstall: params.officialClawHubPackage,
@@ -67,8 +69,24 @@ export async function prepareClawHubInstalledRetention(params: {
       logger: params.install.logger ?? {},
     });
     if (validated.ok && validated.version === params.version) {
-      retainedResult = { ...validated, targetDir: retained.installPath };
+      const { dependencies } = normalizePluginDependencySpecs(
+        readInstalledPackageManifest(retained.installPath) ?? {},
+      );
+      if (
+        validated.artifactInspection?.format === "openclaw" &&
+        !buildManagedPluginDependencyStatus({
+          rootDir: retained.installPath,
+          dependencyRootDir: retained.installPath,
+          dependencies,
+        }).requiredInstalled
+      ) {
+        if (path.resolve(validated.targetDir) === path.resolve(retained.installPath)) {
+          repairDependencies = dependencies;
+        }
+      } else {
+        retainedResult = { ...validated, targetDir: retained.installPath };
+      }
     }
   }
-  return { retainedResult, installPolicyRequest };
+  return { retainedResult, repairDependencies, installPolicyRequest };
 }

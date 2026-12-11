@@ -428,6 +428,17 @@ it("accepts only an explicit Scribe start from the operator UI, without general 
   expect(applyChatSendParticipation(run)).toMatchObject({ ok: false });
   await expectRejected({ toolBindings: { ...start.toolBindings, browser: {} } });
   await expectRejected({ toolBindings: { knowledge_scribe: "other" } });
+  const selected = {
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } },
+  };
+  expect((await normalizeValue({ ...plain, ...selected })).toolBindings).toEqual(
+    selected.toolBindings,
+  );
+  await expectRejected({
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"], agentId: "other" },
+    },
+  });
   await expectRejected(start, { ...humanClient(), internal: { syntheticClient: true } });
   await expectRejected(
     { toolBindings: { ...toolBindings, ...start.toolBindings } },

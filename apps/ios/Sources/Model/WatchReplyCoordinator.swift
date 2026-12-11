@@ -27,12 +27,8 @@ enum WatchMessageLegacyDefaults {
 
     struct Snapshot {
         let legacyImport: OpenClawWatchMessageLegacyImport
-        fileprivate let queueData: Data?
+        let queueData: Data?
         fileprivate let metadataData: Data?
-
-        var hasSource: Bool {
-            self.queueData != nil || self.metadataData != nil
-        }
     }
 
     private static func data(_ key: String, defaults: UserDefaults) throws -> Data? {
@@ -59,14 +55,25 @@ enum WatchMessageLegacyDefaults {
     }
 
     static func finish(_ snapshot: Snapshot, defaults: UserDefaults) throws -> Bool {
-        // Check both keys before removing either. A changed source must remain retryable;
-        // a crash between removals is safe because SQLite retained per-ID import receipts.
         let queueData = try self.data(self.queueKey, defaults: defaults)
         let metadataData = try self.data(self.metadataKey, defaults: defaults)
         guard queueData == snapshot.queueData, metadataData == snapshot.metadataData
         else { return false }
-        self.removeAll(defaults)
+        let ids = snapshot.legacyImport.recentMessageIDs
+        let cleaned: Data? = if ids.isEmpty {
+            nil
+        } else {
+            try JSONSerialization.data(
+                withJSONObject: ["recentMessageIDs": ids, "promptRoutes": []],
+                options: .sortedKeys)
+        }
+        if queueData != nil { defaults.removeObject(forKey: self.queueKey) }
+        if metadataData != cleaned { defaults.set(cleaned, forKey: self.metadataKey) }
         return true
+    }
+
+    static var hasQueuedMessages: Bool {
+        UserDefaults.standard.object(forKey: self.queueKey) != nil
     }
 
     static func removeAll(_ defaults: UserDefaults) {
@@ -142,8 +149,9 @@ final class WatchReplyCoordinator {
         if resetRetryBudget { self.retryAttempts.removeAll() }
         do {
             try await self.journal.recoverInterruptedWork(nowMs: WatchMessagingPayloadCodec.nowMs())
-            try await self.sendPendingReceipts()
-            for entry in try await self.journal.entries() {
+            let snapshot = try await self.journal.recoverySnapshot()
+            self.sendPendingReceipts(snapshot.pendingReceipts)
+            for entry in snapshot.entries {
                 guard let command = entry.command else { continue }
                 // Acceptance already completes quick replies; recovery must not wait for a live Gateway.
                 let acceptedReply = entry.phase == .accepted && command.kind == .quickReply
@@ -353,7 +361,10 @@ final class WatchReplyCoordinator {
     }
 
     private func sendPendingReceipts() async throws {
-        let entries = try await self.journal.pendingReceipts()
+        try await self.sendPendingReceipts(self.journal.pendingReceipts())
+    }
+
+    private func sendPendingReceipts(_ entries: [OpenClawWatchMessageEntry]) {
         self.updateStorageWarning(nil)
         for entry in entries {
             self.sendReceipt(entry)

@@ -9,7 +9,7 @@ import { readPipedStdin } from "./auth-manual-input.js";
 
 /** Collect input without loading local config or opening a credential store. */
 export async function readGatewayApiKeyParams(
-  opts: { provider?: string; agent?: string },
+  opts: { provider?: string; agent?: string; profileId?: string },
   signal: AbortSignal,
 ): Promise<ModelsAuthSetApiKeyParams> {
   let input: string;
@@ -37,5 +37,11 @@ export async function readGatewayApiKeyParams(
   if (!opts.provider) {
     throw new Error("Missing --provider.");
   }
-  return { provider: opts.provider, apiKey, agentId: opts.agent };
+  const profileId = opts.profileId?.trim() || undefined;
+  return {
+    provider: opts.provider,
+    apiKey,
+    ...(profileId ? { profileId } : {}),
+    agentId: opts.agent,
+  };
 }

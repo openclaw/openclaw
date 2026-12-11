@@ -48,13 +48,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountProfiles(client: GatewayBrowserClient) {
+function mountProfiles(
+  client: GatewayBrowserClient,
+  hello = gatewayHelloForMethods(["config.patch", "environments.list"]),
+) {
   const gatewayHarness = createGatewayHarness(client);
-  gatewayHarness.publish(
-    true,
-    client,
-    gatewayHelloForMethods(["config.patch", "environments.list"]),
-  );
+  gatewayHarness.publish(true, client, hello);
   const gateway = Object.assign(gatewayHarness.gateway, {
     connection: { gatewayUrl: "ws://gateway.example.test", token: "", password: "" },
   });
@@ -100,6 +99,46 @@ const operatingSystems = [
 function osSelect(page: Element) {
   return page.querySelector<HTMLSelectElement>('select[aria-label="Operating system"]');
 }
+
+it.each([
+  {
+    hello: gatewayHelloForMethods(["config.get", "environments.list"]),
+    message: "This connection doesn’t support changing cloud device settings.",
+  },
+  {
+    hello: gatewayHelloForMethods(
+      ["config.get", "environments.list", "config.patch"],
+      ["operator.read"],
+    ),
+    message: "You need admin access to manage cloud device profiles.",
+  },
+])("shows the specific Cloud devices management note: $message", async ({ hello, message }) => {
+  const config = { cloudWorkers: { profiles: { worker: machineProfile() } } };
+  const request = createGatewayRequestMock(async (method) => {
+    if (method === "config.get") {
+      return configSnapshot(config, "fixture");
+    }
+    if (method === "environments.list") {
+      return { environments: [], profiles: [] };
+    }
+    throw new Error("Unexpected request " + method);
+  });
+  const { runtimeConfig, view, page } = mountProfiles(createTestGatewayClient(request), hello);
+  try {
+    const advanced = await waitForSolid(() =>
+      expectDefined(page.querySelector("details.settings-disclosure"), "Advanced"),
+    );
+    await waitForSolid(() => expect(profileRow(advanced, "worker")).toBeTruthy());
+    expect(advanced.querySelector('[role="note"]')?.textContent).toBe(message);
+    expect(actionButton(profileRow(advanced, "worker"), "Edit").disabled).toBe(true);
+    expect(actionButton(profileRow(advanced, "worker"), "Delete").disabled).toBe(true);
+    expect(advanced.textContent).not.toContain("Add profile");
+    expect(request).not.toHaveBeenCalledWith("config.patch", expect.anything());
+  } finally {
+    view.unmount();
+    runtimeConfig.dispose();
+  }
+});
 
 it("selects advertised classes for the draft OS and retains custom values across backend changes", async () => {
   let config: Record<string, unknown> = {

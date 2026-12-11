@@ -22,6 +22,7 @@ import type {
   SessionEntrySelection,
   SessionListFilterParams,
 } from "../../src/gateway/session-list-filters.js";
+import { readSessionListSelectionFacts } from "../../src/gateway/session-list-target.js";
 import type { EntryRow } from "../../src/gateway/session-row-projection-record.js";
 
 const { values } = parseArgs({
@@ -77,6 +78,7 @@ if (!values.sample) {
   const storeTarget = { agentId: "synthetic", storePath: "/synthetic/owner-counts.sqlite" };
   const profiles = new Map<string, string>();
   function addRow(key: string, parent?: string) {
+    const entry = { sessionId: key, updatedAt: now, spawnedBy: parent };
     rows.set(key, {
       key,
       agentId: storeTarget.agentId,
@@ -85,16 +87,8 @@ if (!values.sample) {
       databaseFactsRevision: 0,
       membership: new Set(),
       parents: new Set(parent ? [parent] : []),
-      entry: { sessionId: key, updatedAt: now, spawnedBy: parent },
-      selection: {
-        parsedKey: { agentId: "synthetic", rest: key.slice("agent:synthetic:".length) },
-        isCronRun: false,
-        isCron: false,
-        isDock: false,
-        isSystem: false,
-        isSubagent: key.includes(":subagent:"),
-        isPhantom: false,
-      },
+      entry,
+      selection: readSessionListSelectionFacts(key, entry),
     });
   }
   for (let chain = 0; chain < 20; chain++) {

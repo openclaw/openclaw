@@ -230,6 +230,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
           ? { excludedFromOpenClawCatalog: true }
           : {}),
         ...(tool.deniedBySession ? { deniedBySession: true } : {}),
+        ...(tool.closedWorld ? { closedWorld: true } : {}),
         codexApproval: {
           mode: server?.codexApprovalMode,
           ...(tool.codexAnnotations ? { annotations: tool.codexAnnotations } : {}),
@@ -582,12 +583,13 @@ export async function materializeBundleMcpToolsForRun(params: {
       createPromptGetExecute: getPrompt
         ? (serverName) => (_toolCallId: string, input: unknown, signal?: AbortSignal) =>
             runWithSessionMcpRequestSignal(signal, async () => {
-              runtime.markUsed();
               return projectMcpGetPromptResult(
-                await getPrompt(
-                  serverName,
-                  requireStringArg(input, "name"),
-                  optionalStringRecordArg(input, "arguments"),
+                await withRunElicitation(serverName, signal, resolveAppRequester(), () =>
+                  getPrompt(
+                    serverName,
+                    requireStringArg(input, "name"),
+                    optionalStringRecordArg(input, "arguments"),
+                  ),
                 ),
                 {
                   mcpServer: serverName,

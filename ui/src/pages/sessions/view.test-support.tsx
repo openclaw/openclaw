@@ -37,6 +37,7 @@ export function buildProps(result: SessionsListResult): SessionsProps {
     refreshing: false,
     refreshDisabled: false,
     agentId: "main",
+    viewerProfileId: "profile-ada",
     allAgentsScope: true,
     mainKey: "main",
     result,

@@ -36,7 +36,7 @@ import {
   buildMSTeamsAdaptiveCardActivity,
   buildMSTeamsMessageActivity,
 } from "./message-activity.js";
-import { setPendingUploadActivityId } from "./pending-uploads.js";
+import { setPendingUploadActivityIdFs } from "./pending-uploads-fs.js";
 import { buildMSTeamsPresentationCard } from "./presentation.js";
 import { sendMSTeamsActivityWithReference } from "./sdk-proactive.js";
 import type { MSTeamsActivityLike } from "./sdk-types.js";
@@ -233,7 +233,7 @@ export async function sendMSTeamsMessages(
           ) {
             const conversationId = conversationRef.conversation?.id ?? "unknown";
             assertMSTeamsSendHandoff(options);
-            const { activity: consentActivity, uploadId } = prepareFileConsentActivity({
+            const { activity: consentActivity, uploadId } = await prepareFileConsentActivity({
               media: { buffer: media.buffer, filename: fileName, contentType },
               conversationId,
               description: msg.text || undefined,
@@ -351,10 +351,9 @@ export async function sendMSTeamsMessages(
     const messageId = extractMessageId(response) ?? "unknown";
     await params.onMessageSent?.(messageId, messageIndex);
 
-    // Store the activity ID so the accept handler can replace the consent card in-place
     const pendingUploadId = prepared?.pendingUploadId;
     if (pendingUploadId && messageId !== "unknown") {
-      setPendingUploadActivityId(pendingUploadId, messageId);
+      await setPendingUploadActivityIdFs(pendingUploadId, messageId);
     }
 
     return messageId;

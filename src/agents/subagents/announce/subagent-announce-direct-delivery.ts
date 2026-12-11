@@ -474,6 +474,7 @@ async function sendSubagentAnnounceDirectlyBound(
                   ? {
                       settleBatch: {
                         sourceSessionKeys: params.settleWakeSourceSessionKeys,
+                        requesterCwd: params.requesterCwd,
                         isCurrent: isCompletionDeliveryAllowed,
                         receiptAdmission: params.sourceReceiptAdmission,
                       },

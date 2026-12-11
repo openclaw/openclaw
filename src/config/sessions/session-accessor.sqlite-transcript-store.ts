@@ -328,7 +328,7 @@ export function appendTranscriptEventInTransaction(
       }
       applyTranscriptEventUsageInTransaction(
         database.db,
-        scope,
+        { ...scope, storePath: database.path },
         seq,
         persistedEvent,
         (cursor.usage ??= {}),

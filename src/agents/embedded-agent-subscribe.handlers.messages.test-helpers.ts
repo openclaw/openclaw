@@ -63,6 +63,7 @@ export function createMessageUpdateContext(
     ),
     consumePartialReplyDirectiveSnapshot: directives.consumeSnapshot.bind(directives),
     getPartialReplySourceText: () => directives.sourceText,
+    getPartialReplySourceAppend: () => directives.sourceAppend,
     emitReasoningStream: params.emitReasoningStream ?? vi.fn(),
     flushBlockReplyBuffer: params.flushBlockReplyBuffer ?? vi.fn(),
     flushAssistantStream: vi.fn(),

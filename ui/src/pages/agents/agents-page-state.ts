@@ -580,9 +580,7 @@ export function createAgentsPageState(
         rawDraftPending: configState.configFormDirty && configState.configFormMode === "raw",
         readCatalog: toolsCatalog.read,
         catalogRequest: toolsCatalog.request(),
-        readEffective: effectiveTools.read,
-        effectivePreview: effectiveTools.cached,
-        effectiveRequest: effectiveTools.request(),
+        effectiveTools: effectiveTools.read(),
         onRetryCatalog: () => {
           if (state.agentsSelectedId) {
             toolsCatalog.ensure(state.agentsSelectedId);

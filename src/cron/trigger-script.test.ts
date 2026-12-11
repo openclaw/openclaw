@@ -398,7 +398,7 @@ it.skipIf(process.platform === "win32")(
         script: `
           const result = await exec({ command: ${JSON.stringify(command)} });
           // Where the host hands a survivor off, the script can still stop it.
-          const left = /keeps running as background session (\\S+):/.exec(result.warningText ?? "");
+          const left = / as session ([^\\s,.]+)/.exec(result.warningText ?? "");
           if (left) {
             await process({ action: "kill", sessionId: left[1] });
           }

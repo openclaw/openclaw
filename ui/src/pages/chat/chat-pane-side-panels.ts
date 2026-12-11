@@ -22,6 +22,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatProcessShowRequest } from "./components/chat-details-types.ts";
+import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import { reportChatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
 import {
   isIncognitoComposerScope,
@@ -42,6 +43,46 @@ import {
 export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   sidebarRegionElement: HTMLElement | null = null;
   sidebarRegionView: HTMLElementTagNameMap["openclaw-chat-sidebar-region"] | null = null;
+  protected reviewReturn?: { content: SidebarContent; source: HTMLButtonElement };
+
+  protected takeReviewReturn(state: ChatPageHost): HTMLButtonElement | undefined {
+    const entry = this.reviewReturn;
+    this.reviewReturn = undefined;
+    return entry?.content === state.sidebarContent ? entry?.source : undefined;
+  }
+
+  protected restoreReviewReturn(
+    state: ChatPageHost,
+    source: HTMLButtonElement | undefined,
+    fallback?: () => void,
+  ): void {
+    if (!source) {
+      return;
+    }
+    const sessionKey = state.sessionKey;
+    state.renderLifecycle.afterCommit(() => {
+      const document = source.ownerDocument;
+      if (
+        this.state !== state ||
+        state.sessionKey !== sessionKey ||
+        !this.isConnected ||
+        this.reviewReturn ||
+        document.activeElement !== document.body
+      ) {
+        return;
+      }
+      if (
+        source.isConnected &&
+        !source.disabled &&
+        !source.closest("[inert]") &&
+        source.checkVisibility()
+      ) {
+        source.focus({ preventScroll: true });
+      } else {
+        fallback?.();
+      }
+    });
+  }
   readonly mobilePresentation: {
     session: string;
     open: boolean | undefined;
@@ -189,7 +230,16 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         // last content while it slides out, and the rest of the close settles after.
         this.mobilePresentation.open = false;
         this.mobilePresentation.reservedHeight = 0;
-        this.mobilePresentation.source?.focus({ preventScroll: true });
+        const source = this.mobilePresentation.source;
+        const active = source?.ownerDocument.activeElement;
+        if (
+          source?.isConnected &&
+          (this.mobilePresentation.destination.slot !== "link-reader" ||
+            active === source ||
+            active?.closest(".chat-mobile-host")?.closest("openclaw-chat-pane") === this.element)
+        ) {
+          source.focus({ preventScroll: true });
+        }
         if (exitMs > 0) {
           this.mobilePresentation.exiting = true;
           this.mobileExitTimer = setTimeout(this.finishMobileClose, exitMs);
@@ -198,8 +248,14 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         }
       },
       back: () => {
-        if (this.mobilePresentation.destination.backTo) {
-          this.navigateMobileHost(this.mobilePresentation.destination.backTo);
+        const { slot, backTo } = this.mobilePresentation.destination;
+        if (backTo) {
+          const state = this.state;
+          const source = state && slot === "detail" ? this.takeReviewReturn(state) : undefined;
+          this.navigateMobileHost(backTo);
+          if (state) {
+            this.restoreReviewReturn(state, source);
+          }
         }
       },
       toggleExpanded: (visibleDockHeight) => {

@@ -7,7 +7,11 @@ import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts"
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { TemplatesCatalogDialog } from "../agents-home/templates-catalog-dialog.tsx";
-import type { TemplatesExploreSelection } from "../agents-home/templates-explore.tsx";
+import {
+  TemplateOverviewReturn,
+  type TemplateOverviewHandoff,
+  type TemplatesExploreSelection,
+} from "../agents-home/templates-explore.tsx";
 import { PluginDetailLoadingHero } from "../plugins/detail-loading-hero.tsx";
 import { isTemplatesAvailable } from "./availability.ts";
 import { templateCreatorFlow } from "./creator-flow.ts";
@@ -48,7 +52,12 @@ function TemplatesLoading() {
 export function TemplatesPage(props: { routeData: TemplatesRouteData | undefined }) {
   const context = useApplication();
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
-  const available = () => isTemplatesAvailable(runtimeConfig.read().state);
+  const available = createMemo(() => isTemplatesAvailable(runtimeConfig.read().state));
+  // The catalog's sole runtime-config input is Templates availability. Retire its handoff
+  // on opt-out, not when bootstrap preferences refresh with the same availability.
+  const overviewReturn = createMemo<TemplateOverviewHandoff | null>(() =>
+    available() ? {} : null,
+  );
   // Keep filters while a detail replaces Explore, but never carry them to another Gateway identity.
   const [selection, setSelection] = createStore<TemplatesExploreSelection>({
     query: "",
@@ -103,19 +112,21 @@ export function TemplatesPage(props: { routeData: TemplatesRouteData | undefined
           when={connectedDraftTarget()}
           keyed
           fallback={
-            <Show when={source()} keyed fallback={<TemplatesCatalogDialog explore={explore} />}>
-              {(selectedSource) => (
-                <TemplatesCatalogDialog
-                  initialPackageName={selectedSource.packageName}
-                  initialVersion={selectedSource.version}
-                  onClose={() =>
-                    context.navigate("templates", {
-                      pathname: pathForRoute("templates", context.basePath),
-                    })
-                  }
-                />
-              )}
-            </Show>
+            <TemplateOverviewReturn value={overviewReturn()}>
+              <Show when={source()} keyed fallback={<TemplatesCatalogDialog explore={explore} />}>
+                {(selectedSource) => (
+                  <TemplatesCatalogDialog
+                    initialPackageName={selectedSource.packageName}
+                    initialVersion={selectedSource.version}
+                    onClose={() =>
+                      context.navigate("templates", {
+                        pathname: pathForRoute("templates", context.basePath),
+                      })
+                    }
+                  />
+                )}
+              </Show>
+            </TemplateOverviewReturn>
           }
         >
           {(target) => <TemplateDraftOpening target={target} />}

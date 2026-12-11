@@ -109,11 +109,9 @@ suite.define(() => {
       await gateway.waitForRequest("config.get", { after: readsBeforeReconnect });
       await expect.poll(() => trigger.isEnabled()).toBe(true);
       await expect.poll(() => pickerValue(primary)).toBe("openai/reconnect-draft");
-      await expect
-        .poll(() => indicator.textContent())
-        .toContain("Couldn’t save settings. Try again.");
+      await expect.poll(() => indicator.textContent()).toContain("Settings save needs attention");
       expect(await indicator.getByRole("status").textContent()).toContain(
-        "The last configuration change could not be confirmed",
+        "OpenClaw couldn’t confirm the last settings change. Your draft is kept.",
       );
       expect(await indicator.getByRole("button", { name: "Retry", exact: true }).isEnabled()).toBe(
         true,
@@ -137,7 +135,7 @@ suite.define(() => {
       });
       await expect
         .poll(() => indicator.textContent())
-        .not.toContain("Couldn’t save settings. Try again.");
+        .not.toContain("Settings save needs attention");
 
       const writesBeforeFreshEdit = (await gateway.getRequests("config.set")).length;
       await gateway.deferNext("config.set");

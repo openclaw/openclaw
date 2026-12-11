@@ -1182,8 +1182,12 @@ export async function prepareSlackMessage(params: {
     abortSignal: opts.abortSignal,
   });
   const { threadLabel, threadStarterMedia } = threadContextData;
-  const { threadStarterBody, threadHistoryBody, shouldSeedInitialThreadContext } =
-    threadContextData;
+  const {
+    threadStarterBody,
+    threadHistoryBody,
+    threadHistoryBodyForReusedSession,
+    shouldSeedInitialThreadContext,
+  } = threadContextData;
   const threadScopedHistory = isThreadReply && ctx.threadHistoryScope === "thread";
   let roomHistory: HistoryEntry[] = [];
   if (
@@ -1344,6 +1348,14 @@ export async function prepareSlackMessage(params: {
       },
     },
     extra: {
+      ...(threadHistoryBodyForReusedSession === undefined
+        ? {}
+        : {
+            ThreadHistoryBodyForReusedSession: {
+              sessionKey,
+              body: threadHistoryBodyForReusedSession,
+            },
+          }),
       GroupThread: groupThread,
       GroupSubject: groupSessionSubject,
       ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,

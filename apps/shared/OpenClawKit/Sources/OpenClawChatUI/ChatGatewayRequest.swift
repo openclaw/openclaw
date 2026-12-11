@@ -158,7 +158,8 @@ public enum OpenClawChatGatewayRequests {
     public static func chatMetadata(
         sessionKey: String,
         fallbackAgentID: String?,
-        includeSessionKey: Bool = false) -> OpenClawChatGatewayRequest
+        includeSessionKey: Bool = false,
+        includeModels: Bool = true) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [:]
         self.add(
@@ -167,6 +168,9 @@ public enum OpenClawChatGatewayRequests {
             key: "agentId")
         if includeSessionKey {
             self.add(sessionKey, to: &params, key: "sessionKey")
+        }
+        if !includeModels {
+            params["includeModels"] = AnyCodable(false)
         }
         return OpenClawChatGatewayRequest(
             method: "chat.metadata",

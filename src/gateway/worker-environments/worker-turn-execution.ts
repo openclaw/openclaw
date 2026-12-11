@@ -260,7 +260,6 @@ export async function executeWorkerTurn(
       sessionKey: placement.sessionKey,
       sessionTarget: transcriptTarget,
       promptCacheContext: {
-        boundaryCount: manager.getBoundaryCount(),
         promptCacheKey: turn.promptCacheKey,
         providerStateScope: turn.providerStateScope,
         fastMode: turn.fastMode,

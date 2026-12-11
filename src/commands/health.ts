@@ -207,6 +207,8 @@ export async function healthCommand(
   }
   if (opts.json) {
     writeRuntimeJson(runtime, summary);
+  } else if (summary.ts === 0) {
+    runtime.log(info("Gateway health diagnostics are still pending."));
   } else {
     const debugEnabled = isDiagnosticFlagEnabled("health", cfg);
     const rich = isRich();

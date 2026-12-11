@@ -3,6 +3,7 @@ import {
   revealInlineInScrollRegion,
   revealInScrollRegion,
 } from "../../../components/scroll-state.ts";
+import type { SessionProgressHovercardProvider } from "../../../components/session-progress-hovercard.runtime.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -84,7 +85,14 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
             if (changed && query) {
               props.chat.transcript.trackSearchTables(tablePans);
             }
-            search.setQuery(compileTranscriptSearch(value));
+            const titles = event.currentTarget.closest<SessionProgressHovercardProvider>(
+              "openclaw-session-progress-hovercard-provider",
+            );
+            search.setQuery(
+              compileTranscriptSearch(value, (key, href) =>
+                titles?.readSessionLinkTitle?.(key, href),
+              ),
+            );
             if (!query) {
               pendingReveal = undefined;
             } else if (changed) {

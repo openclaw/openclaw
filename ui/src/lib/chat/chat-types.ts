@@ -43,6 +43,7 @@ export type ChatSelectionSource = {
 export type ChatSelectionAnnotation = ChatSelectionSource & {
   comment: string;
   sessionKey: string;
+  destinationSessionKey?: string;
 };
 
 export type ChatAttachment = {

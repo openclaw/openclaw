@@ -336,6 +336,9 @@ impl QuickChatState {
         deadline: Instant,
     ) -> Result<Vec<Value>, String> {
         let run_id = result.run_id().ok_or("No acknowledged Quick Chat run.")?;
+        if let Some(message) = result.side_reply() {
+            return Ok(vec![message]);
+        }
         let mut offset = None;
         let mut messages = Vec::new();
         let mut accepted_bytes = 0;
@@ -1795,6 +1798,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_after_reconnect_recovers_side_answers_without_history() {
+        for (command, is_error) in [("/btw question", false), ("/side question", true)] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let first = start_send(&state, &fixture, command);
+            answer_catalog(&mut fixture).await;
+            let (request, reply) = fixture.request("chat.send").await;
+            let original = request["params"].clone();
+            let run = original["idempotencyKey"].as_str().unwrap();
+            drop(reply);
+            assert!(first.await.unwrap().is_err());
+            fixture.reconnect().await;
+
+            let retry = start_send(&state, &fixture, command);
+            answer_catalog(&mut fixture).await;
+            let (request, reply) = fixture.request("chat.send").await;
+            assert_eq!(request["params"], original);
+            reply.send(Ok(json!({
+                "runId": run, "status": "ok",
+                "result": {"payloads": [{
+                    "text": "Original side result", "btw": {"question": "question"}, "isError": is_error,
+                }]},
+            }))).unwrap();
+            let recovered = tokio::select! {
+                result = retry => result.unwrap().unwrap().recovered_messages.unwrap(),
+                _ = fixture.request("chat.history") => panic!("Side answers cannot be recovered from history"),
+            };
+            let expected = if is_error {
+                json!({"role": "assistant", "content": [], "openclawRunError": {"summary": "Original side result"}})
+            } else {
+                json!({"role": "assistant", "content": [{"type": "text", "text": "Original side result"}]})
+            };
+            assert_eq!(recovered, vec![expected]);
+            assert!(state.retry_identity.lock().unwrap().is_none());
+            fixture.no_request().await;
+            assert_eq!(fixture.chat_frames().len(), 2);
+        }
+    }
+
+    #[tokio::test]
     async fn retry_after_reconnect_recovers_a_stopped_send_without_resending() {
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
@@ -1984,7 +2027,9 @@ mod tests {
                 json!({"status":"ok","terminalReply":{"disposition":"silent"}}),
             ),
             ("stopped", json!({"status":"error","stopReason":"rpc"})),
+            ("stopped", json!({"status":"error","stopReason":"stop"})),
             ("interrupted", json!({"status":"ok","stopReason":"rpc"})),
+            ("interrupted", json!({"status":"ok","stopReason":"stop"})),
             (
                 "interrupted",
                 json!({"status":"timeout","stopReason":"rpc"}),
@@ -2009,6 +2054,10 @@ mod tests {
             (
                 "interrupted",
                 json!({"runId":"other-run","status":"error","stopReason":"rpc"}),
+            ),
+            (
+                "interrupted",
+                json!({"runId":"other-run","status":"error","stopReason":"stop"}),
             ),
         ] {
             let mut fixture = RpcFixture::new().await;

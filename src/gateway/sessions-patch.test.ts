@@ -802,6 +802,7 @@ describe("gateway sessions patch", () => {
       authProfileOverride: "openai:good",
       authProfileOverrideSource: "user",
       thinkingLevel: "high",
+      fastMode: "ultrafast",
     });
     const entry = await withAgentSessionModelPatchOrigin(
       async () =>
@@ -821,8 +822,10 @@ describe("gateway sessions patch", () => {
       prevModelOverrideFallbackOriginModel: "gpt-primary",
       prevAuthProfileOverride: "openai:good",
       prevThinkingLevel: "high",
+      prevFastMode: "ultrafast",
       source: "agent-patch",
     });
+    expect(entry.fastMode).toBeUndefined();
     const firstMarker = entry.modelFallback;
 
     const second = await withAgentSessionModelPatchOrigin(
@@ -906,6 +909,30 @@ describe("gateway sessions patch", () => {
     expect(entry.modelOverrideSource).toBe("default");
     expect(entry.liveModelSwitchPending).toBeUndefined();
     expect(loadGatewayModelCatalog).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { model: ANTHROPIC_SONNET_MODEL, expected: "ultrafast" },
+    { model: ANTHROPIC_OPUS_MODEL, expected: undefined },
+    { model: ANTHROPIC_OPUS_MODEL, explicit: false, expected: false },
+  ] as const)("scopes a saved speed to the selected model: %j", async (row) => {
+    const entry = await patchOk({
+      mainEntry: {
+        providerOverride: "anthropic",
+        modelOverride: ANTHROPIC_SONNET_ID,
+        fastMode: "ultrafast",
+      },
+      cfg: modelConfig(ANTHROPIC_SONNET_MODEL, {
+        models: { [ANTHROPIC_SONNET_MODEL]: {}, [ANTHROPIC_OPUS_MODEL]: {} },
+      }),
+      loadGatewayModelCatalog: async () => [
+        catalogEntry(ANTHROPIC_SONNET_MODEL),
+        catalogEntry(ANTHROPIC_OPUS_MODEL),
+      ],
+      model: row.model,
+      ...("explicit" in row ? { fastMode: row.explicit } : {}),
+    });
+    expect(entry.fastMode).toBe(row.expected);
   });
 
   test.each([true, false])(

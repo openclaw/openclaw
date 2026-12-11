@@ -145,6 +145,13 @@ with no update run. Run `openclaw doctor --fix` after those upgrades; normal com
 and Gateway startup do not inspect or apply deferred plugin migrations. If migration state cannot be read, `migrationWarningsError` reports
 that failure while availability and run history remain visible.
 
+Completed session imports that passed validation show skipped legacy entries and
+recorded historical findings as `Past session import` notices. JSON exposes them
+as `historicalMigrationNotices`, separately from `migrationWarnings`. This does not
+mean skipped history was recovered: original files and migration records remain
+protected. Failed or unverified imports and unresolved transcript findings remain
+warnings.
+
 The final update summary reconciles plugin migration warnings with the pending
 ledger after the last repair pass. Completed obligations leave the final summary
 and persisted warning steps; pending obligations keep their retry command.

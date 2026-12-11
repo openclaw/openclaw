@@ -371,6 +371,12 @@ export function installEmbeddedAttemptContextGuards(input: {
           attempt.userTurnTranscriptRecorder?.getPersistedMessage?.() ??
           attempt.userTurnTranscriptRecorder?.message
         )?.idempotencyKey,
+      memoryPrompt: {
+        agentId: input.sessionAgentId,
+        citationsMode: attempt.config?.memory?.citations,
+        sandboxed: input.sandbox?.enabled === true,
+        projectKey: attempt.preparedModelRuntime?.projectKey ?? undefined,
+      },
       // Only the outer accepted-turn owner may advance an admitted engine.
       deferredTurn: attempt.onContextEngineTurnCandidate
         ? {
@@ -389,6 +395,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           workspaceDir: input.effectiveWorkspace,
           cwd: input.effectiveCwd,
           agentDir: input.agentDir,
+          activeAgentId: input.sessionAgentId,
           tokenBudget: attempt.contextTokenBudget,
           promptCache:
             input.getPromptCache() ??

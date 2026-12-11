@@ -26,7 +26,7 @@ import {
   type CodexAppServerThreadBinding,
 } from "./session-binding.js";
 import { captureCodexAppServerClientLifetime } from "./shared-client.js";
-import { shouldRotateCodexGpt56MultiAgentBinding } from "./thread-binding-policy.js";
+import { shouldRotateCodexMultiAgentBinding } from "./thread-binding-policy.js";
 import { isContextEngineBindingCompatible } from "./thread-context-engine.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import {
@@ -153,10 +153,12 @@ export async function resumePendingCodexThread(
     (contextEngineBinding
       ? !isContextEngineBindingCompatible(binding.contextEngine, contextEngineBinding)
       : binding.contextEngine !== undefined) ||
-    shouldRotateCodexGpt56MultiAgentBinding({
-      bindingModel: binding.model,
+    (await shouldRotateCodexMultiAgentBinding({
+      client: params.client,
+      signal: params.signal,
+      binding,
       requestedModel: params.params.modelId,
-    })
+    }))
   ) {
     throw new Error(
       `Cannot configure resumed Codex thread ${binding.threadId} under a transient or incompatible session policy. ` +

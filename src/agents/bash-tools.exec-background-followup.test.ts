@@ -905,8 +905,9 @@ test("does not promise a hidden subagent without sessions_yield an exit wake", a
       sessionId: started.sessionId,
     });
     expect(idle.details).toMatchObject({
-      followUp: expect.stringContaining("poll with a timeout"),
+      output: expect.stringContaining("poll with a timeout"),
     });
+    expect(idle.details).not.toHaveProperty("followUp");
   } finally {
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
@@ -1031,12 +1032,11 @@ test("reports manual collection after destination capture fails, then recovers o
           sessionId: handle.sessionId,
         });
         if (!recovered) {
-          const expected = {
-            sessionId: handle.sessionId,
-            followUp: expect.stringContaining("before ending the turn"),
-          };
+          const guidance = expect.stringContaining("before ending the turn");
           expect(running.details).toMatchObject(
-            action === "list" ? { sessions: [expected] } : expected,
+            action === "list"
+              ? { sessions: [{ sessionId: handle.sessionId, followUp: guidance }] }
+              : { sessionId: handle.sessionId, output: guidance },
           );
         }
       }

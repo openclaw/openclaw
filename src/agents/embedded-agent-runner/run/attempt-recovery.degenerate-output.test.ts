@@ -60,7 +60,7 @@ it.each<[string, TransportDropScenario]>([
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
 });
 
-it("continues settled tool results once without a transport retry or profile rotation", async () => {
+it("continues settled tool results once per model step without a transport retry or profile rotation", async () => {
   const fixture = await recoverAfterTransportDrop({ ...runaway, replaySafe: false });
   expect(fixture.recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
   expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
@@ -70,6 +70,11 @@ it("continues settled tool results once without a transport retry or profile rot
   });
   expect(await fixture.recover()).toEqual({ action: "proceed" });
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+  fixture.contextRecoveryState
+    .beginAttempt(undefined)
+    .onContextAccountingEvent({ kind: "model", contextTokens: undefined, successful: true });
+  expect(await fixture.recover()).toMatchObject({ action: "retry" });
+  expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledTimes(2);
   expect(sleepWithAbort).not.toHaveBeenCalled();
   expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
   expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });

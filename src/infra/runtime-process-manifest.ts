@@ -122,6 +122,10 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     pluginModelCatalogRead: runtimeProcessEntrypoint("agents/plugin-model-catalog-read.worker"),
     pluginModelCatalogCredentials: runtimeProcessEntrypoint("agents/plugin-model-catalog.worker"),
     pluginCaptureNativeResource: runtimeProcessEntrypoint("plugins/plugin-capture-native-resource"),
+    pluginMetadataReaders: runtimeProcessEntrypoint(
+      "plugins/plugin-metadata-readers.runtime",
+      "plugin-metadata-readers.runtime",
+    ),
     containerEnvFileResource: runtimeProcessEntrypoint("infra/container-env-file.resource"),
     pluginGenerationPreparation: runtimeProcessEntrypoint(
       "plugins/plugin-generation-preparation.worker",

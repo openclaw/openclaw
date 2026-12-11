@@ -101,7 +101,7 @@ const routes = [
     personality: "friendly",
     behavior: undefined,
     style: undefined,
-    extra: [undefined, undefined],
+    extra: [true, "low"],
   },
 ] as const;
 

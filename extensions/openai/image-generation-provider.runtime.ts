@@ -22,6 +22,7 @@ import {
   isOpenAICodexBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
   resolveConfiguredOpenAIImageBaseUrl,
+  resolveConfiguredOpenAIImageModel,
 } from "./base-url.js";
 import { OPENAI_CODEX_DEFAULT_MODEL } from "./default-models.js";
 import {
@@ -604,13 +605,22 @@ export function buildOpenAIImageGenerationRuntime(
       ]);
       const isAzure = isAzureOpenAIBaseUrl(rawBaseUrl);
       const openAIProviderConfig = req.cfg?.models?.providers?.openai;
+      const configuredHeaders = new Headers();
+      for (const source of [
+        filterStringRecord(openAIProviderConfig?.headers),
+        resolveConfiguredOpenAIImageModel(req.cfg, req.model)?.headers,
+      ]) {
+        for (const [name, value] of Object.entries(source ?? {})) {
+          configuredHeaders.set(name, value);
+        }
+      }
 
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         resolveProviderHttpRequestConfig({
           baseUrl: rawBaseUrl,
           defaultBaseUrl: DEFAULT_OPENAI_IMAGE_BASE_URL,
           allowPrivateNetwork: shouldAllowPrivateImageEndpoint(req),
-          headers: filterStringRecord(openAIProviderConfig?.headers),
+          headers: configuredHeaders,
           request: sanitizeConfiguredModelProviderRequest(openAIProviderConfig?.request),
           api: openAIProviderConfig?.api,
           defaultHeaders: isAzure

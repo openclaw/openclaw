@@ -115,6 +115,7 @@ export type WebInboundCallbackMessage = {
   };
   group?: {
     batchedMessages?: WhatsAppGroupText[];
+    mentionText?: string;
     subject?: string;
     participants?: string[];
     mentions?: {

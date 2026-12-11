@@ -91,7 +91,15 @@ describe("resolveTranscriptPolicy", () => {
     });
   }
 
-  it("opts only the full-history Chat Completions transport into turn instruction references", () => {
+  it("opts only full-history transports into turn instruction references", () => {
+    for (const [provider, api] of [
+      ["custom-openai-proxy", "anthropic-messages"],
+      ["custom-openai-proxy", "bedrock-converse-stream"],
+      ["anthropic", "anthropic-messages"],
+      ["amazon-bedrock", "bedrock-converse-stream"],
+    ] as const) {
+      expect(resolve(provider, "model", api).supportsTurnInstructionReferences).toBe(true);
+    }
     for (const provider of ["custom-openai-proxy", "env-sensitive"]) {
       expect(
         resolve(provider, "model", "openai-completions").supportsTurnInstructionReferences,
@@ -102,7 +110,6 @@ describe("resolveTranscriptPolicy", () => {
         "openai-responses",
         "openai-chatgpt-responses",
         "azure-openai-responses",
-        "anthropic-messages",
       ]) {
         expect(resolve(provider, "model", api).supportsTurnInstructionReferences).toBe(false);
       }

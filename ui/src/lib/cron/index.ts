@@ -1,3 +1,8 @@
+import {
+  ErrorCodes,
+  GatewayProtocolRequestError,
+  isGatewayProtocolResponseError,
+} from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
@@ -43,6 +48,7 @@ export function isCronMutationBlocked(state: CronState, jobId: string | null): b
 }
 
 type CronFeedbackField = "cronError" | "cronNotice";
+type CronFeedbackTarget = CronFeedbackField | ((message: string) => void);
 
 export function getCronFeedback(state: CronState, field: CronFeedbackField): string | null {
   const messages: string[] = [];
@@ -63,7 +69,7 @@ async function withCronBusy(
   job: Pick<CronJob, "id" | "name" | "displayName"> | undefined,
   run: (
     client: GatewayBrowserClient,
-    reportFeedback: (message: string, field?: CronFeedbackField) => void,
+    reportFeedback: (message: string, destination?: CronFeedbackTarget) => void,
     isCurrent: () => boolean,
   ) => Promise<void>,
   kind: "command" | "toggle" = "command",
@@ -85,16 +91,23 @@ async function withCronBusy(
   const pendingKey = kind === "toggle" ? jobId : null;
   pending.set(pendingKey, kind);
   const isCurrent = () => state.cronMutations === pending;
-  const reportFeedback = (message: string, field: CronFeedbackField = "cronError") => {
+  const reportFeedback = (message: string, destination: CronFeedbackTarget = "cronError") => {
     if (!isCurrent()) {
       return undefined;
     }
+    if (typeof destination === "function") {
+      const name = target?.displayName ?? target?.name;
+      destination(
+        target && state.cronEditingJob?.id !== target.id ? `${name}: ${message}` : message,
+      );
+      return undefined;
+    }
     if (!target) {
-      state[field] = message;
+      state[destination] = message;
       return message;
     }
     const name = target.displayName ?? target.name;
-    state.cronActionFeedback.set(target.id, { name, field, message });
+    state.cronActionFeedback.set(target.id, { name, field: destination, message });
     return state.cronEditingJob?.id === target.id ? message : `${name}: ${message}`;
   };
   retireCronStatusFeedback(state);
@@ -103,7 +116,23 @@ async function withCronBusy(
   try {
     await run(client, reportFeedback, isCurrent);
   } catch (err) {
-    return reportFeedback(formatUiError(err));
+    const message = formatUiError(err);
+    if (
+      state.onActionError &&
+      err instanceof GatewayProtocolRequestError &&
+      err.gatewayCode !== "INVALID_REQUEST"
+    ) {
+      if (!isCurrent()) {
+        return undefined;
+      }
+      const feedback =
+        target && state.cronEditingJob?.id !== target.id
+          ? `${target.displayName ?? target.name}: ${message}`
+          : message;
+      state.onActionError(feedback);
+      return feedback;
+    }
+    return reportFeedback(message);
   } finally {
     if (isCurrent()) {
       pending.delete(pendingKey);
@@ -527,13 +556,33 @@ export async function switchCronJobToScript(state: CronState, job: CronJob, scri
   });
 }
 
-export async function runCronJob(state: CronState, jobId: string) {
+export async function runCronJob(
+  state: CronState,
+  jobId: string,
+  onStartTimeout?: (message: string) => void,
+) {
   const job =
     state.cronEditingJob?.id === jobId
       ? state.cronEditingJob
       : (state.cronJobs.find((candidate) => candidate.id === jobId) ?? { id: jobId, name: jobId });
   return withCronBusy(state, job, async (client, reportFeedback, isCurrent) => {
-    const result = await client.request<CronRunResult>("cron.run", { id: jobId, mode: "force" });
+    let result: CronRunResult;
+    try {
+      result = await client.request<CronRunResult>("cron.run", { id: jobId, mode: "force" });
+    } catch (error) {
+      if (
+        onStartTimeout &&
+        isGatewayProtocolResponseError(error) &&
+        error.gatewayCode === ErrorCodes.UNAVAILABLE &&
+        error.retryable &&
+        isRecord(error.details) &&
+        error.details.reason === "request-start-timeout"
+      ) {
+        reportFeedback(formatUiError(error), onStartTimeout);
+        return;
+      }
+      throw error;
+    }
     if (!isCurrent()) {
       return;
     }

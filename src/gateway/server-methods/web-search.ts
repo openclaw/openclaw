@@ -174,25 +174,6 @@ async function prepareWebSearchStatus(
     authStore,
   });
   const selected = providers.find((entry) => entry.id === selectedId && entry.available);
-  // Auth-profile search shares model-auth health, so a dead sign-in is reported where search is.
-  // Expired OAuth may still refresh on use; only a failed test or search proves it is dead.
-  let selectedAuthIssue: string | undefined;
-  if (selected?.credentialSource === "auth-profile") {
-    const selectedProvider = entries.get(selected.id);
-    if (selectedProvider?.authProviderId) {
-      const health = buildAuthHealthSummary({
-        store: authStore,
-        cfg: config,
-        providers: [selectedProvider.authProviderId],
-      }).providers[0];
-      if (health?.status === "expired" || health?.status === "missing") {
-        const chatLogin = buildOAuthRefreshFailureLoginCommand(health.provider, {
-          surface: "chat",
-        });
-        selectedAuthIssue = `The ${health.provider} sign-in this provider uses is ${health.status}. If a test search fails, send \`${chatLogin}\` from a private chat or the OpenClaw app, or run \`${buildOAuthRefreshFailureLoginCommand(health.provider)}\`.`;
-      }
-    }
-  }
   const status: WebSearchStatusResult = {
     enabled,
     provider,
@@ -229,6 +210,24 @@ async function prepareWebSearchStatus(
   }
   // Use published catalog/auth facts, without starting provider discovery on a Settings read.
   const catalog = await readPreparedCatalog(context, scope.agentId);
+  let selectedAuthIssue: string | undefined;
+  if (selected?.credentialSource === "auth-profile") {
+    const selectedProvider = entries.get(selected.id);
+    if (selectedProvider?.authProviderId) {
+      const health = buildAuthHealthSummary({
+        store: authStore,
+        cfg: config,
+        oauthRefreshConfigured: catalog?.oauthRefreshConfigured,
+        providers: [selectedProvider.authProviderId],
+      }).providers[0];
+      if (health?.status === "expired" || health?.status === "missing") {
+        const chatLogin = buildOAuthRefreshFailureLoginCommand(health.provider, {
+          surface: "chat",
+        });
+        selectedAuthIssue = `The ${health.provider} sign-in this provider uses is ${health.status}. If a test search fails, send \`${chatLogin}\` from a private chat or the OpenClaw app, or run \`${buildOAuthRefreshFailureLoginCommand(health.provider)}\`.`;
+      }
+    }
+  }
   if (catalog) {
     const entry = findModelCatalogEntry(catalog.entries, {
       provider: modelRef.provider,

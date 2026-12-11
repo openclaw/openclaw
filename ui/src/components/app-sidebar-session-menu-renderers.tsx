@@ -437,6 +437,9 @@ export function renderSidebarSessionSortMenuForMenus(
                       setSessionsShowPreview(host.sessionOrganizer, false);
                       host.setSessionSortMode(DEFAULT_SIDEBAR_SESSION_SORT_MODE);
                       if (!rosterMode()) {
+                        if (grouping() === "project") {
+                          host.setSessionsNestProjectGroups(false);
+                        }
                         if (grouping() !== "category") {
                           setSessionsGrouping(host.sessionOrganizer, "category");
                         }
@@ -503,6 +506,14 @@ export function renderSidebarSessionSortMenuForMenus(
               : modePicker("group", "sessionsView.groupBy", grouping, GROUPING_OPTIONS, (mode) =>
                   setSessionsGrouping(host.sessionOrganizer, mode),
                 )}
+            {!rosterMode() && grouping() === "project"
+              ? switchItem(
+                  "sidebar-sessions-project-groups",
+                  () => t("sessionsView.nestCustomGroups"),
+                  () => host.sessionsNestProjectGroups,
+                  (enabled) => host.setSessionsNestProjectGroups(enabled),
+                )
+              : undefined}
             {modePicker(
               "sort",
               "chat.sidebar.sortBy",

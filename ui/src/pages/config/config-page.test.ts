@@ -747,7 +747,7 @@ it.each([
       },
     });
     const { container } = mountConfigPage(context, { pageId });
-    const message = "These settings are managed by Gateway operators.";
+    const message = "These settings require Gateway admin access. Ask an admin for help.";
     if (managed) {
       await waitForSolid(() => expect(container.textContent).toContain(message));
     } else {
@@ -788,15 +788,21 @@ it.each([false, true])("presents and retries update status reads (failed=%s)", a
   expect(container.querySelectorAll('input[role="switch"]')).toHaveLength(2);
   const check = buttonNamed(container, "Check status");
   check.click();
+  Object.assign(context.overlays.snapshot, { updateStatusRefreshing: true });
+  publishConfigSource(context.overlays);
   await waitForSolid(() => expect(status()).toContain("Checking for updates…"));
   if (!failed) {
     expect(check.disabled).toBe(true);
+    expect(check.getAttribute("aria-busy")).toBe("true");
   }
   manual.resolve(failed);
+  Object.assign(context.overlays.snapshot, { updateStatusRefreshing: false });
+  publishConfigSource(context.overlays);
   await waitForSolid(() => {
     expect(status()).toContain("Current update status");
     if (!failed) {
       expect(check.disabled).toBe(false);
+      expect(check.hasAttribute("aria-busy")).toBe(false);
     }
   });
   expect(status()).not.toContain("Synthetic status read failed");

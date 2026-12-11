@@ -726,7 +726,7 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
         args.push("--trusted-workflow-ref", "main", "--workflow-sha", workflowSha);
       }
       if (!options.omitPurpose && !extraArgs.some((arg) => arg.startsWith("validation_purpose="))) {
-        args.push("-f", "validation_purpose=diagnostic");
+        args.push("-f", "validation_purpose=main-qualification");
       }
       args.push("--sha", targetSha);
       if (options.includeTargetRef !== false) {

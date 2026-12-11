@@ -15,7 +15,6 @@ import { readSessionTranscriptBoundedMessageTailPage } from "./session-accessor.
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readActiveTranscriptStats } from "./session-accessor.sqlite-history.test-support.js";
 import {
-  readTranscriptEventAtSeqInTransaction,
   readTranscriptEventRows,
   readTranscriptEventRowsDigest,
   readTranscriptSnapshot,
@@ -23,6 +22,7 @@ import {
   readTranscriptStorageRows,
   type SqliteTranscriptSnapshotRow,
 } from "./session-accessor.sqlite-read.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import {
   readTranscriptGenerationInTransaction,
   readTranscriptMutationStateInTransaction,

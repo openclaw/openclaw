@@ -12,6 +12,7 @@ import {
   type CommandStdinFile,
 } from "../process/command-stdin-file.js";
 import { runFfprobe } from "./ffmpeg-exec.js";
+import { readImageMetadataFromPrefix } from "./image-header-metadata.js";
 
 export type MediaProbeKind = Extract<MediaKind, "audio" | "video">;
 
@@ -134,7 +135,7 @@ function isMissingFdProtocolError(error: unknown): boolean {
 async function probeMediaSource(
   source: { stdinFile: CommandStdinFile } | { input: Buffer },
   kind: MediaProbeKind,
-  { timeoutMs, inputFormat }: { timeoutMs?: number; inputFormat?: "matroska" } = {},
+  { timeoutMs, inputFormat }: { timeoutMs?: number; inputFormat?: "matroska" | "mov" } = {},
 ): Promise<PlaybackMediaProbeResult | null> {
   const isFileDescriptor = "stdinFile" in source;
   const runProbe = async (protocol: "fd" | "pipe") =>
@@ -195,7 +196,7 @@ export function toMediaProbeResult(result: PlaybackMediaProbeResult | null): Med
 export async function probeMediaFilesWithinBudget(
   inputs: readonly {
     filePath: string;
-    kind: MediaProbeKind;
+    kind: MediaProbeKind | "image";
   }[],
   options: {
     budgetMs: number;
@@ -216,6 +217,12 @@ export async function probeMediaFilesWithinBudget(
     const batchResults = await Promise.all(
       batch.map(async ({ filePath, kind }) => {
         try {
+          if (kind === "image") {
+            await using file = await openLocalFileSafely({ filePath });
+            const header = Buffer.allocUnsafe(Math.min(file.stat.size, 256 * 1024));
+            const { bytesRead } = await file.handle.read(header, 0, header.length, 0);
+            return readImageMetadataFromPrefix(header.subarray(0, bytesRead)) ?? {};
+          }
           await using input = await openCommandStdinFile(filePath);
           return toMediaProbeResult(
             await probeMediaSource({ stdinFile: input.stdinFile }, kind, { timeoutMs }),
@@ -240,17 +247,21 @@ export async function probePlaybackMediaFile(
   return await probeMediaSource({ stdinFile }, kind);
 }
 
-/** A WebM filename alone cannot distinguish a voice recording from video. */
-export async function probeAudioWebmMime(filePath: string): Promise<"audio/webm" | undefined> {
+export async function probeAudioContainerMime(
+  filePath: string,
+  containerMime: "video/webm" | "video/mp4",
+): Promise<"audio/webm" | "audio/mp4" | undefined> {
   await using opened = await openLocalFileSafely({ filePath }).catch(() => null);
   if (!opened) {
     return undefined;
   }
   const streams = await probeMediaSource({ stdinFile: bindCommandStdinFile(opened) }, "audio", {
-    inputFormat: "matroska",
+    inputFormat: containerMime === "video/webm" ? "matroska" : "mov",
   });
   return streams?.audioStreamIndex !== undefined && streams.videoStreamIndex === undefined
-    ? "audio/webm"
+    ? containerMime === "video/webm"
+      ? "audio/webm"
+      : "audio/mp4"
     : undefined;
 }
 

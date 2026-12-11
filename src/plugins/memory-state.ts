@@ -368,8 +368,16 @@ export async function prepareMemoryPromptSection(
 export async function runWithPreparedMemoryPromptSection<T>(
   params: MemoryPromptSectionParams,
   run: () => Promise<T>,
+  cache?: { section?: PreparedMemoryPromptSection },
 ): Promise<T> {
-  const prepared = await prepareMemoryPromptSection(params);
+  const previous = cache?.section;
+  const prepared =
+    previous && preparedMemoryPromptContextMatches(previous, params)
+      ? previous
+      : await prepareMemoryPromptSection(params);
+  if (cache) {
+    cache.section = prepared;
+  }
   return activePreparedMemoryPromptSection.run(prepared, run);
 }
 

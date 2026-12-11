@@ -31,6 +31,11 @@ Local Codex sessions also support explicit Resume of an existing goal. Resume
 retains the goal identity, objective, and conversation history. If current work is
 still active, wait for it to settle before retrying Resume.
 
+An interrupted chat does not prevent you from starting a new goal. Once the
+stopped turn has settled, submit the objective in the same session; its history
+stays intact. Stop still prevents automatic pursuit until you explicitly start
+or resume a goal.
+
 Goals are session state: they move with the session key, survive process
 restarts, and appear in `/goal`, the model-facing goal tools, and the TUI
 footer.

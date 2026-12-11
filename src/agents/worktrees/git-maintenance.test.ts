@@ -40,26 +40,22 @@ beforeEach(() => {
 });
 afterEach(() => clearRuntimeConfigSnapshot());
 
-it.skipIf(process.platform !== "linux")(
-  "bounds Git data without restricting address space",
-  async () => {
-    const directory = tempDirs.make("worktree-pack-limit-");
-    const inheritedAddressLimit = (await fs.readFile("/proc/self/limits", "utf8"))
-      .split("\n")
-      .find((line) => line.startsWith("Max address space"));
-    expect(inheritedAddressLimit).toBeDefined();
-    const result = await runBoundedPackGit(
-      directory,
-      ["-c", "alias.openclaw-probe=!cat /proc/self/limits", "openclaw-probe"],
-      { timeoutMs: 10_000 },
-    );
-    expect(result?.code).toBe(0);
-    expect(result?.stdout).toMatch(/^Max data size\s+536870912\s+536870912\s+bytes\s*$/m);
-    expect(result?.stdout.split("\n").find((line) => line.startsWith("Max address space"))).toBe(
-      inheritedAddressLimit,
-    );
-  },
-);
+it.skipIf(process.platform !== "linux")("inherits Linux resource limits for Git", async () => {
+  const directory = tempDirs.make("worktree-pack-limit-");
+  const inheritedLimits = (await fs.readFile("/proc/self/limits", "utf8"))
+    .split("\n")
+    .filter((line) => /^Max (data size|address space)\s/.test(line));
+  expect(inheritedLimits).toHaveLength(2);
+  const result = await runBoundedPackGit(
+    directory,
+    ["-c", "alias.openclaw-probe=!cat /proc/self/limits", "openclaw-probe"],
+    { timeoutMs: 10_000 },
+  );
+  expect(result.code).toBe(0);
+  expect(
+    result.stdout.split("\n").filter((line) => /^Max (data size|address space)\s/.test(line)),
+  ).toEqual(inheritedLimits);
+});
 
 it("folds the small promisor tail before large history packs", async () => {
   const repo = await initRepo(tempDirs.make("worktree-small-tail-"));

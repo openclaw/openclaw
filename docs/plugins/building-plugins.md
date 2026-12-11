@@ -27,7 +27,10 @@ from npm, or `clawhub:<package>` to select ClawHub explicitly.
 
 - All plugin APIs are [experimental](/plugins/sdk-overview#api-stability).
   Pin your OpenClaw host version and test each version you declare compatible.
-- Node 24.22.1+ or Node 26.12.1+, and `npm` or `pnpm`.
+- [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe
+  linked SQLite library. Node 26 is recommended. For security, Node 24.22.1+
+  on 24.x or Node 26.12.1+ is strongly recommended.
+- `npm` or `pnpm`.
 - TypeScript ESM modules.
 - For in-repo bundled plugin work, clone the repository and run `pnpm install`.
   Source-checkout plugin development is pnpm-only because OpenClaw discovers

@@ -630,13 +630,20 @@ if (!isPrivateQaPluginSdkBuild(process.env)) {
   const declarationBudget = evaluatePluginSdkDeclarationBudget({ declarationBytes });
   if (declarationBudget.shouldFail) {
     if (
-      reportLimitViolations([
+      reportLimitViolations(
+        [
+          {
+            file: "scripts/lib/plugin-sdk-declaration-budget.mts",
+            title: "Plugin SDK declaration size budget",
+            message: `PLUGIN SDK DTS TOO LARGE: ${declarationBytes} bytes exceeds the ${declarationBudget.budgetBytes}-byte budget by ${declarationBytes - declarationBudget.budgetBytes} bytes. Budget: ${declarationBudget.ratchetBytes}-byte ratchet + ${declarationBudget.varianceBytes}-byte Rolldown output variance. Keep plugin SDK declarations in the canonical unified tsdown graph.`,
+          },
+        ],
+        process.env,
         {
-          file: "scripts/lib/plugin-sdk-declaration-budget.mts",
-          title: "Plugin SDK declaration size budget",
-          message: `PLUGIN SDK DTS TOO LARGE: ${declarationBytes} bytes exceeds ${declarationBudget.budgetBytes} bytes. Budget: ${declarationBudget.ratchetBytes}-byte ratchet + ${declarationBudget.varianceBytes}-byte Rolldown output variance. Keep plugin SDK declarations in the canonical unified tsdown graph.`,
+          enforceInGitHubActions:
+            process.env.OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET === "1",
         },
-      ])
+      )
     ) {
       missing += 1;
     }

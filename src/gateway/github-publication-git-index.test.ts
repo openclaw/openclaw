@@ -9,11 +9,13 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
 import {
   assertGitHubPublicationRefCasCompleted,
   recoverGitHubPublicationBranchAndIndex,
   updateGitHubPublicationBranchAndIndex,
 } from "./github-publication-git-index.js";
+import { assertGitHubPublicationIndexHasNoFilters } from "./github-publication-git-metadata.js";
 import {
   assertSafeGitPublicationWorkspace,
   captureGitHubPublicationWorkspaceSnapshot,
@@ -451,6 +453,41 @@ describe("GitHub publication index update", () => {
     await rejects(f.snapshot(), "unsupported Git clean filter");
   });
 
+  it("reports unsupported Git instead of a workspace change when Git lacks the attribute variables", async () => {
+    const runUnsupportedGitVar = async (
+      argv: string[],
+      options: { cwd: string; env?: NodeJS.ProcessEnv; maxOutputBytes?: number },
+    ) => {
+      if (
+        argv[0] === "git" &&
+        argv[1] === "var" &&
+        (argv[2] === "GIT_ATTR_GLOBAL" || argv[2] === "GIT_ATTR_SYSTEM")
+      ) {
+        return {
+          code: 129,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from("usage: git var (-l | <variable>)\n"),
+          termination: "exit" as const,
+          error: undefined,
+        };
+      }
+      return await runPublicationCommand(argv, options);
+    };
+    const error: unknown = await assertGitHubPublicationIndexHasNoFilters(
+      f.cwd,
+      path.join(f.cwd, ".git", "index"),
+      runUnsupportedGitVar,
+      64 * 1024,
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(resolveGitHubPublicationFailure(error)).toEqual({
+      code: "unavailable",
+      nextAction: expect.stringContaining("2.42"),
+    });
+  });
+
   it("settles the accepted branch and index after publication authority ends", async () => {
     let current = true;
     await f.update({
@@ -709,4 +746,42 @@ it.each(["replace refs", "grafts"])("rejects Git replacement metadata from %s", 
   await expect(assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand)).rejects.toThrow(
     "replacement metadata",
   );
+});
+
+it("names refused transport keys and publishes past local push settings", async () => {
+  const remote = await makeDirectory("remote");
+  const marker = path.join(await makeDirectory("signer"), "signed");
+  const signer = path.join(path.dirname(marker), "gpg");
+  await fs.writeFile(signer, `#!/bin/sh\nprintf signed > "${marker}"\nexit 1\n`, { mode: 0o755 });
+  await git(remote, ["init", "--bare"]);
+  await f.git("config", "--local", "http.proxy", "http://127.0.0.1:9");
+  const secretUrl = "https://example.test/subsection-marker/";
+  await f.git("config", "--local", `url.${secretUrl}.insteadOf`, "https://github.com/");
+  const refusal = await assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand).catch(
+    (error: unknown) => error,
+  );
+  expect(resolveGitHubPublicationFailure(refusal)).toEqual({
+    code: "workspace_changed",
+    nextAction:
+      "GitHub publication workspace has unsupported Git transport configuration: http.proxy, url.*.insteadof. Remove it from the session worktree, then retry.",
+  });
+  await f.git("config", "--local", "--unset", "http.proxy");
+  await f.git("config", "--local", "--unset", `url.${secretUrl}.insteadOf`);
+  for (const [key, value] of [
+    ["push.default", "simple"],
+    ["push.gpgSign", "true"],
+    ["gpg.program", signer],
+    ["push.pushOption", "probe"],
+    ["push.negotiate", "true"],
+  ] as const) {
+    await f.git("config", "--local", key, value);
+  }
+
+  await expect(
+    assertSafeGitPublicationWorkspace(f.cwd, runPublicationCommand),
+  ).resolves.toBeUndefined();
+  await f.run(githubPublicationPushArgs(remote, f.headCommit, "publication", ""));
+
+  expect(await git(remote, ["rev-parse", "refs/heads/publication"])).toBe(f.headCommit);
+  await expect(fs.access(marker)).rejects.toThrow();
 });

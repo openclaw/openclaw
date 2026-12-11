@@ -1,4 +1,5 @@
 import type { AssistantMessage, StreamFn } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   OpenAIResponsesWebSocketSafeRetryError,
   OpenAIResponsesWebSocketPreDispatchError,
@@ -8,9 +9,10 @@ import {
 import { safeDebugValue } from "./openai-responses-debug.js";
 import {
   createResponsesStreamWithRecovery,
+  hasRecoveryOutput,
   isInvalidEncryptedContentError,
   isResponsesItemConflict,
-  readResponsesRecoveryEvent,
+  readResponsesRecoveryFailure,
   resolveNextResponsesEncryptedContentAttempt,
 } from "./openai-responses-replay-internal.js";
 import {
@@ -63,8 +65,9 @@ export function createRecoverableResponsesWebSocketStream<
       let outputObserved = false;
       try {
         for await (const event of trackedWebSocketStream) {
-          const { failure, hasResponseOutput } = readResponsesRecoveryEvent(event);
-          outputObserved ||= hasResponseOutput;
+          const record = isRecord(event) ? event : undefined;
+          outputObserved ||= hasRecoveryOutput(record);
+          const failure = readResponsesRecoveryFailure(record);
           if (isResponsesItemConflict(failure) && !outputObserved && output.content.length === 0) {
             throw new OpenAIResponsesWebSocketSafeRetryError(
               "item_conflict",

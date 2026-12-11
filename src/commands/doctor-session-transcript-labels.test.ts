@@ -326,7 +326,7 @@ describe("doctor SQLite session transcript label migration", () => {
     expect(readTranscriptEventRows(database, SESSION_ID)).toEqual(
       before.map((row) => ({ seq: row.seq, eventJson: row.seq === 2 ? "{}" : row.eventJson })),
     );
-    expectNote(expect.stringContaining("transcript changed while preparing rewrite"));
+    expectNote(expect.stringContaining("Transcript changed while preparing rewrite"));
   });
 
   it("observes later sessions changed while an earlier session is repaired", async () => {

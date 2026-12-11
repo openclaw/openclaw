@@ -603,6 +603,8 @@ describe("printDaemonStatus", () => {
   registerServiceInspectionHintTests({
     renderHints: renderGatewayServiceCleanupHintsMock,
     output,
+    errors: () => output(runtime.error),
+    jsonValue: () => runtime.writeJson.mock.calls.at(-1)?.[0],
   });
 
   it.each([

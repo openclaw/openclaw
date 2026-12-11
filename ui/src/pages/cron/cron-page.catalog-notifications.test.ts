@@ -91,7 +91,7 @@ it("keeps the editor free of page errors when one provider's background refresh 
   );
   await page.settle();
   expect(page.querySelector(".callout")).toBeNull();
-  expect(page.textContent).not.toContain("Couldn’t refresh some models");
+  expect(page.textContent).not.toContain("Couldn’t refresh the model list.");
 });
 
 it("loads the catalogue only for an open editor and retires closed-editor invalidations", async () => {

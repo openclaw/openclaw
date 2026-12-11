@@ -4,12 +4,7 @@ import { isTranscriptScrollKey, isTranscriptScrollWheel } from "../chat-scroll-i
 import type { ChatScrollToEndOptions } from "../scroll.ts";
 import type { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
-import {
-  reconcileChatTranscriptInteractionResize,
-  type ChatTranscriptInteractionAnchor,
-} from "./chat-transcript-interaction-anchor.ts";
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
-import type { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 import {
   CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   publishTranscriptScroll,
@@ -37,7 +32,6 @@ export class TranscriptOffsetState {
   inputAwaitingScroll = false;
   renderedTouchActive = false;
   maintenanceScrollOffset: number | null = null;
-  pendingInteractionAnchor: ChatTranscriptInteractionAnchor | null = null;
   syncNativeOffset: ((measurement?: boolean) => void) | null = null;
   readNativeOffset: (() => number | null) | null = null;
   measuringOffset = false;
@@ -50,27 +44,6 @@ export class TranscriptOffsetState {
 
   get touchActive(): boolean {
     return this.touching || this.touchScrolling;
-  }
-
-  get hasPendingAnchor(): boolean {
-    return Boolean(this.pendingScrollOffset || this.scrollCommand || this.pendingInteractionAnchor);
-  }
-
-  reconcileInteractionResize(
-    scrollElement: HTMLDivElement | null,
-    virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-    target?: EventTarget | null,
-  ): void {
-    if (
-      reconcileChatTranscriptInteractionResize(
-        this.pendingInteractionAnchor,
-        target,
-        scrollElement,
-        virtualizer,
-      )
-    ) {
-      this.pendingInteractionAnchor = null;
-    }
   }
 }
 
@@ -223,7 +196,10 @@ export function scrollTranscriptOffset(
 type OffsetOwner = {
   state: TranscriptOffsetState;
   getScrollElement(): HTMLDivElement | null;
-  readonly prependAnchor: TranscriptPrependAnchor;
+  hasPrepend(): boolean;
+  readerMoved(): void;
+  releaseAnchor(): void;
+  motionSettled(): void;
   readonly endAnchor: TranscriptEndAnchor;
   canFollowEnd(): boolean;
   isProgrammaticScroll(): boolean;
@@ -388,8 +364,9 @@ export function observeTranscriptOffset(
       } else {
         owner.endAnchor.clear();
       }
-      // A synchronous or idle read can see reader movement before the scroll event.
-      owner.prependAnchor.moveWithReader(delta, readerDelta !== 0 && owner.state.nativeInputActive);
+      if (readerDelta !== 0 && owner.state.nativeInputActive) {
+        owner.readerMoved();
+      }
     }
     publish({
       type: "offset",
@@ -441,7 +418,6 @@ export function observeTranscriptOffset(
   owner.state.syncNativeOffset = syncOffset;
   owner.state.readNativeOffset = () =>
     element && element === owner.getScrollElement() ? nativeOffset : null;
-  owner.prependAnchor.syncBeforeCapture = () => syncOffset(true);
   const finishTouch = (event: TouchEvent) => {
     const wasTouchActive = owner.state.touchActive;
     for (const touch of event.changedTouches) {
@@ -464,6 +440,7 @@ export function observeTranscriptOffset(
     if (wasTouchActive !== owner.state.touchActive) {
       owner.invalidate();
     }
+    owner.motionSettled();
   };
   const finishScroll = () => {
     if (!owner.state.inputAwaitingScroll) {
@@ -549,7 +526,7 @@ export function observeTranscriptOffset(
     }
     const wheelDelta = event instanceof WheelEvent ? wheelForecastDelta(event) : 0;
     owner.endAnchor.cancelComposerResize();
-    owner.state.pendingInteractionAnchor = null;
+    owner.releaseAnchor();
     owner.state.maintenanceScrollOffset = null;
     owner.state.nativeInputActive = true;
     owner.state.inputTargetsStart = event instanceof KeyboardEvent && event.key === "Home";
@@ -669,7 +646,7 @@ export function observeTranscriptOffset(
     if (!scrolling) {
       finishScroll();
     }
-    if (!scrolling && owner.prependAnchor.hasPrepend) {
+    if (!scrolling && owner.hasPrepend()) {
       owner.invalidate();
     }
     // Retire a completed journey before delayed native idle can recapture a
@@ -690,7 +667,6 @@ export function observeTranscriptOffset(
     if (owner.state.syncNativeOffset === syncOffset) {
       owner.state.syncNativeOffset = null;
       owner.state.readNativeOffset = null;
-      owner.prependAnchor.syncBeforeCapture = null;
     }
     if (owner.state.recordProgrammaticScroll === recordVirtualizerScroll) {
       owner.state.recordProgrammaticScroll = null;

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { selectBrowserGatewayConnectAuth } from "../api/gateway-connect-plan.ts";
 import { createBrowserPairSession } from "../lib/browser-pair.ts";
-import { loadDeviceAuthToken } from "../lib/nodes/index.ts";
+import { loadDeviceAuthToken, loadOrCreateDeviceIdentity } from "../lib/nodes/index.ts";
 // Preloaded so the gate's lazy card import resolves within one fake-timer settle.
 import "./login-gate-browser-pair.tsx";
 import { canPairBrowserWithGateway } from "./login-gate-solid.tsx";
@@ -376,7 +376,9 @@ describe("browser pairing", () => {
     expect(gate.element.querySelector(".login-gate__command--hero")).not.toBeNull();
     withdrawal.reject(new Error("offline"));
     await settle();
-    expect(gate.element.textContent).toContain("Could not confirm cancellation");
+    expect(gate.element.querySelector(".login-gate__progress")?.textContent?.trim()).toBe(
+      "Your pairing request might still be open or already approved. Choose Retry cancellation to try withdrawing it again.",
+    );
     const retry = [...gate.element.querySelectorAll("button")].find(
       (button) => button.textContent === "Retry cancellation",
     );
@@ -421,7 +423,9 @@ describe("browser pairing", () => {
     await settle();
     gate.approve();
     await settle();
-    expect(gate.element.textContent).toContain("Cancel did not revoke its access");
+    expect(gate.element.querySelector(".login-gate__progress")?.textContent?.trim()).toBe(
+      "The pairing request was already approved, so Cancel didn’t remove access. Choose Continue to connect.",
+    );
     expect(gate.onBrowserPaired).not.toHaveBeenCalled();
     const proceed = [...gate.element.querySelectorAll("button")].find(
       (button) => button.textContent === "Continue",
@@ -432,8 +436,25 @@ describe("browser pairing", () => {
     expect(gate.onBrowserPaired).toHaveBeenCalledWith(gatewayUrl);
   });
 
-  it("directs identity-required pairing to normal sign-in without a code", async () => {
-    const fetchMock = stubReplies(json({ error: "identity_required" }, 403));
+  it.each([
+    {
+      name: "declined",
+      replies: [json(started), json({ status: "rejected" })],
+      message:
+        "An OpenClaw administrator declined this pairing request. Check with them before choosing Retry.",
+    },
+    {
+      name: "expired",
+      replies: [json(started), json({ error: "not_found" }, 404)],
+      message: "This pairing code no longer works. Choose Retry to request another one.",
+    },
+    {
+      name: "busy",
+      replies: [json({ error: "capacity" }, 429)],
+      message: "Too many pairing requests right now. Wait before choosing Retry.",
+    },
+  ])("explains how to retry when pairing is $name", async ({ replies, message }) => {
+    stubReplies(...replies);
     const element = await mountFailure("", null);
     element.props = { ...element.props, gatewayUrl };
     await settle();
@@ -441,11 +462,51 @@ describe("browser pairing", () => {
     await settle();
     element.querySelector<HTMLButtonElement>(".login-gate__browser-pair-get")!.click();
     await settle();
-    expect(element.textContent).toContain("This Gateway requires a verified identity");
-    expect(element.textContent).toContain("normal identity-aware sign-in");
+
+    expect(element.querySelector(".login-gate__failure-summary")?.textContent).toBe(message);
+    expect(element.querySelector(".login-gate__browser-pair-get")?.textContent).toBe("Retry");
+  });
+
+  it.each([
+    {
+      reason: "the Gateway requires verified sign-in",
+      response: () => json({ error: "identity_required" }, 409),
+      message:
+        "This Gateway requires a sign-in that verifies who you are. Ask an admin how to sign in.",
+    },
+    {
+      reason: "local identity initialization fails",
+      response: null,
+      message: "This browser couldn’t get ready for pairing. Choose Retry to try again.",
+    },
+    {
+      reason: "the request for a code fails",
+      response: () => new TypeError("Synthetic transport failure"),
+      message:
+        "Couldn’t get a pairing code. Choose Retry, or choose Back to sign-in to use a different method.",
+    },
+  ])("shows recovery without a code when $reason", async ({ response, message }) => {
+    if (!response) {
+      vi.mocked(loadOrCreateDeviceIdentity).mockRejectedValueOnce(
+        new Error("Identity unavailable"),
+      );
+    }
+    const fetchMock = stubReplies(...(response ? [response()] : []));
+    const element = await mountFailure("", null);
+    element.props = { ...element.props, gatewayUrl };
+    await settle();
+    element.querySelector<HTMLButtonElement>(".login-gate__browser-pair-start")!.click();
+    await settle();
+    element.querySelector<HTMLButtonElement>(".login-gate__browser-pair-get")!.click();
+    await settle();
+    expect(element.querySelector(".login-gate__failure-summary")?.textContent).toBe(message);
+    expect(element.querySelector(".login-gate__browser-pair-get")?.textContent).toBe("Retry");
+    expect(element.querySelector(".login-gate__browser-pair-back")?.textContent?.trim()).toBe(
+      "Back to sign-in",
+    );
     expect(element.querySelector(".login-gate__command--hero")).toBeNull();
     await vi.advanceTimersByTimeAsync(12_000);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(response ? 1 : 0);
   });
 
   it("names a full Gateway separately from a broken one", async () => {

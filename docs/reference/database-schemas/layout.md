@@ -84,7 +84,7 @@ The background-process registry owns `durable_background_processes` in the share
 state database for Linux Gateway execution with systemd 250 or newer. Each row contains its opaque `id` primary key and registry-owned `record_json`.
 The typed record binds the systemd unit to
 an agent, session key, and exact session ID. It retains a generic command
-summary, working directory, log path, start and end times, terminal status, exit code,
+summary and an optional display title, working directory, log path, start and end times, terminal status, exit code,
 signal and reason, notification policy and settlement, cancellation intent, the
 captured output and result-retention bounds, and the requester's saved operator source
 (the same bounded value a queued message keeps), which the exit admits again against
@@ -893,6 +893,15 @@ rewritten by an older build) from the stored partitions without a transcript sca
 A port skips the tables; a SQLite destination rebuilds them on its next refresh. PostgreSQL agent stores have no
 usage tables: PostgreSQL admission requires the generated agent catalog, so a new table needs a schema step there,
 and PostgreSQL usage reports keep reading the stored quarter partitions.
+
+With the tables, the usage refresh creates one index on `session_nodes`: `session_nodes_usage_creator` on
+`session_key` and an expression over `entry_json` that holds the session ID, update time, created actor, delivery,
+model fields and family session IDs the Usage overview reads. The expression is NULL for an entry whose JSON or
+identity is invalid, so every write of `entry_json` succeeds, also from older builds, which keep the index current.
+The overview reads these fields from the index only, never the entry. Before the write transaction that creates the
+index, the refresh reads the same entries without holding a lock, so appends never wait for a cold build. The index
+adds no column and is not unique, so the schema check of current and older builds accepts it, and `min_reader` is
+unchanged. A port does not copy it; a SQLite destination creates it with the tables.
 
 ### Usage-ranked tool index
 

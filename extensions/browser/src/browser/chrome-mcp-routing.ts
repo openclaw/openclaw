@@ -219,8 +219,9 @@ type ChromeMcpOperation = {
 
 export type ChromeMcpPinnedTarget = ChromeMcpOperation & {
   pageId: number;
+  capturedDocument?: { uid: string; url?: unknown };
   /** Admit the committed document (or the document owning a snapshot UID). */
-  assertDocumentAllowed?: (uid?: string) => Promise<string>;
+  assertDocumentAllowed?: (uid?: string, url?: unknown) => Promise<string>;
 };
 
 export async function withChromeMcpLease<T>(
@@ -337,20 +338,20 @@ export async function withChromeMcpTarget<T>(
         throw new BrowserTabNotFoundError({ input: params.targetId });
       }
       const assertUrlAllowed = params.assertCurrentUrlAllowed;
-      if (!assertUrlAllowed) {
-        return await operation({ ...sessionOperation, pageId });
-      }
-      const readUrl = async (uid?: string): Promise<string> => {
-        const url = extractJsonMessage(
-          await sessionOperation.callTool("evaluate_script", {
-            pageId,
-            function: uid
-              ? "(root) => (root?.nodeType === 9 ? root : root?.ownerDocument) === document ? location.href : null"
-              : "() => location.href",
-            ...(uid ? { args: [uid] } : {}),
-            waitForStableDom: false,
-          }),
-        );
+      const readUrl = async (uid?: string, observedUrl?: unknown): Promise<string> => {
+        const url =
+          observedUrl === undefined
+            ? extractJsonMessage(
+                await sessionOperation.callTool("evaluate_script", {
+                  pageId,
+                  function: uid
+                    ? "(root) => (root?.nodeType === 9 ? root : root?.ownerDocument) === document ? location.href : null"
+                    : "() => location.href",
+                  ...(uid ? { args: [uid] } : {}),
+                  waitForStableDom: false,
+                }),
+              )
+            : observedUrl;
         if (typeof url !== "string" || !url.trim()) {
           throw new ChromeMcpDocumentUnavailableError(
             "Could not verify the current page. Try again.",
@@ -358,9 +359,12 @@ export async function withChromeMcpTarget<T>(
         }
         return url;
       };
-      const assertDocumentAllowed = async (uid?: string): Promise<string> => {
-        const url = await readUrl(uid);
-        await assertUrlAllowed(url, params.signal);
+      const assertDocumentAllowed = async (
+        uid?: string,
+        observedUrl?: unknown,
+      ): Promise<string> => {
+        const url = await readUrl(uid, observedUrl);
+        await assertUrlAllowed?.(url, params.signal);
         params.signal?.throwIfAborted();
         // DNS admission can yield while page code navigates. The admitted URL
         // must still identify the committed document after that wait.
@@ -371,10 +375,29 @@ export async function withChromeMcpTarget<T>(
         }
         return url;
       };
-      await assertDocumentAllowed();
-      const result = await operation({ ...sessionOperation, pageId, assertDocumentAllowed });
-      await assertDocumentAllowed();
-      return result;
+      const target: ChromeMcpPinnedTarget = {
+        ...sessionOperation,
+        pageId,
+        ...(assertUrlAllowed ? { assertDocumentAllowed } : {}),
+      };
+      await target.assertDocumentAllowed?.();
+      const previousSnapshot = routing.snapshotsByTarget.get(params.targetId);
+      try {
+        const result = await operation(target);
+        await target.assertDocumentAllowed?.(
+          target.capturedDocument?.uid,
+          target.capturedDocument?.url,
+        );
+        return result;
+      } catch (error) {
+        if (
+          target.capturedDocument &&
+          routing.snapshotsByTarget.get(params.targetId) !== previousSnapshot
+        ) {
+          routing.snapshotsByTarget.delete(params.targetId);
+        }
+        throw error;
+      }
     },
   );
 }

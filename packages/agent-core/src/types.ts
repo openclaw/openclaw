@@ -153,6 +153,7 @@ export interface AgentLoopTurnUpdate {
 export interface PrepareNextTurnContext extends ShouldStopAfterTurnContext {}
 
 export interface AgentLoopConfig extends SimpleStreamOptions {
+  repetitionGuard?: "standard" | "aggressive";
   /** @internal Call-scoped cancellation owned by the active Agent. */
   toolInterruptions?: ToolInterruptions;
   model: Model;

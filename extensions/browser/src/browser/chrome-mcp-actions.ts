@@ -1,6 +1,13 @@
 import fs from "node:fs/promises";
+import path from "node:path";
+import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/client";
+import { detectMime } from "openclaw/plugin-sdk/media-mime";
 import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
-import { withTempDownloadPath } from "openclaw/plugin-sdk/temp-path";
+import {
+  resolvePreferredOpenClawTmpDir,
+  withTempDownloadPath,
+  withTempWorkspace,
+} from "openclaw/plugin-sdk/temp-path";
 import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
 import {
   rethrowChromeMcpDocumentError,
@@ -20,6 +27,7 @@ import {
   type ChromeMcpPinnedTarget,
 } from "./chrome-mcp-routing.js";
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
+import { resolveStrictExistingUploadPaths } from "./paths.js";
 import {
   findValuedSnapshotFields,
   isSensitiveFieldDescriptor,
@@ -172,24 +180,22 @@ export function resolveChromeMcpNavigateCallTimeoutMs(timeoutMs: number): number
 export async function takeChromeMcpSnapshot(
   params: ChromeMcpTargetOperation,
 ): Promise<ChromeMcpSnapshotNode> {
-  return await withChromeMcpTarget(params, async (target) => {
-    const routing = getChromeMcpRoutingState(target.session);
-    routing.snapshotsByTarget.delete(params.targetId);
-    const result = await target.callTool("take_snapshot", { pageId: target.pageId });
-    const { root, documentUid } = registerChromeMcpSnapshot(
-      target.session,
-      params.targetId,
-      result,
-    );
-    try {
-      await target.assertDocumentAllowed?.(documentUid);
-      await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
-      return root;
-    } catch (error) {
-      routing.snapshotsByTarget.delete(params.targetId);
-      throw error;
-    }
-  });
+  return await withChromeMcpTarget(params, (target) =>
+    takeChromeMcpSnapshotOnTarget(params, target),
+  );
+}
+
+export async function takeChromeMcpSnapshotOnTarget(
+  params: ChromeMcpTargetOperation,
+  target: ChromeMcpPinnedTarget,
+): Promise<ChromeMcpSnapshotNode> {
+  const routing = getChromeMcpRoutingState(target.session);
+  routing.snapshotsByTarget.delete(params.targetId);
+  const result = await target.callTool("take_snapshot", { pageId: target.pageId });
+  const { root, documentUid } = registerChromeMcpSnapshot(target.session, params.targetId, result);
+  target.capturedDocument = { uid: documentUid };
+  await redactChromeMcpSensitiveFieldValues(target, params.targetId, root);
+  return root;
 }
 
 /** Run document-bound evaluations without releasing the target/session lock. */
@@ -260,7 +266,9 @@ export async function takeChromeMcpScreenshotOnTarget(
           "Could not identify the screenshot page. Take a new snapshot and try again.",
         );
       }
-      await target.assertDocumentAllowed?.(documentUid);
+      if (documentUid) {
+        target.capturedDocument = { uid: documentUid };
+      }
       await target.callTool(
         "take_screenshot",
         {
@@ -276,7 +284,6 @@ export async function takeChromeMcpScreenshotOnTarget(
         },
         params,
       );
-      await target.assertDocumentAllowed?.(documentUid);
       return await fs.readFile(`${filePath}.${format}`);
     },
   );
@@ -378,10 +385,61 @@ export async function dragChromeMcpElement(
 export async function uploadChromeMcpFile(
   params: ChromeMcpTargetOperation & { uid: string; filePaths: string[] },
 ): Promise<void> {
-  await callTargetTool(params, "upload_file", (session) => ({
-    uid: resolveChromeMcpSnapshotRef(session, params.targetId, params.uid).uid,
-    filePaths: params.filePaths,
-  }));
+  await withChromeMcpTarget(params, async (target) => {
+    const uid = resolveChromeMcpSnapshotRef(target.session, params.targetId, params.uid).uid;
+    if (!target.profileOptions.browserUrl) {
+      await target.callTool("upload_file", {
+        pageId: target.pageId,
+        uid,
+        filePaths: params.filePaths,
+      });
+      return;
+    }
+    const resolved = await resolveStrictExistingUploadPaths({ requestedPaths: params.filePaths });
+    if (!resolved.ok) {
+      throw new Error(resolved.error);
+    }
+    await withTempWorkspace(
+      {
+        rootDir: resolvePreferredOpenClawTmpDir(),
+        prefix: "upload-",
+      },
+      async (workspace) => {
+        const staging = await workspace.store.root();
+        const localFilePaths: string[] = [];
+        const mimeTypes: string[] = [];
+        const prefix = Buffer.allocUnsafe(1024 * 1024);
+        for (const [index, filePath] of resolved.paths.entries()) {
+          params.signal?.throwIfAborted();
+          const relativePath = path.join(String(index), path.basename(filePath));
+          await staging.copyIn(relativePath, filePath, {
+            signal: params.signal,
+            preserveMetadata: true,
+            sourceHardlinks: "reject",
+            mode: 0o600,
+            durable: false,
+          });
+          await using source = await staging.open(relativePath);
+          const { bytesRead } = await source.handle.read(prefix, 0, prefix.length, 0);
+          mimeTypes.push(
+            (await detectMime({ buffer: prefix.subarray(0, bytesRead), filePath })) ??
+              "application/octet-stream",
+          );
+          localFilePaths.push(source.realPath);
+        }
+        await target.callTool("upload_file", {
+          pageId: target.pageId,
+          uid,
+          localFilePaths,
+          mimeTypes,
+          transferTimeoutMs:
+            params.timeoutMs && params.timeoutMs > 0
+              ? params.timeoutMs
+              : DEFAULT_REQUEST_TIMEOUT_MSEC,
+        });
+      },
+    );
+  });
 }
 
 export async function pressChromeMcpKey(

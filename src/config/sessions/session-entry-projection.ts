@@ -126,6 +126,7 @@ export const COMPACTION_RUN_USAGE_CLEAR_PATCH = {
   cacheRead: undefined,
   cacheWrite: undefined,
   estimatedCostUsd: undefined,
+  promptCacheExpiresAt: undefined,
 } satisfies Partial<InternalSessionEntry>;
 
 export function projectCompactionAccountingPatch(

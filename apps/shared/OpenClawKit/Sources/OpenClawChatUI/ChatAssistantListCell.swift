@@ -57,7 +57,8 @@ struct ChatAssistantListCell: Identifiable {
         private struct Snapshot {
             let owner: ObjectIdentifier
             let target: OpenClawChatSessionTarget
-            let sessionID: String?
+            let generation: UInt64
+            var sessionID: String?
             let rows: [ChatTranscriptRow]
             let liveRunID: String?
             let hasLive: Bool
@@ -81,13 +82,19 @@ struct ChatAssistantListCell: Identifiable {
         {
             let owner = ObjectIdentifier(model), target = model.currentSessionTarget, sessionID = model.sessionId
             let previous = self.last.flatMap {
-                $0.owner == owner && $0.target == target && $0.sessionID == sessionID && $0.search == search ? $0 : nil
+                $0.owner == owner && $0.target == target && $0.generation == model.sessionGeneration &&
+                    $0.search == search ? $0 : nil
             }
-            if let previous, previous.hasLive == hasLive, previous.liveRunID == liveRunID, previous.rows == rows {
+            if let previous, previous.sessionID == sessionID || previous.sessionID == nil,
+               previous.hasLive == hasLive, previous.liveRunID == liveRunID, previous.rows == rows
+            {
+                if previous.sessionID != sessionID { self.last?.sessionID = sessionID }
                 return previous.cells
             }
             let next: [ChatAssistantListCell]
-            if !hasLive, let previous, let settled = self.settled(previous, rows: rows) {
+            if !hasLive, let previous, previous.sessionID == sessionID,
+               let settled = self.settled(previous, rows: rows)
+            {
                 next = settled
             } else {
                 let groups = ChatAssistantRunGroup.build(
@@ -100,6 +107,7 @@ struct ChatAssistantListCell: Identifiable {
             self.last = Snapshot(
                 owner: owner,
                 target: target,
+                generation: model.sessionGeneration,
                 sessionID: sessionID,
                 rows: rows,
                 liveRunID: liveRunID,

@@ -50,7 +50,7 @@ export type TimedUpdateRun = {
   attempt: boolean;
 };
 
-export function timeUpdateRun(run: UpdateRunRecord): TimedUpdateRun {
+function timeUpdateRun(run: UpdateRunRecord): TimedUpdateRun {
   const timing = projectUpdateRunTiming(run);
   const { before, after, status } = run;
   return {

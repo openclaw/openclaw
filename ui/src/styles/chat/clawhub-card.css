@@ -12,7 +12,8 @@ openclaw-chat-clawhub-card {
   /* Keep the name and badge beside even a long action; Tab reveals it in the row. */
   --listing-min: 6rem;
   container-type: normal;
-  width: 440px;
+  /* Fits a name as long as "Google Calendar (powered by Composio)" beside its actions. */
+  width: 680px;
   min-width: 0;
 
   & > .card {
@@ -78,6 +79,12 @@ openclaw-chat-clawhub-card {
   & .plugin-card-author {
     font-size: var(--control-ui-text-sm);
     font-weight: 400;
+
+    /* At full width only a name longer than the card gives way, and it does so
+       before its publisher. Narrower chats shorten both. */
+    @container (min-width: 769px) {
+      flex-shrink: 0;
+    }
   }
 }
 

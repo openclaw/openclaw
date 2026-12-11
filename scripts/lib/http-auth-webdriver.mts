@@ -3,7 +3,7 @@
 import { writeFile } from "node:fs/promises";
 
 type HttpCredentials = { username: string; password: string; origin?: string };
-export interface HttpAuthBenchPage {
+interface HttpAuthBenchPage {
   goto(url: string, options?: { waitUntil?: "domcontentloaded" }): Promise<unknown>;
   addScriptTag(options: { content: string }): Promise<unknown>;
   evaluate<Result, Arg>(

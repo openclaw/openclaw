@@ -63,7 +63,7 @@ Behavior:
 - Request Stop also retires the ordinary command's queued or running completion turn, including after its retained process output expires. A stopped continuation cannot deliver a late reply or retry itself. Unrelated queued events and later human requests remain eligible to run.
 - In the Control UI, a chat that yields to wait for a background command is marked as waiting while the command runs. Detached commands the chat did not yield for do not show this status. The waiting indicator is not restored after a Gateway restart, even when a durable command continues running.
 - If automatic completion wake is unavailable, or `tools.exec.notifyOnExitEmptySuccess=false` keeps silent successes quiet, poll with `process`.
-- Hidden subagent runs and isolated cron runs end with their final reply, so their running results say to call `sessions_yield` if only waiting remains. `sessions_yield` awaits the wake-armed commands this run started, bounded by each command's `timeoutSeconds`, and the first exit resumes the same run with the exit result. Without that yield, the subagent's final reply ends its task and OpenClaw stops the command. Visible spawned sessions are woken like other sessions.
+- Hidden subagent runs and isolated cron runs end with their final reply, so their running results say to call `sessions_yield` if only waiting remains. `sessions_yield` awaits the wake-armed commands this run started, bounded by each command's `timeoutSeconds`, and the first exit resumes the same run with the exit result. If a hidden subagent's command already exited and nothing else runs, `sessions_yield` returns that command's result instead, and the turn continues. Without that yield, the subagent's final reply ends its task and OpenClaw stops the command. Visible spawned sessions are woken like other sessions.
 - A quiet foreground command with an unexpired execution allowance is reported as long-running. Once that allowance expires, stalled-session recovery can abort the owning run; elapsed idle time alone is not progress. `process poll` and `process log` are exempt from [loop detection](/tools/loop-detection); when a command's exit will wake the agent, a poll with no new output says to end the turn (or call `sessions_yield`) instead of polling.
 - Don't emulate saved reminders, recurring work or cross-session follow-ups with `sleep` loops or repeated polling; use cron for those. A one-time wait in the current conversation is one background command.
 
@@ -232,8 +232,10 @@ Stdout and stderr append to a per-process log under
 records the process, owning agent and session generation, unit identity, cwd, log
 path, start time, notification policy, terminal outcome, and the requester's saved
 source (the same record a queued message keeps; never a grant). It contains no
-environment values, credentials, command arguments, or output. After restart, the
-displayed command is a generic summary rather than the original command text.
+environment values, credentials, command arguments, or output. The Processes panel
+keeps the title supplied at launch across restarts. Without a usable title, it
+shows a recognized executable name and the process ID, or a generic label and
+the ID. Older records without a saved title keep their generic name.
 Logs are named local artifacts and can contain whatever the command prints. The
 in-memory output caps do not limit a running command's log file size.
 
@@ -491,6 +493,39 @@ For `action: "log"`, `output` contains the requested log page, including paging,
 retention, and input-recovery hints. Invalid actions and unknown session IDs include
 an `error` message alongside `status: "failed"`. Terminal process failures retain
 their exit facts, including `finalizationFailed: true` when cleanup failed.
+
+## Preserving diagnostic output
+
+For a build or service startup that you may need to investigate later, redirect
+stdout and stderr to a file before starting it. `process log` can only read the
+retained in-memory output; increasing the TTL does not preserve it across a
+Gateway restart.
+
+Use the project's directory as `exec.workdir`. For a POSIX shell:
+
+```bash
+mkdir -p .dev-runtime && npm run build > .dev-runtime/build.log 2>&1
+```
+
+For PowerShell on Windows:
+
+```powershell
+New-Item -ItemType Directory -Force .dev-runtime -ErrorAction Stop | Out-Null
+npm.cmd run build > .dev-runtime/build.log 2>&1
+exit $LASTEXITCODE
+```
+
+The Windows example uses `npm.cmd` and preserves its exit code so a failed build
+still reports failure. These examples overwrite `build.log`; choose a distinct
+filename for each run you want to keep. Redirection follows the existing
+[exec approval policy](/tools/exec-approvals) and may require approval.
+
+Use `yieldMs` for ordinary long-running work, then collect the returned process
+handle when needed. Redirected commands can be quiet while running. Read the log
+file to investigate a failure and include its path with the result. On a persistent
+Gateway workspace, the file remains after process-result expiry or a Gateway
+restart; sandbox or worker workspace cleanup can still remove it. Log files are
+user-managed and can contain sensitive output: remove them when no longer needed.
 
 ## Examples
 

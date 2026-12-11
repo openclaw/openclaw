@@ -18,6 +18,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     rejectedHistoryCompactionAttempted: false,
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
+    repetitiveOutputContinueAttempted: false,
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {
         settledToolEffects = settledToolEffects !== false && settled;
@@ -33,6 +34,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
         state.lastCompactionTokensAfter = tokens;
       } else if (event.kind === "model" && event.successful) {
         state.overflowRecoveryAttempted = false;
+        state.degenerateOutputRetryAttempted = false;
       }
     },
     // Retained accounting callbacks must not share the loop's attempt/result closure.

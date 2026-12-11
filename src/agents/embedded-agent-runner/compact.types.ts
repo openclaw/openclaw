@@ -96,6 +96,8 @@ export type CompactEmbeddedAgentSessionParams = Pick<
   resolvedApiKey?: string;
   /** Host-resolved ambient native-tool boundary for this compaction operation. */
   nativeToolSurface?: "unrestricted" | "host-isolated";
+  /** Audited native tools denied for this conversation, as given to its turns. */
+  pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
   sessionFile: string;
   /** Optional caller-observed live prompt tokens used for compaction diagnostics. */
   currentTokenCount?: number;

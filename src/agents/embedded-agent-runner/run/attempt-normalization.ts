@@ -195,14 +195,17 @@ export async function normalizeEmbeddedRunAttempt(input: {
       const marker = parseSqliteSessionFileMarker(sessionFileUsed);
       if (marker) {
         const retainedSessionKey = sessionPromptState.sessionTarget?.sessionKey;
-        const entries = await readSessionEntrySummariesInWorker({
-          agentId: marker.agentId,
-          storePath: marker.storePath,
-        });
-        assertCurrent();
         const retainedLookupKey = retainedSessionKey
           ? resolveSqliteSessionKey(retainedSessionKey, marker.agentId)
           : undefined;
+        const entries = await readSessionEntrySummariesInWorker({
+          agentId: marker.agentId,
+          storePath: marker.storePath,
+          sessionId: marker.sessionId,
+          sessionKeys: retainedLookupKey ? [retainedLookupKey] : [],
+          fields: [],
+        });
+        assertCurrent();
         const successorSessionKey = resolveLegacyCompactionSessionKey(
           entries,
           marker.sessionId,

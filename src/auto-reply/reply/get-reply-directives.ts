@@ -9,6 +9,7 @@ import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -742,6 +743,7 @@ export async function resolveReplyDirectives(params: {
     model,
     agentId,
     sessionEntry: directives.clearFastMode ? undefined : targetSessionEntry,
+    sessionModel: resolveSessionSpeedModelRef(cfg, targetSessionEntry, agentId),
   });
   const resolvedFastMode =
     opts?.fastModeOverride ?? directives.fastMode ?? resolvedFastModeState.mode;

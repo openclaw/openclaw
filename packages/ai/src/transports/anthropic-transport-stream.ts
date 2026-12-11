@@ -40,7 +40,7 @@ import {
 } from "./transport-stream-shared.js";
 import {
   createAbortError as createNamedAbortError,
-  readAnthropicMessagesErrorSnippet,
+  readProviderErrorSnippet,
   resolveModelHeaderSentinels,
   streamFragmentError,
 } from "./transport-utils.js";
@@ -139,12 +139,12 @@ async function* parseAnthropicSseBody(
 
 async function readAnthropicMessagesErrorBody(response: Response): Promise<unknown> {
   try {
-    const text = (await readAnthropicMessagesErrorSnippet(response)) ?? "";
+    const text = (await readProviderErrorSnippet(response, "Anthropic Messages")) ?? "";
     try {
       // Keep complete JSON for structured redaction; clipping first erases useful errors.
       return JSON.parse(text);
     } catch {
-      const redacted = redactDiagnosticText(text);
+      const redacted = redactDiagnosticText(text.replace(/\s+/g, " "));
       return redacted.length > ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS
         ? `${truncateUtf16Safe(redacted, ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS)}…`
         : redacted;

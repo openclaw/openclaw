@@ -47,6 +47,7 @@ import type {
   SessionActorReceipt,
 } from "./session-actor-contract.js";
 import { hydrateSessionActorState } from "./session-actor-hydration.worker.js";
+import { sampleSessionActorReplicaRetention } from "./session-actor-replica-pool.js";
 import * as replicaReceipts from "./session-actor-replica-receipts.js";
 import {
   createSessionActorReplica,
@@ -275,6 +276,7 @@ it("keeps transcript replacement charges within the shared byte and entry budget
     const original = fixture.load();
     fixture.replica.close();
     fixture.replica.invalidate();
+    expect(sampleSessionActorReplicaRetention()).toEqual({ entries: 0, estimatedBytes: 0 });
     const cells: Array<{ replica: Replica; state: SessionActorHotState }> = [];
     const create = (entryFirst = false, keepOpen = false, sharedPrompt = "") => {
       const state: SessionActorHotState = {
@@ -310,6 +312,9 @@ it("keeps transcript replacement charges within the shared byte and entry budget
       const firstTranscript = retain(first, 1024 * 1024);
       retain(second, 1024 * 1024);
       const thirdTranscript = retain(third, 1024 * 1024);
+      const beforeGrowth = sampleSessionActorReplicaRetention();
+      expect(beforeGrowth.entries).toBe(3);
+      expect(beforeGrowth.estimatedBytes).toBeGreaterThan(6 * 1024 * 1024);
       // A copy-on-write append charges shared payloads again and evicts the next oldest.
       const grown: SessionActorTranscriptReplica = {
         ...firstTranscript,
@@ -344,6 +349,7 @@ it("keeps transcript replacement charges within the shared byte and entry budget
         cell.replica.close();
         cell.replica.invalidate();
       }
+      expect(sampleSessionActorReplicaRetention()).toEqual({ entries: 0, estimatedBytes: 0 });
       // Retired shared values must release their pool charge before the next cohort.
       for (let index = 0; index < 40; index++) {
         create(false, false, String(index).padStart(2, "0").repeat(60000)).replica.invalidate();

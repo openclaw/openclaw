@@ -567,6 +567,7 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
         modelApi: "openai-responses",
         modelId: "gpt-5.4",
         baseUrl: "https://api.openai.com/v1",
+        references: false,
       },
       {
         provider: "anthropic",
@@ -574,6 +575,7 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
         modelId: "claude-sonnet-5-5",
         baseUrl: "https://api.anthropic.com",
         directApiKey: true,
+        references: true,
       },
     ]) {
       const routePolicy = resolveTranscriptPolicy({
@@ -585,12 +587,18 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
           baseUrl: route.baseUrl,
         }),
       });
-      expect(routePolicy.supportsTurnInstructionReferences).toBe(false);
+      expect(routePolicy.supportsTurnInstructionReferences).toBe(route.references);
       const result = normalizeMessagesForLlmBoundary([first, second], {
         sessionVersion: 4,
         supportsTurnInstructionReferences: routePolicy.supportsTurnInstructionReferences,
       }).at(-1);
-      expect(result?.role === "custom" ? result.content : undefined).toContain(firstText);
+      const content = result?.role === "custom" ? result.content : undefined;
+      if (route.references) {
+        expect(content).toContain("For this turn only");
+        expect(content).not.toContain(firstText);
+      } else {
+        expect(content).toContain(firstText);
+      }
     }
     expect(render([first, second])).not.toContain(firstText);
     expect(render([first, second, changed])).toContain(otherText);

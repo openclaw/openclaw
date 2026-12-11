@@ -174,7 +174,7 @@
    - if `Unreleased` contains release-bound notes, fold them into the target
      section instead of deleting them
 5. Section shape:
-   - `### Highlights`: 5-8 bullets for stable, 0-8 for a beta delta; do not invent highlights for small hotfix betas
+   - `### Highlights`: 5-8 bullets for stable, 0-8 for a beta delta; do not invent highlights for small backport betas
      - include only a clear user-visible capability or workflow unlock, a
        material reliability/safety fix, a broad cross-surface improvement, or
        a release-defining integration/compatibility milestone

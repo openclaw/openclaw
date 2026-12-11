@@ -173,6 +173,7 @@ export function prepareEmbeddedRunTerminal(input: {
     credentialSource: attempt.modelAttempt?.credentialSource,
     usage: usageMeta.usage,
     lastCallUsage: usageMeta.lastCallUsage,
+    promptCacheExpiresAt: attempt.promptCache?.expiresAt,
     promptTokens: usageMeta.promptTokens,
     ...(input.contextRecoveryState.lastContextBudgetStatus
       ? { contextBudgetStatus: input.contextRecoveryState.lastContextBudgetStatus }

@@ -1,6 +1,11 @@
 import type { AcpxRuntime as UpstreamRuntime } from "acpx/runtime";
 import { createLazyRuntimeMethodBinder } from "openclaw/plugin-sdk/lazy-runtime";
-import type { AcpRuntime, AcpRuntimeTurn, AcpRuntimeTurnInput } from "../runtime-api.js";
+import type {
+  AcpRuntime,
+  AcpRuntimeHandle,
+  AcpRuntimeTurn,
+  AcpRuntimeTurnInput,
+} from "../runtime-api.js";
 
 export type CompleteAcpRuntimeTurn = AcpRuntimeTurn &
   Required<Pick<AcpRuntimeTurn, "promptStarted">>;
@@ -34,6 +39,7 @@ export type CompleteAcpRuntime = Omit<
       agent: string;
       agentId?: string;
     }): ReturnType<UpstreamRuntime["findSession"]>;
+    advertisesHttpMcp(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
     shutdown(): Promise<void>;
   };
 
@@ -71,6 +77,7 @@ export function createLazyAcpRuntimeProxy(
   return {
     ownerAwareSessions: 1,
     findSession: bind((runtime) => runtime.findSession.bind(runtime)),
+    advertisesHttpMcp: bind((runtime) => runtime.advertisesHttpMcp.bind(runtime)),
     shutdown: bind((runtime) => runtime.shutdown.bind(runtime)),
     ensureSession: bind((runtime) => runtime.ensureSession.bind(runtime)),
     startTurn(input) {

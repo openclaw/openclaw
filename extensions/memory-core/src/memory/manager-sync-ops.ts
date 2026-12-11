@@ -408,6 +408,15 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         this.clearFullReindexRetryBackoff();
       }
     } catch (err) {
+      const changed = syncProvider?.weightsChanged;
+      if (
+        changed?.aborted &&
+        err === changed.reason &&
+        params?.reason !== "cli" &&
+        !params?.force
+      ) {
+        return MEMORY_SYNC_DEFERRED;
+      }
       if (!syncingSources) {
         throw err;
       }

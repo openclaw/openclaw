@@ -334,7 +334,7 @@ export async function describePreparedImageWithModel(
   if ((params.image.originalByteLength ?? params.image.buffer.length) > maxBytes) {
     throw maxBytesError({ attachmentIndex: 0, maxBytes });
   }
-  const { timeoutMs } = resolveEntryRunOptions({
+  const { timeoutMs, prompt } = resolveEntryRunOptions({
     capability: "image",
     cfg: params.cfg,
     entry: entry ?? {},
@@ -371,7 +371,7 @@ export async function describePreparedImageWithModel(
     mime: image.mime,
     provider: params.provider,
     model: params.model,
-    prompt: params.prompt,
+    prompt: params.prompt ?? prompt,
     maxTokens: params.maxTokens,
     timeoutMs,
     ...(execution ? { signal: execution.signal } : {}),

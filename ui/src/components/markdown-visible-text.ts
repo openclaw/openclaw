@@ -28,27 +28,61 @@ type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
   assistant?: boolean;
   userSkillCommands?: readonly SlashCommandDef[];
 };
-type VisibleTextCacheEntry = {
-  markdown: string;
-  document?: boolean;
-  assistant?: boolean;
-  userSkillCommands?: VisibleTextOptions["userSkillCommands"];
-  texts: string[];
-  mathPending?: true;
+type SessionLinkReference = {
+  key: string;
+  href: string;
+  start: number;
+  end: number;
+  title?: string;
 };
-const visibleTexts = new WeakMap<object, VisibleTextCacheEntry>();
+type SessionTextPart = string | { link: SessionLinkReference; text: string };
+type SessionTextProjection = { text: string; start: number; end: number };
+type VisibleTexts = {
+  texts: readonly string[];
+  readSessionProjections?: (
+    readTitle: (key: string, href: string) => string | undefined,
+  ) => readonly SessionTextProjection[];
+};
+const visibleTexts = new WeakMap<
+  object,
+  {
+    markdown: string;
+    document?: boolean;
+    assistant?: boolean;
+    mathPending?: boolean;
+    userSkillCommands: VisibleTextOptions["userSkillCommands"];
+    visible: VisibleTexts;
+  }
+>();
 
 function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
+  sessionLinks: SessionLinkReference[],
   collectedMath?: [number, Token][],
 ): [number, Token][] | undefined {
   let math = collectedMath;
+  let sessionLink: SessionLinkReference | undefined;
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        math = collectVisibleText(token.children ?? [], parts, trees, math);
+        math = collectVisibleText(token.children ?? [], parts, trees, sessionLinks, math);
+        break;
+      case "link_open": {
+        const key = String(token.attrGet("data-session-key") ?? "");
+        const href = String(token.attrGet("data-session-href") ?? "");
+        if (key || href) {
+          sessionLink = { key, href, start: parts.length, end: parts.length };
+          sessionLinks.push(sessionLink);
+        }
+        break;
+      }
+      case "link_close":
+        if (sessionLink) {
+          sessionLink.end = parts.length;
+          sessionLink = undefined;
+        }
         break;
       case "text":
       case "skill_reference":
@@ -107,7 +141,7 @@ export function markdownVisibleTexts(
   owner: unknown,
   markdown: string,
   options: VisibleTextOptions = {},
-): readonly string[] {
+): VisibleTexts {
   // Recovered views may wrap the same saved message in a new expansion. Its
   // immutable source owns the selected mention offsets for these exact bytes.
   const prepared = options.prepared?.displayMarkdown === markdown ? options.prepared : undefined;
@@ -126,16 +160,18 @@ export function markdownVisibleTexts(
         !(cached.mathPending && getLoadedMarkdownMath()) &&
         cached.userSkillCommands === options.userSkillCommands))
   ) {
-    return cached.texts;
+    return cached.visible;
   }
   const formatted = document || markdown.length <= MARKDOWN_PARSE_LIMIT;
   if (formatted && PLAIN_PROSE.test(markdown)) {
-    const texts = [markdown.normalize("NFC")];
+    const visible = { texts: [markdown.normalize("NFC")] };
     if (cacheOwner) {
-      visibleTexts.set(cacheOwner, { markdown, texts });
+      visibleTexts.set(cacheOwner, { markdown, visible, userSkillCommands: undefined });
     }
-    return texts;
+    return visible;
   }
+  const sessionLinks: SessionLinkReference[] = [];
+  let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
   let tree: string | undefined;
   let rendered: string[] | undefined;
@@ -166,7 +202,7 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      const math = collectVisibleText(parser.parse(source, environment), parts, trees);
+      const math = collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks);
       raw = parts.join("");
       const mathRuntime = math && getLoadedMarkdownMath();
       const mathParts = mathRuntime ? [...parts] : undefined;
@@ -181,6 +217,7 @@ export function markdownVisibleTexts(
         mathPending = true;
         void loadMarkdownMath();
       }
+      const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {
         for (const [index, text] of trees) {
           parts[index] = text;
@@ -192,6 +229,22 @@ export function markdownVisibleTexts(
         if (mathParts) {
           rendered?.push(mathParts.join(""));
         }
+        projections?.push(parts);
+      }
+      if (projections) {
+        sessionTexts = projections.map((projection) => {
+          const segments: SessionTextPart[] = [];
+          let cursor = 0;
+          for (const link of sessionLinks) {
+            segments.push(projection.slice(cursor, link.start).join(""), {
+              link,
+              text: projection.slice(link.start, link.end).join(""),
+            });
+            cursor = link.end;
+          }
+          segments.push(projection.slice(cursor).join(""));
+          return segments;
+        });
       }
     } catch {
       // As in the renderer, failed parses keep literal source. Cache that result too.
@@ -209,18 +262,60 @@ export function markdownVisibleTexts(
       }
     }
   }
+  const visible: VisibleTexts = { texts };
+  if (sessionTexts) {
+    const templates = sessionTexts;
+    let resolved: readonly SessionTextProjection[] | undefined;
+    visible.readSessionProjections = (readTitle) => {
+      let changed = false;
+      let hasTitle = false;
+      for (const link of sessionLinks) {
+        const title = readTitle(link.key, link.href);
+        hasTitle ||= title !== undefined;
+        if (link.title !== title) {
+          link.title = title;
+          changed = true;
+        }
+      }
+      if (!resolved || changed) {
+        resolved = hasTitle
+          ? templates.map((parts, index) => {
+              const source = (texts[index] ?? texts[0]!).replace(/\s+/gu, " ");
+              const text = parts
+                .map((part) => (typeof part === "string" ? part : (part.link.title ?? part.text)))
+                .join("")
+                .normalize("NFC")
+                .replace(/\s+/gu, " ");
+              let start = 0;
+              while (
+                start < source.length &&
+                start < text.length &&
+                source[start] === text[start]
+              ) {
+                start += 1;
+              }
+              let end = text.length;
+              let sourceEnd = source.length;
+              while (end > start && sourceEnd > start && text[end - 1] === source[sourceEnd - 1]) {
+                end -= 1;
+                sourceEnd -= 1;
+              }
+              return { text, start, end };
+            })
+          : [];
+      }
+      return resolved;
+    };
+  }
   if (cacheOwner) {
-    const entry: VisibleTextCacheEntry = {
+    visibleTexts.set(cacheOwner, {
       markdown,
       document,
       assistant,
       userSkillCommands: options.userSkillCommands,
-      texts,
-    };
-    if (mathPending) {
-      entry.mathPending = true;
-    }
-    visibleTexts.set(cacheOwner, entry);
+      visible,
+      mathPending,
+    });
   }
-  return texts;
+  return visible;
 }

@@ -10,10 +10,15 @@ import {
 } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction as append } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { replaceTranscriptSuffixEventsSync } from "../config/sessions/session-accessor.sqlite-transcript-suffix-write.js";
 import type { SessionExactEntriesWorkerResult } from "../config/sessions/session-entry-read.types.js";
-import { historyLane } from "../config/sessions/session-transcript-worker-resources.js";
+import {
+  costRefreshLane,
+  historyLane,
+} from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { runWithAgentCreationClaim } from "../state/agent-creation-claim.js";
 import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
@@ -32,7 +37,9 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { refreshCostUsageCacheForAgent as refresh } from "./session-cost-usage-aggregation.js";
+import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import { resolveUsageCostPricingFingerprint as fingerprint } from "./session-cost-usage-pricing-context.js";
+import { scanMemoryUsageCostRollup } from "./session-cost-usage-rollup-scan.js";
 import {
   prepareUsageCostWorker as prepare,
   runUsageCostWorker as run,
@@ -235,6 +242,188 @@ it("inventories retained usage by transcript recency and logical agent after wri
   await expect(run(prepared, { kind: "inventory", minMtimeMs: 2000 })).resolves.toMatchObject(
     inventory(["old", 4000], ["first", 2000], ["second", 2000]),
   );
+});
+
+it("commits full-refresh repairs before expanding the next batch of transcripts", async ({
+  usage: { scope },
+}) => {
+  const database = openOpenClawAgentDatabase(scope);
+  const targets = Array.from({ length: 53 }, (_, index) =>
+    resolveSqliteTranscriptScope({
+      ...scope,
+      sessionKey: `agent:main:bounded-${index}`,
+      sessionId: `bounded-${index}`,
+      storePath: database.path,
+    }),
+  );
+  for (const target of targets) {
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: Date.now() });
+    write(
+      (owner) =>
+        append(owner, target, [{ type: "session", version: 1, id: target.sessionId }, usageEvent], {
+          scheduleProjectionReconcile: false,
+        }),
+      { ...scope, path: database.path },
+    );
+  }
+  await refreshed({ ...scope, config: {} });
+  const rewritten = targets[51]!;
+  const previous = readTranscriptEventRows(database, rewritten.sessionId).map(
+    ({ eventJson }): unknown => JSON.parse(eventJson),
+  );
+  expect(replaceTranscriptSuffixEventsSync(rewritten, previous, previous.slice(0, -1))).toBe(true);
+  for (const [index, target] of targets.slice(51).entries()) {
+    if (index === 1) {
+      database.db.exec(`CREATE TRIGGER usage_write_failure BEFORE INSERT ON session_usage_quarters
+        BEGIN SELECT RAISE(ABORT, 'bounded refresh tail failure'); END`);
+    }
+    try {
+      write(
+        (owner) =>
+          append(
+            owner,
+            target,
+            [
+              {
+                ...usageEvent,
+                id: "later",
+                // The rewrite left no turn to continue; the failed write continues the first turn.
+                parentId: index === 0 ? null : "usage",
+                message: {
+                  ...usageEvent.message,
+                  usage: { input: 17, output: 3, totalTokens: 20, cost: { total: 2 } },
+                },
+              },
+            ],
+            { scheduleProjectionReconcile: false },
+          ),
+        { ...scope, path: database.path },
+      );
+    } finally {
+      if (index === 1) {
+        database.db.exec("DROP TRIGGER usage_write_failure");
+      }
+    }
+  }
+  for (const target of targets.slice(0, 51)) {
+    database.db
+      .prepare("DELETE FROM session_usage_sources WHERE session_id = ?")
+      .run(target.sessionId);
+  }
+  const entered = createDeferred();
+  const release = createDeferred();
+  const runPool = costRefreshLane.pool.run.bind(costRefreshLane.pool);
+  let runs = 0;
+  const observer = vi
+    .spyOn(costRefreshLane.pool, "run")
+    .mockImplementation(async (input, options) => {
+      if (++runs === 2) {
+        entered.resolve();
+        await release.promise;
+      }
+      return runPool(input, options);
+    });
+  const current = database.db.prepare(`SELECT count(*) AS count FROM session_usage_sources s
+    JOIN transcript_rewrite_watermarks r USING (session_id)
+    WHERE s.checkpoint_generation = r.generation AND s.applied_seq =
+      (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id)`);
+  const refreshing = refresh({ ...scope, config: {} });
+  const settled = Promise.allSettled([refreshing]);
+  try {
+    await awaitGateBeforeSettlement(
+      entered.promise,
+      refreshing,
+      "Full refresh did not yield a batch",
+    );
+    // The first batch's 50 re-parses, plus the failed write's tail, caught up before it.
+    expect(current.get()).toEqual({ count: 51 });
+    release.resolve();
+    await expect(refreshing).resolves.toBe("refreshed");
+    expect(current.get()).toEqual({ count: targets.length });
+    for (const target of targets) {
+      await expectRowsReplayTranscript(database, target.sessionId);
+    }
+  } finally {
+    release.resolve();
+    await settled;
+    observer.mockRestore();
+  }
+});
+
+async function expectRowsReplayTranscript(
+  database: ReturnType<typeof openOpenClawAgentDatabase>,
+  sessionId: string,
+) {
+  const events = readTranscriptEventRows(database, sessionId);
+  const sessionFile = `sqlite:main:${sessionId}:${database.path}`;
+  const replay = await scanMemoryUsageCostRollup({
+    file: {
+      kind: "sqlite",
+      filePath: sessionFile,
+      sourcePath: sessionFile,
+      size: 0,
+      mtimeMs: 0,
+      eventCount: events.length,
+      maxSeq: events.at(-1)!.seq,
+    },
+    events,
+    pricingFingerprint: "unpriced",
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+  });
+  const expected = partitionUsageCostRollup(replay);
+  for (const table of ["quarters", "models", "tools"] as const) {
+    const actual = database.db
+      .prepare(`SELECT row.* FROM session_usage_${table} row
+        JOIN session_usage_sources s USING (source_id) WHERE s.session_id = ?`)
+      .all(sessionId)
+      .map(({ source_id: _sourceId, ...row }) => row);
+    expect(actual, `${sessionId} ${table}`).toEqual([
+      ...expected.untimestampedRows[table],
+      ...expected.partitions.flatMap((partition): unknown[] => partition.rows[table]),
+    ]);
+  }
+}
+
+it("repairs usage rows behind their transcript even when the rollup row is current", async ({
+  usage: { scope },
+}) => {
+  const database = openOpenClawAgentDatabase(scope);
+  const targets = ["lagging", "current"].map((sessionId) =>
+    resolveSqliteTranscriptScope({
+      ...scope,
+      sessionKey: `agent:main:${sessionId}`,
+      sessionId,
+      storePath: database.path,
+    }),
+  );
+  const appendUsage = (target: (typeof targets)[number], events: unknown[]) =>
+    write((owner) => append(owner, target, events, { scheduleProjectionReconcile: false }), {
+      ...scope,
+      path: database.path,
+    });
+  for (const target of targets) {
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: Date.now() });
+    appendUsage(target, [{ type: "session", version: 1, id: target.sessionId }, usageEvent]);
+  }
+  await refreshed({ ...scope, config: {} });
+  // The next turn commits while its usage write fails, so the rows stop at `applied_seq`.
+  database.db.exec(`CREATE TRIGGER fail_usage_write BEFORE UPDATE ON session_usage_quarters
+    WHEN NEW.source_id IN (SELECT source_id FROM session_usage_sources WHERE session_id = 'lagging')
+    BEGIN SELECT RAISE(ABORT, 'usage write failed'); END`);
+  appendUsage(targets[0]!, [{ ...usageEvent, id: "lagging-turn-2", parentId: "usage" }]);
+  database.db.exec("DROP TRIGGER fail_usage_write");
+  expect(
+    database.db
+      .prepare(
+        `SELECT s.applied_seq < (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id) AS behind
+          FROM session_usage_sources s WHERE s.session_id = 'lagging'`,
+      )
+      .get(),
+  ).toEqual({ behind: 1 });
+  await refreshed({ ...scope, config: {} });
+  for (const target of targets) {
+    await expectRowsReplayTranscript(database, target.sessionId);
+  }
 });
 
 it("keeps SQLite selectors distinct", async ({ usage: { state, scope } }) => {

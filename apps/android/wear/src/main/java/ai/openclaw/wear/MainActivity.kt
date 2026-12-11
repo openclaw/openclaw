@@ -556,7 +556,8 @@ internal fun OpenClawWearApp(
         onClearModelSearch = viewModel::clearModelSearch,
         onAgentPulseVisibilityChanged = viewModel::setAgentPulseVisible,
         onAgentPulseRefresh = viewModel::refreshAgentPulse,
-        onRefresh = viewModel::refresh,
+        onRefresh = viewModel::refreshFromControls,
+        onConnectionRetry = viewModel::refresh,
         onGatewayEnabledChange = { enabled ->
           speaker.stop()
           viewModel.setGatewayEnabled(enabled)

@@ -3,6 +3,7 @@ import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Client } from "pg";
 import { describe, expect, it, afterEach, beforeEach, vi } from "vitest";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { loadPersistedPluginModelCatalogs } from "../../agents/plugin-model-catalog-execution.js";
@@ -48,12 +49,15 @@ import { CronService } from "../../cron/service.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../../cron/store.js";
 import { makeStore } from "../../cron/store.test-support.js";
 import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
+import { seedPluginStateEntriesForTests } from "../../plugin-state/plugin-state-store.test-helpers.js";
+import { observePluginStateInWorker } from "../../plugin-state/plugin-state-worker-client.js";
 import {
   withPluginLifecycleLeaseAsync,
   type PluginMetadataLeaseContext,
 } from "../../plugins/plugin-lifecycle-lease.js";
 import { readPluginMetadataStateRow } from "../../plugins/plugin-metadata-state-worker.js";
 import { refreshPluginRegistryAfterConfigMutation } from "../../plugins/registry-refresh.js";
+import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -82,6 +86,7 @@ import {
   readCurrentConversationBindingSelectionAsync as selectBindings,
 } from "../outbound/current-conversation-bindings.js";
 import type { SessionBindingRecord } from "../outbound/session-binding.types.js";
+import { isPostgresSqlConnection } from "../sql-connection.js";
 import { withEngineStoreAdmission as admit } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 
@@ -94,6 +99,37 @@ function conformance(
     (engine) => run(useMixedAgentPair(engine, engine), engine),
   );
 }
+
+conformance("plugin state observation under writer lock", (_fixture, engine) => {
+  it.skipIf(engine !== "postgres")(
+    "observes the committed value while an advisory writer lock is held",
+    async () => {
+      const input = { pluginId: "sample", namespace: "workflow", key: "turn" };
+      const database = admit(() => {
+        seedPluginStateEntriesForTests([{ ...input, value: "ready" }]);
+        return openOpenClawStateDatabase();
+      });
+      const { db } = database;
+      assert(isPostgresSqlConnection(db));
+      const observeNative = (signal?: AbortSignal) =>
+        withArtifactPreservingStateReads(() => observePluginStateInWorker({ ...input, signal }));
+      const before = await observeNative();
+      expect(before.value).toBe("ready");
+      const locker = new Client({ connectionString: mixedAgentConnection });
+      await locker.connect();
+      try {
+        await locker.query("BEGIN");
+        await locker.query("SELECT pg_advisory_xact_lock($1::bigint)", [
+          db.advisoryLockKey.toString(),
+        ]);
+        await expect(observeNative(AbortSignal.timeout(5000))).resolves.toEqual(before);
+      } finally {
+        await locker.query("ROLLBACK");
+        await locker.end();
+      }
+    },
+  );
+});
 
 conformance("post-ready storage consumers", (fixture) => {
   it("reads and updates operator preferences with absent and binary profile avatars", async () => {

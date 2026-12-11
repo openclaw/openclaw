@@ -11,8 +11,9 @@ import type { ExecAutoReviewHost } from "../infra/exec-auto-review.js";
  * Handle all three results explicitly: `allow-once` with low/medium risk permits
  * one execution; `ask` routes to human approval; `deny` must not run or escalate
  * to human approval and must return the rationale and rejection guidance to the
- * agent. Provider failures, timeouts, and invalid responses become `ask`;
- * detected reviewer-directed prompt injection becomes high-risk `deny`.
+ * agent. Provider failures, timeouts, and invalid responses become `ask`.
+ * The reviewer model is instructed to return `deny` with high risk if it
+ * detects prompt injection aimed at the review.
  * Facade loading or reviewer construction errors may still reject the promise.
  */
 export async function reviewExecRequestWithConfiguredModel(params: {

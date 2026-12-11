@@ -650,6 +650,28 @@ describe("mcp loopback server", () => {
     ]);
   });
 
+  it("advertises Claude inline result size metadata only for sessions_history over tools/list", async () => {
+    mockScopedTools([
+      makeMockTool({ name: "sessions_history", description: "Fetch session history" }),
+      makeMockTool({ name: "sessions_list", description: "List sessions" }),
+    ]);
+    const { runtime } = await startLoopbackServerForTest();
+    const payload = await readOkMcpPayload(
+      await sendLoopbackToolsList({
+        token: runtime.ownerToken,
+        headers: MAIN_SESSION_HEADER,
+      }),
+    );
+    const historyTool = payload.result?.tools?.find((tool) => tool.name === "sessions_history");
+    const siblingTool = payload.result?.tools?.find((tool) => tool.name === "sessions_list");
+
+    expect(historyTool?._meta).toEqual({
+      "anthropic/maxResultSizeChars": 81_920,
+    });
+    expect(siblingTool).toBeDefined();
+    expect(Object.hasOwn(siblingTool ?? {}, "_meta")).toBe(false);
+  });
+
   it("suppresses reserved-harness errors for notifications", async () => {
     const { runtime, port } = await startLoopbackServerForTest();
     const headers = {

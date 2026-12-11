@@ -5,6 +5,7 @@ import type { GatewayToolCallerReceiptAdmission } from "../../tools/gateway-call
 
 type SubagentSettleToolPolicyBatch = {
   sourceSessionKeys: readonly string[];
+  requesterCwd?: string;
   /** The settle owner retains batch, requester-incarnation, and revocation authority. */
   isCurrent: () => boolean;
   receiptAdmission?: GatewayToolCallerReceiptAdmission;

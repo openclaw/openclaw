@@ -1,8 +1,10 @@
 import { writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { admitReplyTurn } from "../../../auto-reply/reply/reply-turn-admission.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../../../config/sessions/session-accessor.sqlite-entry.js";
+import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { SessionManager } from "../../sessions/session-manager.js";
@@ -121,6 +123,46 @@ it("settles with one interruption after a second unreadable transcript read", ()
       outcome: { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
       terminalReply: { disposition: "empty" },
     });
+  }));
+
+it("leaves the child owed while its accepted restart turn takes over", () =>
+  withOpenClawTestState({ label: "child-restart-accepted" }, async () => {
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:recovering-child",
+      sessionId: "child-session",
+    };
+    const entry = restoredRunningRow({
+      childAgentId: scope.agentId,
+      childSessionKey: scope.sessionKey,
+      childSessionIdentity: { sessionId: scope.sessionId },
+    });
+    const storePath = resolveSessionStorePathForScope(scope);
+    await upsertSessionEntryCore(
+      { ...scope, storePath },
+      { sessionId: scope.sessionId, updatedAt: NOW },
+    );
+    const admission = await admitReplyTurn({
+      ...scope,
+      storePath,
+      kind: "visible",
+      resetTriggered: false,
+    });
+    if (admission.status !== "owned") {
+      throw new Error(`Restart turn was not admitted: ${admission.status}`);
+    }
+    try {
+      const { complete, settled } = settle(entry);
+      expect(await settled).toBe(false);
+      expect(complete).not.toHaveBeenCalled();
+    } finally {
+      admission.operation.complete();
+      await admission.operation.ownerSettlement;
+    }
+    const { complete, settled } = settle(entry);
+    expect(await settled).toBe(true);
+    expect(complete).toHaveBeenCalledOnce();
   }));
 
 it("leaves the saved answer owed when the read admission closes", async () => {

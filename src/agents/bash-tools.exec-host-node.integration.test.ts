@@ -66,6 +66,8 @@ let request: ExecuteNodeHostCommandParams & { workdir: string };
 let resolveDecision: (result: { decision: string }) => void;
 let decisionEntered: Deferred;
 beforeEach(async ({ onTestFinished }) => {
+  vi.stubEnv("BASH_ENV", undefined);
+  vi.stubEnv("ENV", undefined);
   const previousRegistry = captureActivePluginRegistrySnapshot();
   onTestFinished(() => {
     rollbackStagedPluginRegistry(previousRegistry);

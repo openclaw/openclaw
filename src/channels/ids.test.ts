@@ -30,17 +30,10 @@ describe("channel ids", () => {
     expect(findChatChannelLabel(channel)).toBe(label);
   });
 
-  it("does not fall back to runtime metadata for unknown channels", () => {
+  it("normalizes runtime channel IDs without using runtime labels", () => {
     const catalog = vi
-      .spyOn(bundledChannelCatalog, "listBundledChannelCatalogEntries")
-      .mockReturnValue([
-        {
-          id: "external-chat",
-          aliases: [],
-          order: 0,
-          channel: { id: "external-chat", label: "External Chat" },
-        },
-      ]);
+      .spyOn(bundledChannelCatalog, "findBundledChannelCatalogMetadata")
+      .mockReturnValue({ id: "external-chat", label: "External Chat" });
     try {
       expect(normalizeChatChannelId("external-chat")).toBe("external-chat");
       expect(findChatChannelLabel("external-chat")).toBeUndefined();

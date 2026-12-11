@@ -9,6 +9,7 @@ import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply
 import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import { sourceDeliveryTargetsMatch } from "../../../infra/outbound/source-delivery-plan.js";
 import { deriveSessionChatTypeFromKey } from "../../../sessions/session-chat-type-shared.js";
 import { isNonTerminalAgentRunStatus } from "../../../shared/agent-run-status.js";
@@ -54,7 +55,7 @@ export type DirectAnnounceResponseContext = {
   };
   parentOnly: boolean;
   requesterSessionBound: boolean;
-  boundReview?: SubagentAnnounceDeliveryResult["requesterReview"];
+  boundReview?: PreparedSessionRun;
   replyExpectation: ReplyExpectation | undefined;
   deliveryTarget: Parameters<typeof hasMessagingToolDeliveryToSource>[1];
   shouldDeliverAgentFinal: boolean;
@@ -563,7 +564,12 @@ function readAnnounceResponseFacts(
       context.boundReview &&
       typeof directAnnounceRecord?.runId === "string" &&
       matchesPersistedClientRunId(directAnnounceRecord.runId, context.boundReview.runId)
-        ? context.boundReview
+        ? {
+            ...context.boundReview,
+            spawnedChildren:
+              Array.isArray(directAnnounceResult?.acceptedSessionSpawns) &&
+              directAnnounceResult.acceptedSessionSpawns.length > 0,
+          }
         : undefined,
     automaticEvidence,
     hasCompletionSideEffect,

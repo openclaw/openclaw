@@ -853,7 +853,9 @@ suite.define(() => {
       await page.getByRole("button", { name: "Tap to talk" }).click();
       await expect
         .poll(() => page.locator(".agent-chat__composer-alert[role=status]").textContent())
-        .toBe("Microphone access is blocked. Allow it in browser site settings to list inputs.");
+        .toBe(
+          "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
+        );
       expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
       expect(await gateway.getRequests("talk.session.close")).toHaveLength(0);
       await expect

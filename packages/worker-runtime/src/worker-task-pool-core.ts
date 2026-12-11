@@ -156,7 +156,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       markWorkerRetirement: (worker, reason) => host.workerRetiring(worker, reason),
       serviceHost: host,
     });
-    host.pools.register(this);
+    host.pools.register(this, options.workerUrl);
   }
 
   run(input: WorkerTaskInput<Input>, options: WorkerTaskOptions<Input>): Promise<Output> {
@@ -299,6 +299,10 @@ export class WorkerTaskPoolCore<Input, Output> {
       activeTasks: this.activeTasks,
       pendingTasks: this.admission.pendingTasks,
     };
+  }
+
+  getAdmissionSnapshot() {
+    return { tasks: this.admission.pendingTasks, inputBytes: this.admission.pendingBytes };
   }
 
   retryFailedRetirements = () => this.retirement.retryFailedRetirements();

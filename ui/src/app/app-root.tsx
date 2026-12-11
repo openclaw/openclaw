@@ -45,6 +45,11 @@ import type { ControlUiReadiness } from "./control-ui-readiness.ts";
 import { availableLinkReaders, availableLinkPreviewReaders } from "./link-reader-routing.ts";
 import { nativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
+import {
+  hasOperatorApprovalsAccess,
+  hasOperatorPairingAccess,
+  hasOperatorSelfReadAccess,
+} from "./operator-access.ts";
 import { isDesktopPanelAvailable } from "./panel-availability.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { resolveGatewayCredentialsForUrlEdit } from "./settings.ts";
@@ -86,6 +91,7 @@ const QuestionPage = lazy(() => import("../pages/question/question-page.tsx"), {
 const LoginGate = lazy(() => import("../components/login-gate-solid.tsx"), {
   export: "LoginGate",
 });
+const NoAccess = lazy(() => import("./app-root-no-access.tsx"), { export: "NoAccess" });
 
 /** Mount into index.html's plain host; the returned disposer owns this application epoch. */
 export function mountOpenClawApp(host: HTMLElement, runtime = bootstrapApplication()): () => void {
@@ -119,6 +125,20 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   const theme = projectTheme(context.theme);
   const snapshot = () => gateway.read().snapshot;
   const connected = () => snapshot().phase === "connected";
+  const connectionRoute = () => {
+    const route = router.read();
+    return (route.pendingMatches[0] ?? route.matches[0])?.routeId === "connection";
+  };
+  const noShellAccess = () => {
+    const auth = snapshot().hello?.auth ?? null;
+    return (
+      connected() &&
+      !connectionRoute() &&
+      !hasOperatorSelfReadAccess(auth) &&
+      !hasOperatorApprovalsAccess(auth) &&
+      !hasOperatorPairingAccess(auth)
+    );
+  };
   const startupStatus = () =>
     snapshot().phase === "starting" ? t("common.gatewayStarting") : undefined;
   const focusTarget =
@@ -191,10 +211,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
       (snapshot().phase === "connecting" &&
         (snapshot().lastErrorCode === null || snapshot().lastErrorCode === "GATEWAY_BUSY")));
   const showLoginGate = () => {
-    const route = router.read();
     const browserSignInRecovery =
-      (route.pendingMatches[0] ?? route.matches[0])?.routeId === "connection" &&
-      (context.gateway.hasStoredDeviceToken?.() ?? false);
+      connectionRoute() && (context.gateway.hasStoredDeviceToken?.() ?? false);
     return (
       !connected() &&
       !(
@@ -680,6 +698,11 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                 </LazyRootBoundary>
               </Show>
             )}
+          </Match>
+          <Match when={noShellAccess()}>
+            <LazyRootBoundary fallback={<Splash />}>
+              <NoAccess onOpenGatewaySettings={() => context.navigate("connection")} />
+            </LazyRootBoundary>
           </Match>
           <Match when={true}>
             <Shell />

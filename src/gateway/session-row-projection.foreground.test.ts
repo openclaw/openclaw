@@ -2,8 +2,10 @@ import { symlinkSync } from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
+import { updateSessionEntry } from "../config/sessions/session-accessor.entry-mutation.js";
 import * as sessions from "../config/sessions/session-accessor.js";
 import {
   addSessionMember,
@@ -58,6 +60,81 @@ const snapshot = (
   query: Parameters<SessionRowProjection["snapshot"]>[0],
 ) => projection.snapshot(query, { includeLastMessage: true }).row;
 const preview = (...args: Parameters<typeof snapshot>) => snapshot(...args)?.lastMessagePreview;
+
+it("prepares a sidebar page's linked child from another agent before disclosure", ({ signal }) =>
+  withSessionRowProjectionState(async (create) => {
+    const config: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { main: {}, other: {} } },
+      gateway: {
+        roles: {
+          default: "guest",
+          definitions: {
+            guest: { agents: "*", scopes: ["operator.read"], sessions: { others: "invited" } },
+          },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(config);
+    const viewer = ensureProfileForEmail("viewer@linked.test");
+    const owner = ensureProfileForEmail("owner@linked.test");
+    const parent = { agentId: "main", sessionKey: "agent:main:parent" };
+    const child = { agentId: "other", sessionKey: "agent:other:subagent:child" };
+    sessions.replaceSessionEntrySync(parent, {
+      sessionId: "parent",
+      updatedAt: 1,
+      createdActor: { type: "human", source: "profile", id: viewer.id },
+    });
+    sessions.replaceSessionEntrySync(child, {
+      sessionId: "child",
+      updatedAt: 1,
+      createdActor: { type: "human", source: "profile", id: owner.id },
+    });
+    addSessionMember(child, { identityId: viewer.id, addedBy: owner.id, addedAt: 1 });
+    const projection = await create({ cfg: config, modelCatalog: [] });
+    const client = identifiedClient(viewer.id);
+    const list = () =>
+      listProjectedSessions({
+        projection,
+        client,
+        opts: {
+          source: "sidebar",
+          rowMode: "sidebar",
+          configuredAgentsOnly: true,
+          agentId: parent.agentId,
+          limit: 200,
+        },
+      });
+    await projection.ensureMaterialized();
+    expect((await list()).sessions[0]?.childSessions).toBeUndefined();
+    await projection.withSelectionPreparation(async () => {
+      await updateSessionEntry(child, () => ({ spawnedBy: parent.sessionKey }));
+      expect((await list()).sessions[0]?.childSessions).toEqual([child.sessionKey]);
+    });
+    expect((await list()).sessions[0]?.childSessions).toEqual([child.sessionKey]);
+
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    observeRowFacts((worker) => async (input) => {
+      if (input.sessionKeys?.includes(child.sessionKey)) {
+        entered.resolve();
+        await release.promise;
+      }
+      return worker.readRowFacts(input);
+    });
+    const storePath = resolveOpenClawAgentSqlitePath({ agentId: child.agentId });
+    sessionChanges.emit({ ...child, storePath, factsInvalidated: true });
+    const reading = list();
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(entered.promise, reading, "Sidebar replied before linked read"),
+        signal,
+      );
+    } finally {
+      release.resolve();
+      await reading.catch(() => {});
+    }
+    expect((await reading).sessions[0]?.childSessions).toEqual([child.sessionKey]);
+  }));
 
 it("serves a legacy transcript preview from the page's exact read without a background publication", async () => {
   await withSessionRowProjectionState(async (create) => {

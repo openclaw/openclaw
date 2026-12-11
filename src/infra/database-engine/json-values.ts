@@ -161,9 +161,11 @@ export function jsonRemoveKey(
 }
 
 /** SQLite JSON paths at these boundaries name object keys, including nested keys. */
-function objectPath(path: Expression<string>) {
+function objectPath(path: Expression<string> | string[]) {
   /* kysely-allow-raw: Translate a bound object-member path, never SQL source. */
-  return sql`string_to_array(substr(${path}, 3), '.')`;
+  return Array.isArray(path)
+    ? sql`ARRAY[${sql.join(path)}]::text[]`
+    : sql`string_to_array(substr(${path}, 3), '.')`;
 }
 
 export function jsonPathValue<T = string | null>(
@@ -188,13 +190,13 @@ export function jsonValid(db: DatabaseSync | PostgresSqlConnection, value: Expre
 export function jsonType(
   db: DatabaseSync | PostgresSqlConnection,
   value: Expression<unknown>,
-  path?: Expression<string>,
+  path?: Expression<string> | string[],
 ) {
   // SQLite must classify the member directly; extracting first reparses scalar strings.
   const argument = path
     ? isPostgresSqlConnection(db)
       ? /* kysely-allow-raw: Engine-owned object-member path preserves native JSON types. */ sql`(${value}::jsonb #> ${objectPath(path)})`
-      : sql`${value}, ${path}`
+      : sql`${value}, ${Array.isArray(path) ? `$.${path.map((key) => JSON.stringify(key)).join(".")}` : path}`
     : value;
   return isPostgresSqlConnection(db)
     ? /* kysely-allow-raw: Engine-owned JSON value classification. */ sql<string>`jsonb_typeof(${argument}::jsonb)`

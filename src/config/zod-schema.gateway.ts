@@ -77,7 +77,7 @@ function validateGatewayPublicOrigin(value: string): boolean {
   return url.protocol === "https:" || GATEWAY_HTTP_LOOPBACK_HOSTS.has(url.hostname);
 }
 
-export const GatewayConfigSchema = z
+const GatewayConfigObjectSchema = z
   .strictObject({
     resources: z
       .strictObject({
@@ -712,5 +712,8 @@ export const GatewayConfigSchema = z
         message: "Portal ingress port must differ from the Gateway port",
       });
     }
-  })
-  .optional();
+  });
+
+export type OptionalGatewayConfigSchema = z.ZodOptional<typeof GatewayConfigObjectSchema>;
+export const GatewayConfigSchema: OptionalGatewayConfigSchema =
+  GatewayConfigObjectSchema.optional();

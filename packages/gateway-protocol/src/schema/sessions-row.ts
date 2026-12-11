@@ -21,12 +21,11 @@ import {
   SessionVisibilitySchema,
 } from "./sessions-sharing-values.js";
 
-export const SessionYieldWaitReasonSchema = Type.Union([
+const SessionYieldWaitReasonSchema = Type.Union([
   Type.Literal("children"),
   Type.Literal("background-command"),
   Type.Literal("message"),
 ]);
-export type SessionYieldWaitReason = Static<typeof SessionYieldWaitReasonSchema>;
 
 /** Existing directory on a paired session host; never a Gateway-owned checkout. */
 export const SessionDeviceFolderSchema = closedObject({
@@ -332,6 +331,7 @@ export const SessionRowSchema = Type.Object(
     totalTokensFresh: Type.Optional(Type.Boolean()),
     contextTokens: Type.Optional(Type.Number()),
     estimatedCostUsd: Type.Optional(Type.Number()),
+    promptCacheExpiresAt: Type.Optional(Type.Number()),
     model: Type.Optional(Type.String()),
     modelProvider: Type.Optional(Type.String()),
     /** Prepared catalog name for the selected model, not the model serving a run. */

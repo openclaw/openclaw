@@ -1,7 +1,5 @@
 import {
   createAcpRuntime,
-  inspectAgentModels,
-  type AcpRuntimeSessionModels,
   type AcpSessionRecord,
   type InspectAgentModelsOptions,
 } from "acpx/runtime";
@@ -15,19 +13,8 @@ export async function inspectNativeModelCatalog(
   normalizeLevel: OpenClawPluginApi["runtime"]["agent"]["normalizeThinkingLevel"],
 ): Promise<ModelCatalogEntry[]> {
   const provider = `acp-${agent}`;
-  const entriesFor = (models?: AcpRuntimeSessionModels): ModelCatalogEntry[] =>
-    (models?.availableModels ?? []).map(({ modelId: id, name }) => ({
-      provider,
-      id,
-      name,
-      nativeRuntime: provider,
-    }));
-  if (agent !== "antigravity") {
-    return entriesFor(await inspectAgentModels(options));
-  }
-
-  // Antigravity reports effort per selected model. Use one private connection for its
-  // model menu, without opening the chat runtime, persisting a record or sending a prompt.
+  // One private connection reads the model menu and the agent's prompt capabilities,
+  // without opening the chat runtime, persisting a record or sending a prompt.
   const { agentCommand, signal: generation, timeoutMs = 120_000, ...environment } = options;
   const signal = AbortSignal.any([generation, AbortSignal.timeout(timeoutMs)]);
   signal.throwIfAborted();
@@ -51,7 +38,18 @@ export async function inspectNativeModelCatalog(
   try {
     const handle = await runtime.ensureSession({ sessionKey: "catalog", agent, mode: "oneshot" });
     const status = await runtime.getStatus({ handle });
-    const entries = entriesFor(status.models);
+    const input: ModelCatalogEntry["input"] = [...records.values()].some(
+      (record) => record.agentCapabilities?.promptCapabilities?.image,
+    )
+      ? ["text", "image"]
+      : ["text"];
+    const entries: ModelCatalogEntry[] = (status.models?.availableModels ?? []).map(
+      ({ modelId: id, name }) => ({ provider, id, name, nativeRuntime: provider, input }),
+    );
+    // Antigravity reports effort per selected model.
+    if (agent !== "antigravity") {
+      return entries;
+    }
     const initial = status.details?.configOptions;
     const model = readAcpSelectOption(initial, "model");
     if (model && model.currentValue !== status.models?.currentModelId) {

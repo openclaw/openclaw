@@ -418,6 +418,17 @@ export function PickerContent<Option extends PickerOption>(props: {
     },
     { region: () => list, revealTiming: "animation-frame" },
   );
+  function toggle() {
+    clearTimeout(hoverTimer);
+    setKeyboard(false);
+    if (!overlay.open) {
+      open();
+    } else if (hoverOpened) {
+      hoverOpened = false;
+    } else {
+      overlay.request(false);
+    }
+  }
   function onOpenChange(next: boolean) {
     if (next) {
       pointerHighlight = false;
@@ -441,7 +452,19 @@ export function PickerContent<Option extends PickerOption>(props: {
   onSettled(() => {
     const disconnectAnchor = anchor.connect();
     const stop = control.connect(() => {}, onOpenChange);
+    const interactionRef = props.params.interactionRef;
+    interactionRef?.({
+      get trigger() {
+        return trigger;
+      },
+      get surface() {
+        return surface;
+      },
+      open: opened,
+      toggle,
+    });
     return () => {
+      interactionRef?.(undefined);
       clearTimeout(hoverTimer);
       stop();
       disconnectAnchor();
@@ -522,17 +545,7 @@ export function PickerContent<Option extends PickerOption>(props: {
     "aria-describedby": props.params.describedBy,
     title: props.params.title,
     disabled: props.params.disabled,
-    onClick: () => {
-      clearTimeout(hoverTimer);
-      setKeyboard(false);
-      if (!overlay.open) {
-        open();
-      } else if (hoverOpened) {
-        hoverOpened = false;
-      } else {
-        overlay.request(false);
-      }
-    },
+    onClick: toggle,
   });
   return (
     <div onPointerEnter={hover} onPointerLeave={hover} data-keyboard={keyboard() ? "" : undefined}>

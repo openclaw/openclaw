@@ -10,7 +10,10 @@ import {
 } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
-import { isSecretResolutionError } from "../secrets/resolve-errors.js";
+import {
+  isProviderScopedSecretResolutionError,
+  isSecretResolutionError,
+} from "../secrets/resolve-errors.js";
 import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
 import {
   GatewaySecretRefUnavailableError,
@@ -62,6 +65,13 @@ async function resolveConfiguredGatewaySecretInput(params: {
         if (maintenanceError) {
           throw maintenanceError;
         }
+        // Credentials cannot fix a provider this process cannot read; keep provider detail out of CLI output.
+        if (
+          isProviderScopedSecretResolutionError(error) ||
+          (isSecretResolutionError(error) && error.code === "SECRET_REF_PROVIDER_ERROR")
+        ) {
+          throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
+        }
         throw new GatewaySecretRefUnavailableError(params.path);
       },
     });
@@ -91,7 +101,7 @@ async function resolveConfiguredDatabaseEngineSelection(params: {
   try {
     return await resolveDatabaseEngineSelection(params.config, params.env);
   } catch {
-    throw new GatewaySecretRefUnavailableError(params.path);
+    throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
   }
 }
 

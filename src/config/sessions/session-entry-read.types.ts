@@ -1,5 +1,6 @@
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { SessionLifecycleTimestamps } from "./lifecycle.types.js";
+import type { PluginHostSessionCleanupStoreParams } from "./plugin-host-cleanup.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import type { SessionParticipantRecord } from "./session-accessor.sqlite-participant-projection.js";
 import type {
@@ -53,10 +54,16 @@ export type SessionEntryListWorkerInput = {
   kind: "session-entry-list";
   database: { agentId: string; path: string };
   scope: SessionEntryListScope & {
-    cleanupSession?: string;
+    afterSessionKey?: string;
+    cleanup?: Pick<PluginHostSessionCleanupStoreParams, "mode" | "pluginId" | "sessionKey"> & {
+      slotKeys: readonly string[];
+    };
+    fields?: readonly (keyof SessionEntry)[];
     keySelection?: SessionEntryKeySelection;
+    sessionId?: string;
+    spawnedBy?: string;
     promptCacheSince?: number;
-    restartRecoveryAfter?: string;
+    restartRecovery?: true;
   };
   expectedIdentity?: DatabasePathIdentity;
   continuation?: CanonicalSessionReaderContinuation;
@@ -73,9 +80,7 @@ export type SessionEntryListWorkerResult = {
   promptCacheKeys?: string[];
   /** Oldest cron run in the requested logical agent; null means no run rows. */
   nextCronRunUpdatedAt?: number | null;
-  /** Last scanned cron key when another retention page may remain. */
-  nextCronRunSessionKey?: string | null;
-  nextRestartRecoveryKey?: string;
+  nextSessionKey?: string;
 };
 
 export type SessionExactEntriesWorkerInput = {

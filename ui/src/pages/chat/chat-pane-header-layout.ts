@@ -76,7 +76,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     return session || state.currentSessionId ? this.showDetailsProcess : undefined;
   }
 
-  protected readonly returnToProcessDetails = () => {
+  protected readonly returnToProcessDetails = (instanceId: string, source: HTMLButtonElement) => {
     if (!this.state) {
       return;
     }
@@ -86,6 +86,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       this.requestBackgroundPanel("processes", "close");
       this.headerDetailsRef.value?.open(this.element);
     }
+    this.headerDetailsRef.value?.focusReturnedProcess(instanceId, source);
   };
 
   dashboardControls: Element | undefined = undefined;
@@ -273,7 +274,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         ? {
             uncommitted: diffContent.uncommitted,
             onRequestUncommitted: state.connected ? diffContent.requestUncommitted : undefined,
-            onOpenUncommitted: () => {
+            onOpenUncommitted: (source: HTMLButtonElement) => {
               if (
                 !isCurrentSessionWorkspace(state, diffWorkspace) ||
                 diffWorkspace.diffContent !== diffContent
@@ -292,6 +293,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
               };
               trackSessionCheckoutSidebar(content);
               diffWorkspace.diffContent = content;
+              this.reviewReturn = { content, source };
               state.handleOpenSidebar(content);
               this.navigateMobileHost({
                 area: "panels",

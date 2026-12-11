@@ -14,11 +14,11 @@ import type {
   TranscriptInsertRow,
 } from "./session-accessor.sqlite-transcript-append.types.js";
 import {
-  readTranscriptAppendIdentities,
   createTranscriptIdentityInserter,
   readIdempotencyKeyOwner,
   readTranscriptEventIdentity,
 } from "./session-accessor.sqlite-transcript-identity.js";
+import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import {
   touchTranscriptMutationInTransaction,
   touchTranscriptWindowRecency,

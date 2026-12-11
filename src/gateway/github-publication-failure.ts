@@ -332,6 +332,13 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
   if (message && asOptionalRecord(error)?.code === WORKSPACE_RESULT_LIMIT_ERROR_CODE) {
     return { code: "workspace_changed", nextAction: message };
   }
+  if (message.includes("transport configuration") || message.includes("replacement metadata")) {
+    const reason = /[.!?]$/u.test(message) ? message : `${message}.`;
+    return {
+      code: "workspace_changed",
+      nextAction: `${reason} Remove it from the session worktree, then retry.`,
+    };
+  }
   if (message.includes("publication workspace base")) {
     return {
       code: "unavailable",
@@ -356,13 +363,6 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
     return {
       code: "session_changed",
       nextAction: "Open the current session worktree and request publication again.",
-    };
-  }
-  if (message.includes("transport configuration") || message.includes("replacement metadata")) {
-    return {
-      code: "workspace_changed",
-      nextAction:
-        "Remove the unsupported Git transport or replacement configuration from the session worktree, then retry.",
     };
   }
   if (message.includes("workspace") || message.includes("branch changed")) {

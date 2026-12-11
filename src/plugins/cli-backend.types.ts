@@ -588,8 +588,8 @@ type CliBackendPluginBase = {
    * the operator's selection), which otherwise expose no native tools. Core applies
    * the same list to ordinary and verified completion turns. A tool that confers a
    * capability through `projectNativeToolAuthority` is kept only while the turn's
-   * tool policy allows that capability and OpenClaw's own catalog does not already
-   * serve it, and its calls are refused on completion turns; caller caps,
+   * tool policy allows that capability; a kept native WebSearch replaces OpenClaw's
+   * managed web_search for the turn. Its calls are refused on completion turns; caller caps,
    * restricted senders, delegated execution, and workspace-only runs still receive
    * none.
    */

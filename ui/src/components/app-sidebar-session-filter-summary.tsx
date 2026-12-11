@@ -1,11 +1,11 @@
 import { createMemo, lazy, Show } from "solid-js";
-import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { sessionParticipantIdentityKey } from "../lib/chat/sender-label.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { SidebarPanelFilter } from "./app-sidebar-panel-headers.tsx";
 import { SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
+import { SidebarCollapseToggle } from "./sidebar-collapse-toggle.tsx";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
@@ -22,20 +22,21 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
     return props.host.sessionOwnershipVisibility.filters ? options : [];
   });
   const ownerId = () => props.host.sessionOwnerFilterId;
-  const selfId = () =>
-    props.host.sidebarSnapshot?.footer?.id ??
-    (props.host.sessionDataContext
-      ? gatewayPresentationScope(props.host.sessionDataContext.gateway).displayUser?.id
-      : undefined);
+  const selfId = () => props.host.sidebarSnapshot?.footer?.id ?? props.host.sessionOwnerSelfId;
   const label = () =>
-    props.host.sessionInvolvingMeFilterActive
-      ? t("sessionsView.involvingMe")
-      : ownerId() && ownerId() === selfId()
-        ? t("chat.sidebar.mySessions")
-        : ownerId()
-          ? (owners().find((entry) => entry.id === ownerId())?.label ?? ownerId()!)
-          : t("sessionsView.allOwners");
+    props.host.sessionOwnerFilterPending
+      ? t("chat.sidebar.mySessions")
+      : props.host.sessionInvolvingMeFilterActive
+        ? t("sessionsView.involvingMe")
+        : ownerId() && ownerId() === selfId()
+          ? t("chat.sidebar.mySessions")
+          : ownerId()
+            ? (owners().find((entry) => entry.id === ownerId())?.label ?? ownerId()!)
+            : t("sessionsView.allOwners");
   const options = () => [
+    ...(props.host.sessionOwnerFilterPending
+      ? [{ value: "self", label: t("chat.sidebar.mySessions") }]
+      : []),
     { value: "all", label: t("sessionsView.allOwners") },
     { value: "involving-me", label: t("sessionsView.involvingMe") },
     ...owners().map((entry) => ({
@@ -55,6 +56,7 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
           ownerId(),
           selfId(),
           props.host.sessionInvolvingMeFilterActive,
+          props.host.sessionOwnerFilterPending,
           Boolean(props.host.sidebarSnapshot),
           isMobileNavLayout(),
           getLocale(),
@@ -69,11 +71,13 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
           id: "sidebar-session-owner-title",
           class: "sidebar-session-owner-filter",
           label: t("sessionsView.owners"),
-          value: props.host.sessionInvolvingMeFilterActive
-            ? "involving-me"
-            : ownerId()
-              ? `owner:${ownerId()}`
-              : "all",
+          value: props.host.sessionOwnerFilterPending
+            ? "self"
+            : props.host.sessionInvolvingMeFilterActive
+              ? "involving-me"
+              : ownerId()
+                ? `owner:${ownerId()}`
+                : "all",
           disabled: Boolean(props.host.sidebarSnapshot),
           searchable: "always" as const,
           sheet: isMobileNavLayout(),
@@ -83,11 +87,14 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
             return owner ? renderSessionOwnerAvatar(owner) : undefined;
           },
           options: options(),
-          onChange: (value: string) =>
-            props.host.setSessionOwnerFilter(
-              value.startsWith("owner:") ? value.slice("owner:".length) : null,
-              value === "involving-me",
-            ),
+          onChange: (value: string) => {
+            if (value !== "self") {
+              props.host.setSessionOwnerFilter(
+                value.startsWith("owner:") ? value.slice("owner:".length) : null,
+                value === "involving-me",
+              );
+            }
+          },
         },
       };
     },
@@ -99,7 +106,12 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
   );
   return (
     <Show
-      when={owners().length > 0 || ownerId() !== null || props.host.sessionInvolvingMeFilterActive}
+      when={
+        props.host.sessionOwnerFilterPending ||
+        owners().length > 0 ||
+        ownerId() !== null ||
+        props.host.sessionInvolvingMeFilterActive
+      }
       fallback={<span class="sidebar-panel-header__title">{t("chat.sidebar.threads")}</span>}
     >
       <SidebarViewBoundary
@@ -156,7 +168,9 @@ export function countSidebarSessionFilters(host: Pick<SessionListHost, "sessions
   return Number(host.sessionsStatusFilter !== "active");
 }
 
-export function renderSessionListToolbar(host: SessionListHost) {
+export function renderSessionListToolbar(
+  host: SessionListHost & { readonly onToggleSidebar?: (() => void) | undefined },
+) {
   const statusLabel = () =>
     host.sessionsStatusFilter === "active"
       ? t("common.active")
@@ -172,6 +186,7 @@ export function renderSessionListToolbar(host: SessionListHost) {
         label={`${t("chat.sidebar.sortSessions")} · ${statusLabel()}`}
         description={`${t("sessionsView.status")}: ${statusLabel()}`}
       />
+      <SidebarCollapseToggle onToggle={() => host.onToggleSidebar?.()} />
       <SidebarNewSessionAction
         host={host}
         class="sidebar-session-toolbar__button sidebar-new-session"

@@ -223,7 +223,7 @@ suite.define(() => {
           if (renewal === "interactive") {
             await modal.waitFor();
             expect(await modal.count()).toBe(1);
-            await modal.getByText("Your website sign-in has expired.", { exact: false }).waitFor();
+            await modal.getByText("The website blocked access.", { exact: false }).waitFor();
             expect(await modal.textContent()).not.toContain("Couldn’t load this panel.");
             expect({ probes, metadataRequests }).toEqual({ probes: 2, metadataRequests: 2 });
             await expectConversationRetained();

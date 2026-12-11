@@ -3,6 +3,8 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry.js";
+import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import {
   releaseSessionControllerClaim,
@@ -13,6 +15,8 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { bindSessionControllerEntryTarget } from "../../../sessions/session-controller.state.js";
 import { resetSessionControllerStateForTest } from "../../../sessions/session-lifecycle-admission.test-support.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
+import { createAgentDatabaseStartupObservation } from "../../../state/agent-database-startup-observation.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { reserveSubagentCompletionControllerSource as reserveCompletion } from "../announce/subagent-announce-controller-source.js";
@@ -146,6 +150,39 @@ it.each(["default", "custom", "memory"] as const)(
     });
   },
 );
+
+it("lets a restart resume claim the requester ahead of a competing child completion", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:main";
+    const requesterStore = path.join(state.sessionsDir(), "sessions.json");
+    const recovered = createDeferredCore();
+    const context = createGatewayContext();
+    const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
+    context.agentDatabaseStartup = owner;
+    owner.registerInputRecovery("main", {
+      sessions: new Map([[sessionKey, recovered.promise]]),
+      completion: recovered.promise,
+    });
+    const entry = child({ requesterSessionKey: sessionKey, requesterStorePath: requesterStore });
+    bindGatewayContextResolver(entry, () => context);
+    const completion = reserveCompletion(entry, undefined, {
+      requester: {
+        cfg: {},
+        agentId: "main",
+        canonicalKey: sessionKey,
+        storePath: requesterStore,
+        entry: { sessionId: `requester-session:${sessionKey}`, updatedAt: 1 },
+      },
+    });
+    const resume = reserve("restart", { sessionKey, storePath: requesterStore });
+    try {
+      expect(tryClaimSessionControllerTask(resume)).toBeDefined();
+    } finally {
+      recovered.resolve();
+      inputs.push(expectDefined(await completion, "Child completion reservation"));
+    }
+  });
+});
 
 const batchIds = ["child-a", "child-b", "child-c"];
 it.each<[string, string, Partial<SubagentRunRecord> | undefined]>([

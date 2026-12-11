@@ -278,6 +278,22 @@ describe("cron model schema regressions", () => {
     },
   );
 
+  it.each([
+    ["with", { cron: { delivery: { channel: "telegram", to: "group" } } }],
+    ["without", { cron: { enabled: true } }],
+  ] as const)(
+    "keeps the creating chat out of explicit routes %s a default destination",
+    (_, config) => {
+      const tool = createCronTool({ config, agentSessionKey: "agent:main:main" });
+      expect(tool.description).toContain(
+        "Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them",
+      );
+      expect(propertyAt(tool.parameters, "job.delivery.threadId")?.description).toBe(
+        "Thread/topic id; set only when the user names that topic",
+      );
+    },
+  );
+
   it("keeps the full trigger schema when config omits cron.triggers", () => {
     const defaults = createCronTool({ config: { cron: { enabled: true } } });
     expect(propertyAt(defaults.parameters, "job.trigger.script")).toMatchObject({ type: "string" });

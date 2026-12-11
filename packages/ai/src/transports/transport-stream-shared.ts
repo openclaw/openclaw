@@ -30,15 +30,10 @@ import { createZeroUsage } from "../utils/usage.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
 
 /** A single synchronous scanner per stream; undefined requests the next reader result. */
-export function* decodeSseFrames(limit?: {
-  max: number;
-  unit: "characters" | "bytes";
-  message: string;
-}): Generator<
-  { frame: string; terminated: boolean } | undefined,
-  void,
-  ReadableStreamReadResult<Uint8Array>
-> {
+export function* decodeSseFrames<T>(
+  projectFrame: (frame: string, terminated: boolean) => T,
+  limit?: { max: number; unit: "characters" | "bytes"; message: string },
+): Generator<T | undefined, void, ReadableStreamReadResult<Uint8Array>> {
   const decoder = new TextDecoder();
   const streaming = { stream: true };
   const parts: string[] = [];
@@ -96,7 +91,7 @@ export function* decodeSseFrames(limit?: {
         partsLength = 0;
       }
       start = boundaryEnd < 0 ? buffer.length : boundaryEnd;
-      yield { frame, terminated: boundaryEnd >= 0 };
+      yield projectFrame(frame, boundaryEnd >= 0);
       if (boundaryEnd < 0) {
         break;
       }
@@ -133,9 +128,9 @@ export function* decodeSseFrames(limit?: {
 /** Decodes frame boundaries; callers retain reader lifetime and protocol admission. */
 export async function* iterateSseFrames(
   read: () => Promise<ReadableStreamReadResult<Uint8Array>>,
-  limit?: Parameters<typeof decodeSseFrames>[0],
+  limit?: Parameters<typeof decodeSseFrames>[1],
 ): AsyncGenerator<{ frame: string; terminated: boolean }> {
-  const decoder = decodeSseFrames(limit);
+  const decoder = decodeSseFrames((frame, terminated) => ({ frame, terminated }), limit);
   for (let next = decoder.next(); !next.done;) {
     if (next.value === undefined) {
       next = decoder.next(await read());

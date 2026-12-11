@@ -208,9 +208,7 @@ child.once("spawn", () => {
         ).toBe(true);
         started.push(survivor!);
         // Every survivor is reported and tracked; capacity never stops one.
-        expect(warningText(result.details)).toMatch(
-          new RegExp(`pid ${survivor} .*keeps running as background session`),
-        );
+        expect(warningText(result.details)).toMatch(new RegExp(`pid ${survivor} .*as session `));
         expect(JSON.stringify(result.content)).toContain(`pid ${survivor} `);
         adopted.push(survivor!);
         // The direct native owner has a shared caller, not an owned relay above it.
@@ -546,9 +544,7 @@ it.skipIf(process.platform === "win32")(
         command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
       });
       const extraPid = firstPid(aggregated(extra.details));
-      expect(warningText(extra.details)).toMatch(
-        new RegExp(`pid ${extraPid} .*keeps running as background session`),
-      );
+      expect(warningText(extra.details)).toMatch(new RegExp(`pid ${extraPid} .*as session `));
       expect(isPidAlive(extraPid)).toBe(true);
       expect(tracked.filter((pid) => !isPidAlive(pid))).toEqual([]);
       // Ordinary foreground work still runs.

@@ -33,8 +33,6 @@ export type ChannelsState = {
   pairingLoading: boolean;
   pairingRefreshSeq: number;
   pairingSnapshot: ChannelsPairingListResult | null;
-  pairingRead: ChannelRead | null;
-  /** Admitted mutation failure; read failures belong to their completion receipt. */
   pairingError: string | null;
   pairingLastSuccess: number | null;
   pairingBusy: { requestId: string; action: "approve" | "dismiss" } | null;

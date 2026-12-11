@@ -562,7 +562,7 @@ it.each(["missing-auth", "auth-failed"] as const)(
   },
 );
 
-it("renders the Claude login command as code and omits the redundant empty restriction note", async () => {
+it("omits a Claude login command and the redundant empty restriction note", async () => {
   const view = mountPicker({
     open: true,
     modelOptions: [
@@ -575,9 +575,10 @@ it("renders the Claude login command as code and omits the redundant empty restr
     modelCatalogState: { hasSnapshot: true, status: "ready" },
   });
   await waitForMenu(view.container);
-  expect(view.container.querySelector("[data-chat-model-auth-state] code")?.textContent).toBe(
-    "claude auth login",
-  );
+  const status = view.container.querySelector("[data-chat-model-auth-state]");
+  expect(status).not.toBeNull();
+  expect(status?.textContent).not.toContain("claude auth login");
+  expect(status?.querySelector("code")).toBeNull();
   view.update(
     pickerProps({
       open: true,

@@ -31,6 +31,7 @@ import "./custom-elements.ts";
 import type { InstalledPluginDetailTab } from "./detail-tabs.ts";
 import { PluginInstallAction, type PluginInstallActionProps } from "./install-action.tsx";
 import type { PluginInstallProgress } from "./install-progress.ts";
+import type { PluginMcpPreview } from "./mcp-preview.tsx";
 import {
   renderPluginCapabilitySection,
   renderPluginContentCapabilities,
@@ -119,6 +120,7 @@ export type DetailProps = SharedProps &
       set: (name: string, blocked: boolean) => void;
     };
     onOpenTool?: (tool: PluginToolPreview) => void;
+    onOpenMcpServer: (server: PluginMcpPreview) => void;
     settingsHref?: string;
     inspection: PluginsInspectResult | null;
     inspectionRead: PluginDetailRead;
@@ -604,6 +606,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
               mcpServers: components()?.mcpServers ?? catalog()?.detail.mcpServers ?? [],
               mcpServerDetails: catalog()?.detail.mcpServerDetails,
               mcpDescription: mcpDescription(),
+              onOpenMcpServer: props.onOpenMcpServer,
             })}
           </>
         }

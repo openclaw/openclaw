@@ -10,9 +10,15 @@ import { normalizeBasePath } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
-import { formatCompactTokenCount, formatCost } from "../../../lib/format.ts";
+import {
+  formatCompactMs,
+  formatCompactTokenCount,
+  formatCost,
+  formatCountdown,
+} from "../../../lib/format.ts";
 import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { SessionCostTotal } from "../../../lib/session-context-report.ts";
 import type {
   ContextNoticeProps,
@@ -160,6 +166,26 @@ export function ChatComposerContextPanel(
     () => (props.open && props.model ? latestRunCacheHitRate(props.messages) : null),
     { lazy: true },
   );
+  const promptCache = createMemo(() => {
+    const expiresAt = props.session?.promptCacheExpiresAt;
+    if (expiresAt === undefined) {
+      return undefined;
+    }
+    if (props.runActive) {
+      return { text: "—", muted: true };
+    }
+    const now = props.open ? readVisibleTime(1_000) : Date.now();
+    if (expiresAt <= now) {
+      return { text: t("chat.composer.contextUsage.cacheExpired"), muted: true };
+    }
+    return {
+      text:
+        expiresAt - now > 5 * 60_000
+          ? t("chat.composer.contextUsage.cacheWarmUntil", { time: formatCompactMs(expiresAt) })
+          : t("chat.composer.contextUsage.cacheWarmFor", { time: formatCountdown(expiresAt, now) }),
+      muted: false,
+    };
+  });
   const costTitle = () => {
     const costs = providerCosts();
     return costs
@@ -198,11 +224,14 @@ export function ChatComposerContextPanel(
         style={{ "grid-template-columns": `1fr repeat(${columns().length}, auto)` }}
       >
         <div class="context-usage__usage-row context-usage__usage-head" role="row">
-          <span role="columnheader" />
+          <span role="columnheader" class="oc-menu-heading__label">
+            {t("tabs.usage")}
+          </span>
           <For each={columns()}>
             {(column) => (
               <span
                 role="columnheader"
+                class="oc-menu-heading__label"
                 title={
                   column === "cache" ? t("chat.composer.contextUsage.cacheHitRate") : undefined
                 }
@@ -261,6 +290,30 @@ export function ChatComposerContextPanel(
               </div>
             );
           }}
+        </Show>
+        <Show when={promptCache()}>
+          {(cache) => (
+            <div
+              class="context-usage__usage-row"
+              role="row"
+              data-chat-usage-row="prompt-cache"
+              title={t("chat.composer.contextUsage.cacheWarmHint")}
+            >
+              <span role="rowheader">{t("chat.composer.contextUsage.promptCache")}</span>
+              <Show
+                when={cache().muted}
+                fallback={
+                  <b role="cell" class="context-usage__cache">
+                    {cache().text}
+                  </b>
+                }
+              >
+                <span role="cell" class="context-usage__cache">
+                  {cache().text}
+                </span>
+              </Show>
+            </div>
+          )}
         </Show>
       </div>
     );

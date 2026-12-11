@@ -1,3 +1,4 @@
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import {
@@ -445,7 +446,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             }
             return classified.value;
           };
-          let attempted: { provider?: string; model?: string } | undefined;
+          let attempted:
+            | { provider?: string; model?: string; requestedFastMode?: FastMode }
+            | undefined;
           try {
             const result = await params.runCandidate(provider, model, {
               resolvedModelSelection,
@@ -520,6 +523,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       backup,
                       reason: route.fallbackReason,
                       position: ++transition,
+                      requestedFastMode: attempted.requestedFastMode,
                     },
                     assertCurrent,
                   )) &&

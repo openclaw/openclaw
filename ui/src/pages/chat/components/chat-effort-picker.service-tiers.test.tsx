@@ -66,23 +66,28 @@ it("keeps Ultrafast selectable while showing and clearing a provider downgrade",
   await openPicker();
   const ultrafast = show("ultrafast", [observation]);
   expect([ultrafast.disabled, ultrafast.getAttribute("aria-checked")]).toEqual([false, "true"]);
-  expect(summary().title).toContain("Running at priority. Ultrafast isn’t available right now.");
+  const downgrade = "Speed: Ultrafast · A recent request used priority instead of Ultrafast.";
+  expect(summary().title).toBe(downgrade);
+  expect(summary().getAttribute("aria-label")).toBe(downgrade);
 
-  show("ultrafast", [{ requestedTier: "ultrafast" }]);
-  expect(summary().title).toContain("Ultrafast isn’t available right now.");
+  const unconfirmed = show("ultrafast", [{ requestedTier: "ultrafast" }]);
+  expect([unconfirmed.disabled, unconfirmed.getAttribute("aria-checked")]).toEqual([false, "true"]);
+  const unconfirmedLabel = "Speed: Ultrafast · A recent request didn’t confirm Ultrafast speed.";
+  expect(summary().title).toBe(unconfirmedLabel);
+  expect(summary().getAttribute("aria-label")).toBe(unconfirmedLabel);
 
   show(true, [observation]).click();
   expect(onFastModeSelect).toHaveBeenCalledWith("ultrafast", "tier-observation");
-  expect(summary().title).not.toContain("available right now");
+  expect(summary().title).toBe("Speed: Fast");
 
   const independent = [
     { requestedTier: "priority", responseTier: "default" },
     { requestedTier: "ultrafast", responseTier: "fast" },
   ];
   show(true, independent);
-  expect(summary().title).toContain("Running at default. Fast isn’t available right now.");
+  expect(summary().title).toContain("A recent request used default instead of Fast.");
   show("ultrafast", independent);
-  expect(summary().title).toContain("Running at fast. Ultrafast isn’t available right now.");
+  expect(summary().title).toContain("A recent request used fast instead of Ultrafast.");
 
   expect(show("ultrafast").getAttribute("aria-checked")).toBe("true");
   expect(summary().title).toBe("Speed: Ultrafast");

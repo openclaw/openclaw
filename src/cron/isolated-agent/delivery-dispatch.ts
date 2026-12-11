@@ -381,8 +381,8 @@ export async function dispatchCronDelivery(
           deliveryAttemptFence: params.deliveryAttemptFence,
         },
         onDeliveryReceipt: (receipt) => deliveryReceipts.push(receipt),
-        onDeliveryAttempt: (reachedRecipient) => {
-          mayHaveReachedRecipient ||= reachedRecipient;
+        onDeliveryState: (status) => {
+          mayHaveReachedRecipient = status !== "not-delivered";
         },
       });
       if (sent.status === "sent") {

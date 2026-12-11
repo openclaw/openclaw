@@ -204,6 +204,13 @@ it.each([
   expect(onBoundary).toHaveBeenCalledTimes(calls);
 });
 
+it("marks MCP declarations supplied without provenance by an executor", async () => {
+  const result = await execute('return (await API.read("mcp/home.d.ts")).bytes;', {
+    apiFiles: [{ path: "mcp/home.d.ts", content: "fixture", bytes: 7 }],
+  });
+  expect(result).toMatchObject({ status: "completed", networkContentObserved: true });
+});
+
 it("bounds a worker that never acknowledges input and admits a healthy successor", async () => {
   const resolver = vi
     .spyOn(runtimeProcess, "resolveRuntimeProcessEntrypointUrl")

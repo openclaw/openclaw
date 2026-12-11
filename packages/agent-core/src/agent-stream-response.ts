@@ -355,7 +355,7 @@ export async function streamAgentResponse(
       stream,
       async () => {
         const response = await stream;
-        const repetitionGuard = new AssistantRepetitionGuard();
+        const repetitionGuard = new AssistantRepetitionGuard(config.repetitionGuard);
         const whitespaceRuns = new Map<number, number>();
         let partialMessage: AssistantMessage | null = null;
         let partialIndex: number | undefined;

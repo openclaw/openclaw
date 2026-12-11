@@ -24,7 +24,7 @@ import {
   runGit,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
-import { canonicalPathKey } from "./orphan-paths.js";
+import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
 import { WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
@@ -40,10 +40,15 @@ export function isRetiredCheckoutDeletionPending(directory: string): boolean {
 }
 
 /** One serialized deletion owner for retired checkouts and orphan recovery. */
-export async function deleteRetiredCheckout(directory: string): Promise<void> {
+export async function deleteRetiredCheckout(
+  directory: string,
+  onMarkerRemoved?: () => void,
+): Promise<void> {
   const retired = path.resolve(directory);
   deletingCheckouts.add(retired);
   try {
+    await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
+    onMarkerRemoved?.();
     const argv = [
       process.execPath,
       ...resolveRuntimeWorkerArgv(
@@ -56,10 +61,7 @@ export async function deleteRetiredCheckout(directory: string): Promise<void> {
     while (!complete) {
       const pass = checkoutDeletion.then(async () => {
         const args = firstPass ? argv : [...argv, "resume"];
-        if (firstPass) {
-          await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
-          firstPass = false;
-        }
+        firstPass = false;
         const deleted = await runOutsideCommandProcessScope(() =>
           withChildProcessOperation("worktree.cleanup", () =>
             runCommandWithTimeout(
@@ -192,7 +194,7 @@ export async function removeManagedCheckout(
           return await remove();
         }
         const link = await fs.readFile(path.join(record.path, ".git"));
-        const retired = path.join(path.dirname(record.path), `.openclaw-removing-${randomUUID()}`);
+        const retired = path.join(path.dirname(record.path), retiredCheckoutName(record.id));
         let renamed = false;
         let stub = false;
         try {
@@ -217,9 +219,12 @@ export async function removeManagedCheckout(
         }
         // Serialize deletion to avoid a sweep starting many simultaneous filesystem walks.
         // The original .git marker protects rollback from concurrent orphan cleanup.
-        void deleteRetiredCheckout(retired).catch((error: unknown) =>
-          log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`),
-        );
+        await new Promise<void>((resolve) => {
+          void deleteRetiredCheckout(retired, resolve).catch((error: unknown) => {
+            log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`);
+            resolve();
+          });
+        });
       }),
     queueSignal,
   );
