@@ -1,3 +1,7 @@
+import {
+  ResponsesPersistentChainError,
+  ResponsesPersistentDeadlineError,
+} from "@openclaw/ai/diagnostics";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -220,12 +224,26 @@ export function renderStorageFailureSummary(
   return storageFailure ? STORAGE_FAILURE_COPY[storageFailure] : undefined;
 }
 
+export function renderPersistentFailureCopy(code: string | undefined): string | undefined {
+  if (code === ResponsesPersistentChainError.code) {
+    return ResponsesPersistentChainError.userMessage;
+  }
+  if (code === ResponsesPersistentDeadlineError.code) {
+    return ResponsesPersistentDeadlineError.userMessage;
+  }
+  return undefined;
+}
+
 /** Render classified facts without exposing raw provider response text. */
 export function renderAssistantRequestFailureCopy(
   facts: AssistantRequestFailureCopyFacts,
 ): string | undefined {
   if (facts.storageFailure) {
     return `⚠️ ${STORAGE_FAILURE_COPY[facts.storageFailure]} ${ERROR_DETAILS_HINT}`;
+  }
+  const persistent = renderPersistentFailureCopy(facts.code);
+  if (persistent) {
+    return persistent;
   }
   if (facts.code === API_KEY_EXPIRED_ERROR_CODE) {
     return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;

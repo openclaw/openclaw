@@ -82,9 +82,11 @@ Longer turns can use more tokens and cost more.
 OpenClaw streams in the foreground over SSE. It does not start a background job
 or enable storage. This path requires stored Responses: after a local tool call,
 OpenClaw sends the result with the previous response ID to retain the deadline.
-If compaction or a failed request breaks that chain, automatic recovery stops rather
-than requesting a new deadline. Check any tool actions already taken before starting
-a new turn. Stop closes the local stream; it does not confirm remote cancellation.
+If a Gateway restart, compaction, or a failed request breaks that chain, OpenClaw
+stops rather than requesting another 24 hours. The conversation history alone cannot
+restore the original clock. Time spent waiting for tools counts toward the deadline.
+If the deadline passes, check completed actions before starting a new turn.
+Stop closes the local stream; it does not confirm remote cancellation.
 
 ## Advanced configuration
 

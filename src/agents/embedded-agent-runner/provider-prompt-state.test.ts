@@ -16,6 +16,7 @@ import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
   clearProviderPromptState,
   getProviderPromptState,
+  getPersistentReasoningState,
   markLastProviderPromptContextRejected,
   type PromptPreparationResult,
   type PromptPreparationTask,
@@ -74,6 +75,20 @@ function createResultStream(stopReason: "error" | "stop", errorMessage?: string)
 }
 
 describe("provider prompt state", () => {
+  it("requires the prior Persistent chain for a Gateway resume but not a new user request", () => {
+    const resume = getPersistentReasoningState(
+      {},
+      { inputProvenance: { kind: "internal_system", sourceTool: "restart" } },
+    );
+    expect(resume.started).toBe(true);
+    const fresh = getPersistentReasoningState(state, {
+      inputProvenance: { kind: "external_user" },
+    });
+    expect(fresh.started).toBe(false);
+    fresh.started = true;
+    expect(getPersistentReasoningState(state, {})).toBe(fresh);
+  });
+
   it("retains active run state until its owned cleanup", () => {
     const runIds = Array.from({ length: 80 }, (_, index) => `active-run-${index}`);
     const first = getProviderPromptState(runIds[0]!);

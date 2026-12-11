@@ -337,6 +337,30 @@ describe("native OpenAI Responses SSE continuation", () => {
     },
   );
 
+  it("stops on an expired Persistent deadline instead of treating it as an output limit", async () => {
+    sseState.outcomes.push(
+      sdkEvents({
+        type: "response.incomplete",
+        response: {
+          id: "resp_expired",
+          status: "incomplete",
+          incomplete_details: { reason: "reasoning_deadline_exceeded" },
+          output: [],
+        },
+      }),
+    );
+    const result = await run(
+      { messages: [userMessage("Check progress")] },
+      {
+        persistentReasoning: { started: false },
+        onPayload: (payload) => ({ ...payload, store: true }),
+      },
+      { ...astra, id: "gpt-6.3-astra" },
+    );
+    expect(result).toMatchObject({ stopReason: "error", errorCode: "reasoning_deadline_exceeded" });
+    expect(sseState.requests).toHaveLength(1);
+  });
+
   it("keeps the Persistent deadline through a tool without renewing it or leaking it into normal mode", async () => {
     const persistentModel = { ...astra, id: "gpt-6.3-astra" };
     const tool = { ...wireCall("lookup", "lookup"), status: "completed" };

@@ -33,6 +33,7 @@ import {
   type ProviderPromptCachePrefix,
   type ProviderPromptTask,
 } from "./provider-prompt-serialization.js";
+import type { EmbeddedRunAttemptParams } from "./run/types.js";
 
 type ProviderPromptSnapshot = {
   scopeDigest: string;
@@ -54,6 +55,23 @@ export type ProviderPromptState = {
   lastAttempt?: ProviderPromptSnapshot;
   lastRejected?: ProviderPromptSnapshot;
 };
+
+export function getPersistentReasoningState(
+  state: ProviderPromptState,
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    "replayCurrentTranscript" | "skipPreparedUserTurnMessage" | "inputProvenance"
+  >,
+) {
+  return (state.persistentReasoning ??= {
+    started: Boolean(
+      attempt.replayCurrentTranscript ||
+      attempt.skipPreparedUserTurnMessage ||
+      (attempt.inputProvenance?.kind === "internal_system" &&
+        attempt.inputProvenance.sourceTool === "restart"),
+    ),
+  });
+}
 
 const PROVIDER_PROMPT_STATES_KEY = Symbol.for("openclaw.providerPromptStates");
 const providerPromptStates = resolveGlobalSingleton(

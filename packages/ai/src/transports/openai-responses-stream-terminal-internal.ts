@@ -35,7 +35,10 @@ import type {
   ToolCall,
   Usage,
 } from "../types.js";
-import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
+import {
+  ResponsesPersistentDeadlineError,
+  appendAssistantMessageDiagnostic,
+} from "../utils/diagnostics.js";
 import {
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
   type OpenAIResponsesReasoningReplayMetadata,
@@ -416,10 +419,17 @@ export function createResponsesTerminalController(params: {
   ) => {
     settleReasoning(response.output ?? []);
     finalizeTerminalFacts(response);
+    const incompleteReason: string | undefined = response.incomplete_details?.reason;
+    if (
+      terminalEventType === "response.incomplete" &&
+      incompleteReason === ResponsesPersistentDeadlineError.code
+    ) {
+      throw new ResponsesPersistentDeadlineError();
+    }
     const terminal = resolveResponsesTerminalStopReason({
       status: response.status,
       terminalEventType,
-      incompleteReason: response.incomplete_details?.reason,
+      incompleteReason,
       hasToolCall: blocks.some((block) => block.type === "toolCall"),
     });
     output.stopReason = terminal.stopReason;
@@ -429,7 +439,6 @@ export function createResponsesTerminalController(params: {
     if (terminalEventType === "response.completed" && typeof response.end_turn === "boolean") {
       output.endTurn = response.end_turn;
     }
-    const incompleteReason = response.incomplete_details?.reason;
     const incompleteCall = response.output?.find(
       (item) => item.type === "function_call" && item.status && item.status !== "completed",
     );

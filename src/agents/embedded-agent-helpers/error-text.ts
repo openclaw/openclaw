@@ -1,4 +1,4 @@
-import { LOCAL_SERVICE_ERROR_CODE, ResponsesPersistentChainError } from "@openclaw/ai/diagnostics";
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import {
   formatReasoningDisabledError,
   REASONING_DISABLED_ERROR_CODE,
@@ -30,6 +30,7 @@ import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
+  renderPersistentFailureCopy,
   renderFormatErrorCopy,
   renderModelLoadFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
@@ -346,8 +347,9 @@ export function formatUserFacingAssistantError(
     // Display the bounded host diagnostic, never provider prose under a lookalike code.
     return { text: localFailure.error.message };
   }
-  if (msg.errorCode === ResponsesPersistentChainError.code) {
-    return { text: ResponsesPersistentChainError.userMessage };
+  const persistent = renderPersistentFailureCopy(msg.errorCode);
+  if (persistent) {
+    return { text: persistent };
   }
   if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
     return { text: formatReasoningDisabledError(msg) };

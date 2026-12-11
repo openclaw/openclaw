@@ -13,6 +13,17 @@ export class ResponsesPersistentChainError extends Error {
   }
 }
 
+export class ResponsesPersistentDeadlineError extends Error {
+  static readonly code = "reasoning_deadline_exceeded";
+  static readonly userMessage =
+    "The Persistent deadline passed. Check any completed tool actions before starting a new turn.";
+  readonly code = ResponsesPersistentDeadlineError.code;
+
+  constructor() {
+    super(ResponsesPersistentDeadlineError.userMessage);
+  }
+}
+
 const OUTPUT_IDENTITY_ERROR_CODE = "responses_output_identity_conflict";
 
 function outputType(type: string) {

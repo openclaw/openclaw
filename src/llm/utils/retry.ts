@@ -1,5 +1,6 @@
 import {
   ResponsesPersistentChainError,
+  ResponsesPersistentDeadlineError,
   resolveResponsesOutputIdentityRetry,
   WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE,
 } from "@openclaw/ai/diagnostics";
@@ -26,6 +27,7 @@ import {
 
 const TERMINAL_ASSISTANT_ERROR_CODES = new Set([
   ResponsesPersistentChainError.code,
+  ResponsesPersistentDeadlineError.code,
   REASONING_DISABLED_ERROR_CODE,
   TOOL_REPEAT_LIMIT_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,

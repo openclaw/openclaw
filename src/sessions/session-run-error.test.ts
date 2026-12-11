@@ -104,6 +104,16 @@ it.each([
     undefined,
     "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.",
   ],
+  [
+    "persistent_response_chain_lost",
+    undefined,
+    "Persistent could not retain the response deadline. Check any completed tool actions before starting a new turn, or select another thinking level.",
+  ],
+  [
+    "reasoning_deadline_exceeded",
+    undefined,
+    "The Persistent deadline passed. Check any completed tool actions before starting a new turn.",
+  ],
   ["unrecognized_provider_code", undefined, "Your request couldn't be completed."],
   ["ECONNREFUSED not a structured code", undefined, "Your request couldn't be completed."],
   [{ code: "degenerate_output" }, undefined, "Your request couldn't be completed."],
