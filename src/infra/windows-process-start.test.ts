@@ -253,6 +253,24 @@ describe("Windows process start identity", () => {
       );
     });
 
+    it("serializes the Win32_Process creation time on an invariant calendar", () => {
+      // "yyyy" is a culture pattern, not a fixed year: under th-TH the same instant
+      // renders as 2569 and Date.parse() lands 543 years away, so a live owner whose
+      // saved timestamp came from the native or round-trip path would read as dead.
+      identity.mockImplementation(() => {
+        throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
+      });
+      spawn.mockReturnValueOnce({ status: 1, stdout: "" });
+      spawn.mockReturnValueOnce({ status: 1, stdout: "" });
+      spawn.mockReturnValue({ status: 1, stdout: Buffer.alloc(0) });
+
+      expect(readWindowsProcessStartTimeSync(6888, 5000)).toBeNull();
+      const cimCommand = spawn.mock.calls[1]?.[1]?.join(" ") ?? "";
+      expect(cimCommand).toContain('ToString("o"');
+      expect(cimCommand).toContain("InvariantCulture");
+      expect(cimCommand).not.toContain("HH:mm:ss.fffK");
+    });
+
     it("keeps a reused PID provable when the Win32_Process query rejects the PID", () => {
       spawn.mockReturnValue({ status: 1, stdout: "" });
       expect(readWindowsProcessStartTimeSync(6888, 5000)).toBeNull();

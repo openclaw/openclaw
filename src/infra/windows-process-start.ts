@@ -154,7 +154,7 @@ export function readWindowsProcessStartTimeSync(
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        `$process = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction SilentlyContinue; if ($process -ne $null) { [Console]::Out.Write($process.CreationDate.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffK")) }`,
+        `$process = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction SilentlyContinue; if ($process -ne $null) { [Console]::Out.Write($process.CreationDate.ToUniversalTime().ToString("o", [System.Globalization.CultureInfo]::InvariantCulture)) }`,
       ],
       {
         encoding: "utf8",
