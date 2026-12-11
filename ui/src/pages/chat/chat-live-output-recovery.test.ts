@@ -6,7 +6,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
-import { setGroupedToolOutputExpanded } from "./chat-live-tool-output-demand.ts";
+import { groupedToolOutputReader, requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { agentEvent } from "./tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
@@ -52,7 +52,10 @@ it.each(["quiet", "newer output", "terminal", "grouped disclosure"] as const)(
     const { partialResult: _omitted, ...data } = compact.data;
     handleAgentEvent(state, { ...compact, data });
     if (duringRead === "grouped disclosure") {
-      setGroupedToolOutputExpanded(state, key, "call", true);
+      const release = groupedToolOutputReader(state, () => {})();
+      if (release) {
+        onTestFinished(release);
+      }
     } else {
       state.settings.chatInlineCommands = true;
       state.inlineCommandPresentation = { readInlineToolExpansion };
@@ -104,3 +107,26 @@ it.each(["quiet", "newer output", "terminal", "grouped disclosure"] as const)(
     }
   },
 );
+
+it("keeps grouped readers independent across selection, agent, and connection changes", () => {
+  const state = { sessionKey: "global", assistantAgentId: "a", connectionEpoch: 1 };
+  const readA = groupedToolOutputReader(state, () => {});
+  const closeA = readA();
+  state.sessionKey = "agent:b:two";
+  expect(readA()).toBeUndefined();
+  expect(requestsLiveToolOutput(state)).toBe(false);
+  const readB = groupedToolOutputReader(state, () => {});
+  const closeB = readB();
+  const closeOtherB = readB();
+  closeB?.();
+  expect(requestsLiveToolOutput(state)).toBe(true);
+  state.sessionKey = "global";
+  closeOtherB?.();
+  expect(requestsLiveToolOutput(state)).toBe(true);
+  state.assistantAgentId = "b";
+  expect(requestsLiveToolOutput(state)).toBe(false);
+  state.assistantAgentId = "a";
+  state.connectionEpoch++;
+  expect(requestsLiveToolOutput(state)).toBe(false);
+  closeA?.();
+});

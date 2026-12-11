@@ -268,12 +268,6 @@ export function projectChatTranscript(
     expandedToolCards.get(id);
   const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
     toggleExpansionState(expandedToolCards, id, expanded);
-  const toggleToolOutputExpanded = (id: string, expanded?: boolean) => {
-    toggleToolCardExpanded(id, expanded);
-    if (!props.inlineCommands) {
-      props.onGroupedToolOutputExpanded?.(props.sessionKey, id, expandedToolCards.get(id) === true);
-    }
-  };
   const showingSearchResults = searchFiltering && !props.loading;
   // A retained stream can be highlighted, but it isn't a saved history row to return to.
   const noSearchHistoryRows =
@@ -393,13 +387,13 @@ export function projectChatTranscript(
       isToolMessageExpanded: toolExpanded,
       isToolMessageExplicitlyExpanded: (id) =>
         getExplicitToolExpansion(expandedToolCards, id) === true,
-      onToggleToolMessageExpanded: toggleToolOutputExpanded,
+      onToggleToolMessageExpanded: toggleToolCardExpanded,
       ...messageDisclosures,
       loadFullAssistantMessage: actions.loadFullAssistantMessage ?? undefined,
       getAssistantMessageExpansion: recovery.get,
       onToggleAssistantMessageExpanded: recovery.expand,
       isToolExpanded: (id: string, card?: ToolCard) => toolExpanded(id, card) ?? false,
-      onToggleToolExpanded: toggleToolOutputExpanded,
+      onToggleToolExpanded: toggleToolCardExpanded,
       subagents: subagentActions,
       assistantName: props.assistantName,
       assistantAvatar: assistantIdentity.avatar,
@@ -616,6 +610,7 @@ export function projectChatTranscript(
         hasQuestions ? asyncQuestionGeneration : undefined,
         hasTools ? presented : undefined,
         hasTools ? sharedMessageRenderOptions.toolMessageSource : undefined,
+        hasTools ? props.retainGroupedToolOutput : undefined,
         readsRoster ? subagents.rowsKey : undefined,
         hasTools ? recordedStopNamesKey : undefined,
         hasTools

@@ -3,7 +3,7 @@ import { resolveControlUiAuthToken } from "../../app/control-ui-auth.ts";
 import { markdownSessionPublicOrigin } from "../../components/markdown-session-links.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
-import { setGroupedToolOutputExpanded } from "./chat-live-tool-output-demand.ts";
+import { groupedToolOutputReader, requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, resolveChatAvatarUrl } from "./chat-state-route.ts";
@@ -53,10 +53,18 @@ export function createChatPaneResourceProps() {
     const avatarSources =
       snapshot?.sessionId === state.currentSessionId ? snapshot?.avatarSources : undefined;
     return {
-      onGroupedToolOutputExpanded: (key, card, expanded) => {
-        setGroupedToolOutputExpanded(state, key, card, expanded);
-        void syncSelectedSessionMessageSubscription(state);
-      },
+      retainGroupedToolOutput:
+        mediaReadAllowed && !state.settings.chatInlineCommands
+          ? groupedToolOutputReader(state, () => {
+              if (
+                state.connected &&
+                !state.isRouteSessionPending?.() &&
+                (state.chatSessionMessageSubscription || requestsLiveToolOutput(state))
+              ) {
+                void syncSelectedSessionMessageSubscription(state);
+              }
+            })
+          : undefined,
       autoExpandToolCalls: state.chatVerboseLevel === "full",
       toolMessageSource: chatRunPresentation(state),
       inlineCommands: state.settings.chatInlineCommands
