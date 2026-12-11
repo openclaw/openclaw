@@ -234,7 +234,6 @@ describe("installSkill before_install hooks", () => {
       const skillName = "recipe-test";
       if (source === "local") {
         const sourceDir = await writeInstallableSkill(path.join(workspaceDir, "import"), skillName);
-        // Bun's fs.cp can retain the current mkdir function across test files.
         vi.mocked(fs.mkdir).mockRestore();
         if (process.getuid) {
           vi.spyOn(process, "getuid").mockReturnValue(501);

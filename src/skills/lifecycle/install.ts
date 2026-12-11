@@ -465,7 +465,6 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
   const managed = skillSource === "openclaw-managed";
   const extra = skillSource === "openclaw-extra";
   const bundled = skillSource === "openclaw-bundled";
-  // Only Gateway-local managed skills can be linked to the global ClawHub lockfile.
   const trusted =
     bundled ||
     (managed &&
@@ -501,7 +500,6 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
       sourceDir,
     }),
   );
-  // Keep the source warning for shared directories even when policy or a hook blocks the recipe.
   if (!trusted && (managed || extra || !scanResult?.blocked)) {
     warnings.push(
       `WARNING: Skill "${params.skillName}" install triggered from non-bundled source "${skillSource}". Verify the install recipe is trusted.`,
