@@ -1,6 +1,19 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import {
+  captureExecRequestOwners,
+  withExecRequestOwners,
+  withExecRequestTurn,
+} from "../infra/exec-request-context.js";
+import type { ManagedRun, ProcessExtinctionResult } from "../process/supervisor/types.js";
+import { adoptExecSurvivors } from "./bash-process-adopted.js";
+import {
+  captureExecRequestCancellation,
+  drainAgentExecProcesses,
+  stopSessionExecProcesses,
+} from "./bash-process-control.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
   acknowledgeNotifyOnExitFrom,
@@ -10,6 +23,7 @@ import {
   deleteSession,
   getFinishedSession,
   isProcessSessionIdTaken,
+  listExecSessionsForCancellation,
   listFinishedSessions,
   listRunningSessions,
   markBackgrounded,
@@ -432,5 +446,73 @@ it.each(["delete", "scope", "reset"] as const)(
     }
     expect(listFinishedSessions()).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it.each(["uncertain", "rejected"] as const)(
+  "retires a terminal %s command owner without losing the joined Stop verdict",
+  async (outcome) => {
+    vi.useFakeTimers();
+    const extinction = createDeferred<ProcessExtinctionResult>();
+    const reason = "job-observation-failed";
+    const commands = await Promise.all(
+      ["stopped", "passive"].map(async (id) => {
+        const identity = { runId: id, sessionId: id, sessionKey: id, agentId: "retirement" };
+        return withExecRequestTurn({ identity }, async () => {
+          const owners = captureExecRequestOwners(identity)!;
+          const session = makeSession({ id, cleanupMs: 60_000 });
+          Object.assign(session, withExecRequestOwners({}, owners), {
+            scopeKey: identity.sessionKey,
+            agentId: identity.agentId,
+          });
+          const run: ManagedRun = {
+            runId: id,
+            startedAtMs: Date.now(),
+            activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+            wait: vi.fn<ManagedRun["wait"]>(),
+            cancel: vi.fn(),
+            waitForExtinction: () => extinction.promise,
+          };
+          adoptExecSurvivors(session, [], run);
+          markExited(session, 0, null, "completed");
+          return { session, owners };
+        });
+      }),
+    );
+    const stopped = commands[0]!;
+    const passive = commands[1]!;
+    const cancellation = captureExecRequestCancellation({ runId: "stopped" });
+    expect(cancellation.cancel()).toBe(true);
+    const joinedStop = expect(cancellation.settle()).rejects.toThrow(
+      "command cleanup could not be confirmed",
+    );
+    if (outcome === "uncertain") {
+      extinction.resolve({
+        status: "uncertain",
+        reason,
+        cause: new Error("synthetic owner failure"),
+      });
+    } else {
+      extinction.reject(new Error(reason));
+    }
+    await joinedStop;
+    await expect(stopped.session.requestCleanup!.stop()).resolves.toEqual({
+      status: "uncertain",
+      reason,
+    });
+    expect(passive.session.cleanupUncertain).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(listFinishedSessions()).toEqual([]);
+    await expect
+      .soft(stopSessionExecProcesses(["stopped", "passive"], () => {}))
+      .resolves.toBeUndefined();
+    await expect.soft(drainAgentExecProcesses("retirement", () => {})).resolves.toBeUndefined();
+    expect.soft(listExecSessionsForCancellation()).toEqual([]);
+    passive.owners[0]!.controller.abort();
+    expect.soft(passive.session.requestCancelled).not.toBe(true);
+    const fresh = captureExecRequestCancellation({ runId: "stopped" });
+    expect.soft(fresh.owners).toEqual([]);
+    await expect.soft(fresh.settle()).resolves.toBeUndefined();
   },
 );

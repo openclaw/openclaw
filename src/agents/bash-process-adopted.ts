@@ -240,17 +240,19 @@ export function adoptExecSurvivors(
       void requestCleanup!.stop();
     };
     signal?.addEventListener("abort", cancel, { once: true });
-    const settlement = extinction.then((result) => {
-      if (result?.status === "uncertain") {
-        markCleanupUncertain();
-        return;
-      }
-      active = false;
-      signal?.removeEventListener("abort", cancel);
-      if (parent.exited && !parent.finalizing) {
-        settleExecSessionFinalization(parent);
-      }
-    }, markCleanupUncertain);
+    const settlement = extinction
+      .then((result) => {
+        if (result?.status === "uncertain") {
+          markCleanupUncertain();
+        }
+      }, markCleanupUncertain)
+      .finally(() => {
+        active = false;
+        signal?.removeEventListener("abort", cancel);
+        if (parent.exited && !parent.finalizing) {
+          settleExecSessionFinalization(parent);
+        }
+      });
     retainExecRequestProcess(owners, settlement);
     if (signal?.aborted) {
       cancel();
