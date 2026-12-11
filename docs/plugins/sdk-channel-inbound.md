@@ -395,21 +395,35 @@ message, delivery, and reply terms.
 
 ### Corrections to queued group history
 
-Channels that supply `replyOptions.pendingGroupHistory` can provide an optional
-`resolveBody(entry, edit?)` callback. Without an edit it returns the current body
-of that exact admitted row. With an edit it must check the original message and
-sender, apply a matching correction, and return the corrected body; return
-`undefined` when the edit does not match. Keep the data bound to the original
-channel history owner, not a transcript or a separately retained cache.
+Channels that supply `replyOptions.pendingGroupHistory` can provide the optional
+`resolveBody(entry, edit?)` callback. This is a public callback contract, not an
+intent to suppress replies. Ordinary messages and edits retain normal dispatch
+whether or not a channel supplies this callback.
 
-A quiet group edit can use the existing inbound reply dispatcher with the original
-`MessageSid`, native sender identity, `ProviderUpdateKind: "edited_message"`, and
-`WasMentioned: false`, carrying the same `pendingGroupHistory` owner and key. The
-dispatcher applies the correction to that owner's unread rows without reserving a
-new reply turn or calling the reply resolver. Unmatched edits are ignored.
+Without an edit, `resolveBody` returns the current body of that exact admitted
+row. An `undefined` read or a thrown read keeps the last successfully resolved
+body. An empty string is a valid body. With an edit, the callback must check the
+original message and author, apply a matching correction, and return the corrected
+body. Return `undefined` for an unmatched edit. Edit errors propagate to the caller;
+they are not treated as read misses.
 
-The queue refreshes history at drain and before steering handoff, including
-eligible rows carried from an evicted mention. Waiting steering context is
-refreshed in place. Its carrier snapshots the context before persistence and
-retains that frozen result for replay. Corrections do not change the request,
-quote, sender, or authority.
+To submit a correction without starting a reply, call
+`dispatchInboundMessageWithDispatcher` from `openclaw/plugin-sdk/reply-runtime`
+with the optional top-level
+`dispatchIntent: "quiet-group-history-correction"`. Supply the original
+`MessageSid`, native sender identity, `ProviderUpdateKind: "edited_message"`,
+`ChatType: "group"`, `WasMentioned: false`, and the same `pendingGroupHistory`
+owner and key. Core derives the correction's message ID, body, and author IDs
+from the finalized inbound context. Only this explicit intent bypasses normal
+reply setup and resolution. A missing or unmatched unread row is ignored without
+creating a reply turn. The other dispatch entrypoints do not infer this intent
+from edit metadata or a history resolver.
+
+Keep the data bound to the original channel's bounded, admitted history window,
+not a transcript or a separately retained cache. Rows and callbacks are
+process-local and are not restored after a restart. The queue refreshes eligible
+history at drain and before steering handoff, including rows carried from an
+evicted mention. Corrections stop when the owning input or claim is adopted,
+completed, retired, or aborted. Waiting built-in steering context is snapshotted
+at consumption; persisted input and replay remain frozen. Corrections do not
+change the request, quote, sender, or authority.

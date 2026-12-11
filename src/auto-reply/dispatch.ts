@@ -61,22 +61,21 @@ type InternalDispatchReplyOptions = Omit<
 function dispatchQuietGroupHistoryCorrection(
   ctx: FinalizedMsgContext,
   options: InternalDispatchReplyOptions | undefined,
-): DispatchFromConfigResult | undefined {
+): DispatchFromConfigResult {
   const history = options?.pendingGroupHistory;
   if (
-    !history ||
-    ctx.ProviderUpdateKind !== "edited_message" ||
-    normalizeChatType(ctx.ChatType) !== "group" ||
-    ctx.WasMentioned !== false ||
-    !ctx.MessageSid
+    history &&
+    ctx.ProviderUpdateKind === "edited_message" &&
+    normalizeChatType(ctx.ChatType) === "group" &&
+    ctx.WasMentioned === false &&
+    ctx.MessageSid
   ) {
-    return undefined;
+    updateQueuedGroupHistory(history.owner, history.key, {
+      messageId: ctx.MessageSid,
+      body: ctx.RawBody ?? ctx.Body ?? "",
+      senderIds: [ctx.SenderId, ctx.SenderE164].filter((value): value is string => Boolean(value)),
+    });
   }
-  updateQueuedGroupHistory(history.owner, history.key, {
-    messageId: ctx.MessageSid,
-    body: ctx.RawBody ?? ctx.Body ?? "",
-    senderIds: [ctx.SenderId, ctx.SenderE164].filter((value): value is string => Boolean(value)),
-  });
   return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
 }
 
@@ -268,13 +267,6 @@ export async function dispatchInboundMessage(params: {
       measureDiagnosticsTimelineSpan(
         "auto_reply.dispatch_reply_from_config",
         async () => {
-          const correction = dispatchQuietGroupHistoryCorrection(
-            finalized,
-            replyOptionsWithRunState,
-          );
-          if (correction) {
-            return correction;
-          }
           const dispatch = params.dispatchReplyFromConfig ?? dispatchReplyFromConfig;
           const request = {
             ctx: finalized,
@@ -311,10 +303,6 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
   ownership: InboundHookOwnership,
 ): Promise<DispatchInboundResult> {
   const finalized = finalizeInboundContext(params.ctx);
-  const correction = dispatchQuietGroupHistoryCorrection(finalized, params.replyOptions);
-  if (correction) {
-    return correction;
-  }
   const foregroundReplyLease = reserveForegroundReplyLease(finalized, params.cfg);
   const replyOperationRunState: ReplyOperationRunState =
     resolveReplyOperationRunState(params.replyOptions) ?? {};
@@ -431,10 +419,6 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
   messageSending: "legacy" | "projected",
 ): Promise<DispatchInboundResult> {
   const finalized = finalizeInboundContext(params.ctx);
-  const correction = dispatchQuietGroupHistoryCorrection(finalized, params.replyOptions);
-  if (correction) {
-    return correction;
-  }
   const { replyPayloadRunState, replyPayloadBeforeDeliver, beforeDeliver } =
     prepareInboundReplyHooks(finalized, params.replyOptions, params.dispatcherOptions, {
       messageSending,
@@ -458,8 +442,16 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
 
 /** Creates a plain dispatcher, installs global send hooks, and dispatches the inbound message. */
 export async function dispatchInboundMessageWithDispatcher(
-  params: Omit<PlainInboundDispatcherParams, "onSessionMetadataChanges">,
+  params: Omit<PlainInboundDispatcherParams, "onSessionMetadataChanges"> & {
+    dispatchIntent?: "quiet-group-history-correction";
+  },
 ): Promise<DispatchInboundResult> {
+  if (params.dispatchIntent === "quiet-group-history-correction") {
+    return dispatchQuietGroupHistoryCorrection(
+      finalizeInboundContext(params.ctx),
+      params.replyOptions,
+    );
+  }
   return await dispatchInboundMessageWithPlainDispatcherCore(params, "legacy");
 }
 

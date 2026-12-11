@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { proto } from "baileys";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -11,6 +13,7 @@ import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js"
 import {
   buildNotifyMessageUpsert,
   DEFAULT_ACCOUNT_ID,
+  getAuthDir,
   installWebMonitorInboxUnitTestHooks,
   settleInboundWork,
   startInboxMonitor,
@@ -606,4 +609,88 @@ it("keeps a sender switch behind an active admission without blocking another co
     releaseFirst.resolve();
     await listener.close();
   }
+});
+
+it("corrects LID history from account-only mapping before a question", async () => {
+  const authDir = getAuthDir();
+  const cfg: OpenClawConfig = {
+    channels: {
+      whatsapp: {
+        groupPolicy: "open",
+        groups: { "*": { requireMention: true } },
+        accounts: { default: { authDir } },
+      },
+    },
+  };
+  const histories = new Map<string, GroupHistoryEntry[]>();
+  const backgroundTasks = new Set<Promise<unknown>>();
+  const turns: string[][] = [];
+  const handler = createWebOnMessageHandler({
+    cfg,
+    verbose: false,
+    connectionId: "account-only-correction",
+    maxMediaBytes: 1024,
+    groupHistoryLimit: 1,
+    groupHistories: histories,
+    groupMemberNames: new Map(),
+    backgroundTasks,
+    replyLogger: getChildLogger({ module: "account-only-correction" }),
+    buildContext: buildChannelInboundEventContext,
+    replyResolver: async () => undefined,
+    dispatchReplyFromConfig: async ({ ctx }) => {
+      turns.push(ctx.InboundHistory?.map((entry) => entry.body) ?? []);
+      return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+    },
+  });
+  const { sock, listener } = await startInboxMonitor(handler, { cfg, debounceMs: 0 });
+  sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue(null);
+  const emit = async (message: proto.IWebMessageInfo) => {
+    sock.ev.emit("messages.upsert", { type: "notify", messages: [message] });
+    await waitForInboundWorkDrained();
+  };
+  try {
+    const original = groupMessage("account-original", "Thursday", 0);
+    await emit({ ...original, key: { ...original.key, participant: "88000000001@lid" } });
+    expect([...histories.values()].flat()).toEqual([
+      expect.objectContaining({
+        id: "account-original",
+        senderJid: "88000000001@lid",
+        body: "Thursday",
+      }),
+    ]);
+    expect([...histories.values()].flat()[0]?.senderE164).toBeFalsy();
+    await fs.writeFile(
+      path.join(authDir, "lid-mapping-88000000001_reverse.json"),
+      JSON.stringify("+15550101001"),
+    );
+    for (const [i, sender] of ["15550101002", "15550101001"].entries()) {
+      await emit({
+        ...groupMessage("account-edit-" + i, "", i + 1, sender),
+        message: {
+          protocolMessage: {
+            type: 14,
+            key: { id: "account-original" },
+            editedMessage: { conversation: i ? "Friday" : "Wrong member" },
+          },
+        },
+      });
+      expect
+        .soft([...histories.values()].flat().map((row) => row.body))
+        .toEqual([i ? "Friday" : "Thursday"]);
+      expect(turns).toEqual([]);
+    }
+    await emit({
+      ...groupMessage("account-question", "", 4, "222"),
+      message: {
+        extendedTextMessage: {
+          text: "Which day? @123",
+          contextInfo: { mentionedJid: ["123@s.whatsapp.net"] },
+        },
+      },
+    });
+  } finally {
+    await listener.close();
+    await Promise.allSettled(backgroundTasks);
+  }
+  expect(turns).toEqual([["Friday"]]);
 });

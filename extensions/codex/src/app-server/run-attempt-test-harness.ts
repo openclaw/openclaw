@@ -487,20 +487,7 @@ export function createAppServerHarness(
   }
   const { requests, record, waitForMethod } = createCodexRequestRecorder();
   const fixture = createFakeCodexAppServerClient(async (method, params, requestOptions) => {
-    if (method === "turn/steer") {
-      const dispatchOptions = requestOptions as Parameters<CodexAppServerClient["request"]>[2];
-      const write = () => {
-        dispatchOptions?.assertCurrent?.();
-        record(method, params);
-      };
-      if (dispatchOptions?.withCurrent) {
-        await dispatchOptions.withCurrent(write);
-      } else {
-        write();
-      }
-    } else {
-      record(method, params);
-    }
+    record(method, params);
     const result = await requestImpl(
       method,
       params,

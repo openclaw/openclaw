@@ -19,10 +19,10 @@ import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-underst
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
 import {
-  getComparableIdentityValues,
   getPrimaryIdentityId,
   getSelfIdentity,
   getSenderIdentity,
+  identitiesOverlap,
 } from "../../identity.js";
 import {
   resolveWhatsAppCommandAuthorized,
@@ -530,10 +530,13 @@ export async function processMessage(params: {
                       if (
                         !row ||
                         (edit &&
-                          (!getComparableIdentityValues(
-                            { jid: row.entry.senderJid, e164: row.entry.senderE164 },
-                            historyVisibility.authDir,
-                          ).some((id) => edit.senderIds.includes(id)) ||
+                          (!edit.senderIds.some((id) =>
+                            identitiesOverlap(
+                              { jid: row.entry.senderJid, e164: row.entry.senderE164 },
+                              id.startsWith("+") ? { e164: id } : { jid: id },
+                              historyVisibility.authDir,
+                            ),
+                          ) ||
                             !editGroupHistoryEntry(row.entry, edit.messageId, edit.body)))
                       ) {
                         return undefined;

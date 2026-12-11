@@ -246,11 +246,13 @@ export function createWebOnMessageHandler(params: {
           (entry) =>
             identitiesOverlap(
               { jid: entry.senderJid, e164: entry.senderE164 },
-              msg.platform.sender,
+              sender,
+              account.authDir,
             ) && editGroupHistoryEntry(entry, messageId, msg.payload.body),
         );
       ctxPayload.ProviderUpdateKind = "edited_message";
       await dispatchInboundMessageWithDispatcher({
+        dispatchIntent: "quiet-group-history-correction",
         cfg,
         ctx: ctxPayload,
         replyOptions: {
