@@ -19,7 +19,7 @@ it.each(["matching pong", "empty pong", "mismatched pong", "message and ping"] a
     const missed = vi.fn();
     const stop = startWebSocketKeepalive(socket, missed, undefined, { controlUiOperator: true });
     try {
-      vi.advanceTimersByTime(100_000);
+      vi.advanceTimersByTime(110_000);
       expect(sent).toBeDefined();
       if (inbound === "matching pong") {
         socket.emit("pong", sent);
@@ -45,7 +45,7 @@ it.each(["matching pong", "empty pong", "mismatched pong", "message and ping"] a
 );
 
 it.each([
-  { browser: true, flushAfter: 24_999, deadline: 129_999 },
+  { browser: true, flushAfter: 24_999, deadline: 139_999 },
   { browser: true, flushAfter: undefined, deadline: 50_000 },
   { browser: false, flushAfter: 0, deadline: 50_000 },
 ])("bounds silent peers: $browser / $flushAfter", ({ browser, flushAfter, deadline }) => {
@@ -113,7 +113,7 @@ it("lets a queued browser ping flush after 30 seconds of progressing writes", ()
     expect(flush).toBeDefined();
     flush?.();
     expect(transport.timeout).toBe(0);
-    vi.advanceTimersByTime(79_999);
+    vi.advanceTimersByTime(89_999);
     expect(missed).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(missed).toHaveBeenCalledExactlyOnceWith(

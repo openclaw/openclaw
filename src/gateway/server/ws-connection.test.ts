@@ -759,7 +759,7 @@ it.each([
 });
 
 it.each([
-  { id: "openclaw-control-ui", timeoutMs: 105_000, correlated: true },
+  { id: "openclaw-control-ui", timeoutMs: 115_000, correlated: true },
   { id: "openclaw-ios", timeoutMs: 50_000, correlated: false },
   { id: "openclaw-browser-copilot", timeoutMs: 50_000, correlated: false },
 ] as const)(

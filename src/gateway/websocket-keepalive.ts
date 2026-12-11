@@ -12,12 +12,11 @@ export type WebSocketKeepaliveSocket = {
 
 const KEEPALIVE_INTERVAL_MS = 25_000;
 const DEFAULT_PONG_GRACE_MS = 25_000;
-const CONTROL_UI_MIN_PONG_GRACE_MS = 80_000;
-const CONTROL_UI_MAX_PONG_GRACE_MS = 100_000;
+const CONTROL_UI_PONG_GRACE_MS = 90_000;
 const PING_WRITE_TIMEOUT_MS = 25_000;
 
 type PingWrite = { pingWriteState: "pending" | "completed" | "failed" };
-type PingAttempt = PingWrite & { payload?: Buffer; flushedAt?: number };
+type PingAttempt = PingWrite & { payload?: Buffer };
 export type WebSocketHeartbeatDiagnostics = PingWrite & {
   lastPongAgeMs: number | undefined;
   lastInboundAgeMs?: number;
@@ -33,7 +32,6 @@ export function startWebSocketKeepalive(
 ): () => void {
   let awaitingPong: PingAttempt | undefined;
   let pingSequence = 0;
-  let smoothedRttMs: number | undefined;
   let lastInboundAt: number | undefined;
   let lastPongAt: number | undefined;
   let pongDeadline: number | undefined;
@@ -80,10 +78,6 @@ export function startWebSocketKeepalive(
     const echoed = !attempt?.payload || data?.equals(attempt.payload) === true;
     if (!echoed && data?.length) {
       return;
-    }
-    if (echoed && attempt?.flushedAt !== undefined) {
-      const rtt = performance.now() - attempt.flushedAt;
-      smoothedRttMs = smoothedRttMs === undefined ? rtt : 0.75 * smoothedRttMs + 0.25 * rtt;
     }
     clearHeartbeat();
     if (onMissedPong) {
@@ -155,16 +149,11 @@ export function startWebSocketKeepalive(
               clearWriteTimeout();
               if (!error) {
                 if (options?.controlUiOperator) {
-                  attempt.flushedAt = performance.now();
-                  const graceMs = Math.min(
-                    CONTROL_UI_MAX_PONG_GRACE_MS,
-                    CONTROL_UI_MIN_PONG_GRACE_MS + 4 * (smoothedRttMs ?? 0),
-                  );
                   controlUiPongTimer = setTimeout(() => {
                     if (awaitingPong === attempt && socket.readyState === 1 /* OPEN */) {
                       reportMissedPong();
                     }
-                  }, graceMs);
+                  }, CONTROL_UI_PONG_GRACE_MS);
                 } else {
                   pongDeadline = performance.now() + DEFAULT_PONG_GRACE_MS;
                 }
