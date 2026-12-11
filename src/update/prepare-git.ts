@@ -2,7 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
-import { resolveExecutableFromPathEnvAsync } from "../infra/executable-path.js";
+import { resolveExecutablePathAsync } from "../infra/executable-path.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import {
   irohNativeBinaryName,
@@ -213,11 +213,7 @@ export async function prepareGit(params: {
           "The target Git revision does not define pnpm build:iroh. Select a revision that can build the OpenClaw ID transport.",
         );
       }
-      const cargo = await resolveExecutableFromPathEnvAsync("cargo", irohEnv.PATH ?? "", irohEnv, {
-        cwd: path.join(releaseRoot, IROH_CRATE),
-        useCache: false,
-      });
-      if (!cargo) {
+      if (!(await resolveExecutablePathAsync("cargo", { env: irohEnv, useCache: false }))) {
         await params.onStep?.(IROH_BUILD_STEP, "in_progress");
         throw new Error(
           "Cargo was not found on the update build PATH. To rebuild the OpenClaw ID Iroh binding, make Cargo available to the updater. For a managed Gateway, check the service PATH, not your interactive shell.",
