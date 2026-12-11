@@ -247,6 +247,9 @@ describe("assistant panel", () => {
       pageAgentId: "research",
       pageRouteId: "chat",
     });
+    context.sessions.state.result = sessionListResult(0, [
+      session("agent:research:home", "research", { label: "Research notebook" }),
+    ]);
     await openHome(panel);
     expect(home(panel)).toMatchObject({ sessionKey: "agent:main:home", agentId: "main" });
     expect(context.assistantDock.homeOpen).toBe(true);
@@ -257,6 +260,11 @@ describe("assistant panel", () => {
     context.agentSelection.state.selectedId = "research";
     await update(panel, { pageSessionKey: "agent:research:other-task" });
     expect(home(panel)).toMatchObject({ sessionKey: "agent:research:home", agentId: "research" });
+    expect(dom.query(".assistant-panel-title")?.textContent?.trim()).toBe("Research notebook");
+    expect(dom.query(".assistant-panel-session-link")?.getAttribute("href")).toBe("/chat/research");
+    expect(dom.query(".assistant-panel-session-link")?.getAttribute("aria-label")).toBe(
+      "Open Research notebook chat",
+    );
     expect(panel.assistantPanelOpen).toBe(true);
     expect(context.assistantDock.homeOpen).toBe(true);
 
