@@ -10,7 +10,7 @@ title: "OpenClaw setup agent"
 # `openclaw setup`
 
 OpenClaw ships with a built-in system agent — it speaks as "OpenClaw" — for
-local setup, repair, and configuration (formerly called Crestodian). It starts only after the effective default model completes a real turn.
+local setup, repair, and configuration (formerly called Crestodian). Conversational setup starts only after the effective default model completes a real turn.
 Fresh installs establish inference first; malformed config stays on the
 classic doctor path.
 
@@ -47,6 +47,18 @@ It does not dump secrets or load plugin CLI commands just to start.
 Use `status` for the detailed inventory: config path, docs/source paths, local CLI checks, key/token presence, agents, model, and Gateway details.
 
 OpenClaw uses the same reference discovery as regular agents: in a Git checkout it points at local `docs/` and the source tree; in an npm install it uses bundled docs and links to [https://github.com/openclaw/openclaw](https://github.com/openclaw/openclaw), with guidance to check source when docs are not enough.
+
+## Gateway welcome without a model
+
+In the web or app OpenClaw setup chat, an unavailable model no longer prevents
+the initial welcome. OpenClaw gives a short reason without exposing the provider's
+raw error, prioritizing an invalid configuration when one is present.
+
+**Validate config** and **Show model setting** run the existing read-only
+`config validate` and `config get agents.defaults.model` commands without a
+model. They do not repair settings or establish a conversational model session.
+Natural-language requests still require working inference. The local CLI and
+TUI startup flow described above is unchanged.
 
 ## Explain an error without a model
 

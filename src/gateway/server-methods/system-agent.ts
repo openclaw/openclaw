@@ -29,6 +29,7 @@ import {
   loadSystemAgentGreetingFacts,
   resolveSystemAgentGreeting,
 } from "../../system-agent/greeting.js";
+import { buildSystemAgentInferenceDownWelcome } from "../../system-agent/inference-down-welcome.js";
 import {
   isSystemAgentInferenceUnavailableError,
   SystemAgentInferenceUnavailableError,
@@ -480,6 +481,16 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           params.message !== undefined && parseSystemAgentConfigCommand(params.message) !== null;
         const inference = exactConfig ? undefined : await verifyInference();
         if (inference && !inference.ok) {
+          if (welcomeOnly) {
+            const welcome = await buildSystemAgentInferenceDownWelcome(inference.status);
+            assertInitializationCurrent();
+            respond(
+              true,
+              { sessionId, ...welcome, optionalWelcome: false, action: "none" },
+              undefined,
+            );
+            return undefined;
+          }
           reject(
             errorShape(
               ErrorCodes.UNAVAILABLE,
