@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { SandboxConfig } from "../../agents/sandbox/types.js";
 import type { WorktreeAllocationGuard } from "../../agents/worktrees/allocation.js";
 import { withWorktreeGitConfig } from "../../agents/worktrees/checkout-git-config.js";
 import {
@@ -25,6 +24,7 @@ import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { parseGitHubRemoteUrl } from "../github-remote.js";
 import { localWorkspaceProjectionRoot } from "./local-workspace-paths.js";
+import type { PreparedLocalWorkspaceTemplate } from "./local-workspace-template.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 import { captureInitialLocalWorkspaceManifest } from "./workspace-manifest-worker.js";
@@ -278,7 +278,10 @@ export async function initializeLocalWorkspaceProjection(
     projectionPath: string;
     baseCommit: string;
     buildCacheInputs: () => Promise<string[]>;
-    dependencies?: { sandbox: SandboxConfig; allocation?: WorktreeAllocationGuard };
+    dependencies?: {
+      allocation?: WorktreeAllocationGuard;
+      template?: PreparedLocalWorkspaceTemplate;
+    };
   },
 ): Promise<{
   rawManifest: string;
@@ -340,16 +343,12 @@ export async function initializeLocalWorkspaceProjection(
     const buildCacheInputs = await params.buildCacheInputs();
     phases.mark(`${RECONCILE_PHASE}.template`);
     const cloned =
-      dependencies?.allocation &&
+      dependencies?.template &&
+      dependencies.allocation &&
       (await (
         await import("./local-workspace-template.js")
-      ).cloneLocalWorkspaceTemplate({
+      ).cloneLocalWorkspaceTemplate(dependencies.template, {
         ...checkout,
-        buildCacheInputs,
-        repoRoot: params.owner.worktree.repoRoot,
-        templateRoot: path.dirname(parent),
-        env: params.owner.env ?? process.env,
-        sandbox: dependencies.sandbox,
         guard: {
           ...dependencies.allocation,
           signal: dependencies.allocation.signal
