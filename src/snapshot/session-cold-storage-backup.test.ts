@@ -178,10 +178,7 @@ it("restores detached session artifacts only with a full-state backup", async ()
   );
 
   setColdPublicationTime(fixture.options, 1);
-  replaceSessionEntrySync(
-    { ...fixture.scope, sessionId: currentId },
-    { sessionId: currentId, updatedAt: 1, archivedAt: 1 },
-  );
+  replaceSessionEntrySync(fixture.scope, { sessionId: currentId, updatedAt: 1, archivedAt: 1 });
   await runSessionColdStorageMaintenance({
     config: {
       ...config,

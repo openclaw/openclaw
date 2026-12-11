@@ -1,4 +1,4 @@
-import type { ExpressionBuilder } from "kysely";
+import type { ExpressionBuilder, NotNull } from "kysely";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -18,7 +18,6 @@ import type {
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
-import { selectArchivedSessionDetachmentCandidates } from "./session-cold-storage-detach.worker.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
 import { SESSION_PURGE_COLD_FILES_SCOPE } from "./session-cold-storage-reset-files.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
@@ -31,6 +30,44 @@ import {
   prepareColdTranscriptPayload,
   readTranscriptPayload,
 } from "./transcript-payload.js";
+
+export type SessionDetachmentCursor = { archived_at: number; session_key: string };
+
+export function selectArchivedSessionDetachmentCandidates(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  cutoff: number,
+  limit: number,
+  cursor?: SessionDetachmentCursor,
+) {
+  const db = getNodeSqliteKysely<DB>(database.db);
+  return executeSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("session_nodes")
+      .select(["session_key", "current_session_id", "archived_at"])
+      .where("archived_at", "is not", null)
+      .where("archived_at", "<=", cutoff)
+      .$if(cursor !== undefined, (q) =>
+        q.where((eb) =>
+          eb.or([
+            eb("archived_at", ">", cursor!.archived_at),
+            eb.and([
+              eb("archived_at", "=", cursor!.archived_at),
+              eb("session_key", ">", cursor!.session_key),
+            ]),
+          ]),
+        ),
+      )
+      .$narrowType<{ archived_at: NotNull }>()
+      .orderBy("archived_at")
+      .orderBy("session_key")
+      .limit(limit),
+  ).rows.map((row) => Object.assign(row, { cutoff }));
+}
+
+export type SessionDetachmentCandidate = ReturnType<
+  typeof selectArchivedSessionDetachmentCandidates
+>[number];
 
 export function selectSessionColdBatch(input: SessionColdBatchInput) {
   return withOpenClawAgentDatabaseReadOnly(

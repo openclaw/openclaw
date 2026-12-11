@@ -32,10 +32,10 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { withSqliteMutationWorkerLifetime } from "./session-accessor.sqlite-worker-request.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
-import type { SessionDetachmentCursor } from "./session-cold-storage-detach.worker.js";
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
 import { runColdMutation } from "./session-cold-storage-mutation.js";
 import type { SessionColdReadPreparation } from "./session-cold-storage-read.js";
+import type { SessionDetachmentCursor } from "./session-cold-storage-selection.js";
 import { prepareSessionColdStorageTargets } from "./session-cold-storage-targets.js";
 import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
 import type {

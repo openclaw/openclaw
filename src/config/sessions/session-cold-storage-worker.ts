@@ -37,10 +37,7 @@ import {
   decodeSessionColdRecords,
   verifyPublishedSessionColdArchive,
 } from "./session-cold-storage-codec.js";
-import {
-  detachArchivedSessionInTransaction,
-  type SessionDetachmentCandidate,
-} from "./session-cold-storage-detach.worker.js";
+import { detachArchivedSessionInTransaction } from "./session-cold-storage-detach.worker.js";
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
 import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
@@ -50,6 +47,7 @@ import {
   type SessionColdWriteRecord,
 } from "./session-cold-storage-records.js";
 import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
+import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
 import { readSessionAdmissionProtectionKeys } from "./session-cold-storage-selection.js";
 import {
   readSessionColdLockedValidation,

@@ -1,9 +1,6 @@
 import path from "node:path";
-import type { NotNull } from "kysely";
 import { requireDirectorySync, syncDirectorySync } from "../../infra/directory-durability.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
-import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
 import {
   hashSessionArchiveBytes,
@@ -26,46 +23,9 @@ import {
   verifyPublishedSessionColdArchive,
 } from "./session-cold-storage-codec.js";
 import { detachedSessionManifestName } from "./session-cold-storage-detached-manifest.js";
+import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
-
-export type SessionDetachmentCursor = { archived_at: number; session_key: string };
-
-export function selectArchivedSessionDetachmentCandidates(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  cutoff: number,
-  limit: number,
-  cursor?: SessionDetachmentCursor,
-) {
-  const db = getNodeSqliteKysely<DB>(database.db);
-  return executeSqliteQuerySync(
-    database.db,
-    db
-      .selectFrom("session_nodes")
-      .select(["session_key", "current_session_id", "archived_at"])
-      .where("archived_at", "is not", null)
-      .where("archived_at", "<=", cutoff)
-      .$if(cursor !== undefined, (q) =>
-        q.where((eb) =>
-          eb.or([
-            eb("archived_at", ">", cursor!.archived_at),
-            eb.and([
-              eb("archived_at", "=", cursor!.archived_at),
-              eb("session_key", ">", cursor!.session_key),
-            ]),
-          ]),
-        ),
-      )
-      .$narrowType<{ archived_at: NotNull }>()
-      .orderBy("archived_at")
-      .orderBy("session_key")
-      .limit(limit),
-  ).rows.map((row) => Object.assign(row, { cutoff }));
-}
-
-export type SessionDetachmentCandidate = ReturnType<
-  typeof selectArchivedSessionDetachmentCandidates
->[number];
 
 export function prepareArchivedSessionDetachment(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,

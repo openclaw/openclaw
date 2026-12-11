@@ -484,7 +484,7 @@ describe("cold current transcript lifecycle", () => {
     await replaceSessionEntry(scope, {
       ...entry,
       ...metadata,
-      skillsSnapshot: { prompt: "private fixture" },
+      skillsSnapshot: { prompt: "private fixture", skills: [] },
       archivedAt: 1,
     });
     const bytes = await fs.readFile(archivePath);

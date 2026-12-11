@@ -44,7 +44,7 @@ export type SessionColdBatchOptions = SessionColdSource & {
 };
 
 export type SessionColdBatchResult = SessionColdMaintenanceResult & {
-  detachCandidates?: import("./session-cold-storage-detach.worker.js").SessionDetachmentCandidate[];
+  detachCandidates?: import("./session-cold-storage-selection.js").SessionDetachmentCandidate[];
   envelopeBytes: number;
   attemptedTranscripts: number;
 };

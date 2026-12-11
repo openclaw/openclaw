@@ -21,14 +21,12 @@ import {
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
 import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
-import {
-  prepareArchivedSessionDetachment,
-  selectArchivedSessionDetachmentCandidates,
-} from "./session-cold-storage-detach.worker.js";
+import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach.worker.js";
 import {
   readSessionColdMetadataInDatabase,
   readSessionColdStorageInventory,
 } from "./session-cold-storage-inventory.js";
+import { selectArchivedSessionDetachmentCandidates } from "./session-cold-storage-selection.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
 import type { SessionTranscriptMatchDiagnostics } from "./session-history-read.types.js";
