@@ -54,6 +54,29 @@ it("records explicit Code Mode Stop at debug and a separate timeout at error", a
   }
 });
 
+it("warns on inner-tool errors but keeps infrastructure and output-contract failures at error", async () => {
+  const file = path.join(tempDirs.make("code-mode-severity-"), "gateway.log");
+  setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+  try {
+    for (const [failurePhase, failureCode] of [
+      ["bridge", "tool_error"],
+      ["bridge", "output_contract"],
+      ["bridge", undefined],
+      ["host", "runtime_unavailable"],
+    ] as const) {
+      diagnostics.logCodeModeFailure(new Error("failure"), { failurePhase, failureCode });
+    }
+    await flushLogger();
+    const levels = (await fs.readFile(file, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line)._meta.logLevelName);
+    expect(levels).toEqual(["WARN", "ERROR", "ERROR", "ERROR"]);
+  } finally {
+    setLoggerOverride(null);
+  }
+});
+
 function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   const target = pluginToolWithExecute("phase_fixture", "Failure origin fixture", async () => {
     if (reject) {

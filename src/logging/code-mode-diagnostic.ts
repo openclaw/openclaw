@@ -45,6 +45,7 @@ export function logCodeModeFailure(
     context.failurePhase === "input" ||
     context.failureCode === "invalid_input" ||
     context.failureCode === "input_contract" ||
+    context.failureCode === "tool_error" ||
     context.failureCode === "store_range" ||
     context.failureCode === "store_type"
       ? "warn"

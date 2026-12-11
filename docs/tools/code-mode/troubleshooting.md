@@ -119,8 +119,8 @@ tool inputs beyond existing OpenClaw trajectory policy.
 
 ## Debugging
 
-Guest exceptions, rejected input, and admitted guest deadlines are logged at
-warning level under `agents/code-mode`. Worker startup/crash failures, bridge
+Guest exceptions, rejected input, inner-tool runtime failures, and admitted guest deadlines
+are logged at warning level under `agents/code-mode`. Worker startup/crash failures, bridge
 infrastructure failures, and output-contract violations remain errors. A bridge
 rejection is logged once at its host boundary, including when the guest catches
 it; an uncaught rejection does not add a second projected error record.
