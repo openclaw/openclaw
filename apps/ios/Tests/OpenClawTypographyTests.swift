@@ -1,8 +1,10 @@
 import CoreText
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 struct OpenClawTypographyTests {
     @Test func `group header controls use branded typography`() throws {
@@ -154,8 +156,20 @@ struct OpenClawTypographyTests {
         #expect(offenders.isEmpty, Comment(rawValue: offenders.joined(separator: "\n")))
     }
 
+    @MainActor
+    @Test func `Markdown prose uses the Inter font family`() {
+        let context = EnvironmentValues().fontResolutionContext
+        let table = ChatMarkdownTable(header: ["Title"], alignments: [.leading], rows: [])
+        for typography in [ChatMarkdownRenderer.Typography.response, .document, .thinking] {
+            let view = ChatMarkdownTableView(table: table, typography: typography, alwaysScrolls: false)
+            let font = view.typography.proseFont.resolve(in: context).ctFont
+            #expect(CTFontCopyFamilyName(font) as String == "Inter")
+        }
+    }
+
     @Test func `font boundary scanner permits inheritance and rejects system overrides`() {
         let source = """
+        let face = fonts?.font(/* inline style */ isCode: true, isStrong: false)
         Text("Inherited")
         Text("Branded")
             .padding()
@@ -218,6 +232,32 @@ struct OpenClawTypographyTests {
         }
         let unrelated = "struct Example: View { var body: some View { configuration.image?.font(.body) } }"
         #expect(Self.unbrandedTextCallOffenders(in: unrelated, relativePath: "Sample.swift").count == 1)
+    }
+
+    @Test func `weighted prose font audit rejects system fonts and shadowed bindings`() {
+        let path = "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift"
+        let source = """
+        struct ChatMarkdownTableView: View {
+            private func cell(_ title: String, isHeader: Bool) -> some View {
+                let base: SwiftUI.Font = self.typography.proseFont
+                let font: Font = isHeader ? base.weight(.semibold) : base
+                return ChatMarkdownInlineChips.text(title, font: font).font(font)
+            }
+            let typography: ChatMarkdownRenderer.Typography
+        }
+        """
+        #expect(Self.unbrandedTextCallOffenders(in: source, relativePath: path).isEmpty)
+        let shadow = "if let font = overrideFont, let styled = Optional(Text(title).font(font)) { _ = styled }"
+        for unbranded in [
+            source.replacingOccurrences(of: "ChatMarkdownTableView", with: "OtherView"),
+            source.replacingOccurrences(of: "self.typography.proseFont", with: "Font.body"),
+            source.replacingOccurrences(of: ": base", with: ": .body"),
+            source.replacingOccurrences(
+                of: "return ChatMarkdownInlineChips",
+                with: shadow + "\nreturn ChatMarkdownInlineChips"),
+        ] {
+            #expect(Self.unbrandedTextCallOffenders(in: unbranded, relativePath: path).count == 1)
+        }
     }
 
     @Test func `secure fields do not use platform placeholder text`() throws {
@@ -309,14 +349,18 @@ struct OpenClawTypographyTests {
         var offenders: [String] = []
 
         for fontRange in self.fontModifierRanges(in: code) {
-            guard let fontCall = String(bytes: sourceBytes[fontRange], encoding: .utf8) else { continue }
+            guard let fontCall = String(bytes: code[fontRange], encoding: .utf8) else { continue }
+            if fontCall.starts(with: #/\.font\s*\(\s*\w+\s*:/#) { continue }
             let hasBrandedFont = fontTokens.contains { fontCall.contains($0) }
-                || self.hasAllowedBrandedFontParameter(fontCall, relativePath: relativePath, code: code)
-            guard !hasBrandedFont, !imageFontRanges.contains(fontRange) else { continue }
+                || self.hasAllowedBrandedFontParameter(
+                    fontCall, relativePath: relativePath, code: code, offset: fontRange.lowerBound)
+            guard !hasBrandedFont, !imageFontRanges.contains(fontRange),
+                  let original = String(bytes: sourceBytes[fontRange], encoding: .utf8)
+            else { continue }
 
             let fontLine = code[..<fontRange.lowerBound].count(where: { $0 == 10 })
             offenders.append(
-                "\(relativePath):\(fontLine + 1): \(fontCall.trimmingCharacters(in: .whitespacesAndNewlines))")
+                "\(relativePath):\(fontLine + 1): \(original.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return offenders
     }
@@ -541,10 +585,42 @@ struct OpenClawTypographyTests {
         return cursor
     }
 
+    private static func isMarkdownTableCellFont(_ fontCall: String, in code: [UInt8], at offset: Int) -> Bool {
+        guard let name = fontCall.wholeMatch(of: #/\.font\s*\(\s*(\w+)\s*\)/#)?.1 else { return false }
+        let prefix = code[..<offset]
+        var scopes: [Int] = []
+        for index in prefix.indices {
+            switch prefix[index] {
+            case 123: scopes.append(index)
+            case 125: _ = scopes.popLast()
+            default: break
+            }
+        }
+        guard scopes.count == 2,
+              let owner = String(bytes: prefix[..<scopes[0]], encoding: .utf8),
+              owner.contains(#/\bstruct\s+ChatMarkdownTableView\s*:\s*View\s*\z/#),
+              let members = String(bytes: prefix[(scopes[0] + 1)..<scopes[1]], encoding: .utf8),
+              members.contains(#/\bprivate\s+func\s+cell\s*\([^{}]*\)\s*->\s*some\s+View\s*\z/#),
+              let scope = String(bytes: prefix[(scopes[1] + 1)...], encoding: .utf8)
+        else { return false }
+        let binding = scope.prefixMatch(of: #/
+        \s*let\s+(\w+)(?:\s*:\s*(?:SwiftUI\.)?Font)?\s*=\s*self\.typography\.proseFont\s+
+        let\s+(\w+)(?:\s*:\s*(?:SwiftUI\.)?Font)?\s*=\s*\w+\s*\?\s*\1\.weight\(\.\w+\)\s*:\s*\1[ \t]*\n
+        /#)
+        guard let binding, binding.2 == name else { return false }
+        return scope[binding.range.upperBound...].matches(of: #/\breturn\s+ChatMarkdownInlineChips\.text\s*\(/#)
+            .contains { call in
+                let opening = scopes[1] + scope[..<call.range.upperBound].utf8.count
+                guard let closing = self.matchingParenthesis(in: code, openingAt: opening) else { return false }
+                return self.skippingWhitespace(in: code, after: closing) == offset
+            }
+    }
+
     private static func hasAllowedBrandedFontParameter(
         _ fontCall: String,
         relativePath: String,
-        code: [UInt8]) -> Bool
+        code: [UInt8],
+        offset: Int) -> Bool
     {
         switch relativePath {
         case "apps/ios/Sources/Design/OpenClawProComponents.swift":
@@ -553,6 +629,8 @@ struct OpenClawTypographyTests {
         case "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownRenderer.swift":
             // Qualified values are composed here, then styled at the prose render boundary.
             fontCall.contains(".font(self.font)") || fontCall.contains(".font(font)")
+        case "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMarkdownBlockViews.swift":
+            self.isMarkdownTableCellFont(fontCall, in: code, at: offset)
         case "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatSessionManagementViews.swift":
             self.hasBrandedFormFont(code) &&
                 [".font(self.formFont)", ".font(self.formFont.weight(.medium))"].contains(fontCall)

@@ -654,6 +654,29 @@ it("reports a skipped run that could not complete as failed", async () => {
   expect(view.querySelector(".scribe-run .scribe-chip-warn")?.textContent).toBe("Failing");
 });
 
+it("counts a finished run whose reply reports a failure as failed", async () => {
+  const { render, ui } = fixture({
+    sessions: reviewSession,
+    jobs: [reviewJob],
+    runs: [
+      {
+        ts: 1_793_000_000_000,
+        status: "ok",
+        summary: "Stopped before reading.\nScribe status: failed — the checkpoint needs a repair",
+      },
+      { ts: 1_792_000_000_000, status: "ok", summary: "Scribe status: on — 2 pages reviewed" },
+    ],
+  });
+  ui.s.scribe = "claim-consolidation";
+  const view = await render();
+  expect(view.textContent).toContain("1 of 2 recent runs failed");
+  expect(view.textContent).not.toContain("all succeeded");
+  const [reported, healthy] = view.querySelectorAll(".scribe-run");
+  expect(reported!.textContent).toContain("the checkpoint needs a repair");
+  expect(reported!.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
+  expect(healthy!.querySelector(".scribe-chip-warn")).toBeNull();
+});
+
 it.each([true, false])(
   "repairs a failing scribe by declaring its automation on (existing conversation: %s)",
   async (existing) => {

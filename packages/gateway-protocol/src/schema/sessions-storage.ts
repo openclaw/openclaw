@@ -16,6 +16,12 @@ export const SessionsStorageStatusResultSchema = closedObject({
       walBytes: Type.Integer({ minimum: 0 }),
       archiveBytes: Type.Integer({ minimum: 0 }),
       embeddedArchiveBytes: Type.Integer({ minimum: 0 }),
+      detachPreview: Type.Optional(
+        closedObject({
+          eligible: Type.Integer({ minimum: 0 }),
+          skipped: Type.Integer({ minimum: 0 }),
+        }),
+      ),
     }),
   ),
   maintenance: closedObject({
@@ -25,6 +31,7 @@ export const SessionsStorageStatusResultSchema = closedObject({
     lastError: Type.Union([Type.String(), Type.Null()]),
     archivedTranscripts: Type.Integer({ minimum: 0 }),
     externalizedTranscripts: Type.Integer({ minimum: 0 }),
+    detachedSessions: Type.Optional(Type.Integer({ minimum: 0 })),
   }),
 });
 
