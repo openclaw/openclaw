@@ -18,6 +18,7 @@ import {
   bindSessionControllerSource,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
+  releaseSessionControllerSourceTurn,
   retireSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
   abortSessionControllerInput,
@@ -355,6 +356,19 @@ describe("controller mailbox scheduling", () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(findSessionControllerEntry(key)).toBeUndefined();
   });
+  it("admits a waiting turn while an interrupt-priority source finishes its reply", async () => {
+    const replying = interruptSource();
+    const next = reserveSource();
+    const claim = claimSessionControllerTask(next, () => {});
+    try {
+      releaseSessionControllerSourceTurn(replying);
+      expect(next.claim).toBeDefined();
+    } finally {
+      retireSessionControllerInput(replying);
+      releaseSessionControllerClaim(await claim);
+    }
+  });
+
   it("reserves interrupt D before A settles, then keeps B,C in original order", async () => {
     const a = activeOperation("a");
     const order: string[] = [];

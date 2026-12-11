@@ -144,6 +144,9 @@ export function releaseSessionControllerSourceTurn(input: SessionControllerInput
     return;
   }
   input.phase = "replying";
+  if (input.mailbox.priority === input) {
+    input.mailbox.priority = undefined;
+  }
   settleSessionControllerSourceInjectionOrder(input, false);
   if (input.mailbox.owner.lifecycle) {
     notify(input.mailbox.owner);
