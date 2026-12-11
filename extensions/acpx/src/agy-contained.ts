@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
@@ -203,7 +204,9 @@ export async function withAgyThrowawayGeminiDir<T>(
   ) {
     return await run([...params.command]);
   }
-  const geminiDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-agy-probe-"));
+  const geminiDir = await fs.mkdtemp(
+    path.join(resolvePreferredOpenClawTmpDir(), "openclaw-agy-probe-"),
+  );
   try {
     const cliDir = path.join(geminiDir, "antigravity-cli");
     await fs.mkdir(cliDir);
