@@ -12,6 +12,8 @@ import {
   GATEWAY_NODE_VERSION_INSPECT_FAILED,
   GATEWAY_NODE_VERSION_MISSING,
 } from "./node-version-prefix.js";
+import { resolveTaskName } from "./schtasks-layout.js";
+import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { auditLaunchdDefinition } from "./service-audit-launchd.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
 import { auditGatewayRuntime, SERVICE_RUNTIME_AUDIT_CODES } from "./service-audit-runtime.js";
@@ -515,7 +517,11 @@ export async function auditGatewayServiceConfig(params: {
         params.timeoutMs,
         Boolean(params.expectedCommand),
       );
-    } else if (platform === "win32" && params.command) {
+    } else if (
+      platform === "win32" &&
+      params.command &&
+      probeScheduledTaskExists(resolveTaskName(params.env), params.timeoutMs) !== false
+    ) {
       await auditScheduledTaskDefinition(
         params.env,
         definitionDrift,

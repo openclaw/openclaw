@@ -717,7 +717,6 @@ src/daemon/launchd-foreign-jobs.ts	1
 src/daemon/runtime-pin-state.ts	1
 src/daemon/schtasks-control.ts	2
 src/daemon/schtasks-install.ts	1
-src/daemon/schtasks-process.ts	1
 src/daemon/service-rebind.ts	2
 src/daemon/service-stage.ts	1
 src/gateway/agent-runtime-execution-lineage.ts	4
@@ -1196,7 +1195,7 @@ src/infra/deferred-plugin-session-source-recovery.worker.ts	1
 src/infra/deferred-plugin-session-verification.ts	1
 src/infra/device-pairing-node-state.ts	4
 src/infra/device-pairing-store-readonly.ts	2
-src/infra/device-pairing-token-policy.ts	3
+src/infra/device-pairing-token-policy.ts	2
 src/infra/directory-durability.ts	1
 src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2
