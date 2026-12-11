@@ -37,10 +37,14 @@ import { registerOpenCodeSessionCatalog } from "./session-catalog-plugin.js";
 import { wrapOpencodeProviderStream } from "./stream.js";
 
 const PROVIDER_ID = "opencode";
-const loadConsoleOAuth = createLazyRuntimeModule(() => import("./console-oauth.js"));
+const loadConsoleOAuth = createLazyRuntimeModule(async () =>
+  (await import("openclaw/plugin-sdk/provider-console-oauth-runtime")).createOpencodeConsoleAuth(
+    PROVIDER_ID,
+  ),
+);
 
 async function signInWithOpencodeConsole(ctx: ProviderAuthContext) {
-  const credentials = await (await loadConsoleOAuth()).loginOpencodeConsole(ctx);
+  const credentials = await (await loadConsoleOAuth()).login(ctx);
   const notes = [
     "OpenClaw is signed in to the OpenCode Console workspace you picked. Tokens refresh automatically.",
   ];
@@ -161,8 +165,7 @@ export default defineSingleProviderPluginEntry({
         run: signInWithOpencodeConsole,
       },
     ],
-    refreshOAuth: async (credential) =>
-      (await loadConsoleOAuth()).refreshOpencodeConsoleCredential(credential),
+    refreshOAuth: async (credential) => (await loadConsoleOAuth()).refresh(credential),
     normalizeConfig: ({ providerConfig }) => normalizeZenBaseUrl(providerConfig),
     normalizeResolvedModel: ({ model }) => normalizeZenBaseUrl(model),
     normalizeTransport: ({ api, baseUrl }) => normalizeZenBaseUrl({ api, baseUrl }),

@@ -23,10 +23,14 @@ import { resolveThinkingProfile } from "./provider-policy-api.js";
 import { createOpencodeGoWireWrapper, createOpencodeGoWrapper } from "./stream.js";
 
 const PROVIDER_ID = "opencode-go";
-const loadConsoleOAuth = createLazyRuntimeModule(() => import("./console-oauth.js"));
+const loadConsoleOAuth = createLazyRuntimeModule(async () =>
+  (await import("openclaw/plugin-sdk/provider-console-oauth-runtime")).createOpencodeConsoleAuth(
+    PROVIDER_ID,
+  ),
+);
 
 async function signInWithOpencodeConsole(ctx: ProviderAuthContext) {
-  const credentials = await (await loadConsoleOAuth()).loginOpencodeConsole(ctx);
+  const credentials = await (await loadConsoleOAuth()).login(ctx);
   const notes = [
     "OpenClaw is signed in to the OpenCode Console workspace you picked for Go. Tokens refresh automatically.",
   ];
@@ -114,8 +118,7 @@ export default defineSingleProviderPluginEntry({
         run: signInWithOpencodeConsole,
       },
     ],
-    refreshOAuth: async (credential) =>
-      (await loadConsoleOAuth()).refreshOpencodeConsoleCredential(credential),
+    refreshOAuth: async (credential) => (await loadConsoleOAuth()).refresh(credential),
     normalizeConfig: ({ providerConfig }) => normalizeGoBaseUrl(providerConfig),
     normalizeResolvedModel: ({ model }) => {
       const baseUrlNormalized = normalizeGoBaseUrl(model);

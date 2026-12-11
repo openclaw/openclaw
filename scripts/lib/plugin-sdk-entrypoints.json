@@ -327,6 +327,7 @@
   "provider-auth-markers",
   "provider-auth-aliases",
   "provider-oauth-runtime",
+  "provider-console-oauth-runtime",
   "provider-auth-runtime",
   "provider-auth-login-flow-runtime",
   "provider-auth-api-key",

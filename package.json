@@ -1583,6 +1583,10 @@
     "./plugin-sdk/provider-oauth-runtime": {
       "default": "./dist/plugin-sdk/provider-oauth-runtime.js"
     },
+    "./plugin-sdk/provider-console-oauth-runtime": {
+      "types": "./dist/plugin-sdk/provider-console-oauth-runtime.d.ts",
+      "default": "./dist/plugin-sdk/provider-console-oauth-runtime.js"
+    },
     "./plugin-sdk/provider-auth-runtime": {
       "default": "./dist/plugin-sdk/provider-auth-runtime.js"
     },
