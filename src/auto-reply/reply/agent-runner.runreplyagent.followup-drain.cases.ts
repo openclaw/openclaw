@@ -87,8 +87,8 @@ export function registerFollowupDrainCases({
       onTestFinished(() => lifetime.abort());
       const opts = {
         abortSignal: lifetime.signal,
-        onAgentRunTerminalOutcome: (outcome, handoff?: { runId: string }) => {
-          events.push(`physical:${outcome}${handoff ? ":retained" : ""}`);
+        onAgentRunTerminalOutcome: (outcome) => {
+          events.push(`physical:${outcome}`);
         },
         onQueuedFollowupReplyBatch: Object.assign(
           (batch: QueuedFollowupReplyBatch) => {
@@ -150,7 +150,7 @@ export function registerFollowupDrainCases({
         );
       } else {
         const outcome = result === "finalization failure" ? "failed" : "completed";
-        expect(events).toEqual([`physical:${outcome}:retained`, "yielded"]);
+        expect(events).toEqual(["yielded", `physical:${outcome}`]);
       }
     },
   );

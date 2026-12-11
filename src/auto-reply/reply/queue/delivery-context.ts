@@ -390,12 +390,11 @@ export function collectRuntimeMetadata(items: InternalFollowupRun[], abortSignal
   // Delivery-key equality proves every source has the same turn authority.
   // Preserve the exact carrier (including hidden intersections); never derive it from identity evidence.
   const authoritySource = items.at(-1);
-  const terminalObservers = items.flatMap((item) => {
-    const report = item.runObservers?.onAgentRunTerminalOutcome;
-    return report
-      ? [{ report, receivesBatch: item.queuedFollowupReplyDisposition?.kind === "deliver" }]
-      : [];
-  });
+  const terminalObservers = items.flatMap((item) =>
+    item.runObservers?.onAgentRunTerminalOutcome
+      ? [item.runObservers.onAgentRunTerminalOutcome]
+      : [],
+  );
   const groupParticipation =
     items.length > 0 && items.every((item) => item.groupParticipation)
       ? items.at(-1)?.groupParticipation
@@ -461,16 +460,12 @@ export function collectRuntimeMetadata(items: InternalFollowupRun[], abortSignal
         : {
             ...authoritySource?.runObservers,
             onAgentRunTerminalOutcome: (
-              ...args: Parameters<(typeof terminalObservers)[number]["report"]>
+              outcome: Parameters<(typeof terminalObservers)[number]>[0],
             ) => {
               const failures: unknown[] = [];
-              for (const { report, receivesBatch } of terminalObservers) {
+              for (const observer of terminalObservers) {
                 try {
-                  if (receivesBatch) {
-                    report(...args);
-                  } else {
-                    report(args[0]);
-                  }
+                  observer(outcome);
                 } catch (error) {
                   failures.push(error);
                 }

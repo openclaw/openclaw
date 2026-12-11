@@ -1,7 +1,6 @@
 /** Same-process custody for a followup's result across committed yield cohorts. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { raceWithTimeout } from "@openclaw/retry";
-import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   registerAgentEventLifecycleRotationHandler,
@@ -84,7 +83,7 @@ export class SessionFollowupCompletion<
     settled: Deferred;
     yielded: boolean;
     admittedCohort?: Cohort;
-    payloads?: ReplyPayload[];
+    preparedReply?: FollowupReply["preparedReply"];
   };
   private cohort?: Cohort;
   private readonly result = createDeferredCore<FollowupReply>();
@@ -125,11 +124,11 @@ export class SessionFollowupCompletion<
   static recordPreparedReply(
     runId: string,
     sessionKey: string | undefined,
-    preparePayloads: () => ReplyPayload[],
+    prepare: () => NonNullable<FollowupReply["preparedReply"]>,
   ) {
     const owner = state.executions.get(runId);
     if (owner?.request.sourceReply && owner.request.targetSessionKey === sessionKey) {
-      owner.execution.payloads = preparePayloads();
+      owner.execution.preparedReply = prepare();
     }
   }
 
@@ -275,7 +274,7 @@ export class SessionFollowupCompletion<
       throw new Error("Followup execution has no terminal outcome.");
     }
     this.terminal ??= this.request.sourceReply
-      ? { ...result, payloads: this.execution.payloads }
+      ? { ...result, preparedReply: this.execution.preparedReply }
       : result;
     return { kind: "terminal", reply: this.terminal };
   }

@@ -647,9 +647,9 @@ export function createDispatchReplyOperationCoordinator(
         agentRunTerminalOutcome = "completed";
         params.messageAuditTerminal?.observeRunId(start.runId);
       }),
-      onAgentRunTerminalOutcome: (...args) => {
-        agentRunTerminalOutcome = combineAgentRunTerminalOutcomes(agentRunTerminalOutcome, args[0]);
-        params.replyOptions?.onAgentRunTerminalOutcome?.(...args);
+      onAgentRunTerminalOutcome: (outcome) => {
+        agentRunTerminalOutcome = combineAgentRunTerminalOutcomes(agentRunTerminalOutcome, outcome);
+        params.replyOptions?.onAgentRunTerminalOutcome?.(outcome);
       },
       ...(dispatchReplyOperation ? { replyOperation: dispatchReplyOperation } : {}),
       // Native command continuations acquire their operation in the runner. Its

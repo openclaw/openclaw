@@ -1,8 +1,17 @@
 import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
+import type { ChatRef } from "../../../sessions/chat-ref.js";
 import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
-export type FollowupReply = AgentWaitResult & { replyText?: string; payloads?: ReplyPayload[] };
+export type FollowupReply = AgentWaitResult & {
+  replyText?: string;
+  preparedReply?: {
+    chat: ChatRef;
+    sessionId: string;
+    lifecycleRevision?: string;
+    payloads: ReplyPayload[];
+  };
+};
 type FollowupCustody = {
   assertCurrent(): void;
   signal: AbortSignal;

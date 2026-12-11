@@ -15,6 +15,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   getCurrentSessionControllerOwner,
@@ -39,10 +40,7 @@ import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
 import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
-import {
-  prepareSourceReplyContinuation,
-  reportSourceReplyTerminalOutcome,
-} from "./source-reply-continuation.js";
+import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createTypingController } from "./typing.js";
 
 const state = vi.hoisted(() => ({
@@ -88,9 +86,9 @@ function admitted(queued: FollowupRun, operation: ReplyOperation, runId: string)
 }
 
 const sourceCases = [
-  "allowed",
   "admitted denial",
   "later denial",
+  "late reset",
   "room event",
   "service stop",
 ] as const;
@@ -108,22 +106,18 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
   const primary = Object.assign(vi.fn<(batch: QueuedFollowupReplyBatch) => void>(), {
     ownsCompletion: () => true,
     onYielded: vi.fn((_runId: string) => {
-      if (mode === "allowed") {
+      if (mode === "later denial") {
         throw new Error("optional observer failed");
       }
       return pending.promise;
     }),
   });
   const service = new AbortController();
-  const stateDir =
-    mode === "later denial"
-      ? await createOpenClawTestState({ scenario: "minimal", applyEnv: true })
-      : undefined;
-  const storePath = stateDir?.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
-  const entry = { sessionId: "original", updatedAt: 1 };
-  if (storePath) {
-    replaceSessionEntrySync({ storePath, sessionKey: key }, entry);
-  }
+  const stateDir = await createOpenClawTestState({ scenario: "minimal", applyEnv: true });
+  const storePath = stateDir.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+  const chat = chatRef({ agentId: "main", storePath, sessionKey: key });
+  const entry = { sessionId: "original", lifecycleRevision: "initial", updatedAt: 1 };
+  replaceSessionEntrySync(chat, entry);
   const recipients = mode === "room event" ? [primary] : [older, primary];
   const sources = recipients.map((deliver) =>
     createQueueTestRun(
@@ -150,7 +144,7 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     pending.resolve();
     getFollowupForCohort([child])?.close();
     clearFollowupQueue(key, "reset");
-    await stateDir?.cleanup();
+    await stateDir.cleanup();
   });
   state.admit.mockImplementationOnce(async ({ queued }) => {
     const operation = createReplyOperation({
@@ -168,10 +162,7 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
   });
   state.execute.mockImplementationOnce(async ({ turn }: { turn: AdmittedFollowupTurn }) => {
     markReplyOperationExecutionStarted(turn.operation);
-    const source = prepareSourceReplyContinuation(
-      { followupRun: turn.queued, storePath, getActiveSessionEntry: () => entry },
-      root,
-    )!;
+    const source = prepareSourceReplyContinuation({ followupRun: turn.queued }, root)!;
     const execution: AgentTurnExecutionResult = {
       runId: root,
       outcome: {
@@ -186,11 +177,6 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     try {
       promoteFollowupYield({ requesterTurnRunId: root, entries: [child], rearmGeneration: 1 });
       await source.settle(execution);
-      reportSourceReplyTerminalOutcome(
-        turn.queued,
-        "completed",
-        turn.queued.runObservers?.onAgentRunTerminalOutcome,
-      );
     } finally {
       source.close();
     }
@@ -214,8 +200,8 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     expect(primary).not.toHaveBeenCalled();
     return;
   }
-  if (storePath) {
-    replaceSessionEntrySync({ storePath, sessionKey: key }, { ...entry, sendPolicy: "deny" });
+  if (mode === "later denial") {
+    replaceSessionEntrySync(chat, { ...entry, sendPolicy: "deny" });
   }
   const adopt = async (childRun: typeof child, id: string) => {
     const next = owner.successor([childRun], id, () => {});
@@ -225,7 +211,7 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     return next;
   };
   let successor = await adopt(child, "successor");
-  if (mode === "allowed") {
+  if (mode === "later denial") {
     const nextChild = createSubagentRunRecord({
       runId: "second-child",
       requesterSessionKey: key,
@@ -242,24 +228,31 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     expect(primary.onYielded).toHaveBeenCalledExactlyOnceWith(root);
   }
   const notice = markReplyPayloadForSourceSuppressionDelivery({ text: "Host notice" });
-  SessionFollowupCompletion.recordPreparedReply(successor.runId, key, () => [
-    { text: "ordinary text" },
-    notice,
-  ]);
+  SessionFollowupCompletion.recordPreparedReply(successor.runId, key, () => ({
+    chat,
+    sessionId: entry.sessionId,
+    lifecycleRevision: entry.lifecycleRevision,
+    payloads: [{ text: "ordinary text" }, notice],
+  }));
   await owner.settle(successor.runId, { status: "ok" });
   owner.finishExecution(successor.runId);
+  if (mode === "late reset") {
+    replaceSessionEntrySync(chat, { ...entry, lifecycleRevision: "reset" });
+  }
+  const expectedCompletion =
+    mode === "late reset" ? { kind: "failed", error: expect.any(String) } : { kind: "completed" };
   await vi.waitFor(() =>
     expect(primary).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         runId: successor.runId,
-        completion: { kind: "completed" },
-        payloads: mode === "allowed" ? [notice] : [],
+        completion: expectedCompletion,
+        payloads: mode === "later denial" ? [notice] : [],
       }),
     ),
   );
   if (mode !== "room event") {
     expect(older).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ completion: { kind: "completed" }, payloads: [] }),
+      expect.objectContaining({ completion: expectedCompletion, payloads: [] }),
     );
   }
 });

@@ -17,6 +17,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -269,9 +270,10 @@ export async function finalizeEmbeddedAgentCommand(params: {
     }
 
     const payloads = result.payloads ?? [];
+    let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
       // The runner fact already names the committed writer and accepted successor.
-      admittedSource: compactionFact?.target ?? params.admittedDeliverySource,
+      admittedSource: deliverySource,
       assertCurrent: () => {
         assertSourceCurrent?.();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
@@ -399,6 +401,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
         });
         sessionEntry = accepted.entry;
         maintenanceLifecycleRevision = accepted.entry.lifecycleRevision;
+        deliverySource = accepted.entry;
         deliveryLifecycleRevision = accepted.entry.lifecycleRevision;
         runOwnedSessionId = accepted.sessionId;
         publishSessionOwnership(
@@ -506,9 +509,15 @@ export async function finalizeEmbeddedAgentCommand(params: {
         delivered: AgentCommandDeliveryResult,
         preparedPayloads: ReplyPayload[],
       ) => {
-        SessionFollowupCompletion.recordPreparedReply(runId, sessionKey, () =>
-          selectSourceDeliverablePayloads(preparedPayloads, params.opts),
-        );
+        const producer = deliverySource;
+        if (sessionKey && !sessionReboundDuringRun && producer?.sessionId === runOwnedSessionId) {
+          SessionFollowupCompletion.recordPreparedReply(runId, sessionKey, () => ({
+            chat: chatRef({ agentId: sessionAgentId, storePath, sessionKey }),
+            sessionId: producer.sessionId,
+            lifecycleRevision: producer.lifecycleRevision,
+            payloads: selectSourceDeliverablePayloads(preparedPayloads, params.opts),
+          }));
+        }
         const deliveryStatus = delivered.deliveryStatus;
         if (deliveryStatus) {
           terminal.metadata.terminalDelivery = {

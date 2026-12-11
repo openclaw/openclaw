@@ -40,7 +40,6 @@ import {
   recordReplyOperationAgentTurn,
   resolveReplyOperationRunState,
 } from "./reply-operation-run-state.js";
-import { reportSourceReplyTerminalOutcome } from "./source-reply-continuation.js";
 import { buildStalledTurnRecoveryRun, STALLED_TURN_GUIDANCE } from "./stalled-turn-recovery.js";
 
 export function prependCompactionNotices(
@@ -181,14 +180,9 @@ export async function executePreparedReplyAgentRun(
     }
     throw error;
   } finally {
-    try {
-      activitySummaryCompletion?.release();
-    } finally {
-      reportSourceReplyTerminalOutcome(
-        context.followupRun,
-        terminalOutcome,
-        onAgentRunTerminalOutcome,
-      );
+    activitySummaryCompletion?.release();
+    if (terminalOutcome) {
+      onAgentRunTerminalOutcome?.(terminalOutcome);
     }
   }
 }

@@ -253,11 +253,7 @@ export type GetReplyOptions = {
     options?: ReplyDispatchRun,
     transcriptStart?: PreparedReplyTranscriptStart | null,
   ) => unknown;
-  /** A first handoff identifies the run whose retained batch now owns the source reply. */
-  onAgentRunTerminalOutcome?: (
-    outcome: RecordedAgentRunTerminalOutcome,
-    firstHandoff?: { runId: string },
-  ) => void;
+  onAgentRunTerminalOutcome?: (outcome: RecordedAgentRunTerminalOutcome) => void;
   /** Delivers queued replies and, when the source opts into yield handoff, the final reply to a direct turn. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
   /** Source-owned implicit target for queued answers, never for a host notice. */

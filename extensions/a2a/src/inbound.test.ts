@@ -161,8 +161,8 @@ describe("A2A channel inbound dispatch", () => {
     const complete = vi.spyOn(fixture.store, "complete");
     const error = new Error("Direct finalization failed");
     fixture.dispatch.mockImplementation(async (turn) => {
-      turn.replyOptions?.onAgentRunTerminalOutcome?.("failed", { runId: "original" });
       turn.replyOptions?.onQueuedFollowupReplyBatch?.onYielded?.("original");
+      turn.replyOptions?.onAgentRunTerminalOutcome?.("failed");
       turn.delivery.onError?.(error, { kind: "final" });
       await turn.delivery.deliver({ text: "Predecessor status" }, { kind: "final" });
       throw error;

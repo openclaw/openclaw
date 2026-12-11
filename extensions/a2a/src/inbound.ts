@@ -153,6 +153,7 @@ export async function dispatchA2aInbound(params: {
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
   deliverQueuedReply.onYielded = () => {
+    completionRetained = true;
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
     }
@@ -203,8 +204,7 @@ export async function dispatchA2aInbound(params: {
           runStarted = true;
           activeRuns.set(route.sessionKey, run);
         },
-        onAgentRunTerminalOutcome: (outcome, firstHandoff) => {
-          completionRetained ||= firstHandoff !== undefined;
+        onAgentRunTerminalOutcome: (outcome) => {
           if (completionRetained) {
             return;
           }
