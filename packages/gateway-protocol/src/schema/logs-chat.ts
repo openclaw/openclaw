@@ -499,6 +499,7 @@ export const ChatSendParamsSchema = closedObject({
 /** Cancels the active or named run for a chat session. */
 export const ChatAbortParamsSchema = closedObject({
   sessionKey: NonEmptyString,
+  retryArmId: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
   // Optional physical-session fence; an exact runId is required when supplied.
   sessionId: Type.Optional(NonEmptyString),

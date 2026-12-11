@@ -20,6 +20,33 @@ import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "./timeouts.js";
 afterEach(() => {
   vi.useRealTimers();
 });
+it("keeps retry arm registration separate from shared transcript observation", async () => {
+  const { coordinator, request } = createClient();
+  const transcript = await coordinator.acquire("main");
+  const armA = await coordinator.acquire("main", { retryArmId: "arm-a" });
+  const armB = await coordinator.acquire("main", { retryArmId: "arm-b" });
+  const subscriptions = request.mock.calls.filter(
+    ([method]) => method === "sessions.messages.subscribe",
+  );
+  expect(subscriptions.map(([, params]) => params.retryArmId)).toEqual([
+    undefined,
+    "arm-a",
+    "arm-b",
+  ]);
+  expect(new Set(subscriptions.map(([, params]) => params.subscriptionId)).size).toBe(3);
+  expect(
+    subscriptions.slice(1).map(([, params]) => [params.subscriptionId, params.retryArmId]),
+  ).toEqual([
+    ["arm-a", "arm-a"],
+    ["arm-b", "arm-b"],
+  ]);
+  await coordinator.release(armA);
+  expect(request.mock.lastCall?.[1].subscriptionId).toBe(subscriptions[1]?.[1].subscriptionId);
+  await coordinator.release(armB);
+  expect(request.mock.lastCall?.[1].subscriptionId).toBe(subscriptions[2]?.[1].subscriptionId);
+  await coordinator.release(transcript);
+});
+
 function approvalClient(replay: () => unknown) {
   return createClient(async (method, params) =>
     method === "sessions.messages.subscribe"

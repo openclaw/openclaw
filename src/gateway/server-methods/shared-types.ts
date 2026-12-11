@@ -393,6 +393,7 @@ type GatewayTransportContext = {
   forgetConnectionAncestors: (connId: string) => void;
   subscribeSessionMessageEvents: SessionMessageSubscriberRegistry["subscribe"];
   unsubscribeSessionMessageEvents: SessionMessageSubscriberRegistry["unsubscribe"];
+  captureSessionRetryStop?: SessionMessageSubscriberRegistry["captureRetryStop"];
   unsubscribeAllSessionEvents: (connId: string) => void;
   getSessionEventSubscriberConnIds: () => ReadonlySet<string>;
   getSessionMessageSubscriberConnIds?: (sessionKey: string) => ReadonlySet<string>;

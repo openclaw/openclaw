@@ -178,6 +178,8 @@ export async function handleChatAbortRequestWithLifecycle(
         stopReason: "rpc",
         diagnosticReason: params.userInitiated ? "user-stop" : "rpc",
         stopSource: "client-session",
+        retryArmId: params.retryArmId,
+        retryStop: lifecycle.retryStop,
         hookContext: stopHookContext,
         requester,
         assertCurrent,

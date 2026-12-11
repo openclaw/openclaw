@@ -8,6 +8,7 @@ import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import * as toast from "../../lib/toast.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
@@ -25,8 +26,9 @@ import {
   findChatSendPayload,
   makeChatHost,
 } from "./chat-host.test-support.ts";
+import { createChatPaneRunRecoveryActions } from "./chat-pane-state.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
-import type { ChatHost } from "./chat-send-contract.ts";
+import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
@@ -459,6 +461,82 @@ describe("reply submission", () => {
       }
     },
   );
+});
+
+describe("failure recovery submission", () => {
+  it.each([
+    { messageId: "quoted-message", text: "Quoted reply without a transcript ID" },
+    {
+      messageId: "stored-message",
+      sourceMessageId: "stored-source",
+      text: "A different selected reply",
+    },
+  ])("keeps recovery independent of $messageId and ambient context", async (reply) => {
+    const context = { page: "chat", title: "Changed ambient work", sessionKey: "agent:main:work" };
+    const host = makeChatHost({
+      chatMessage: "Keep this unrelated draft",
+      chatReplyTarget: reply,
+      getWorkContext: () => context,
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    publishMcpAppContext(expectDefined(host.client, "recovery client"), {
+      viewId: "app-view",
+      sessionKey: host.sessionKey,
+      title: "Changed app context",
+      state: {
+        updateId: "changed-app",
+        content: [{ type: "resource_link", name: "Changed app", uri: "https://example.test/app" }],
+      },
+    });
+    const submit = vi.fn(async (message?: string, options?: ChatSendSubmitOptions) => {
+      await handleSendChat(host, message, options);
+    });
+    const actions = createChatPaneRunRecoveryActions(
+      Object.assign(host, { handleSendChat: submit }),
+      {
+        canSend: true,
+        isCurrent: () => true,
+        latestFailedRunId: () => "failed-run",
+        model: () => ["fixture", "model"],
+      },
+    );
+
+    actions.onRetryRun?.("failed-run");
+    expect(submit).toHaveBeenCalledOnce();
+    await submit.mock.results[0]?.value;
+
+    const request = findChatSendPayload(host);
+    expect(request.message).toBe(
+      "Continue from where you stopped. Check which actions already completed before retrying anything.",
+    );
+    expect(request.idempotencyKey).toBe("retry:failed-run");
+    expect(request).not.toHaveProperty("replyToId");
+    expect(request).not.toHaveProperty("workContext");
+    expect(request).not.toHaveProperty("appContext");
+    expect(host.chatMessage).toBe("Keep this unrelated draft");
+    expect(host.chatReplyTarget).toEqual(reply);
+  });
+  it("retains app context for ordinary sends", async () => {
+    const ordinary = makeChatHost({
+      chatMessage: "Send the ordinary draft",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    publishMcpAppContext(expectDefined(ordinary.client, "ordinary client"), {
+      viewId: "ordinary-app",
+      sessionKey: ordinary.sessionKey,
+      title: "Ordinary app context",
+      state: {
+        updateId: "ordinary-app",
+        content: [
+          { type: "resource_link", name: "Ordinary app", uri: "https://example.test/normal" },
+        ],
+      },
+    });
+    await handleSendChat(ordinary);
+    expect(findChatSendPayload(ordinary).appContext).toEqual([
+      { title: "Ordinary app", uri: "https://example.test/normal" },
+    ]);
+  });
 });
 
 describe("Home work context admission", () => {

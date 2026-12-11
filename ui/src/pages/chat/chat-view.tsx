@@ -1,6 +1,6 @@
 import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import { createMemo, createUniqueId, lazy, merge, onSettled, Show } from "solid-js";
+import { createMemo, createUniqueId, lazy, merge, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
@@ -17,8 +17,7 @@ import { connectedElementRef, elementRef } from "../../lib/reactive/element-ref.
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import { orderSessionPullRequests } from "../../lib/session-pull-request-presentation.ts";
-import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
-import { scopedSessionArtifactKey, uiConversationMatches } from "../../lib/sessions/session-key.ts";
+import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
 import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { hasTerminalRunStatus, isChatRunWorking } from "./chat-run-working.ts";
@@ -47,7 +46,6 @@ import { ChatConversationMobile } from "./components/chat-conversation-presentat
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { ChatPullRequests } from "./components/chat-pull-requests.tsx";
-import { createChatRetryTimer } from "./components/chat-scheduled-retry.tsx";
 import { ChatSelectionAnnotations } from "./components/chat-selection-annotations.tsx";
 import "../../components/resizable-divider.ts";
 import {
@@ -416,46 +414,9 @@ function ChatContent(input: {
   });
   const presentation = createMemo(() => projectPresentation(input.props.presented ?? true));
   const presented = () => presentation().read();
-  const retry = createChatRetryTimer(
-    () => input.sessionChat ?? input.props,
-    presented,
-    () => {
-      const current = gateway?.read();
-      return `${current?.connectionRevision}:${current?.snapshot.phase}:${current?.snapshot.client?.connectionGeneration}`;
-    },
-  );
-  onSettled(() => {
-    if (!application) {
-      return undefined;
-    }
-    return application.gateway.subscribeEvents((event) => {
-      if (event.event !== "sessions.changed") {
-        return;
-      }
-      const stopped = readSessionChangedEvent(event.payload);
-      const current = input.sessionChat ?? input.props;
-      if (
-        stopped?.reason === "abort" &&
-        (!stopped.sessionId || stopped.sessionId === current.currentSessionId) &&
-        uiConversationMatches(
-          { hello: application.gateway.snapshot.hello },
-          current.sessionKey,
-          stopped.key,
-          stopped.agentId,
-          current.currentAgentId,
-        )
-      ) {
-        retry.retryTimer?.cancel();
-      }
-    });
-  });
-  const props = createMemo(() => merge(input.props, retry));
-  const sessionProps = createMemo(() =>
-    input.sessionChat ? merge(input.sessionChat, retry) : props(),
-  );
   const frame = createMemo(() => {
     return createChatViewFrame(
-      sessionProps(),
+      input.sessionChat ?? input.props,
       (replacement) => {
         const replacementElement = replacement && replacementComposer.read();
         const footer = getComposerFooter();
@@ -470,12 +431,12 @@ function ChatContent(input: {
       },
       // This view mounts only while its pane's question source exists.
       input.questions.source()!.asyncQuestions,
-      props,
+      () => input.props,
     );
   });
   const viewProps = () => ({
     questions: input.questions,
-    props: props(),
+    props: input.props,
     frame: frame(),
     // Full chat owns these in Details; the assistant dock has no fallback cards.
     showComposerSessionCards: !input.props.detailsEnabled && !input.props.hideComposerSessionCards,

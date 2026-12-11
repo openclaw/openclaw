@@ -437,6 +437,7 @@ export async function runChatSendPreAdmission(
         diagnosticReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
+        retryStop: session.retryStop ?? (() => []),
         // The controller keeps the selected store locator; persistence uses its physical DB.
         controllerTargets: [
           captureSessionTarget({

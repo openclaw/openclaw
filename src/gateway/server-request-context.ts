@@ -150,7 +150,7 @@ type GatewayRequestContextRuntime = Pick<
     >;
     sessionMessageSubscribers: Pick<
       GatewayCoreRuntime["sessionMessageSubscribers"],
-      "get" | "unsubscribeAll"
+      "get" | "unsubscribeAll" | "captureRetryStop"
     >;
     toolEventRecipients: Pick<
       GatewayCoreRuntime["toolEventRecipients"],
@@ -607,6 +607,7 @@ export function createGatewayRequestContext(
     },
     getSessionEventSubscriberConnIds: sessionEventSubscribers.getAll,
     getSessionMessageSubscriberConnIds: sessionMessageSubscribers.get,
+    captureSessionRetryStop: sessionMessageSubscribers.captureRetryStop,
     registerToolEventRecipient: runtime.toolEventRecipients.add,
     dedupe: runtime.dedupe,
     wizardSessions: runtime.wizardSessions,

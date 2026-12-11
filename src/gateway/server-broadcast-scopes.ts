@@ -167,6 +167,23 @@ export function isTargetedTranscriptionEvent(payload: unknown, targeted: boolean
   );
 }
 
+export function isRetryArmCancellation(
+  event: string,
+  payload: unknown,
+  targeted: boolean,
+): boolean {
+  if (event !== "sessions.changed" || !targeted || !isPlainEventPayload(payload)) {
+    return false;
+  }
+  const fields = Object.getOwnPropertyDescriptors(payload);
+  return (
+    Object.keys(fields).length === 2 &&
+    fields.reason?.value === "abort" &&
+    typeof fields.retryArmId?.value === "string" &&
+    fields.retryArmId.value.length > 0
+  );
+}
+
 export function isSessionReadInvalidation(
   event: string,
   payload: unknown,
@@ -201,6 +218,9 @@ export function isSessionReadInvalidation(
             (key === "agentId" && (field.value === undefined || typeof field.value === "string"))),
       )
     );
+  }
+  if (isRetryArmCancellation(event, payload, targeted)) {
+    return true;
   }
   // Hidden/deleted rows send subscribed readers only a signal to repeat an authorized read.
   return (

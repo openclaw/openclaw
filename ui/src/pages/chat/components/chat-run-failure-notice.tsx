@@ -249,11 +249,13 @@ export function ChatRunFailureNotice(props: {
               type="button"
               class="btn btn--sm btn--ghost chat-run-failure__retry"
               title={new Date(scheduled().resetAt).toLocaleString()}
-              onClick={() =>
-                scheduled().waiting
-                  ? props.retryTimer?.cancel()
-                  : props.retryTimer?.schedule(scheduled().runId, scheduled().resetAt)
-              }
+              onClick={() => {
+                if (scheduled().waiting) {
+                  props.retryTimer?.cancel();
+                } else if (props.onRetry) {
+                  props.retryTimer?.schedule(scheduled().runId, scheduled().resetAt, props.onRetry);
+                }
+              }}
             >
               <Show when={!scheduled().waiting}>
                 <Icon name="clock" />

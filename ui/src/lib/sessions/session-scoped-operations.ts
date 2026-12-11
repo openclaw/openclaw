@@ -230,12 +230,15 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       }
       const normalizedKey = key.trim();
       const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
-      const { mode, includeApprovals, includeLiveToolOutput, initialHistory, signal } = options;
+      const { mode, includeApprovals, includeLiveToolOutput, initialHistory, signal, retryArmId } =
+        options;
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
         throw new Error("Session message subscription completed on a replaced Gateway connection");
       }
-      const early = takeEarlyGatewaySubscription(client, normalizedKey, options);
+      const early = retryArmId
+        ? undefined
+        : takeEarlyGatewaySubscription(client, normalizedKey, options);
       const subscription =
         (early ? await early : null) ??
         (await runtime
@@ -249,6 +252,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
             mode,
             initialHistory,
             signal,
+            retryArmId,
             retainFailedCleanup,
           }));
       ownedSubscriptions.add(subscription);

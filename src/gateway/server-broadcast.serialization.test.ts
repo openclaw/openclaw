@@ -374,6 +374,12 @@ describe("broadcast serialization failures", () => {
     broadcast("projects.checkoutOptions.changed", { projectId: "project" });
     broadcast("chat.metadata.changed", { content: "Hidden content" });
     broadcastToConnIds("sessions.changed", dynamic, recipients);
+    broadcast("sessions.changed", { reason: "abort", retryArmId: "arm" });
+    broadcastToConnIds(
+      "sessions.changed",
+      { reason: "abort", retryArmId: "arm", content: "Hidden content" },
+      recipients,
+    );
     expect(scoped.socket.send).not.toHaveBeenCalled();
     expect(getter).not.toHaveBeenCalled();
     broadcast("chat.metadata.changed", {});
@@ -389,12 +395,16 @@ describe("broadcast serialization failures", () => {
       recipients,
     );
     broadcastToConnIds("projects.checkoutOptions.changed", { projectId: "project" }, recipients);
+    broadcastToConnIds("sessions.changed", { reason: "abort", retryArmId: "arm" }, recipients, {
+      dropIfSlow: false,
+    });
     expect(frameSummaries(scoped)).toEqual([
       { event: "chat.metadata.changed", seq: 1 },
       { event: "sessions.changed", seq: 2 },
       { event: "users.prefs.changed", seq: 3 },
       { event: "mentions.changed", seq: 4 },
       { event: "projects.checkoutOptions.changed", seq: 5 },
+      { event: "sessions.changed", seq: 6 },
     ]);
   });
 

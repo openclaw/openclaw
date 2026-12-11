@@ -271,7 +271,7 @@ export function isChatStopCommand(text: string) {
   return CHAT_STOP_COMMANDS.has(normalizeLowercaseStringOrEmpty(text));
 }
 
-type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" };
+type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session"; retryArmId?: string };
 
 function ownsChatAbortIntent(state: ChatAbortRunState, intent: ChatAbortIntent): boolean {
   const conversation = resolveUiConversationIdentity(state, state.sessionKey);
@@ -323,7 +323,12 @@ async function settleChatAbortResponse(
   return result.ok;
 }
 
-async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, scope?: "session") {
+async function abortChatRun(
+  state: ChatAbortRunState,
+  intent?: ChatAbortIntent,
+  scope?: "session",
+  retryArmId?: string,
+) {
   const client = state.client;
   if (!client || !state.connected) {
     return false;
@@ -331,7 +336,7 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
   const captured = intent ?? currentChatAbortIntent(state, client);
   // Session cancellation still answers to the run that owned the Stop action.
   const target = scope ? currentChatAbortIntent(state, client, scope) : captured;
-  const result = await requestChatAbort(client, { ...target, userInitiated: true });
+  const result = await requestChatAbort(client, { ...target, userInitiated: true, retryArmId });
   return settleChatAbortResponse(state, captured, result);
 }
 
@@ -426,7 +431,7 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     host.pendingAbort = pendingAbort;
     return;
   }
-  await abortChatRun(host, undefined, opts?.scope);
+  await abortChatRun(host, undefined, opts?.scope, opts?.retryArmId);
 }
 
 function clearTimer(timer: TimerHandle | number | null | undefined) {

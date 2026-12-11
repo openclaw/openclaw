@@ -62,6 +62,7 @@ import { readChatSessionCommands, refreshChatCommands } from "./chat-session-com
 import { readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
+import type { createChatRetryTimer } from "./components/chat-scheduled-retry.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
@@ -81,6 +82,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
   render(
     readProviderReview?: () => ChatProviderReviewOwner | undefined,
     readRealtimeTalkConversation?: ChatProps["readRealtimeTalkConversation"],
+    retry?: ReturnType<typeof createChatRetryTimer>,
   ) {
     const state = this.state;
     if (!state) {
@@ -214,7 +216,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       state,
       sessionParticipationBlocked,
       onDenied: (reason) => this.publishHeaderError(reason, undefined, true),
-      onAbort: () => void state.handleAbortChat({ preserveDraft: true }),
+      onAbort: () => {
+        const retryArmId = retry?.retryTimer.armId;
+        retry?.cancel();
+        void state.handleAbortChat({ preserveDraft: true, retryArmId });
+      },
       onRewind: (entryId) => this.rewindToMessage(entryId),
       onFork: (entryId) => this.forkFromMessage(entryId),
     });
@@ -391,7 +397,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onScrollPortRef: this.mobileScrollFades.register,
       paneId: this.presentationId,
       ownsComposer: this.active && this.presented,
-      draftRevision: this.chatState.composerPersistence.draftRevision,
       sessionKey: state.sessionKey,
       announceTranscript: this.active && this.presented,
       showThinking: state.settings.chatShowThinking,
@@ -620,8 +625,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...this.chatState.attachmentInputProps(state),
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
+      retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retry?.retryTimer,
       ...this.runRecoveryActions(state, {
         canSend: composerAvailability.canSend && !catalogKey && !suggestionViewer,
+        cancelRetry: retry?.cancel,
+        model: () => {
+          const selected = selectedChatSessionRow(state);
+          return [selected?.modelProvider, selected?.model];
+        },
         isCurrent: () =>
           this.state === state && this.connectionGeneration === selectionConnectionGeneration,
         latestFailedRunId: () =>

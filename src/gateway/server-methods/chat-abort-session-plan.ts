@@ -32,8 +32,6 @@ import {
   waitForChatAbortTerminalPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
-import { sessionEventPublicationRows } from "../session-event-prepared-row.js";
-import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
@@ -45,7 +43,6 @@ import {
 } from "./chat-abort-authorization.js";
 import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
-import { emitSessionsChanged } from "./session-change-event.js";
 
 /** Resolve once at the cancellation boundary; persist captured partials only after Stop. */
 export function prepareChatSessionAbort(
@@ -426,6 +423,14 @@ export function prepareChatSessionAbort(
     // Accepted Stop with confirmed authority. The notification never precedes this gate, so a
     // rejected Stop announces nothing.
     if (params.announceRunStopped === true && isExplicitRunStopSource(params.stopSource)) {
+      for (const { connId, retryArmId } of params.retryStop?.() ?? []) {
+        params.context.broadcastToConnIds(
+          "sessions.changed",
+          { reason: "abort", retryArmId },
+          new Set([connId]),
+          { dropIfSlow: false },
+        );
+      }
       notifySessionRunStopped({
         source: params.stopSource,
         sessions: [{ agentId: params.agentId, sessionKey: params.sessionKey }],
@@ -523,36 +528,6 @@ export function prepareChatSessionAbort(
         throw errors.length === 1
           ? errors[0]
           : new AggregateError(errors, "Chat cancellation persistence failed");
-      }
-      const projection = getSessionRowProjection(params.context);
-      if (
-        stopExecution &&
-        !result.aborted &&
-        !result.unauthorized &&
-        !result.error &&
-        !selectedRunId &&
-        params.stopSource === "client-session" &&
-        params.announceRunStopped &&
-        session &&
-        projection
-      ) {
-        await sessionEventPublicationRows(projection).withPreparedExactRows(
-          () => [{ key: session.canonicalKey, agentId: session.agentId }],
-          (rows) => {
-            params.assertCurrent?.();
-            emitSessionsChanged(
-              params.context,
-              {
-                sessionKey: session.canonicalKey,
-                sessionId: session.entry?.sessionId,
-                agentId: session.agentId,
-                reason: "abort",
-              },
-              { preparedPublication: true, sessionRows: rows, accessChanged: false },
-            );
-          },
-          { includeAncestors: true },
-        );
       }
     },
   };

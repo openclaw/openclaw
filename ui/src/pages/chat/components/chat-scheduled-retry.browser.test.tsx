@@ -13,6 +13,8 @@ it("retires a local wait when its scope changes without losing manual retry or d
   const now = Date.now();
   const [resetAt, setResetAt] = createSignal(now + 30 * 24 * 60 * 60 * 1_000);
   const retry = vi.fn();
+  const register = async () => () => undefined;
+  const onError = vi.fn();
   const [draft, setDraft] = createSignal("");
   const [snapshot, setSnapshot] = createSignal(0);
   const [draftRevision, setDraftRevision] = createSignal(0);
@@ -40,11 +42,10 @@ it("retires a local wait when its scope changes without losing manual retry or d
         lastRunId: "failed-run",
         sessionModelRevision: model(),
       },
-      onRetryRun: retry,
     };
   };
   const view = mountSolid(() => {
-    const timer = createChatRetryTimer(props, presented, connection);
+    const timer = createChatRetryTimer(props, presented, connection, register, onError);
     return (
       <ChatNotice
         item={{
@@ -67,8 +68,11 @@ it("retires a local wait when its scope changes without losing manual retry or d
           sessionKey: "agent:main:retry",
           currentAgentId: "main",
           failureActionsRunId: "failed-run",
-          onRetryRun: timer.onRetryRun,
-          retryTimer: timer.retryTimer,
+          onRetryRun: (runId) => {
+            timer.cancel();
+            retry(runId);
+          },
+          retryTimer: switching() ? undefined : timer.retryTimer,
         }}
       />
     );
@@ -152,4 +156,5 @@ it("retires a local wait when its scope changes without losing manual retry or d
   retry.mockClear();
   view.getByRole("button", { name: "Try again" }).click();
   expect(retry).toHaveBeenCalledExactlyOnceWith("failed-run");
+  expect(onError).not.toHaveBeenCalled();
 });

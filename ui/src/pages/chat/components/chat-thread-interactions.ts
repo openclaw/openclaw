@@ -191,10 +191,10 @@ export type ChatThreadProps = Omit<
     startupLabel?: string;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
-    draftRevision?: number;
     retryTimer?: {
       runId?: string;
-      schedule: (runId: string, resetAt: number) => void;
+      armId?: string;
+      schedule: (runId: string, resetAt: number, retry: () => void) => void;
       cancel: () => void;
     };
     onStartNewSession?: (runId: string, summary: string) => void;

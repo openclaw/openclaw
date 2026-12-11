@@ -42,6 +42,7 @@ import {
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
+import { resolveSessionSubscriptionKey } from "../session-subscription-keys.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { captureChatAbortAuthority } from "./chat-abort-authorization.js";
@@ -175,6 +176,17 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       return;
     }
     const targetAgentId = requestedGlobalAgent.agentId;
+    const resolvedStopKey = resolveSessionStoreKey({
+      cfg,
+      sessionKey: key,
+      storeAgentId: targetAgentId,
+    });
+    const retryStop = requestedRunId
+      ? undefined
+      : (context.captureSessionRetryStop?.(
+          resolveSessionSubscriptionKey(resolvedStopKey, targetAgentId),
+          p.retryArmId,
+        ) ?? (() => []));
     const configuredTarget = isConfiguredSessionStoreAgentId(cfg, targetAgentId);
     const existingTargets = configuredTarget
       ? []
@@ -191,13 +203,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
             cfg,
           )
         : undefined;
-    const canonicalKey =
-      loadedSession?.canonicalKey ??
-      resolveSessionStoreKey({
-        cfg,
-        sessionKey: key,
-        storeAgentId: targetAgentId,
-      });
+    const canonicalKey = loadedSession?.canonicalKey ?? resolvedStopKey;
     const sessionEntry = loadedSession?.entry;
     const requestedKeyAliases =
       requestedKey &&
@@ -480,6 +486,8 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           diagnosticReason: p.userInitiated ? "user-stop" : "rpc",
           requester,
           stopSource: requestedRunId ? "client-run" : "client-session",
+          announceRunStopped: requestedRunId ? undefined : true,
+          retryStop,
           hookContext: stopHookContext,
           assertCurrent: assertAbortCurrent,
         },
@@ -506,6 +514,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           params: {
             sessionKey: abortSessionKey,
             runId: requestedRunId,
+            retryArmId: p.retryArmId,
             agentId: targetAgentId,
             ...(p.userInitiated ? { userInitiated: true } : {}),
           },
@@ -557,6 +566,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
         undefined,
       ),
       {
+        retryStop,
         ...(!requestedRunId ? { cascadeDescendants: true as const } : {}),
         // Stop keeps waiting inputs; they run next. Only clearQueued cancels them.
         ...(!requestedRunId && p.clearQueued !== true ? { keepQueued: true as const } : {}),

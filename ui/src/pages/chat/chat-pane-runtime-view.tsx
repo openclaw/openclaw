@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   createEffect,
   createMemo,
@@ -43,13 +44,15 @@ import { chatPanePropertyKeys } from "./chat-pane-inputs.ts";
 import { PaneLayout } from "./chat-pane-layout-view.tsx";
 import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
-import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
+import { createChatRetryTimer } from "./components/chat-scheduled-retry.tsx";
 import { sessionWorkspaceForHost } from "./components/chat-session-workspace-state.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { notifyRenderLifecycleForTest } from "./render-lifecycle.ts";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import { waitForPrewarmedChatSnapshot } from "./session-snapshot-store.ts";
@@ -294,16 +297,13 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       });
       const readRealtimeTalkConversation = () => realtime()?.conversation.read() ?? [];
       // Ordinary keystrokes stay in the composer; command intent changes the pane's submit gate.
-      const controlCommand = projectOwner(
+      const composerDraft = projectOwner(
         runtime.chatState.composerDraft,
-        (source) => isChatControlCommand(source.read().draft),
+        (source) => source.read(),
         Object.is,
       );
-      const attachments = projectOwner(
-        runtime.chatState.composerDraft,
-        (source) => source.read().attachments,
-        Object.is,
-      );
+      const controlCommand = createMemo(() => isChatControlCommand(composerDraft.read().draft));
+      const attachments = createMemo(() => composerDraft.read().attachments);
       const queuedEdit =
         state &&
         projectSource(state, {
@@ -375,6 +375,60 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         runtime.sessionCompanionThreads,
         nativeGatewaysCapability(),
       ].map((source) => source && projectOwner(source, (capability) => capability));
+      const retry = createChatRetryTimer(
+        () => {
+          const draft = composerDraft.read();
+          const current = runtime.state;
+          if (!current) {
+            return undefined;
+          }
+          return {
+            connected: current.connected,
+            sessionKey: current.sessionKey,
+            currentSessionId: current.currentSessionId,
+            currentAgentId: resolveChatAgentId(current),
+            draft: draft.draft,
+            draftRevision: runtime.chatState.composerPersistence.draftRevision,
+            ownsComposer: runtime.active && runtime.presented,
+            modelSwitching: Boolean(current.chatModelSwitchPromises[current.sessionKey]),
+            selectedSession: selectedChatSessionRow(current),
+            runActive: hasDirectSessionRun(current),
+            sending: current.chatSending || runtime.collaboration.addOperation !== undefined,
+            runError: current.chatRunError,
+          };
+        },
+        () => runtime.active && runtime.presented,
+        () => {
+          const current = gateway.read();
+          return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
+        },
+        async (retryArmId, signal) => {
+          const current = runtime.state;
+          if (!current) {
+            throw new Error("This chat is no longer open.");
+          }
+          const subscription = await context.sessions.subscribeMessages(current.sessionKey, {
+            agentId: resolveChatAgentId(current),
+            retryArmId,
+            signal,
+          });
+          return () => {
+            void context.sessions.unsubscribeMessages(subscription).catch(() => undefined);
+          };
+        },
+        (error) => runtime.publishHeaderError(formatUiError(error), undefined, true),
+      );
+      onSettled(() =>
+        context.gateway.subscribeEvents((event) => {
+          if (event.event !== "sessions.changed") {
+            return;
+          }
+          const stopped = asOptionalRecord(event.payload);
+          if (stopped?.reason === "abort" && typeof stopped.retryArmId === "string") {
+            retry.cancel(stopped.retryArmId);
+          }
+        }),
+      );
       onSettled(() => installChatComposerPickerDismissal(runtime.element.ownerDocument));
       // Relative labels tick only while this retained pane is presented.
       const [relativeTime, setRelativeTime] = createSignal(Date.now());
@@ -392,8 +446,8 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           progress.read();
           realtime()?.view.read();
           theme.preferences.read();
-          controlCommand.read();
-          attachments.read();
+          controlCommand();
+          attachments();
           queuedEdit?.read();
           swarm()?.read();
           board().forEach((source) => source.read());
@@ -401,7 +455,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           sources.forEach((source) => source?.read());
           composerCapabilities()?.read();
           prepareRender();
-          return runtime.render(providerReview, readRealtimeTalkConversation);
+          return runtime.render(providerReview, readRealtimeTalkConversation, retry);
         },
         () => runtime.presented && runtime.presentation.documentVisible,
       );

@@ -528,6 +528,35 @@ describe("createChatRunState", () => {
 
 describe("createSessionMessageSubscriberRegistry", () => {
   const key = sessionKey;
+  it("targets the captured retry arm without reviving a superseded subscription", () => {
+    const { registry: subscribers } = subscriptionHarness();
+    subscribers.subscribe("conn", key, { subscriptionId: "transcript" });
+    subscribers.subscribe("other", "unrelated", { subscriptionId: "other", retryArmId: "other" });
+    subscribers.subscribe("conn", key, { subscriptionId: "arm-a", retryArmId: "a" });
+    const oldStop = subscribers.captureRetryStop(key);
+    subscribers.subscribe("conn", key, { subscriptionId: "arm-b", retryArmId: "b" });
+    expect(oldStop?.()).toEqual([]);
+    expect(subscribers.captureRetryStop(key, "a")).toBeUndefined();
+    expect(subscribers.captureRetryStop(key, "b")?.()).toEqual([
+      { connId: "conn", retryArmId: "b" },
+    ]);
+    expect(subscribers.captureRetryStop(key)).toBeUndefined();
+    expect([...subscribers.get(key)]).toEqual(["conn"]);
+    expect(subscribers.captureRetryStop("unrelated")?.()).toEqual([
+      { connId: "other", retryArmId: "other" },
+    ]);
+    const pending = subscribers.subscribe("conn", key, {
+      subscriptionId: "pending",
+      retryArmId: "pending",
+      provisional: true,
+    });
+    expect(pending).toBeDefined();
+    const disconnected = subscribers.captureRetryStop(key);
+    subscribers.unsubscribeAll("conn");
+    pending?.commit();
+    expect(disconnected?.()).toEqual([]);
+    expect([...subscribers.get(key)]).toEqual([]);
+  });
   it("removes approval subscriptions only for the disconnected connection", () => {
     const { registry: subscribers, snapshot } = subscriptionHarness();
     subscribers.subscribe("reviewer", key, { includeApprovals: true });
