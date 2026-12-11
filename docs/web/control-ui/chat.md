@@ -91,12 +91,12 @@ Commentary written alongside tool calls stays in place as its own row, and those
 calls join the activity group that follows it instead of appearing as separate rows.
 
 Tool activity names the recorded action and its target, such as a file, command,
-or conversation. Consecutive eligible actions share a short summary such as
-**Read files, ran commands** or **Checked chats and listed subagents**. The
-summary names at most two kinds of work, with space for a blocker or unresolved
-outcome when needed. Expand the group to inspect every action, including its
-input, output, and outcome. Narration and separately placed events still
-separate activity groups.
+or conversation. Consecutive eligible actions share a summary such as
+**Read and changed files** or **Checked chats and subagents**. A single kind of
+confirmed result gives the group its title; **+3** indicates three other actions.
+When independent results have no common summary, the group shows its action
+count instead. Expand it to inspect every input, output, and outcome. Narration
+and separately placed events separate activity groups.
 
 Recorded actions inside Code Mode follow the same presentation rules. Their
 execution title and source remain available in the call details. An execution

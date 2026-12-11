@@ -417,7 +417,7 @@ it("retires a live row hidden by its history projection without dropping its ima
   };
   await draw(false);
   expect(summaryContainer.querySelector(".chat-activity-group__summary")?.textContent).toContain(
-    "Using tools",
+    "1 action",
   );
   for (const expanded of [false, true]) {
     await draw(true, expanded);

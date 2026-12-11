@@ -23,11 +23,11 @@ describe("summarizeToolGroup", () => {
     );
     expect(
       summarizeToolGroup([prepared("search", "Find notes", { name: "custom_tool" }), ...launches]),
-    ).toBe("Launched subagents");
+    ).toBe("Launched subagents +1");
     expect(summarizeToolGroup(launches.slice(0, 1))).toBe("Launched subagents");
     // A launch that opened a session in its own right is not a subagent.
     expect(summarizeToolGroup(launches, { ownSessionLaunches: new Set(["story"]) })).toBe(
-      "Launched subagents",
+      "Launched subagents +1",
     );
     // A refused launch started no subagent.
     const refused = prepared("tool:refused", "Sub-agent", {
@@ -35,7 +35,7 @@ describe("summarizeToolGroup", () => {
       toolCallId: "refused",
       status: "failed",
     });
-    expect(summarizeToolGroup([...launches, refused])).toBe("Launched subagents");
+    expect(summarizeToolGroup([...launches, refused])).toBe("Launched subagents +1");
   });
 
   it("replaces running state with the same operation's outcome without counting suppressed siblings", () => {
@@ -45,7 +45,7 @@ describe("summarizeToolGroup", () => {
         prepared("tool:call", "Inspect", { toolCallId: "call", status: "failed" }),
         prepared("command:call", "Command", { toolCallId: "call", suppressChannelProgress: true }),
       ]),
-    ).toBe("Tool calls");
+    ).toBe("1 action");
     const read = prepared("tool:shared", "Read", { name: "read", toolCallId: "shared" });
     const command = prepared("tool:shared", "Command", { name: "exec", toolCallId: "shared" });
     expect(
@@ -55,10 +55,10 @@ describe("summarizeToolGroup", () => {
           [command, "run-b:shared"],
         ]),
       }),
-    ).toBe("Read files, ran commands");
+    ).toBe("2 actions");
   });
 
-  it("gives a block the summary slot ahead of an unknown outcome", () => {
+  it("retains blocked and unknown outcomes without inventing a dominant action", () => {
     expect(
       summarizeToolGroup([
         prepared("quiet", "Wait", { hideFromChannelProgress: true }),
@@ -69,7 +69,7 @@ describe("summarizeToolGroup", () => {
         prepared("unknown", "Outcome unknown", { status: undefined }),
         prepared("unpaired", "Run build", { status: undefined, unpairedCall: true }),
       ]),
-    ).toBe("File changes · Blocked");
+    ).toBe("6 actions · Blocked · Outcome unknown");
   });
 
   it("names a recorded command execution independently of success", () => {
@@ -83,20 +83,36 @@ describe("summarizeToolGroup", () => {
     );
   });
 
-  it("keeps a mixed summary to two phrases and makes room for a result", () => {
+  it("does not choose a winning result among independent changes", () => {
+    const items = [
+      prepared("change", "Write file", { name: "write" }),
+      prepared("send", "Send to chat", { name: "sessions_send" }),
+      prepared("save", "Save knowledge", { name: "knowledge_save_page" }),
+    ];
+    const options = {
+      actions: new Map<string, "messages" | "memory">([
+        ["send", "messages"],
+        ["save", "memory"],
+      ]),
+    };
+    expect(summarizeToolGroup(items, options)).toBe("3 actions");
+    expect(summarizeToolGroup(items.toReversed(), options)).toBe("3 actions");
     expect(
-      summarizeToolGroup(
-        [
-          prepared("command", "Exec", { name: "exec" }),
-          prepared("search", "Skill Search", { name: "skills_search" }),
-          prepared("read", "Skill Read", { name: "skills_read" }),
-          prepared("wait", "Wait for Agents", { name: "agents_wait" }),
-          prepared("question", "Ask User", { name: "ask_user" }),
-          prepared("send", "Send to chat", { name: "sessions_send" }),
-        ],
-        { actions: new Map([["send", "messages"]]) },
-      ),
-    ).toBe("Read files, sent messages");
+      summarizeToolGroup([...items, prepared("read", "Read file", { name: "read" })], options),
+    ).toBe("4 actions");
+  });
+
+  it("names a confirmed result without hiding accompanying actions", () => {
+    const reads = Array.from({ length: 12 }, (_, index) =>
+      prepared(`read:${index}`, "Read file", { name: "read" }),
+    );
+    const send = prepared("send", "Send to chat", { name: "sessions_send" });
+    const options = { actions: new Map([["send", "messages" as const]]) };
+    expect(summarizeToolGroup([...reads, send], options)).toBe("Sent messages +12");
+    expect(summarizeToolGroup([send, ...reads], options)).toBe("Sent messages +12");
+    expect(summarizeToolGroup([...reads, { ...send, status: "failed" }], options)).toBe(
+      "13 actions",
+    );
   });
 
   it("keeps a recorded interruption beside completed work", () => {
@@ -112,25 +128,25 @@ describe("summarizeToolGroup", () => {
           interruptedCalls: new Set(["command"]),
         },
       ),
-    ).toBe("Changed files, interrupted actions");
+    ).toBe("3 actions · Interrupted actions");
   });
 
-  it("leaves a support script in the details but can name a separate shell command", () => {
+  it("counts an accompanying script without treating it as a specific action", () => {
     const items = [
       prepared("chats", "List chats", { name: "sessions_list" }),
       prepared("exec", "Exec", { name: "exec" }),
     ];
     expect(summarizeToolGroup(items, { actions: new Map([["exec", "script"]]) })).toBe(
-      "Checked chats",
+      "Checked chats +1",
     );
-    expect(summarizeToolGroup(items)).toBe("Checked chats, ran commands");
+    expect(summarizeToolGroup(items)).toBe("2 actions");
   });
 
   it.each([
     ["completed", "completed", "Changed files", "Read and changed files"],
-    ["completed", "running", "Changing files", "Changing files"],
-    ["failed", "failed", "File changes", "Read files, file changes"],
-    [undefined, undefined, "File changes · Outcome unknown", "File changes · Outcome unknown"],
+    ["completed", "running", "Changing files", "Changing files +1"],
+    ["failed", "failed", "File changes", "3 actions"],
+    [undefined, undefined, "File changes · Outcome unknown", "3 actions · Outcome unknown"],
   ] as const)(
     "combines edit and write work without losing its state (%s, %s)",
     (editStatus, writeStatus, expected, withRead) => {
@@ -169,7 +185,7 @@ describe("summarizeToolGroup", () => {
           "create_goal",
         ]),
       ),
-    ).toBe("Read and changed files, ran commands");
+    ).toBe("Read and changed files +6");
     const memory = actions([
       "sessions_send",
       "knowledge_remember",
@@ -179,9 +195,15 @@ describe("summarizeToolGroup", () => {
     expect(
       summarizeToolGroup(
         [...memory, prepared("wait", "Wait", { name: "wait", status: "failed" })],
-        { actions: new Map([[memory[0]!.itemId, "messages"]]) },
+        {
+          actions: new Map([
+            [memory[0]!.itemId, "messages"],
+            [memory[1]!.itemId, "memory"],
+            [memory[3]!.itemId, "memory"],
+          ]),
+        },
       ),
-    ).toBe("Read and updated memory, sent messages");
+    ).toBe("5 actions");
     expect(
       summarizeToolGroup([
         prepared("read", "Memory Get", { name: "memory_get" }),
@@ -190,24 +212,24 @@ describe("summarizeToolGroup", () => {
     ).toBe("Read memory");
   });
 
-  it("keeps unknown-tool summaries bounded as new tools appear and preserves their phase", () => {
+  it("counts unknown tools without claiming what they did", () => {
     const actions = Array.from({ length: 20 }, (_, index) =>
       prepared(String(index), `Integration action ${index}`, {
         name: `new_plugin_action_${index}`,
       }),
     );
-    expect(summarizeToolGroup(actions.slice(0, 2))).toBe("Used tools");
-    expect(summarizeToolGroup(actions)).toBe("Used tools");
-    expect(summarizeToolGroup([{ ...actions[0]!, status: "running" }])).toBe("Using tools");
-    expect(summarizeToolGroup([{ ...actions[0]!, status: "failed" }])).toBe("Tool calls");
+    expect(summarizeToolGroup(actions.slice(0, 2))).toBe("2 actions");
+    expect(summarizeToolGroup(actions)).toBe("20 actions");
+    expect(summarizeToolGroup([{ ...actions[0]!, status: "running" }])).toBe("1 action");
+    expect(summarizeToolGroup([{ ...actions[0]!, status: "failed" }])).toBe("1 action");
   });
 
   it.each([
-    ["skills_search", "completed", "Searched", "Read files"],
-    ["skills_search", "running", "Searching", "Searching"],
-    ["skills_search", "failed", "Searches", "Read files, searches"],
-    ["memory_get", "completed", "Read memory", "Read files"],
-    ["knowledge_edit_body", "completed", "Updated memory", "Read files, updated memory"],
+    ["skills_search", "completed", "Searched", "2 actions"],
+    ["skills_search", "running", "Searching", "2 actions"],
+    ["skills_search", "failed", "Searches", "2 actions"],
+    ["memory_get", "completed", "Read memory", "2 actions"],
+    ["knowledge_edit_body", "completed", "Memory operations", "2 actions"],
   ] as const)(
     "keeps %s (%s) meaningful alone and beside file work",
     (name, status, alone, withRead) => {

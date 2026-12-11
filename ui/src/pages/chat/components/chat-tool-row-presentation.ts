@@ -42,6 +42,57 @@ export function isSubagentListInput(args: Record<string, unknown> | null): boole
   return args !== null && (normalizeOptionalString(args.action) ?? "list") === "list";
 }
 
+export function readKnowledgePublication(card: ToolCard, name: string) {
+  const remember = name === "knowledge_remember";
+  // The dispatcher retains the called tool's structured result even when history omits its text.
+  const details = asNullableRecord(card.details);
+  const structured = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+  const result =
+    structured &&
+    (remember ? "receipt" in structured : "state" in structured || "revision" in structured)
+      ? structured
+      : safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""));
+  const receipt = remember ? asNullableRecord(result?.receipt) : result;
+  // All duplicates need no publication. An "inserted" item alone does not prove a save.
+  const allDuplicates =
+    remember &&
+    result?.receipt === null &&
+    Array.isArray(result.items) &&
+    result.items.length > 0 &&
+    result.items.every((item: unknown) => asNullableRecord(item)?.status === "duplicate");
+  return {
+    receipt,
+    allDuplicates,
+    qualifier: knowledgePublicationQualifier(receipt),
+  };
+}
+
+function knowledgePublicationQualifier(receipt: Record<string, unknown> | null | undefined) {
+  switch (receipt?.state) {
+    case "published":
+      return undefined;
+    case "accepted":
+      return "operationPendingPublication";
+    case "conflict":
+    case "rejected":
+      return "operationNotApplied";
+    case undefined:
+      // Only a published agent receipt omits state and carries the new revision and full hash.
+      if (
+        typeof receipt?.id === "string" &&
+        /^\S{1,96}$/u.test(receipt.id) &&
+        typeof receipt.revision === "number" &&
+        Number.isSafeInteger(receipt.revision) &&
+        receipt.revision > 0 &&
+        typeof receipt.hash === "string" &&
+        /^[a-f0-9]{64}$/u.test(receipt.hash)
+      ) {
+        return undefined;
+      }
+  }
+  return "operationUnknown";
+}
+
 export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) {
   const result = {
     ...asNullableRecord(card.details),

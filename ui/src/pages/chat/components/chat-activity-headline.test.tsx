@@ -113,11 +113,48 @@ it("uses the actual list, script input and send receipt to choose the summary", 
     });
   };
   await render("suppressed");
-  expect(label()).toBe("Checked chats");
+  expect(label()).toBe("Checked chats +2");
   await render("sent");
-  expect(label()).toBe("Checked chats, sent messages");
+  expect(label()).toBe("Sent messages +2");
   await render("suppressed", true);
-  expect(label()).toBe("Checked chats and listed subagents");
+  expect(label()).toBe("Checked chats and subagents +2");
+});
+
+it("uses Knowledge publication rather than call completion as a summary result", async () => {
+  const published = { id: "page-field-notes", revision: 2, hash: "3".repeat(64) };
+  for (const [name, result, confirmed] of [
+    ["knowledge_save_page", published, true],
+    ["knowledge_save_page", { ...published, state: "conflict" }, false],
+    ["knowledge_save_page", { status: "ok" }, false],
+    ["knowledge_remember", { receipt: null, items: [{ status: "duplicate" }] }, false],
+  ] as const) {
+    for (const withRead of [false, true]) {
+      const entries = [
+        createMessageEntry(
+          "calls",
+          createAssistantMessage([
+            ...(withRead ? [createToolCall("read", "read", { path: "notes.md" })] : []),
+            createToolCall("save", name, {}),
+          ]),
+        ),
+        ...(withRead
+          ? [createMessageEntry("read", createToolResultMessage("read", "read", "Notes"))]
+          : []),
+        createMessageEntry("save", createToolResultMessage("save", name, JSON.stringify(result))),
+      ];
+      await renderActivityFixture([createToolGroup("publication", entries)], {
+        showToolCalls: true,
+        showReasoning: false,
+      });
+      expect(label()).toBe(
+        confirmed
+          ? `Updated memory${withRead ? " +1" : ""}`
+          : withRead
+            ? "2 actions"
+            : "Memory operations",
+      );
+    }
+  }
 });
 
 function entryGroup(
@@ -347,7 +384,7 @@ it("keeps the icon paired with the current action and restores the aggregate ico
   expect(label()).toBe("Searching the web for “API docs”");
   expect(icon()?.getAttribute("aria-label")).toBe("web_search");
   await draw([exec, search], false);
-  expect(label()).toBe("Searching");
+  expect(label()).toBe("Searching +1");
   expect(icon()?.getAttribute("aria-hidden")).toBe("true");
   expect(icon()?.getAttribute("aria-label")).toBeNull();
 });
@@ -513,7 +550,7 @@ it("uses the newest group's live card label without inheriting an earlier failur
   expect(label()).toBe("Editing a.ts");
 
   await renderActivityFixture(groups, { ...opts, runActive: false });
-  expect(activitySummary.textContent?.replace(/\s+/gu, " ").trim()).toBe("Changing files");
+  expect(activitySummary.textContent?.replace(/\s+/gu, " ").trim()).toBe("2 actions");
 });
 
 it.each(["failed", "blocked"] as const)(

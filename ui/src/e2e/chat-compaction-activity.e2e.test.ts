@@ -24,7 +24,7 @@ suite.define(() => {
     {
       openAI: false,
       timed: false,
-      label: "Read and changed files, ran commands",
+      label: "Read and changed files +3",
     },
     { openAI: true, timed: false, label: "Worked" },
     { openAI: true, timed: true, label: "Worked for 13s" },

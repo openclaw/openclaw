@@ -6,7 +6,7 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { ActivityGroup, MessageGroup, MessageGroupContent } from "./chat-message-group-view.tsx";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-const TOOLS = ["read", "edit", "knowledge_save_page"];
+const TOOLS = ["sessions_list", "subagents", "session_status", "exec"];
 const PROSE = "The reply wraps inside the reading column of the conversation. ".repeat(6);
 
 function group(key: string, role: string, messages: unknown[]): MessageGroupData {
@@ -27,7 +27,9 @@ const activity = group(
   TOOLS.flatMap((name, index) => [
     {
       role: "assistant",
-      content: [{ type: "toolCall", id: "call-" + index, name, arguments: { path: "/a.ts" } }],
+      content: [
+        { type: "toolCall", id: "call-" + index, name, arguments: { input: "return null" } },
+      ],
       timestamp: 1000,
     },
     {
@@ -52,7 +54,7 @@ it.each(
   async ({ thread, presentation }) => {
     const container = document.body.appendChild(document.createElement("div"));
     container.className = "chat";
-    container.style.width = "260px";
+    container.style.width = "200px";
     const root = mountSolid(
       () => (
         <div class={["chat-thread", { "chat-thread--direct": thread === "direct" }]}>

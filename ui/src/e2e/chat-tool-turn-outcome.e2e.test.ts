@@ -168,7 +168,7 @@ suite.define(() => {
         await details.getByText(action, { exact: true }).waitFor();
       }
       await captureToolActivityProof(page, "chat-checks-expanded");
-      expect(label).toBe("Checked chats and listed subagents");
+      expect(label).toBe("Checked chats and subagents +1");
     } finally {
       await context.close();
     }
@@ -461,7 +461,7 @@ suite.define(() => {
     await expect
       .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
       .toBe("dark");
-    expect((await summary.textContent())?.trim()).toBe("Changed files, ran commands");
+    expect((await summary.textContent())?.trim()).toBe("Changed files +1");
     expect(await patchRow.locator(".chat-tool-row__verb").textContent()).toBe("Changed");
     await context.close();
   });

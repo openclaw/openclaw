@@ -16,6 +16,7 @@ import {
   readPreparedActivity,
   describeToolGroup,
   type ToolGroupAction,
+  MEMORY_UPDATE_TOOLS,
 } from "../../../lib/chat/tool-call-grouping.ts";
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
 import {
@@ -60,6 +61,7 @@ import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
 import {
   isSubagentListInput,
   readConversationDeliveryReceipt,
+  readKnowledgePublication,
   readSessionSendAction,
 } from "./chat-tool-row-presentation.ts";
 
@@ -180,6 +182,11 @@ function prepareActivityGroup(
         (name === "conversations_send" && readConversationDeliveryReceipt(card, name) === "sent"))
     ) {
       actions.set(key, "messages");
+    } else if (item.status === "completed" && MEMORY_UPDATE_TOOLS.has(name)) {
+      const publication = readKnowledgePublication(card, name);
+      if (!publication.qualifier && !publication.allDuplicates) {
+        actions.set(key, "memory");
+      }
     }
     const runId = toolContexts.get(card)?.runId;
     if (
