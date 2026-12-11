@@ -118,6 +118,7 @@ export async function runAcpHarnessAttempt(params: {
   let terminalAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
   let assistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
   let assistantIdempotencyKey: string | undefined;
+  let contextTokens: number | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
   const activeRun = {
@@ -444,6 +445,11 @@ export async function runAcpHarnessAttempt(params: {
       turn,
       eventGate,
       onBeforePrompt: assertActive,
+      onEvent: (event) => {
+        if (event.type === "status" && event.size) {
+          contextTokens = event.size;
+        }
+      },
       onPromptStarted: () => {
         started = true;
         recorder?.markSentToProvider?.();
@@ -600,6 +606,14 @@ export async function runAcpHarnessAttempt(params: {
     sessionFileUsed: input.sessionFile,
     agentHarnessId: params.harnessId,
     runtimeModelSelection: { provider: input.provider, model: input.modelId },
+    ...(contextTokens
+      ? input.authoredContextTokenCap === undefined
+        ? { contextTokens, contextTokensSource: "runtime" }
+        : {
+            contextTokens: Math.min(contextTokens, input.authoredContextTokenCap),
+            contextTokensSource: "runtime-configured",
+          }
+      : {}),
     messagesSnapshot: messages,
     assistantTexts: text ? [text] : [],
     lastAssistant: assistant,
