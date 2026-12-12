@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
@@ -10,7 +10,6 @@ import { getTelegramRuntime } from "./runtime.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
 const STORE_NAMESPACE_PREFIX = "telegram.topic-name-cache";
-const TOPIC_NAME_CACHE_STATE_KEY = Symbol.for("openclaw.telegramTopicNameCacheState");
 const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 type TopicEntry = {
@@ -34,6 +33,11 @@ type TopicNameStoreState = {
 type TopicNameCacheState = {
   stores: Map<string, TopicNameStoreState>;
 };
+
+const topicNameCacheState = createPluginRuntimeStore<TopicNameCacheState>({
+  key: "openclaw.telegramTopicNameCacheState",
+  errorMessage: "Telegram topic-name cache not initialized",
+});
 
 function cacheKey(chatId: number | string, threadId: number | string): string {
   return `${chatId}:${threadId}`;
@@ -94,9 +98,11 @@ function isTopicEntry(value: unknown): value is TopicEntry {
 }
 
 function getTopicStoreState(scope?: string): TopicNameStoreState {
-  const state = resolveGlobalSingleton<TopicNameCacheState>(TOPIC_NAME_CACHE_STATE_KEY, () => ({
-    stores: new Map(),
-  }));
+  let state = topicNameCacheState.tryGetRuntime();
+  if (!state) {
+    state = { stores: new Map() };
+    topicNameCacheState.setRuntime(state);
+  }
   const stateKey = scope ?? DEFAULT_TOPIC_NAME_CACHE_SCOPE;
   const existing = state.stores.get(stateKey);
   if (existing) {
@@ -134,8 +140,7 @@ function hydrateTopicStoreState(state: TopicNameStoreState): Promise<void> {
   return state.hydratePromise;
 }
 
-function nextUpdatedAt(scope?: string): number {
-  const state = getTopicStoreState(scope);
+function nextUpdatedAt(state: TopicNameStoreState): number {
   const now = Date.now();
   state.lastUpdatedAt = now > state.lastUpdatedAt ? now : state.lastUpdatedAt + 1;
   return state.lastUpdatedAt;
@@ -157,7 +162,7 @@ export async function updateTopicName(
   const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
   const merged: TopicEntry = {
     name: patch.name ?? existing?.name ?? "",
-    updatedAt: nextUpdatedAt(scope),
+    updatedAt: nextUpdatedAt(state),
     ...(iconColor !== undefined ? { iconColor } : {}),
     ...(iconCustomEmojiId !== undefined ? { iconCustomEmojiId } : {}),
     ...(closed !== undefined ? { closed } : {}),
@@ -184,7 +189,7 @@ export async function getTopicName(
   const key = cacheKey(chatId, threadId);
   const entry = state.store.get(key);
   if (entry) {
-    entry.updatedAt = nextUpdatedAt(scope);
+    entry.updatedAt = nextUpdatedAt(state);
     await state.persistentStore.register(key, entry);
   }
   return entry?.name;
