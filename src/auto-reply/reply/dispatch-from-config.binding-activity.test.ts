@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";
 import { inspectRuntimeConversationBindingRoute } from "../../channels/plugins/binding-routing.js";
@@ -38,10 +38,12 @@ describe("dispatch binding activity settlement", () => {
       setNoAbort();
       mockPluginBindingClaim();
       const sessionKey = "agent:main:discord:channel:bound-authority";
-      const operatorAuthority = createTestOperatorAuthority({
+      const operatorAuthority = createAdmittedRunOperatorAuthority({
         profileId: "bound-plugin-requester",
         scopes,
         signal: new AbortController().signal,
+        source: {},
+        assertCurrent: () => {},
       });
       const binding = createPluginBindingRecord({
         bindingId: "binding-authority",
