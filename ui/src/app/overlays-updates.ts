@@ -1,6 +1,5 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import type { GatewayUpdateAvailableEventPayload } from "../../../src/gateway/events.js";
 import {
   isAcknowledgedAbandonedUpdateRun,
@@ -80,7 +79,7 @@ export function createApplicationUpdateOverlays(
   let disposed = false;
   // The restarting phase begins while the old Gateway still serves. Only the connection that
   // first saw the run before that phase can tell; any later connection, including one that
-  // republishes or refetches earlier progress, cannot.
+  // republishes or refetches earlier progress, cannot. Every disconnect advances the serial.
   let connectionSerial = 0;
   let restartWitness: { runId: string; connection: number } | null = null;
   let activeClient = gateway.snapshot.client;
@@ -195,9 +194,7 @@ export function createApplicationUpdateOverlays(
       updateReconciliationPending:
         runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running"),
       updateRunRestartScheduled:
-        connectedSource !== null &&
-        snapshot.updateRun?.status === "running" &&
-        snapshot.updateRun.phase === "restarting" &&
+        snapshot.updateRun?.phase === "restarting" &&
         restartWitness?.runId === snapshot.updateRun.runId &&
         restartWitness.connection === connectionSerial,
     };
@@ -260,11 +257,8 @@ export function createApplicationUpdateOverlays(
       invalidateFailureReport();
     }
     runId = run.runId;
-    if (
-      restartWitness?.runId !== run.runId &&
-      run.status === "running" &&
-      UPDATE_RUN_PHASES.indexOf(run.phase) < UPDATE_RUN_PHASES.indexOf("restarting")
-    ) {
+    // Phases only advance, so any other first sighting precedes the restart or follows it.
+    if (restartWitness?.runId !== run.runId && run.phase !== "restarting") {
       restartWitness = { runId: run.runId, connection: connectionSerial };
     }
     updateAttempt = null;
