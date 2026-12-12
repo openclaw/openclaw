@@ -541,6 +541,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           ...promptDeliveryFacts,
           messageToolAvailable: params.capabilityToolNames.has("message"),
           sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
+          privateCompletion: attempt.privateCompletion,
           requireExplicitMessageTarget: attempt.requireExplicitMessageTarget,
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),
