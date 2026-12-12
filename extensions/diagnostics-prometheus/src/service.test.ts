@@ -17,12 +17,9 @@ import {
   type TrustedExporterInternalDiagnostics,
 } from "./service.test-helpers.js";
 
-// HTTP scrapes here exercise an authorized operator; the exporter's scope guard is covered by
-// service.http-scope.test.ts.
-vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({
-    client: { connect: { scopes: ["operator.read"] } },
-  }),
+// mock-isolation: scrape metrics with read authority outside a Gateway request.
+vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
+  getGatewayRequestAuthorityV1: () => ({ scopes: ["operator.read"] }),
 }));
 
 const sessionList = {

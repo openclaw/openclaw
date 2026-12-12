@@ -11,6 +11,7 @@ import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   collectKnownSessionGroups,
+  groupSidebarSessionRows,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
 import { runSessionNavigationIntent } from "../lib/sessions/navigation-handoff.ts";
@@ -492,7 +493,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   };
 
   /** Collapsed zones keep full rows for true header counts and status dots. */
-  protected zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
+  zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
     if (this.sidebarSnapshot) {
       return this.readSnapshotNavigation(this.sidebarSnapshot);
     }
@@ -670,6 +671,15 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     );
   }
 
+  isUngroupedPromotion(session: SidebarRecentSession): boolean {
+    return (
+      !isSubagentSessionKey(session.key) &&
+      groupSidebarSessionRows([session], { grouping: this.effectiveSessionsGrouping() }).some(
+        (section) => section.id === "ungrouped" && section.rows.length > 0,
+      )
+    );
+  }
+
   findSidebarHovercardRowByKey(sessionKey: string) {
     return findSidebarHovercardRow(
       this,
@@ -679,9 +689,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   /** Personal windows retain their configured-agent scope while the chat selection changes. */
-  protected selectedAgentSessionRows(
-    navigationState: SidebarSessionNavigationState,
-  ): SidebarRecentSession[] {
+  selectedAgentSessionRows(navigationState: SidebarSessionNavigationState): SidebarRecentSession[] {
     if (this.sidebarSnapshot) {
       return this.readSnapshotNavigation(this.sidebarSnapshot).visibleRows;
     }
@@ -783,7 +791,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     return roster ? null : adoptedCatalogSessionKeys(this.visibleSessionCatalogs());
   }
 
-  private selectedAgentSessionResult(agentId = this.expandedAgentId()): SessionsListResult | null {
+  selectedAgentSessionResult(agentId = this.expandedAgentId()): SessionsListResult | null {
     const roster = this.rosterSessionSource;
     return roster ? roster.result : this.sessionData.resultForAgent(agentId);
   }

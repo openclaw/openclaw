@@ -61,6 +61,10 @@ of all workers. Startup logging never requests new worker samples.
 - Configure the log file path and level via `~/.openclaw/openclaw.json`: `logging.file`, `logging.level`.
 - The file format is one JSON object per line.
 
+Update and config previews print their diagnostics to the terminal without
+writing file logs. CLI argument and Gateway startup refusal messages also stay
+visible on the terminal.
+
 Default-directory safety checks, file writes, and rotation run in a lazily started worker, preserving queued record
 order without blocking the Gateway main thread on filesystem checks. Normal
 shutdown drains queued writes; forced process exit retains a synchronous rescue

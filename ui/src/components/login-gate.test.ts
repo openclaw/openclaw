@@ -72,6 +72,7 @@ describe("login gate failure recovery", () => {
     const element = await mountFailure("Gateway busy", "GATEWAY_BUSY");
     element.props = { ...element.props, reconnectPending: true, reconnectAt: Date.now() + 5_000 };
     await element.updateComplete;
+    expectText(element, "failure-title").toBe("Gateway is busy");
     const countdown = () => element.querySelector(".login-gate__retry")?.textContent;
     expect(countdown()).toBe("Retrying in 5s…");
 
