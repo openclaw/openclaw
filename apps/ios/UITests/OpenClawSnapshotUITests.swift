@@ -639,6 +639,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(self.app?.buttons["Molty"].waitForExistence(timeout: 5) == true)
         XCTAssertTrue(self.app?.buttons["Research"].waitForExistence(timeout: 5) == true)
         XCTAssertTrue(self.app?.buttons["Automation"].exists == true)
+        XCTAssertTrue(self.app?.buttons["Show all"].exists == true)
         self.attachScreenshot(named: "sidebar-agent-selector-open")
 
         self.app?.buttons["Research"].tap()
@@ -647,6 +648,30 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(self.app?.buttons["Molty"].waitForExistence(timeout: 5) == true)
         XCTAssertTrue(self.app?.buttons["Research"].exists == true)
         XCTAssertTrue(self.app?.buttons["Automation"].exists == true)
+    }
+
+    func testShowAllHidesMainChatUntilABotIsSelected() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone sidebar only")
+        let app = try self.launchPairedLiveGatewayApp(initialTab: "chat", initialDestination: "chat")
+        self.tapSidebarReveal(in: app)
+        let selector = app.buttons["RootTabs.Sidebar.AgentSelector"]
+        try XCTSkipUnless(selector.waitForExistence(timeout: 5), "Requires a multi-bot Gateway")
+        let originalBot = try XCTUnwrap(selector.value as? String)
+        let mainChat = app.buttons["RootTabs.Sidebar.Destination.chat"]
+        XCTAssertTrue(mainChat.exists)
+        selector.tap()
+        let showAll = app.buttons["Show all"]
+        XCTAssertTrue(showAll.waitForExistence(timeout: 5))
+        try XCTSkipUnless(showAll.isEnabled, "Requires a connected user profile")
+        showAll.tap()
+        XCTAssertTrue(app.staticTexts["My sessions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(mainChat.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["RootTabs.Sidebar.MorePages"].exists)
+        self.attachScreenshot(named: "sidebar-show-all-without-main-chat")
+
+        selector.tap()
+        app.buttons[originalBot].tap()
+        XCTAssertTrue(mainChat.waitForExistence(timeout: 5))
     }
 
     func testSidebarSlowEdgeDragOpensFromEveryRootDestination() throws {
