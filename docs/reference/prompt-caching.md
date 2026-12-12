@@ -367,9 +367,16 @@ one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at
 most 24, or 3 when the route has no prices. A wake that arrives after the cache
 may have expired sends nothing.
 
-When a session with a prompt of at least 50,000 tokens gets no prewarm, the
-Gateway logs `Prompt cache keep-warm skipped` with the reason and a hash of the
-session key, once per session until the reason changes.
+When a session whose last settled reply had a prompt of at least 50,000 tokens
+is ruled out by one of these reasons, the Gateway logs
+`Prompt cache keep-warm skipped` at info with the reason and a hash of the
+session key, once per session until the reason changes: `route changed`,
+`fast mode auto`, `model unavailable`, `near context limit`,
+`no known warmable lifetime`, `prewarm unsupported on the ultrafast tier` or
+`not interactive`. No settled reply (including a tool call still running), a
+non-embedded runtime and a lapsed wake log at debug only. A used-up prewarm
+budget and a provider backoff send nothing without a log line; the failed
+prewarm that starts a backoff logs a warning.
 
 The schedule comes from stored facts: the transcript's last reply and the
 session row's `promptCacheKeepWarm` record of the last prewarm (its time, route,
