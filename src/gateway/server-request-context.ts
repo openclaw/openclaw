@@ -7,6 +7,7 @@ import {
 import { getRuntimeConfig } from "../config/io.js";
 import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
+import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
 import { NODE_DESKTOP_SERVICE_CONTEXT } from "./desktop/node-source-context.js";
 import { invalidateGatewayDeviceRevocation } from "./device-revocation.js";
 import { ScopeUpgradeCoordinator } from "./device-scope-upgrade.js";
@@ -39,6 +40,7 @@ import { disconnectDisallowedGatewayPolicyClients } from "./server/ws-origin-pol
 import { invalidateGatewayPolicyClient } from "./server/ws-policy-close.js";
 import { resolveSessionRequestTargets } from "./session-request-targets.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
+import { bindWorkAccessStopOwner } from "./work-access-stop-owner.js";
 
 type GatewayCoreRuntime = Awaited<ReturnType<typeof startGatewayCoreRuntime>>;
 
@@ -626,5 +628,6 @@ export function createGatewayRequestContext(
     broadcastVoiceWakeRoutingChanged: runtime.broadcastVoiceWakeRoutingChanged,
     unavailableGatewayMethods: runtime.unavailableGatewayMethods,
   };
+  bindWorkAccessStopOwner(context, (selection) => stopWorkStartedBy(context, selection));
   return bindSessionRowProjection(context, runtime.getSessionRowProjection);
 }

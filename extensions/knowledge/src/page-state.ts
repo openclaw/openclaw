@@ -15,6 +15,7 @@ export type PageState = {
   expectedVault: string;
   settingsSection: KnowledgeLocation["section"];
   storesSnapshot: StoresSnapshot | undefined;
+  grantResult?: { agentId: string; revision: string; message: string };
   storeContextSignature: string;
   routeKey: string;
   scopeChecked: boolean;

@@ -785,6 +785,11 @@ commit grant orders the commit before later revocation; an earlier refusal rolls
 back. Callers must preserve committed or unknown outcomes and never replay them.
 Private file owners can use `runSqliteWorkerStoreWrite` with their own admission
 and lifetime; it does not supply the shared agent queue or lease.
+Its optional fifth argument, `{ beforeCommit }`, separates a one-use effect
+assertion from the repeatable lifetime assertion. The lifetime assertion still
+runs during queued dispatch and transaction/commit admission; `beforeCommit`
+runs only at the existing pre-COMMIT admission boundary. Omitting it preserves
+the existing behavior.
 
 `runSqliteWorkerStoreOperation(store, operation, undefined, assertCurrent)` retains
 one existing worker actor and checks the supplied authority through broker

@@ -181,6 +181,7 @@ export function prepareSessionMutationAuthorizationRequest(
       bindsProgressLifecycle ||
       bindsTalkTarget ||
       params.method === "chat.send" ||
+      params.method === "plugins.sessionAction" ||
       params.expectedTarget !== undefined,
     targetOwnership: {
       requireOwner:

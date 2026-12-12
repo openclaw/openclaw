@@ -358,7 +358,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
       // +7: approved channel command-source types and projection helpers (#214012).
       // +2: resolveVendorModelRow and VendorModelRow on vendor-model-row-runtime.
-      3973,
+      3975,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(

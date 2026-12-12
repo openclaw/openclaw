@@ -3,8 +3,12 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createKnowledgeService } from "./service.js";
-import { apiFor } from "./test-support.js";
+import {
+  adopt,
+  hostApi,
+  bindKnowledgeMemoryRuntimeForTest,
+  createKnowledgeServiceForTest as createKnowledgeService,
+} from "./test-support.js";
 
 /** A writable vault with owner-private tool and session contexts and a captured memory capability. */
 export async function memoryFixture(
@@ -31,34 +35,37 @@ export async function memoryFixture(
   const hooks: Record<string, any> = {};
   // Every registration per hook name; `hooks` keeps the last one.
   const hookList: Record<string, any[]> = {};
-  const api = apiFor(
-    base,
-    {
-      root,
-      statePath: path.join(base, "state.sqlite"),
-      vaultId,
-      publicationId,
-      operatorRead: true,
-      writesEnabled: true,
-      ...overrides,
-    },
-    {
-      extra: {
-        registerMemoryCapability(c: any) {
-          capability = c;
-        },
-        registerService(s: any) {
-          services.push(s);
-        },
-        on(name: string, handler: any) {
-          hooks[name] = handler;
-          (hookList[name] ??= []).push(handler);
-        },
+  const config = {
+    root,
+    statePath: path.join(base, "state.sqlite"),
+    vaultId,
+    publicationId,
+    operatorRead: true,
+    writesEnabled: true,
+    ...overrides,
+  };
+  const host = hostApi(base, {
+    extra: {
+      registerMemoryCapability(c: any) {
+        capability = {
+          ...c,
+          providerRuntime: bindKnowledgeMemoryRuntimeForTest(host.workAccess, c.providerRuntime),
+        };
       },
-      policy,
+      registerService(s: any) {
+        services.push(s);
+      },
+      on(name: string, handler: any) {
+        const bound = (...args: unknown[]) => host.workAccess.run(async () => handler(...args));
+        hooks[name] = bound;
+        (hookList[name] ??= []).push(bound);
+      },
     },
-  );
-  const service = createKnowledgeService(api);
+    policy: { operatorRead: config.operatorRead, writesEnabled: config.writesEnabled, ...policy },
+  });
+  const api = host.api;
+  adopt(host.stateRoot, "agent:main", config);
+  const service = createKnowledgeService(api, host.workAccess);
   const assertCurrent = () => {
     if (!active) {
       throw new Error("caller revoked");
@@ -111,6 +118,7 @@ export async function memoryFixture(
     service.recall({ ...fence(await current(target.id, {}, ctx)), set }, ctx);
   return {
     api,
+    workAccess: host.workAccess,
     service,
     services,
     hooks,

@@ -10,8 +10,10 @@ import type {
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
+import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import * as profiles from "../../state/user-profile-list.js";
 import { resolveBundledPluginPublicModulePath } from "../../test-utils/bundled-plugin-public-surface.js";
+import { dispatchGatewayRequestInProcessRaw } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import {
   createMemoryOperatorClient as cliClient,
@@ -81,6 +83,67 @@ beforeEach(() => {
 afterEach(resetPluginRuntimeStateForTest);
 
 describe("memory provider reads through Gateway dispatch", () => {
+  it.each([false, true])(
+    "consumes an opaque guard only at disclosure (refuse: %s)",
+    async (refuse) => {
+      const events: string[] = [];
+      let remaining = 1;
+      open.mockImplementation(async ({ context }) => {
+        events.push("open");
+        context.assertCurrent();
+        provider.search.mockImplementation(async () => {
+          context.assertCurrent();
+          events.push("search");
+          return searchPage;
+        });
+        provider.close.mockImplementation(async () => {
+          events.push("close");
+        });
+        return { provider };
+      });
+      let execution: Promise<void> | undefined;
+      const result = await dispatchGatewayRequestInProcessRaw(
+        "memory.search",
+        { agentId: "main", ...searchParams },
+        {
+          client: cliClient(),
+          context: {
+            getRuntimeConfig: () => config,
+            trackExecution: trackAsyncWork,
+            logGateway: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
+          } as unknown as Parameters<typeof handleGatewayRequest>[0]["context"],
+          sessionMutationCommitGuard: () => {
+            events.push("disclosure");
+            if (remaining === 0) {
+              throw new Error("memory disclosure guard was reused");
+            }
+            remaining -= 1;
+            if (refuse) {
+              throw new Error("memory disclosure refused");
+            }
+          },
+          onExecution: (pending) => {
+            execution = pending;
+          },
+        },
+      );
+      await execution;
+      expect.soft(events).toEqual(["open", "search", "disclosure", "close"]);
+      if (refuse) {
+        expect(result).toMatchObject({
+          ok: false,
+          payload: undefined,
+          error: { code: "UNAVAILABLE", message: "memory disclosure refused" },
+        });
+      } else {
+        expect(result).toMatchObject({
+          ok: true,
+          payload: { version: 2, agentId: "main", providerId: "records", ...searchPage },
+        });
+      }
+    },
+  );
+
   it("serves v2 search, get, and status to a token-authenticated operator.read client", async () => {
     const client = cliClient();
     const search = await call("memory.search", { ...searchParams, sources: ["memory"] }, client);

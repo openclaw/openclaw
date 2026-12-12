@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
   isAgentRunDirectAbortReason,
@@ -5,6 +6,7 @@ import {
 } from "../agents/run-termination.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
+import type { PluginJsonValue } from "../plugins/host-hook-json.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createAbortError } from "./abort-signal.js";
@@ -66,16 +68,47 @@ export type ExecRequestOwner = {
   cleanupUncertain: boolean;
 };
 
+export type ExecRequestWorkerTarget = Readonly<{
+  requester?: StartedWorkRequester;
+  runId: string;
+  placement: Readonly<
+    Pick<
+      import("../gateway/worker-environments/placement-record.js").WorkerSessionPlacementRecord,
+      | "state"
+      | "generation"
+      | "environmentId"
+      | "activeOwnerEpoch"
+      | "sessionId"
+      | "agentId"
+      | "sessionKey"
+    >
+  >;
+}>;
+
+export type ExecRequestAccessLossRegistration = {
+  readonly lineages: Set<WeakRef<ExecRequestAccessLossLineage>>;
+};
+
+export type ExecRequestAccessLossLineage = {
+  readonly remoteTargets: Map<string, ExecRequestWorkerTarget>;
+  readonly owners: Set<WeakRef<ExecRequestOwner>>;
+  readonly facts: Map<ExecRequestAccessLossRegistration, Map<string, PluginJsonValue>>;
+};
+
 type ExecRequestTurn = {
   identity: ExecRequestIdentity;
   owners: readonly ExecRequestOwner[];
+  identityOwners: readonly ExecRequestOwner[];
   /** The owners came from another request's events, such as a background exec completion. */
   continues: boolean;
 };
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.execRequestContext"), () => ({
   context: new AsyncContext<ExecRequestTurn>(Symbol.for("openclaw.execRequestContext.turn")),
+  invocation: new AsyncContext<() => void>(Symbol.for("openclaw.execRequestContext.invocation")),
   turns: new Set<ExecRequestTurn>(),
+  lineages: new WeakMap<ExecRequestOwner, ExecRequestAccessLossLineage>(),
+  dependencyOwners: new WeakMap<readonly ExecRequestOwner[], readonly ExecRequestOwner[]>(),
 }));
 const EVENT_OWNERS = Symbol.for("openclaw.execRequestEventOwners");
 type OwnedEvent = { [EVENT_OWNERS]?: readonly ExecRequestOwner[] };
@@ -128,19 +161,34 @@ export function bindExecRequestTurn(
   if (!turn || !matchesExecRequestTurn(turn.identity, identity)) {
     return undefined;
   }
+  const assertSourceCurrent = state.invocation.getStore();
   return (run) =>
-    withExecRequestTurn(
-      { identity: turn.identity, owners: turn.owners, continues: turn.continues },
-      run,
+    state.invocation.run(assertSourceCurrent, () =>
+      withExecRequestTurn(
+        {
+          identity: turn.identity,
+          owners: turn.owners,
+          identityOwners: turn.identityOwners,
+          continues: turn.continues,
+        },
+        run,
+      ),
     );
 }
 
 /** Opaque request ancestry retained by work admitted through a host capability. */
 export type ExecRequestCustody = Readonly<OwnedEvent>;
 
-function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
+function createExecRequestOwner(
+  identity: ExecRequestIdentity,
+  accessLossLineage: ExecRequestAccessLossLineage = {
+    owners: new Set(),
+    facts: new Map(),
+    remoteTargets: new Map(),
+  },
+): ExecRequestOwner {
   const controller = new AbortController();
-  return {
+  const owner: ExecRequestOwner = {
     identity: Object.freeze({ ...identity }),
     turnRunIds: new Set(identity.runId ? [identity.runId] : []),
     controller,
@@ -148,19 +196,123 @@ function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner
     pendingProcesses: new Map(),
     cleanupUncertain: false,
   };
+  state.lineages.set(owner, accessLossLineage);
+  accessLossLineage.owners.add(new WeakRef(owner));
+  return owner;
+}
+
+export function getExecRequestAccessLossLineage(
+  owner: ExecRequestOwner,
+): ExecRequestAccessLossLineage {
+  let lineage = state.lineages.get(owner);
+  if (!lineage) {
+    lineage = { owners: new Set([new WeakRef(owner)]), facts: new Map(), remoteTargets: new Map() };
+    state.lineages.set(owner, lineage);
+  }
+  return lineage;
+}
+
+export function currentExecRequestOwners(): readonly ExecRequestOwner[] | undefined {
+  return state.context.getStore()?.owners;
+}
+
+export function currentExecRequestDependencyOwners(): readonly ExecRequestOwner[] | undefined {
+  return state.context.getStore()?.identityOwners;
+}
+
+export function captureExecRequestSourceAssertion(): (() => void) | undefined {
+  return state.invocation.getStore();
+}
+
+function snapshotExecRequestOwners(
+  owners: readonly ExecRequestOwner[],
+  dependencyOwners = state.dependencyOwners.get(owners) ?? owners,
+): readonly ExecRequestOwner[] {
+  const snapshot = Object.freeze([...owners]);
+  state.dependencyOwners.set(snapshot, dependencyOwners);
+  return snapshot;
+}
+
+export function captureExecRequestContext(): <T>(run: () => T) => T {
+  const turn = state.context.getStore();
+  const assertSourceCurrent = state.invocation.getStore();
+  return (run) =>
+    state.invocation.run(assertSourceCurrent, () => (turn ? state.context.run(turn, run) : run()));
+}
+
+export function withExecRequestInvocation<T>(
+  identity: ExecRequestIdentity,
+  signal: AbortSignal | undefined,
+  run: () => Promise<T>,
+  assertSourceCurrent?: () => void,
+): Promise<T> {
+  const inheritedSource = state.invocation.getStore();
+  const source = assertSourceCurrent
+    ? inheritedSource && inheritedSource !== assertSourceCurrent
+      ? () => {
+          inheritedSource();
+          assertSourceCurrent();
+        }
+      : assertSourceCurrent
+    : inheritedSource;
+  const invoke = () => state.invocation.run(source, run);
+  const outer = state.context.getStore();
+  if (
+    outer &&
+    (identity.agentId === undefined ||
+      identity.sessionKey === undefined ||
+      identity.sessionId === undefined ||
+      identity.storePath === undefined ||
+      (identity.agentId === outer.identity.agentId &&
+        identity.sessionKey === outer.identity.sessionKey &&
+        identity.sessionId === outer.identity.sessionId &&
+        sameSessionTranscriptStorePath(identity.storePath, outer.identity.storePath)))
+  ) {
+    return invoke();
+  }
+  const admitted = { ...identity, runId: identity.runId ?? randomUUID() };
+  const nested = outer && createExecRequestOwner(admitted);
+  return withExecRequestTurn(
+    {
+      identity: admitted,
+      ...(outer && nested ? { owners: [...outer.owners, nested], identityOwners: [nested] } : {}),
+      abortSignal: signal,
+    },
+    invoke,
+  );
 }
 
 /** Explicit services retain their requester with a lifetime independent of ordinary Stop. */
 export function forkExecRequestOwners(
   owners: readonly ExecRequestOwner[] | undefined,
 ): readonly ExecRequestOwner[] | undefined {
-  return owners?.map((owner) => {
-    const fork = createExecRequestOwner(owner.identity);
+  if (!owners) {
+    return undefined;
+  }
+  const dependencies = state.dependencyOwners.get(owners) ?? owners;
+  const forks = owners.map((owner) => {
+    const source = getExecRequestAccessLossLineage(owner);
+    const lineage: ExecRequestAccessLossLineage = {
+      owners: new Set(),
+      facts: new Map(
+        [...source.facts].map(([registration, facts]) => [registration, new Map(facts)]),
+      ),
+      remoteTargets: source.remoteTargets,
+    };
+    const fork = createExecRequestOwner(owner.identity, lineage);
+    for (const registration of lineage.facts.keys()) {
+      registration.lineages.add(new WeakRef(lineage));
+    }
     if (owner.signal.aborted) {
       fork.controller.abort(owner.signal.reason);
     }
     return fork;
   });
+  state.dependencyOwners.set(
+    forks,
+    forks.filter((_fork, index) => dependencies.includes(owners[index]!)),
+  );
+  return forks;
 }
 
 /** Capture at tool construction; explicit services fork the original access-loss lifetime. */
@@ -210,7 +362,9 @@ export function captureExecRequestCustody(
   identity: ExecRequestIdentity,
 ): ExecRequestCustody | undefined {
   const owners = captureExecRequestOwners(identity);
-  return owners?.length ? Object.freeze({ [EVENT_OWNERS]: Object.freeze([...owners]) }) : undefined;
+  return owners?.length
+    ? Object.freeze({ [EVENT_OWNERS]: snapshotExecRequestOwners(owners) })
+    : undefined;
 }
 
 /** Selection retains owner references, including their admitted continuation aliases. */
@@ -240,7 +394,7 @@ export function activeExecRequestOwners(
 ): ExecRequestOwner[] {
   return Array.from(
     new Set(
-      [...state.turns].flatMap(({ identity, owners }) => {
+      [...state.turns].flatMap(({ identity, owners, identityOwners }) => {
         const active =
           (target.runId === undefined || identity.runId === target.runId) &&
           (target.sessionKey === undefined || identity.sessionKey === target.sessionKey) &&
@@ -256,7 +410,7 @@ export function activeExecRequestOwners(
           // inherits the request's actor and protections at its current location.
           const current = hasBoundActor ? identity : { ...owner.identity, ...identity };
           return (
-            (active && accept(current)) ||
+            (active && identityOwners.includes(owner) && accept(current)) ||
             (execRequestMatches(owner, target) && accept(owner.identity))
           );
         });
@@ -319,9 +473,11 @@ export async function withExecRequestTurn<T>(
   params: {
     identity: ExecRequestIdentity;
     owners?: readonly ExecRequestOwner[];
+    identityOwners?: readonly ExecRequestOwner[];
     /** The owners came from another request's events; hooks then report them as ancestry. */
     continues?: boolean;
     abortSignal?: AbortSignal;
+    bindCustody?: (custody: ExecRequestCustody) => void;
   },
   run: () => Promise<T>,
 ): Promise<T> {
@@ -331,15 +487,26 @@ export async function withExecRequestTurn<T>(
   const identity = sameTurn?.identity ?? params.identity;
   const inherited = params.owners ?? sameTurn?.owners;
   const owners = inherited?.length ? inherited : [createExecRequestOwner(identity)];
+  const identityOwners =
+    params.identityOwners ??
+    state.dependencyOwners.get(owners) ??
+    (params.owners ? undefined : sameTurn?.identityOwners) ??
+    owners;
+  state.dependencyOwners.set(owners, identityOwners);
   for (const owner of owners) {
     owner.signal.throwIfAborted();
-    if (params.identity.runId) {
+    if (params.identity.runId && identityOwners.includes(owner)) {
       owner.turnRunIds.add(params.identity.runId);
     }
   }
+  const custody = Object.freeze({
+    [EVENT_OWNERS]: snapshotExecRequestOwners(owners, identityOwners),
+  });
+  params.bindCustody?.(custody);
   const turn = {
     identity,
     owners,
+    identityOwners,
     continues: params.continues ?? sameTurn?.continues ?? false,
   };
   const stop = () => {
@@ -347,9 +514,9 @@ export async function withExecRequestTurn<T>(
     // Handler retirement and inherited event cancellation preserve other owners.
     const reason: unknown = params.abortSignal?.reason;
     if (isAgentRunRestartAbortReason(reason)) {
-      cancelExecRequestOwners(owners, reason);
+      cancelExecRequestOwners(identityOwners, reason);
     } else if (isAgentRunDirectAbortReason(reason)) {
-      cancelExecRequestOwners(owners);
+      cancelExecRequestOwners(identityOwners);
     }
   };
   state.turns.add(turn);
@@ -389,8 +556,22 @@ export function withExecRequestOwners<T extends object>(
 }
 
 export function readExecRequestOwners(value: object): readonly ExecRequestOwner[] | undefined {
-  // SAFETY: withExecRequestOwners is the only symbol writer; JSON input cannot carry it.
+  // SAFETY: withExecRequestOwners and bindExecRequestCustody are the symbol writers; JSON input cannot carry it.
   return (value as OwnedEvent)[EVENT_OWNERS];
+}
+
+export function bindExecRequestCustody(value: object, custody: ExecRequestCustody): void {
+  Object.defineProperty(value, EVENT_OWNERS, {
+    value: custody[EVENT_OWNERS],
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
+export function readExecRequestCustody(value: object): ExecRequestCustody | undefined {
+  const owners = readExecRequestOwners(value);
+  return owners?.length ? Object.freeze({ [EVENT_OWNERS]: owners }) : undefined;
 }
 
 export function execRequestAbortSignal(

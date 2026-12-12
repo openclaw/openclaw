@@ -5,7 +5,6 @@ import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { LoadedRecord } from "./model.js";
-import { createKnowledgeService } from "./service.js";
 import {
   appendActivity,
   sessionActivity,
@@ -14,6 +13,7 @@ import {
 } from "./session-activity.js";
 import { KnowledgeStorage } from "./storage.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   hostApi,
   toolContext,
   operatorContext,

@@ -1,5 +1,12 @@
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
+import {
+  currentExecRequestOwners,
+  getExecRequestAccessLossLineage,
+  matchesExecRequestTurn,
+  type ExecRequestWorkerTarget,
+} from "../../infra/exec-request-context.js";
 import { NODE_WORKER_WORKSPACE_EXEC_COMMAND } from "../../infra/node-commands.js";
 import {
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
@@ -24,6 +31,7 @@ import {
   NodeWorkerPublicationConflictError,
 } from "../../worker/node-workspace-transfer-protocol.js";
 import { sameWorkerBuild } from "../../worker/worker-build-identity.js";
+import type { NodeWorkerProcessesChanged } from "../../worker/worker-process-observation.js";
 import {
   isWorkerGitInspectionCommand,
   NODE_WORKSPACE_GIT_INSPECTION_COMMAND,
@@ -56,6 +64,7 @@ import {
   type NodeWorkerWorkspaceBindingResolver,
 } from "./node-worker-workspace-drain.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
+import { matchesWorkerPlacementTarget } from "./placement-target.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import {
@@ -105,6 +114,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
   };
   let resolveWorkspaceBinding: NodeWorkerWorkspaceBindingResolver | undefined;
   const gatewayNamespace = nodeWorkerGatewayNamespace(options.gatewayDeviceId);
+  const observeProcesses = createNodeWorkerProcessObserver({ ...options, gatewayNamespace });
 
   const hasDurableBinding = (entry: NodeTunnelEntry): boolean => {
     const current = options.getEnvironment(entry.environmentId);
@@ -124,6 +134,95 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
 
   const isEnvironmentOwner = (entry: NodeTunnelEntry): boolean =>
     hasDurableBinding(entry) && isLiveEntry(entry);
+
+  const refreshProcessCustody = (
+    binding: NodeWorkerProcessesChanged,
+    assertCurrent: () => void,
+  ): Promise<void> => {
+    const sessionView = captureSessionEntryView(binding, ["sessionId"]);
+    const entry = entries.get(binding.environmentId);
+    if (
+      !entry ||
+      entry.ownerEpoch !== binding.ownerEpoch ||
+      !sessionView.matches({ sessionId: entry.sessionId }) ||
+      entry.launchTasks.size > 0 ||
+      !entry.requestOwners.size
+    ) {
+      return Promise.resolve();
+    }
+    const matches = (target: ExecRequestWorkerTarget) =>
+      sessionView.matches(target.placement) &&
+      matchesWorkerPlacementTarget(target.placement, {
+        state: "active",
+        generation: binding.placementGeneration,
+        environmentId: binding.environmentId,
+        activeOwnerEpoch: binding.ownerEpoch,
+      });
+    const owners = [...entry.requestOwners];
+    const targets = new Set(
+      owners.flatMap((owner) =>
+        [...getExecRequestAccessLossLineage(owner).remoteTargets.values()].filter(matches),
+      ),
+    );
+    const current = () => {
+      assertCurrent();
+      if (!isEnvironmentOwner(entry)) {
+        throw new Error("Remote process custody owner changed");
+      }
+    };
+    const operation = (async () => {
+      const absent = new Set<ExecRequestWorkerTarget>();
+      const observed = new Map<string, Set<string>>();
+      for (const target of targets) {
+        if (!target.requester) {
+          continue;
+        }
+        const requester = target.requester.gatewayAccessGrant
+          ? { gatewayAccessGrant: target.requester.gatewayAccessGrant }
+          : { profileId: target.requester.profileId };
+        const key = JSON.stringify(requester);
+        let runs = observed.get(key);
+        if (!runs) {
+          const result = await observeProcesses(
+            {
+              ...binding,
+              expectedBundleHash: entry.expectedBuild.bundleHash,
+              operation: { action: "list-requesters", requester },
+            },
+            current,
+          );
+          if (!("requesters" in result)) {
+            throw new Error("Worker did not return retained requesters");
+          }
+          runs = new Set(result.requesters.map((source) => source.runId));
+          observed.set(key, runs);
+        }
+        if (!runs.has(target.runId)) {
+          absent.add(target);
+        }
+      }
+      current();
+      for (const owner of owners) {
+        const lineage = getExecRequestAccessLossLineage(owner);
+        for (const [key, target] of lineage.remoteTargets) {
+          if (absent.has(target)) {
+            lineage.remoteTargets.delete(key);
+          }
+        }
+        const retained = [...lineage.remoteTargets.values()].filter(
+          (target) =>
+            target.placement.environmentId === entry.environmentId &&
+            target.placement.activeOwnerEpoch === entry.ownerEpoch &&
+            sessionView.matches(target.placement),
+        );
+        if (!retained.length) {
+          entry.requestOwners.delete(owner);
+        }
+      }
+    })();
+    entry.workspaceTasks.add(operation);
+    return operation.finally(() => entry.workspaceTasks.delete(operation));
+  };
 
   const readPreparation = (entry: NodeTunnelEntry) =>
     readWorkerProjectPreparation(
@@ -408,6 +507,22 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           throw new Error("remote-exec environments do not launch embedded worker turns");
         }
         const { plan, turnClaim: claim } = request;
+        const requestOwners = currentExecRequestOwners() ?? [];
+        for (const owner of requestOwners) {
+          if (
+            [...getExecRequestAccessLossLineage(owner).remoteTargets.values()].some(
+              (target) =>
+                matchesExecRequestTurn(
+                  { runId: target.runId, sessionId: target.placement.sessionId },
+                  claim,
+                ) &&
+                target.placement.environmentId === entry.environmentId &&
+                target.placement.activeOwnerEpoch === entry.ownerEpoch,
+            )
+          ) {
+            entry.requestOwners.add(owner);
+          }
+        }
         const isDispatchAuthorized = Object.assign(() => {
           request.assertCurrent?.();
           return (
@@ -440,6 +555,22 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           return nodeWorkerSpawnResultFromReceipt(await operation);
         } finally {
           entry.launchTasks.delete(operation);
+          for (const owner of requestOwners) {
+            if (getExecRequestAccessLossLineage(owner).facts.size === 0) {
+              entry.requestOwners.delete(owner);
+            }
+          }
+          void refreshProcessCustody(
+            {
+              environmentId: entry.environmentId,
+              ownerEpoch: entry.ownerEpoch,
+              sessionId: entry.sessionId,
+              placementGeneration: claim.placementGeneration,
+            },
+            () => {},
+          ).catch((error: unknown) =>
+            tunnelLog.warn(`Remote process custody remains retained: ${boundedWorkerError(error)}`),
+          );
         }
       },
       stop: async () => {
@@ -505,6 +636,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         );
       }
       if (reason !== "provider-destroying") {
+        entry.requestOwners?.clear();
         retiredEntries.delete(entry);
       }
     })().finally(() => {
@@ -552,7 +684,8 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
   }
 
   return {
-    observeProcesses: createNodeWorkerProcessObserver({ ...options, gatewayNamespace }),
+    observeProcesses,
+    refreshProcessCustody,
     async runSessionCommand(
       binding: { environmentId: string; ownerEpoch: number; sessionId: string; sessionKey: string },
       command: WorkerWorkspaceCommand,
@@ -642,6 +775,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         expectedBuild: request.expectedBuild,
         abortController: new AbortController(),
         launchTasks: new Set(),
+        requestOwners: new Set(),
         workspaceTasks: new Set(),
         nativeWorkspaceLeases: new Map(),
         readiness,

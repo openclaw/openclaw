@@ -9,8 +9,8 @@ import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { sampleVaultRoot } from "./plugin-files.js";
 import { RealVault } from "./real-vault.js";
-import { createKnowledgeService } from "./service.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   accessFor,
   apiFor,
   createVault,
@@ -227,19 +227,18 @@ it("operator browsing honors the role's agent ceiling and needs an administrator
   ).toBe(true);
 });
 
-it("a role or roster change after admission refuses the operator read before disclosure", async () => {
+it("a role or roster change applies to the next operator read", async () => {
   const f = await fixture();
-  // Live host checks: admission sees the old policy, every later recheck the new one.
   let checks = 0;
   const changed = () => checks++ > 0;
   const withClient = (client: Record<string, unknown>) => operatorWith(f, client);
-  await expect(
-    f.service.records_detail({}, withClient({ allowsAgent: () => !changed() })),
-  ).rejects.toThrow();
+  const role = withClient({ allowsAgent: () => !changed() });
+  expect(JSON.stringify(await f.service.records_detail({}, role))).toMatch(/PRIVATE SENTINEL/);
+  await expect(f.service.records_detail({}, role)).rejects.toThrow(/does not include agent/);
   checks = 0;
-  await expect(
-    f.service.records_detail({}, withClient({ isSharedGateway: changed })),
-  ).rejects.toThrow();
+  const roster = withClient({ isSharedGateway: changed });
+  expect(JSON.stringify(await f.service.records_detail({}, roster))).toMatch(/PRIVATE SENTINEL/);
+  await expect(f.service.records_detail({}, roster)).rejects.toThrow(/requires an administrator/);
 });
 
 it("empty conversation scope returns an empty catalog, without creating files or reading private ontology", async () => {
@@ -294,17 +293,17 @@ it("identity replacement, generation rollback/mismatch, and missing manifest nev
   await expect(f.service.records_detail({}, f.owner)).rejects.toThrow(/identity/);
 });
 
-it("authority and identity are rechecked after asynchronous reads", async () => {
+it("latched Stop and identity are checked after asynchronous reads", async () => {
   const f = await fixture(),
-    real = new RealVault(f.config, f.store);
+    real = new RealVault(f.config, f.store),
+    stopped = new AbortController();
   await expect(
-    real.run(accessFor(f.owner), async (vault) => {
+    real.run(accessFor({ ...f.owner, signal: stopped.signal }), async (vault) => {
       const result = await vault.list({});
-      f.owner.tool.memoryAudience = conversation(f.sessionId);
+      stopped.abort(new Error("authority revoked"));
       return result;
     }),
   ).rejects.toThrow(/authority/);
-  f.owner.tool.memoryAudience = { kind: "owner-private", agentId: "main" };
   await expect(
     real.run(accessFor(f.owner), async (vault) => {
       const result = await vault.list({});

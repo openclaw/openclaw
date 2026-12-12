@@ -88,22 +88,14 @@ export async function openPrivatePartition(stores: Stores, ctx: HookContext) {
   // Grants live in the registry; the first turn after a restart waits for it.
   await stores.ensure();
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
-  // An ungranted conversation gets nothing. A grant made or revoked mid-session
-  // changes the prompt on the next turn: the owner's change is the invalidation.
-  if (!principal().sessionPrivate) {
-    return undefined;
-  }
   // Reading never provisions: an agent without a store has nothing to read.
   const opened = await stores.open(principal, { provision: false });
   if (opened.kind !== "ready") {
     return undefined;
   }
-  // A grant revoked while the store opened pins a conversation principal; only
-  // a principal pinned to the private partition may read it here.
-  if (opened.access.scope.visibility !== "private") {
-    return undefined;
-  }
-  return opened;
+  return opened.runtime.admit(opened.admit, async (access) =>
+    access.scope.visibility === "private" ? { ...opened, access } : undefined,
+  );
 }
 
 /** Reads the rendered standing index for a session that reads the private

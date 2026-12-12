@@ -12,12 +12,15 @@ import {
 } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import * as profiles from "../../state/user-profile-list.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "../methods/registry.js";
 import { READ_SCOPE, WRITE_SCOPE, type OperatorScope } from "../operator-scopes.js";
+import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { pluginHostHookHandlers } from "./plugin-host-hooks.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
@@ -25,6 +28,90 @@ describe("plugin host hook registry ownership", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await clearActivePluginRegistry();
+  });
+
+  it("keeps an admitted action's agent ceiling while a fresh request sees a widening", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      let cfg = rolePolicyConfig(["main"]);
+      let shared = false;
+      let effectCalls = 0;
+      const client = roleClient("write", "plugin-resource-ceiling");
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { config, registry } = createPluginRegistryFixture();
+      const pluginId = "held-resource-action";
+      registerTestPlugin({
+        config,
+        registry,
+        record: createPluginRecord({ id: pluginId }),
+        register(api) {
+          api.session.controls.registerSessionAction({
+            id: "read",
+            handler: async ({ client: caller }) => {
+              expect(effectCalls).toBe(0);
+              entered.resolve();
+              await release.promise;
+              caller?.assertCurrent?.();
+              return {
+                result: {
+                  research: caller?.allowsAgent?.("research") ?? null,
+                  shared: caller?.isSharedGateway?.() ?? null,
+                },
+              };
+            },
+          });
+        },
+      });
+      const owner = createPluginRegistryOwner(registry.registry);
+      setActivePluginRegistry(registry.registry);
+      const methodRegistry = createGatewayMethodRegistry(
+        createCoreGatewayMethodDescriptors(pluginHostHookHandlers),
+        registry.registry,
+      );
+      vi.spyOn(profiles, "hasMultipleResidentSessionSharingIdentities").mockImplementation(
+        () => shared,
+      );
+      const dispatch = async () => {
+        effectCalls = 0;
+        const respond = vi.fn();
+        await handleGatewayRequest({
+          req: {
+            id: "held-action",
+            type: "req",
+            method: "plugins.sessionAction",
+            params: { pluginId, actionId: "read" },
+          },
+          methodRegistry,
+          client,
+          isWebchatConnect: () => false,
+          sessionMutationCommitGuard: () => {
+            if (++effectCalls > 1) {
+              throw new Error("effect already consumed");
+            }
+          },
+          respond,
+          context: {
+            ...createDirectChatContext({ getRuntimeConfig: () => cfg }),
+            getGatewayMethodRegistry: () => methodRegistry,
+          },
+        });
+        expect(effectCalls).toBe(1);
+        return respond.mock.calls[0]?.[1];
+      };
+      try {
+        const held = dispatch();
+        await entered.promise;
+        cfg = rolePolicyConfig(["main", "research"]);
+        shared = true;
+        release.resolve();
+        expect(await held).toMatchObject({ result: { research: false, shared: false } });
+        expect(await dispatch()).toMatchObject({ result: { research: true, shared: true } });
+      } finally {
+        release.resolve();
+        await owner.close();
+        await disposePluginRegistryInstances(registry.registry);
+      }
+    });
   });
 
   it.each([
@@ -86,7 +173,6 @@ describe("plugin host hook registry ownership", () => {
         createCoreGatewayMethodDescriptors(pluginHostHookHandlers),
         local,
       );
-      // Session actions receive live owner-policy checks, not dispatch-time snapshots.
       vi.spyOn(profiles, "hasMultipleResidentSessionSharingIdentities").mockImplementation(
         () => shared,
       );
@@ -118,7 +204,7 @@ describe("plugin host hook registry ownership", () => {
                 result: {
                   label: "Local registry",
                   sharedBefore: false,
-                  sharedAfter: true,
+                  sharedAfter: false,
                   allowsMain: true,
                   callerCurrentAfter: true,
                 },

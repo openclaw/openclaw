@@ -4,10 +4,12 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
+import type { SqliteWorkerStore } from "openclaw/plugin-sdk/sqlite-runtime";
 import { expect, it, vi } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
 import { attachWorkspaceFile } from "./attachment-file.js";
 import { RegistryClient } from "./registry-client.js";
+import type { RegistryOperations } from "./registry-host.js";
 import { StoreRuntime } from "./store-runtime.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
@@ -28,6 +30,8 @@ vi.mock("openclaw/plugin-sdk/resource-profile", async (importOriginal) => ({
 
 const dirs = useTestTempDirs();
 const workerOf = (client: object) => Reflect.get(client, "worker") as Worker | undefined;
+const registryStore = (client: RegistryClient) =>
+  Reflect.get(client, "worker") as Promise<SqliteWorkerStore<RegistryOperations>> | undefined;
 function idleClock() {
   vi.mocked(getResourceProfile).mockReturnValue("lean");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -189,20 +193,19 @@ it("registry retirement preserves facts, excludes pending RPCs and joins exit be
   afterTest(() => release.resolve());
   afterTest(() => registry.dispose());
   const snapshot = await registry.load(),
-    worker = workerOf(registry)!;
+    worker = await registryStore(registry)!;
   await vi.advanceTimersByTimeAsync(59_999);
-  expect(workerOf(registry)).toBe(worker);
+  expect(await registryStore(registry)).toBe(worker);
   const pending = registry.call("maintenance", { nextRunAt: 123 });
   // Synchronous advancement cannot deliver the real worker's pending reply.
   vi.advanceTimersByTime(60_001);
-  expect(workerOf(registry)).toBe(worker);
+  expect(await registryStore(registry)).toBe(worker);
   await pending;
-  const terminate = worker.terminate.bind(worker);
-  const closing = vi.spyOn(worker, "terminate").mockImplementation(async () => {
-    const code = await terminate();
+  const close = worker.close.bind(worker);
+  const closing = vi.spyOn(worker, "close").mockImplementation(async () => {
+    await close();
     exited.resolve();
     await release.promise;
-    return code;
   });
   afterTest(() => closing.mockRestore());
   await vi.advanceTimersByTimeAsync(60_000);
@@ -210,11 +213,11 @@ it("registry retirement preserves facts, excludes pending RPCs and joins exit be
   expect(registry.current).toBe(snapshot);
   const next = registry.call("maintenance"),
     concurrent = registry.load();
-  expect(workerOf(registry), "no replacement before termination settles").toBeUndefined();
+  expect(registryStore(registry), "no replacement before termination settles").toBeUndefined();
   release.resolve();
   expect(await next).toEqual({ nextRunAt: 123 });
   expect(await concurrent).toEqual(snapshot);
-  expect(worker.threadId).toBe(-1);
-  expect(workerOf(registry)).not.toBe(worker);
+  await expect(worker.execute({ type: "snapshot", input: [] })).rejects.toThrow();
+  expect(await registryStore(registry)).not.toBe(worker);
   expect(closing).toHaveBeenCalledOnce();
 });

@@ -1,7 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { getAgentCommandAdmissionFacts } from "../../agents/agent-command-admission-facts.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
+import { withExecRequestInvocation } from "../../infra/exec-request-context.js";
+import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
 import { withPluginRuntimeGatewayContextResolver as withGateway } from "../../plugins/runtime/gateway-request-scope.js";
+import { bindPluginWorkAccessPolicy } from "../../plugins/work-access-policy-registration.js";
+import type { PluginWorkAccessLifetime } from "../../plugins/work-access-policy.types.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   captureSessionTarget,
@@ -13,8 +17,11 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import type { GatewayContextResolver } from "../server-methods/types.js";
+import { bindWorkAccessStopOwner } from "../work-access-stop-owner.js";
 import { createTalkClientAgentRuntime } from "./client-agent-runtime.js";
 import type { TalkClientRunAuthority } from "./client-run-authority.js";
 
@@ -193,6 +200,64 @@ function consultation(runId = "synthetic-bound-run", sessionKey = "agent:main:bi
     },
   };
 }
+
+it("stops the exact registered Talk source when its Knowledge access is removed", async () => {
+  const fixture = consultation("synthetic-knowledge-run", "agent:main:knowledge-proof");
+  const unaffected = consultation("synthetic-other-run", "agent:main:other-knowledge-proof");
+  const context = createDirectChatContext({ getRuntimeConfig: () => ({}) });
+  bindWorkAccessStopOwner(context, (selection) => stopWorkStartedBy(context, selection));
+  let access!: PluginWorkAccessLifetime<{ sessionKey: string; access: "read" }>;
+  bindPluginWorkAccessPolicy<{ sessionKey: string; access: "read" }>(
+    {
+      version: 1,
+      bindLifetime: (lifetime) => {
+        access = lifetime;
+      },
+    },
+    createOwnedTestInstance("knowledge-talk-proof"),
+    () => context,
+  );
+  const entered = createDeferredCore<ReturnType<typeof access.attach>>();
+  const release = createDeferredCore();
+  model.run.mockImplementation(async (received: AgentCommandGatewayIngressOpts) => {
+    const dependency = await withExecRequestInvocation(
+      { agentId: received.agentId },
+      received.abortSignal,
+      async () => access.attach({ sessionKey: fixture.request.sessionKey, access: "read" }),
+    );
+    entered.resolve(dependency);
+    await Promise.race([
+      release.promise,
+      new Promise<void>((resolve) => {
+        if (received.abortSignal?.aborted) {
+          resolve();
+        } else {
+          received.abortSignal?.addEventListener("abort", () => resolve(), { once: true });
+        }
+      }),
+    ]);
+    return { payloads: [], meta: { durationMs: 0 } };
+  });
+  const running = fixture.runtime.runEmbeddedAgent(fixture.request);
+  void running.catch(() => {});
+  try {
+    const dependency = await entered.promise;
+    await expect(
+      access.stopLostAccess(
+        (facts) => facts.sessionKey === fixture.request.sessionKey,
+        "access-removed",
+      ),
+    ).resolves.toEqual({ status: "stopped" });
+    expect(dependency.signal.aborted).toBe(true);
+    expect(unaffected.registration.controller.signal.aborted).toBe(false);
+    expect(fixture.registration.controller.signal.aborted).toBe(true);
+  } finally {
+    release.resolve();
+    fixture.close();
+    unaffected.close();
+    await Promise.allSettled([running]);
+  }
+});
 
 it.each([
   "missing",

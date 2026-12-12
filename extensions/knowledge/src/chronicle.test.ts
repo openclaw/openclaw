@@ -8,10 +8,10 @@ import { stringify } from "yaml";
 import type { SinceInput, TimelineInput } from "./chronicle-contract.js";
 import { contract } from "./contract.js";
 import type { CorrectInput } from "./mutation-contract.js";
-import { createKnowledgeService } from "./service.js";
 import { returnedRecords } from "./session-activity.js";
 import { dateInterval, timeBounds } from "./temporal-query.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   hostApi,
   storeFixture,
   toolContext,

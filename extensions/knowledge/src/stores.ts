@@ -1,13 +1,15 @@
 import path from "node:path";
 import type { Worker } from "node:worker_threads";
 import { listAgentIds, tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginApi, PluginWorkAccessLifetime } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import {
   maintenancePrincipal,
-  pinPrincipal,
+  admitPrincipal,
+  type KnowledgeAccessFacts,
   type Partition,
   type Principal,
+  type PrincipalResolver,
   type VaultAccess,
 } from "./access.js";
 import { RegistryClient } from "./registry-client.js";
@@ -42,13 +44,14 @@ const denied = () =>
   new Error("Knowledge access unavailable: trusted agent/session authority is required.");
 /** A store resolved for use, or the reason it cannot be used yet. */
 export type Opened =
-  | { kind: "ready"; runtime: StoreRuntime; access: VaultAccess; binding: string }
+  | { kind: "ready"; runtime: StoreRuntime; admit: () => VaultAccess; binding: string }
   | (Principal & {
       kind: Exclude<StoreState, "ready">;
       binding?: string;
       message: string;
     });
-type Host = Pick<OpenClawPluginApi, "runtime">;
+type Host = Pick<OpenClawPluginApi, "runtime" | "registerWorkAccessPolicy">;
+type KnowledgeWorkAccessFacts = KnowledgeAccessFacts | { kind: "operation" };
 const NO_GRANTS: ConversationGrants = Object.freeze({});
 type RecallOperation =
   | "memoryCandidates"
@@ -63,6 +66,14 @@ type RecallInput<Op extends RecallOperation> = Parameters<StorageOperations[Op]>
  * registry bindings; each physical store gets one lazily started runtime. */
 export class Stores {
   readonly registry: RegistryClient;
+  private access!: PluginWorkAccessLifetime<KnowledgeWorkAccessFacts>;
+  private readonly grantStops = new WeakMap<
+    RegistrySnapshot,
+    ReturnType<PluginWorkAccessLifetime<KnowledgeAccessFacts>["stopLostAccess"]>
+  >();
+  grantStop(snapshot: RegistrySnapshot) {
+    return this.grantStops.get(snapshot) ?? Promise.resolve({ status: "stopped" as const });
+  }
   /** One activation per service lifetime, including use of cached registry facts. */
   onFirstUse?: () => void;
   private readonly runtimes = new Map<string, StoreRuntime>();
@@ -85,8 +96,33 @@ export class Stores {
     readonly policy: Policy,
     private readonly changed: () => void,
   ) {
-    this.registry = new RegistryClient(() =>
-      path.join(api.runtime.state.resolveStateDir(), "knowledge"),
+    api.registerWorkAccessPolicy<KnowledgeWorkAccessFacts>({
+      version: 1,
+      bindLifetime: (lifetime) => {
+        this.access = lifetime;
+      },
+    });
+    this.registry = new RegistryClient(
+      () => path.join(api.runtime.state.resolveStateDir(), "knowledge"),
+      (before, after) => {
+        if (!before || grantsRevision(before.grants) === grantsRevision(after.grants)) {
+          return;
+        }
+        const satisfies = (section: ConversationGrants, facts: KnowledgeWorkAccessFacts) => {
+          if ("kind" in facts) {
+            return false;
+          }
+          const grant = coveringGrant(section, facts.sessionKey);
+          return grant === "read-write" || (grant === "read" && facts.access === "read");
+        };
+        this.grantStops.set(
+          after,
+          this.access.stopLostAccess(
+            (facts) => satisfies(before.grants, facts) && !satisfies(after.grants, facts),
+            "access-reduced",
+          ),
+        );
+      },
     );
   }
 
@@ -108,6 +144,15 @@ export class Stores {
         forget();
         await worker.terminate();
       }
+    };
+  }
+  admitOperation(): () => void {
+    const epoch = this.epoch;
+    const dependency = this.access.attach({ kind: "operation" });
+    return () => {
+      this.assertLive(epoch);
+      this.registry.assertAvailable();
+      dependency.assertActive();
     };
   }
   private takePreparedWorker = () => {
@@ -144,12 +189,8 @@ export class Stores {
     }
     return this.memo;
   }
-  /** Owner conversation grants, as the registry last published them. A grant
-   * selects a partition of an agent's own store, never a physical store, and
-   * every principal re-resolves it at each live check, so a change applies as
-   * soon as its registry write returns. Empty until the registry first loads;
-   * every store resolution awaits that load first. */
   grants(): { revision: string; section: ConversationGrants } {
+    this.registry.assertAvailable();
     const section = this.registry.current?.grants ?? NO_GRANTS;
     if (this.grantsMemo?.section !== section) {
       this.grantsMemo = { section, revision: grantsRevision(section) };
@@ -176,7 +217,7 @@ export class Stores {
     const firstUse = this.onFirstUse;
     this.onFirstUse = undefined;
     firstUse?.();
-    if (!this.registry.current) {
+    if (!this.registry.current || this.registry.failure) {
       await this.registry.load();
     }
     if (this.activeChange) {
@@ -319,7 +360,7 @@ export class Stores {
    * knowledge operations, provider reads/search) may create a never-provisioned
    * store; inspection reports its state instead (spec §5.1). */
   async open(
-    resolvePrincipal: () => Principal,
+    resolvePrincipal: PrincipalResolver,
     options: { provision: boolean },
     epoch = this.epoch,
   ): Promise<Opened> {
@@ -327,8 +368,7 @@ export class Stores {
     // this call waits must fail it rather than let it adopt the new epoch.
     await this.ensure();
     this.assertLive(epoch);
-    const pinned = pinPrincipal(resolvePrincipal),
-      agentId = pinned.principal.agentId;
+    const agentId = resolvePrincipal.prepareAgent?.() ?? resolvePrincipal().agentId;
     if (!agentIdPattern.test(agentId)) {
       throw denied();
     }
@@ -339,7 +379,7 @@ export class Stores {
     if (!binding) {
       return {
         kind: "unavailable",
-        ...pinned.principal,
+        ...resolvePrincipal(),
         message:
           "This agent's store assignment is invalid; review the Knowledge stores configuration.",
       };
@@ -356,22 +396,36 @@ export class Stores {
       state = bindingState(snapshot, binding, false);
     }
     if (state !== "ready") {
-      return { kind: state, ...pinned.principal, binding, message: stateMessage(state) };
+      return { kind: state, ...resolvePrincipal(), binding, message: stateMessage(state) };
     }
     const vaultId = snapshot.bindings[binding]!,
       runtime = this.runtime(vaultId);
-    const access: VaultAccess = {
-      ...pinned.principal,
-      assertCurrent: () => {
-        this.assertLive(epoch);
-        pinned.assertSame();
-        if (this.fenced.has(agentId) || this.vaultFor(agentId) !== vaultId || runtime.retired) {
-          throw reassigned();
-        }
-      },
+    const admit = (): VaultAccess => {
+      this.assertLive(epoch);
+      const pinned = admitPrincipal(resolvePrincipal);
+      if (pinned.principal.agentId !== agentId) {
+        throw reassigned();
+      }
+      const facts = resolvePrincipal.facts?.(pinned.principal);
+      const dependency = facts && this.access.attach(facts);
+      const access: VaultAccess = {
+        ...pinned.principal,
+        assertCurrent: () => {
+          this.assertLive(epoch);
+          if (facts) {
+            this.registry.assertAvailable();
+          }
+          dependency?.assertActive();
+          pinned.assertActive();
+          if (this.fenced.has(agentId) || this.vaultFor(agentId) !== vaultId || runtime.retired) {
+            throw reassigned();
+          }
+        },
+      };
+      access.assertCurrent();
+      return access;
     };
-    access.assertCurrent();
-    return { kind: "ready", runtime, access, binding };
+    return { kind: "ready", runtime, admit, binding };
   }
   /**
    * Every store the operator has defined that maintenance may visit: each

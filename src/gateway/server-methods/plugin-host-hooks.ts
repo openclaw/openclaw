@@ -30,9 +30,9 @@ import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
+import { withGatewayRequestExecCustody } from "./request-exec-custody.js";
 import type { RespondFn } from "./response-types.js";
 import { respondError } from "./response.js";
-import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -73,6 +73,36 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
     validatePluginsSessionActionParams,
     async (options) => {
       const { params, client, context } = options;
+      const scopes = Array.isArray(client?.connect.scopes) ? [...client.connect.scopes] : [];
+      const roleAgents = resolveOperatorRoleAgents(client ?? null, context.getRuntimeConfig());
+      const admittedAgents = roleAgents ? new Set(roleAgents) : undefined;
+      const sharedGateway = hasMultipleResidentSessionSharingIdentities();
+      const admittedTarget =
+        options.sessionAccessAuthority?.target ??
+        options.sessionMutationAuthorization?.admittedTarget;
+      const rawSessionKey = normalizeOptionalString(params.sessionKey);
+      const sessionOwner = admittedTarget
+        ? { ok: true as const, agentId: admittedTarget.agentId }
+        : rawSessionKey
+          ? resolveRequestedSessionAgentId(
+              context.getRuntimeConfig(),
+              rawSessionKey,
+              normalizeOptionalString(params.agentId),
+            )
+          : undefined;
+      if (sessionOwner && !sessionOwner.ok) {
+        options.respond(false, undefined, sessionOwner.error);
+        return;
+      }
+      const sessionKey =
+        admittedTarget?.sessionKey ??
+        (rawSessionKey && sessionOwner?.ok
+          ? resolveStoredSessionKeyForAgentStore({
+              cfg: context.getRuntimeConfig(),
+              agentId: sessionOwner.agentId,
+              sessionKey: rawSessionKey,
+            })
+          : undefined);
       let actionIdentity: { pluginId: string; actionId: string } | undefined;
       let handlerMs = 0;
       let reloadWaitMs = 0;
@@ -98,31 +128,15 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
         );
       // A reload can refuse the selected action between quiesce and publish. Wait
       // for it once, then select and authorize again from the current registry.
-      const dispatch = async (afterReplacement: boolean): Promise<void> => {
+      const dispatch = async (
+        afterReplacement: boolean,
+        assertCurrent: () => void,
+        assertPreparationCurrent: () => void,
+      ): Promise<void> => {
         const reject = (message: string) =>
           respondError(respond, ErrorCodes.INVALID_REQUEST, message);
         const pluginId = normalizeOptionalString(params.pluginId);
         const actionId = normalizeOptionalString(params.actionId);
-        const rawSessionKey = normalizeOptionalString(params.sessionKey);
-        const sessionOwner = rawSessionKey
-          ? resolveRequestedSessionAgentId(
-              context.getRuntimeConfig(),
-              rawSessionKey,
-              normalizeOptionalString(params.agentId),
-            )
-          : undefined;
-        if (sessionOwner && !sessionOwner.ok) {
-          respond(false, undefined, sessionOwner.error);
-          return;
-        }
-        const sessionKey =
-          rawSessionKey && sessionOwner?.ok
-            ? resolveStoredSessionKeyForAgentStore({
-                cfg: context.getRuntimeConfig(),
-                agentId: sessionOwner.agentId,
-                sessionKey: rawSessionKey,
-              })
-            : undefined;
         if (!pluginId || !actionId) {
           reject("plugins.sessionAction pluginId and actionId must be non-empty");
           return;
@@ -150,7 +164,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           pluginId: truncateUtf16Safe(registration.pluginId, 240),
           actionId: truncateUtf16Safe(registration.action.id, 240),
         };
-        const scopes = Array.isArray(client?.connect.scopes) ? client.connect.scopes : [];
         const requiredScopes =
           registration.action.requiredScopes && registration.action.requiredScopes.length > 0
             ? registration.action.requiredScopes
@@ -183,27 +196,21 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               return;
             }
           }
+          const payload = params.payload;
+          assertPreparationCurrent();
           handlerStartedAt = performance.now();
           const result = await registration.action.handler({
             pluginId,
             actionId,
             ...(sessionKey ? { sessionKey } : {}),
             ...(sessionOwner?.ok ? { agentId: sessionOwner.agentId } : {}),
-            ...(params.payload !== undefined ? { payload: params.payload } : {}),
+            ...(payload !== undefined ? { payload } : {}),
             client: {
               ...(client?.connId ? { connId: client.connId } : {}),
               scopes: [...scopes],
-              // Live policy, not snapshots: role config and the profile roster can
-              // change while an awaited action runs, and handlers check right before effects.
-              allowsAgent: (agentId: string) => {
-                const roleAgents = resolveOperatorRoleAgents(
-                  client ?? null,
-                  context.getRuntimeConfig(),
-                );
-                return !roleAgents || roleAgents.includes(agentId);
-              },
-              isSharedGateway: () => hasMultipleResidentSessionSharingIdentities(),
-              assertCurrent: () => readGatewayRequestMutationAuthority(options).assertCurrent(),
+              allowsAgent: (agentId: string) => !admittedAgents || admittedAgents.has(agentId),
+              isSharedGateway: () => sharedGateway,
+              assertCurrent,
             },
           });
           handlerMs += performance.now() - handlerStartedAt;
@@ -261,7 +268,7 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               const replacementStartedAt = performance.now();
               await error.replacement;
               reloadWaitMs += performance.now() - replacementStartedAt;
-              return dispatch(true);
+              return dispatch(true, assertCurrent, assertPreparationCurrent);
             }
             respondError(respond, ErrorCodes.UNAVAILABLE, `plugin ${pluginId} is reloading`, {
               retryable: true,
@@ -275,7 +282,11 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           respondError(respond, ErrorCodes.UNAVAILABLE, "plugin session action failed");
         }
       };
-      await dispatch(false);
+      await withGatewayRequestExecCustody(
+        options,
+        (assertCurrent, _signal, assertPreparationCurrent) =>
+          dispatch(false, assertCurrent, assertPreparationCurrent),
+      );
     },
   ),
 };

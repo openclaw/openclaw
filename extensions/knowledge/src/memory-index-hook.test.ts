@@ -158,6 +158,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
       check();
       return operation();
     },
+    admit: (admit: () => unknown, operation: (access: unknown) => unknown) => operation(admit()),
   };
   // Mirrors the Stores members the hook uses: the binding stays, the physical store changes.
   const stub = {
@@ -169,7 +170,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
         kind: "ready",
         binding: "agent:main",
         runtime,
-        access: { scope: { visibility: "private" }, assertCurrent() {} },
+        admit: () => ({ scope: { visibility: "private" }, assertCurrent() {} }),
       };
     },
   };
@@ -199,22 +200,25 @@ it("a grant revoked while the store opens never releases the pinned private inde
   );
   afterTest(() => stores.stop());
   await stores.ensure();
-  await stores.registry.call("grant", f.conversation.sessionKey, "read", stores.grants().revision);
+  await stores.registry.grant(
+    [f.conversation.sessionKey, "read", stores.grants().revision],
+    () => {},
+  );
   const ctx = hookContext(f, { memoryAudience: f.conversation }),
     asOf = Date.now();
-  expect(await readMemoryIndex(stores, ctx, asOf)).toContain("Private page title");
+  expect(await f.workAccess.run(() => readMemoryIndex(stores, ctx, asOf))).toContain(
+    "Private page title",
+  );
   // Revoke exactly while the next index read opens its store.
   const open = stores.open.bind(stores);
   stores.open = async (...args) => {
-    await stores.registry.call(
-      "grant",
-      f.conversation.sessionKey,
-      "none",
-      stores.grants().revision,
+    await stores.registry.grant(
+      [f.conversation.sessionKey, "none", stores.grants().revision],
+      () => {},
     );
     return open(...args);
   };
-  expect(await readMemoryIndex(stores, ctx, asOf)).toBe("");
+  expect(await f.workAccess.run(() => readMemoryIndex(stores, ctx, asOf))).toBe("");
 });
 
 it("omits the index for conversation, missing and sandboxed audiences and revoked callers", async () => {

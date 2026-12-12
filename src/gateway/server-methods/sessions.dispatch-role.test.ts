@@ -175,6 +175,7 @@ it.each([
           observeProcesses: async () => {
             throw new Error("Process observation is outside dispatch allocation proof");
           },
+          refreshProcessCustody: async () => {},
         },
       });
       // A pass-through observation verifies setup authority without replacing the owner.

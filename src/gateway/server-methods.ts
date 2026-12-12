@@ -545,7 +545,7 @@ export async function handleGatewayRequest(
           });
         };
         bindChatSendDiagnostics(handlerOptions, chatSendDiagnostics);
-        handlerOptions.sessionMutationCommitGuard?.();
+        readGatewayRequestMutationAuthority(handlerOptions).assertPreparationCurrent();
         authorization.sessionAccessAuthority?.assertCurrent();
         entry?.assertOpen();
         observationSignal?.throwIfAborted();

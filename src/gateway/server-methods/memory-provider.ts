@@ -11,6 +11,7 @@ import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { refuseAgentOutsideRole } from "./agent-id-shared.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
+import { withGatewayRequestExecCustody } from "./request-exec-custody.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
 function requireNonEmptyStringIfPresent(value: unknown, name: string): string | undefined {
@@ -188,54 +189,72 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
     return;
   }
 
-  let open = true;
-  const assertRequestCurrent = () => {
-    signal?.throwIfAborted();
-    client?.connectionSignal?.throwIfAborted();
-    if (!open) {
-      throw new Error("Memory request ended. Start a new request to retry.");
-    }
-  };
-  let captured: Awaited<ReturnType<typeof captureMemoryReadAuthority>> | undefined;
-  let provider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
-  try {
-    assertRequestCurrent();
-    captured = await captureMemoryReadAuthority(options, assertRequestCurrent);
-    const { scopes, assertCurrent } = captured;
-    assertOperatorMemoryAccess({ operation, scopes });
-    assertCurrent();
-    const acquired = await getActiveMemoryProviderCore({
-      cfg,
-      agentId,
-      purpose: operation.kind === "search" ? "default" : "cli",
-      context: {
-        authority: { kind: "operator", scopes: captured.scopes, connId: client?.connId },
-        assertCurrent,
-        signal,
-      },
-    });
-    provider = acquired.provider;
-    if (!provider) {
-      throw new Error(acquired.error ?? "Memory provider unavailable");
-    }
-    const result =
-      operation.kind === "search"
-        ? await provider.search(operation.input)
-        : operation.kind === "get"
-          ? await provider.get(operation.input)
-          : await provider.health();
-    assertCurrent();
-    respond(true, { version: 2, agentId, providerId: acquired.providerId, ...result }, undefined);
-  } catch (error) {
-    respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
-  } finally {
-    open = false;
-    try {
-      await provider?.close();
-    } finally {
-      captured?.release();
-    }
-  }
+  return withGatewayRequestExecCustody(
+    options,
+    async (assertCustodyCurrent, custodySignal, assertPreparationCurrent) => {
+      let open = true;
+      const assertRequestCurrent = () => {
+        assertPreparationCurrent();
+        signal?.throwIfAborted();
+        client?.connectionSignal?.throwIfAborted();
+        if (!open) {
+          throw new Error("Memory request ended. Start a new request to retry.");
+        }
+      };
+      let captured: Awaited<ReturnType<typeof captureMemoryReadAuthority>> | undefined;
+      let provider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
+      try {
+        let outcome: { payload: Record<string, unknown> } | { error: unknown };
+        try {
+          assertRequestCurrent();
+          captured = await captureMemoryReadAuthority(options, assertRequestCurrent);
+          const { scopes, assertCurrent } = captured;
+          assertOperatorMemoryAccess({ operation, scopes });
+          assertCurrent();
+          const acquired = await getActiveMemoryProviderCore({
+            cfg,
+            agentId,
+            purpose: operation.kind === "search" ? "default" : "cli",
+            context: {
+              authority: { kind: "operator", scopes: captured.scopes, connId: client?.connId },
+              assertCurrent,
+              signal: custodySignal,
+            },
+          });
+          provider = acquired.provider;
+          if (!provider) {
+            throw new Error(acquired.error ?? "Memory provider unavailable");
+          }
+          const result =
+            operation.kind === "search"
+              ? await provider.search(operation.input)
+              : operation.kind === "get"
+                ? await provider.get(operation.input)
+                : await provider.health();
+          outcome = {
+            payload: { version: 2, agentId, providerId: acquired.providerId, ...result },
+          };
+        } catch (error) {
+          outcome = { error };
+        }
+        assertRequestCurrent();
+        assertCustodyCurrent();
+        if ("error" in outcome) {
+          throw outcome.error;
+        }
+        respond(true, outcome.payload, undefined);
+      } catch (error) {
+        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
+      } finally {
+        open = false;
+        try {
+          await provider?.close();
+        } finally {
+          captured?.release();
+        }
+      }
+    },
+  );
 }
 
 export const memoryProviderHandlers = {

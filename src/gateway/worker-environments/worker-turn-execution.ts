@@ -15,6 +15,12 @@ import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
+import {
+  captureExecRequestContext,
+  currentExecRequestOwners,
+  getExecRequestAccessLossLineage,
+  type ExecRequestWorkerTarget,
+} from "../../infra/exec-request-context.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
@@ -99,8 +105,11 @@ export async function executeWorkerTurn(
   );
   return await preparedRuntime.run(async () => {
     const backend = "cloud-worker";
+    const inRequest = captureExecRequestContext();
     const runPrepared = <T>(run: () => T): T =>
-      preparedRuntime.run(() => withPluginRuntimeGenerationScope(preparedRuntime.snapshot, run));
+      inRequest(() =>
+        preparedRuntime.run(() => withPluginRuntimeGenerationScope(preparedRuntime.snapshot, run)),
+      );
     params.assertRunCurrent();
     input.abortSignal?.throwIfAborted();
     const turn = { ...input, config: preparedRuntime.snapshot.config };
@@ -276,6 +285,35 @@ export async function executeWorkerTurn(
       takeFinishingOutcome,
     } = turnOwner;
     assertActive();
+    const operator = readAdmittedRunOperatorAuthority(admittedRunContext);
+    const remoteTarget: ExecRequestWorkerTarget = Object.freeze({
+      runId: turn.runId,
+      ...(operator
+        ? {
+            requester: Object.freeze({
+              profileId: operator.profileId,
+              ...(operator.gatewayAccessGrant
+                ? { gatewayAccessGrant: operator.gatewayAccessGrant }
+                : {}),
+            }),
+          }
+        : {}),
+      placement: Object.freeze({
+        state: placement.state,
+        generation: placement.generation,
+        environmentId: placement.environmentId,
+        activeOwnerEpoch: placement.activeOwnerEpoch,
+        sessionId: placement.sessionId,
+        agentId: placement.agentId,
+        sessionKey: placement.sessionKey,
+      }),
+    });
+    for (const owner of currentExecRequestOwners() ?? []) {
+      getExecRequestAccessLossLineage(owner).remoteTargets.set(
+        JSON.stringify([turn.runId, placement.environmentId, placement.generation]),
+        remoteTarget,
+      );
+    }
     const authority = runtimeIdentity.approvalAuthority;
     const authorityAbort = new AbortController();
     const signal = turn.abortSignal

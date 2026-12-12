@@ -134,6 +134,7 @@ async function stubProvider(
       check();
       return operation();
     },
+    admit: (admit: any, operation: any) => operation(admit()),
   };
   const stores = {
     policy: { operatorRead: false },
@@ -143,8 +144,8 @@ async function stubProvider(
     async ensure() {},
     prepareStorageCode() {},
     async open(principal: any, _options: { provision: boolean }): Promise<unknown> {
-      const access = { ...principal(), assertCurrent: () => principal() };
-      return { kind: "ready", runtime, access };
+      const admit = () => ({ ...principal(), assertCurrent: () => principal.assertActive?.() });
+      return { kind: "ready", runtime, admit };
     },
   };
   const context: any = {

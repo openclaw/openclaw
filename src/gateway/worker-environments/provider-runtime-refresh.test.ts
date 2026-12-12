@@ -129,6 +129,7 @@ describe("worker environment runtime upgrades", () => {
       support.WorkerEnvironmentServiceOptions["nodeTunnelManager"]
     > = {
       status: () => "stopped",
+      refreshProcessCustody: async () => {},
       observeProcesses: unsupported("Process observation is not configured in this fixture"),
       start: unsupported("Node workspace transport was not configured"),
       stop: vi.fn(async () => {}),

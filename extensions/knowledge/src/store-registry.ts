@@ -18,6 +18,7 @@ import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   openNodeSqliteDatabase,
+  requestSqliteWorkerOperationAdmission,
   runSqliteImmediateTransactionSync,
   type SynchronousSqliteCallback,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
@@ -64,7 +65,7 @@ export type RegistrySnapshot = {
   /** Owner conversation grants, keyed by conversation session key. */
   grants: ConversationGrants;
 };
-export class RegistryRecoveryRequired extends Error {}
+class RegistryRecoveryRequired extends Error {}
 
 /** Recommended registry and store layout under the Knowledge state root. */
 const registryPaths = (stateRoot: string) => ({
@@ -253,22 +254,31 @@ export class StoreRegistry {
    * still at `expectedRevision`. A caller detects a conflict by the returned
    * grants' revision. */
   grant(sessionKey: string, access: GrantAccess | "none", expectedRevision: string) {
-    this.tx(() => {
-      const grants = this.grants();
-      if (grantsRevision(grants) !== expectedRevision) {
-        return;
-      }
-      if (access === "none") {
-        delete grants[sessionKey];
-      } else {
-        grants[sessionKey] = access;
-      }
-      this.setMeta(
-        "conversation_grants",
-        Object.keys(grants).length ? canonicalJson(grants) : null,
-      );
-    });
-    return this.snapshot();
+    requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
+    return runSqliteImmediateTransactionSync(
+      this.db,
+      () => {
+        const grants = this.grants();
+        if (grantsRevision(grants) === expectedRevision) {
+          if (access === "none") {
+            delete grants[sessionKey];
+          } else {
+            grants[sessionKey] = access;
+          }
+          this.setMeta(
+            "conversation_grants",
+            Object.keys(grants).length ? canonicalJson(grants) : null,
+          );
+        }
+        return this.snapshot();
+      },
+      {
+        withCommit(commit) {
+          requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
+          commit();
+        },
+      },
+    );
   }
 
   /** Lazily create the store behind a logical binding (spec §5.2). The

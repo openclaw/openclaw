@@ -311,6 +311,9 @@ export type OpenClawPluginApi = {
   registerGatewayAccessPolicy: (
     policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
   ) => void;
+  registerWorkAccessPolicy: <Facts extends PluginJsonValue>(
+    policy: import("./work-access-policy.types.js").PluginWorkAccessPolicy<Facts>,
+  ) => void;
   /** Register a sandboxed board widget source kind owned by this plugin. */
   /** Register a read-only external-session catalog with optional native adoption actions. */
   registerSessionCatalog: (provider: SessionCatalogProvider) => void;

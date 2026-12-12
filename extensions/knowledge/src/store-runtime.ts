@@ -53,6 +53,15 @@ export class StoreRuntime {
     );
     return result;
   }
+  admit<T>(
+    admit: () => import("./access.js").VaultAccess,
+    operation: (access: import("./access.js").VaultAccess) => Promise<T>,
+  ): Promise<T> {
+    return this.enqueue(
+      () => {},
+      () => operation(admit()),
+    );
+  }
   /** Settles once every operation queued so far has finished or failed. */
   drain(): Promise<void> {
     return this.pending;

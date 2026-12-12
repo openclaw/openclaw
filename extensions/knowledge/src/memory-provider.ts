@@ -1,4 +1,4 @@
-import { memoryPrincipal, pinPrincipal, type VaultAccess } from "./access.js";
+import { memoryPrincipal, type VaultAccess } from "./access.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import type {
   MemoryCitation,
@@ -41,9 +41,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
   const generations = new Map<string, number>();
   return {
     async open({ agentId, context, purpose }) {
-      // A lease keeps the principal and service incarnation it was opened with.
-      // Grants load with the registry, so a cold lease waits for it before
-      // pinning; otherwise a granted conversation would pin its own partition.
       const incarnation = stores.incarnation;
       const resolvePrincipal = memoryPrincipal(
         context,
@@ -58,26 +55,21 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         context.authority.audience?.kind === "owner-private"
           ? stores.prepareStorageCode()
           : undefined;
-      let pinned: ReturnType<typeof pinPrincipal<ReturnType<typeof resolvePrincipal>>>;
       try {
         await stores.ensure();
         stores.assertLive(incarnation);
-        pinned = pinPrincipal(resolvePrincipal);
+        resolvePrincipal.prepareAgent?.();
       } catch (error) {
         await releaseCode?.();
         throw error;
       }
       // Host readiness leases may validate storage but never release its content.
       const assertContentAccess = () => {
-        if (pinned.principal.healthOnly) {
+        if (context.authority.kind === "host") {
           throw new Error(
             "Knowledge access unavailable: trusted agent/session authority is required.",
           );
         }
-      };
-      const principal = () => {
-        pinned.assertSame();
-        return pinned.principal;
       };
       const openedGeneration = generations.get(agentId) ?? 0;
       let closed = false;
@@ -102,7 +94,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         }
         // Operator inspection never creates storage; only an agent session's own use does.
         const opened = await stores.open(
-          principal,
+          resolvePrincipal,
           { provision: provision && context.authority.kind === "session" },
           incarnation,
         );
@@ -112,14 +104,15 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           }
           throw new Error(opened.message);
         }
-        const guarded: VaultAccess = {
-          ...opened.access,
-          assertCurrent: () => {
-            lease();
-            opened.access.assertCurrent();
-          },
-        };
-        return opened.runtime.enqueue(guarded.assertCurrent, async () => {
+        return opened.runtime.admit(opened.admit, async (access) => {
+          const guarded: VaultAccess = {
+            ...access,
+            assertCurrent: () => {
+              lease();
+              access.assertCurrent();
+            },
+          };
+          guarded.assertCurrent();
           const result = await operation(opened.runtime, guarded);
           guarded.assertCurrent();
           return result;
@@ -308,7 +301,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     warning: "Automatic recall uses only owner-approved private records.",
                   };
                 }
-                if (!pinned.principal.sessionPrivate) {
+                if (context.authority.kind !== "session") {
                   throw new Error(
                     "Automatic recall requires an owner-private memory audience or an owner read grant.",
                   );
@@ -372,7 +365,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               }),
             ),
           health: async () => {
-            const healthOnly = pinned.principal.healthOnly;
+            const healthOnly = context.authority.kind === "host";
             try {
               return await run(
                 false,
@@ -421,7 +414,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               }
               // Preserve caller/lifecycle fencing while withholding storage error details.
               lease();
-              principal();
+              resolvePrincipal.assertActive?.();
               return {
                 status: "unavailable" as const,
                 message: "Knowledge vault readiness unavailable.",

@@ -2,17 +2,32 @@
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { runAgentTurnWithOutcome } from "../../auto-reply/reply/agent-runner-execution-outcome.js";
+import type { AgentTurnParams } from "../../auto-reply/reply/agent-runner-execution.types.js";
+import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
+import { createQuietTypingSignaler } from "../../auto-reply/reply/reply.test-helpers.js";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { preparePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
+import {
+  currentExecRequestOwners,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import { bindPluginGatewayAccessPolicy } from "../../plugins/gateway-access-policy-registration.js";
 import type { PluginGatewayAccessPolicyV2 } from "../../plugins/gateway-access-policy.types.js";
 import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
+import { bindPluginWorkAccessPolicy } from "../../plugins/work-access-policy-registration.js";
+import type { PluginWorkAccessLifetime } from "../../plugins/work-access-policy.types.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
+import { bindSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { WorkerProcessRequestersResult } from "../../worker/worker-process-observation.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
+import { bindWorkAccessStopOwner } from "../work-access-stop-owner.js";
 import {
   createActiveRun,
   createChatAbortContext,
@@ -122,6 +137,166 @@ it("stops an admitted channel source without an RPC projection", async () => {
   });
   expect(source.input.abortSignal.aborted).toBe(true);
   expect(other.input.abortSignal.aborted).toBe(false);
+});
+
+it("stops only resource-owning channel sources and their inherited event custody", async ({
+  signal,
+}) => {
+  const { id: profileId } = ensureProfileForEmail("resource-channel@example.test");
+  const context = createChatAbortContext({
+    trackExecution: async (run: () => Promise<unknown>) => run(),
+  });
+  const authority = createTestOperatorAuthority({ profileId, scopes: [] });
+  const sources = await Promise.all(
+    ["original", "event", "unaffected"].map(async (name) => {
+      const key = `agent:main:nextcloud-talk:group:resource-${name}`;
+      const sessionId = `resource-${name}`;
+      const source = createActiveRun(key, {
+        agentId: "main",
+        sessionId,
+        storePath: await writeSession(key, sessionId, "main"),
+        queued: true,
+      });
+      source.adapter.initiatingPersonalOperator = authority;
+      expect(source.input.protocolRunId).toBeUndefined();
+      expect(getRpcSource(source.input.instance.id)).toBeUndefined();
+      return source;
+    }),
+  );
+  const [originalSource, eventSource, unaffectedSource] = sources;
+  if (!originalSource || !eventSource || !unaffectedSource) {
+    throw new Error("Missing resource source fixture");
+  }
+  await invokeChatAbortHandler({
+    context,
+    request: { sessionKey: getSessionControllerSourceIdentity(originalSource.input).sessionKey },
+    handler: async ({ context: owner }) => {
+      const instance = createOwnedTestInstance("channel-resource-owner");
+      bindWorkAccessStopOwner(owner, (selection) => stopWorkStartedBy(owner, selection));
+      let access!: PluginWorkAccessLifetime<{ resource: string }>;
+      bindPluginWorkAccessPolicy<{ resource: string }>(
+        {
+          version: 1,
+          bindLifetime: (value) => {
+            access = value;
+          },
+        },
+        instance,
+        () => owner,
+      );
+      type Admission = {
+        dependency: ReturnType<typeof access.attach>;
+        owners: readonly ExecRequestOwner[];
+      };
+      const release = Promise.withResolvers<void>();
+      const work: Promise<unknown>[] = [];
+      let stopping: ReturnType<typeof access.stopLostAccess> | undefined;
+      const begin = (source: (typeof sources)[number], resource: string, previous?: Admission) => {
+        const identity = getSessionControllerSourceIdentity(source.input);
+        const runId = source.input.instance.id;
+        const entered = Promise.withResolvers<Admission>();
+        const followupRun = createTestFollowupRun({
+          agentId: "main",
+          sessionId: identity.sessionId,
+          sessionKey: identity.sessionKey,
+          messageProvider: "nextcloud-talk",
+          ...(previous
+            ? {
+                internalEventExecution: {
+                  execRequestOwners: previous.owners,
+                  onStarted: () => {},
+                  onTerminal: () => {},
+                },
+              }
+            : {}),
+        });
+        followupRun.operatorAuthority = authority;
+        bindSessionControllerSource(source.input, followupRun);
+        const running = withSessionTurn(
+          { ...identity, controllerInput: source.input },
+          async (replyOperation) => {
+            let admitted: Admission | undefined;
+            const params: AgentTurnParams = {
+              commandBody: followupRun.prompt,
+              followupRun,
+              sessionCtx: { Provider: "nextcloud-talk", MessageSid: runId },
+              replyOperation,
+              typingSignals: createQuietTypingSignaler(),
+              blockReplyPipeline: null,
+              blockStreamingEnabled: false,
+              resolvedBlockStreamingBreak: "message_end",
+              applyReplyToMode: (payload) => payload,
+              shouldEmitToolResult: () => false,
+              shouldEmitToolOutput: () => false,
+              pendingToolTasks: new Set(),
+              sessionKey: identity.sessionKey,
+              storePath: identity.storePath,
+              getActiveSessionEntry: () => undefined,
+              resolvedVerboseLevel: "off",
+            };
+            const result = await runAgentTurnWithOutcome(params, runId, async () => {
+              const owners = currentExecRequestOwners();
+              if (!owners?.length) {
+                throw new Error("Runner did not acquire exec custody");
+              }
+              admitted = {
+                dependency: previous?.dependency ?? access.attach({ resource }),
+                owners,
+              };
+              return { runId, outcome: { kind: "aborted", reason: "user" } };
+            });
+            if (!admitted) {
+              throw new Error("Runner did not enter");
+            }
+            entered.resolve(admitted);
+            await release.promise;
+            return result;
+          },
+        );
+        work.push(running);
+        void running.catch(() => {});
+        return withinTest(
+          awaitGateBeforeSettlement(entered.promise, running, "Source did not enter its runner"),
+          signal,
+        );
+      };
+      try {
+        const original = await begin(originalSource, "revoked");
+        const [, unaffected] = await Promise.all([
+          begin(eventSource, "revoked", original),
+          begin(unaffectedSource, "retained"),
+        ]);
+        const cancelled = Promise.all(
+          [originalSource, eventSource].map(
+            ({ input }) =>
+              new Promise<void>((resolve) => {
+                input.abortSignal.addEventListener("abort", () => resolve(), { once: true });
+              }),
+          ),
+        );
+        stopping = access.stopLostAccess((facts) => facts.resource === "revoked", "access-reduced");
+        await withinTest(
+          awaitGateBeforeSettlement(
+            cancelled,
+            stopping,
+            "Resource Stop settled without cancelling both exact controller sources",
+          ),
+          signal,
+        );
+        expect(original.dependency.signal.aborted).toBe(true);
+        expect(unaffectedSource.input.abortSignal.aborted).toBe(false);
+        expect(() => unaffected.dependency.assertActive()).not.toThrow();
+        release.resolve();
+        await expect(stopping).resolves.toEqual({ status: "stopped" });
+        await Promise.all(work);
+      } finally {
+        release.resolve();
+        await Promise.allSettled(work);
+        await stopping?.catch(() => {});
+        await instance.dispose();
+      }
+    },
+  });
 });
 
 it("settles only the terminating policy's captured grant and closes its retained capability", async () => {

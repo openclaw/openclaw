@@ -31,6 +31,7 @@ export function conversationAccessSection(
   agentName: string,
   sessions: GrantSessions | undefined,
   save: (sessionKey: string, access: GrantChangeInput["access"]) => Promise<string | undefined>,
+  appliedMessage = "",
 ) {
   const root = el("section", undefined, "knowledge-store-inventory knowledge-grants");
   root.append(
@@ -40,7 +41,7 @@ export function conversationAccessSection(
   const entries = snapshot.grants.entries.filter((g) => g.agent === agentId),
     rows = sessions?.rows ?? [],
     byKey = new Map(rows.map((s) => [s.key, s])),
-    feedback = el("p", "", "knowledge-dialog-feedback");
+    feedback = el("p", appliedMessage, "knowledge-dialog-feedback");
   const rosterNames = new Map<string, string>();
   if (sessions && !sessions.complete) {
     const unresolved = new Set(

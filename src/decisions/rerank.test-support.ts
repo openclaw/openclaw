@@ -1,12 +1,11 @@
 // Shared /rerank fixture: a local HTTP server behind the real bundled rerank
 // plugin, prepared model runtime and Decision registry.
 import path from "node:path";
-import { resolveAgentDir } from "../agents/agent-scope.js";
 import {
   activateDecisionRegistry,
+  prepareDecisionRuntime,
   resetDecisionTestRuntime,
 } from "../agents/decision-inference.test-support.js";
-import { acquireAgentRunPreparedModelRuntime } from "../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -45,7 +44,7 @@ function rerankConfig(root: string, origin: string, apiKey?: string) {
 }
 
 type Recorded = { path?: string; auth?: string; body: Record<string, unknown> };
-type Run = Awaited<ReturnType<typeof acquireAgentRunPreparedModelRuntime>>;
+type Run = Awaited<ReturnType<typeof prepareDecisionRuntime>>;
 
 /** A /rerank fixture server behind the real bundled plugin, prepared model runtime and registry. */
 export async function withRerank(
@@ -113,18 +112,11 @@ export async function withRerank(
               cache: false,
             });
             try {
-              await using run = await acquireAgentRunPreparedModelRuntime(
-                {
-                  config,
-                  agentId: "main",
-                  agentDir: resolveAgentDir(config, "main"),
-                  workspaceDir: config.agents.defaults.workspace,
-                  loadRuntimePlugins: true,
-                  runtimePluginSelections: [
-                    { provider: "rerank", modelId: "bge-reranker-v2-m3", agentId: "main" },
-                  ],
-                },
-                { catalogMode: "static" },
+              await import("../agents/decision-inference.js");
+              await using run = await prepareDecisionRuntime(
+                config,
+                "rerank",
+                "bge-reranker-v2-m3",
               );
               await use({ config, registry, run, requests });
             } finally {

@@ -7,12 +7,12 @@ import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import type { Principal } from "./access.js";
 import { contract } from "./contract.js";
-import { createKnowledgeService } from "./service.js";
 import { StorageClient } from "./storage-client.js";
 import { StoreRegistry } from "./store-registry.js";
 import { parsePolicy, storesRevision, type StoresSection } from "./stores-config.js";
 import { Stores } from "./stores.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   hostApi,
   toolContext,
   operatorContext,
@@ -82,6 +82,7 @@ async function fixture(options = {}) {
   return {
     ...host,
     base,
+    services,
     service,
     admin,
     reader,
@@ -240,6 +241,7 @@ it.each([
   async (_case, damage) => {
     const f = await fixture();
     await f.save("main", "Kept");
+    await Promise.all(f.services.map((service: { stop(): Promise<void> }) => service.stop()));
     await damage(path.join(f.stateRoot, "registry.sqlite"), f.base);
     const fresh = createKnowledgeService(f.api);
     await expect(f.save("main", "x", fresh)).rejects.toThrow(/registry/);
@@ -515,13 +517,14 @@ it("the cutover fences old-assignment access before applying and after", async (
   if (opened.kind !== "ready") {
     throw new Error("expected a ready store");
   }
-  opened.access.assertCurrent();
+  const access = await opened.runtime.admit(opened.admit, async (value) => value);
+  access.assertCurrent();
   let fencedDuringApply;
   f.host.config = structuredClone(f.host.config);
   f.host.config.plugins.entries.knowledge.config.stores = { team: { agents: ["research"] } };
   await stores.cutover(["research"], async () => {
     try {
-      opened.access.assertCurrent();
+      access.assertCurrent();
       fencedDuringApply = false;
     } catch {
       fencedDuringApply = true;
@@ -533,7 +536,7 @@ it("the cutover fences old-assignment access before applying and after", async (
     );
   });
   expect(fencedDuringApply, "queued or in-flight work fails while the change applies").toBe(true);
-  expect(() => opened.access.assertCurrent(), "old-assignment access never resumes").toThrow(
+  expect(() => access.assertCurrent(), "old-assignment access never resumes").toThrow(
     /assignment changed/,
   );
   const next = await stores.open(principal, { provision: false });
@@ -558,15 +561,21 @@ async function runningStores() {
   if (opened.kind !== "ready") {
     throw new Error("expected a ready store");
   }
-  await opened.runtime.enqueue(opened.access.assertCurrent, () =>
-    opened.runtime.client.call("catalog", opened.access),
+  await opened.runtime.admit(opened.admit, (access) =>
+    opened.runtime.client.call("catalog", access),
   );
   const workers = {
     storage: workerOf(opened.runtime.client)!,
-    registry: workerOf(stores.registry)!,
+    registry: await (Reflect.get(stores.registry, "worker") as Promise<
+      import("openclaw/plugin-sdk/sqlite-runtime").SqliteWorkerStore<
+        import("./registry-host.js").RegistryOperations
+      >
+    >),
   };
   expect(workers.storage.threadId).toBeGreaterThan(0);
-  expect(workers.registry.threadId).toBeGreaterThan(0);
+  expect(await workers.registry.execute({ type: "snapshot", input: [] })).toHaveProperty(
+    "snapshot.bindings",
+  );
   return { f, stores, workers, opened };
 }
 
@@ -574,14 +583,14 @@ it("service stop resolves only after the store and registry workers have exited"
   const { stores, workers } = await runningStores();
   await stores.stop();
   expect(workers.storage.threadId, "storage worker exited").toBe(-1);
-  expect(workers.registry.threadId, "registry worker exited").toBe(-1);
+  await expect(workers.registry.execute({ type: "snapshot", input: [] })).rejects.toThrow(/closed/);
 });
 
 it("disposal waits for workers and is final: later calls never start a worker", async () => {
   const { stores, workers } = await runningStores();
   await stores.dispose();
   expect(workers.storage.threadId).toBe(-1);
-  expect(workers.registry.threadId).toBe(-1);
+  await expect(workers.registry.execute({ type: "snapshot", input: [] })).rejects.toThrow(/closed/);
   await expect(stores.registry.call("snapshot")).rejects.toThrow(/registry stopped/);
   expect(workerOf(stores.registry), "no registry worker restarted").toBeUndefined();
 });
@@ -622,7 +631,8 @@ it("restart failures carry a stable retryable code and their reason", async () =
   const { stores, opened } = await runningStores();
   const restart = (reason: string) =>
     expect.objectContaining({ code: "UNAVAILABLE", retryable: true, reason });
-  const { runtime, access } = opened;
+  const { runtime } = opened;
+  const access = await runtime.admit(opened.admit, async (value) => value);
   const inFlight = runtime.client.call("catalog", access);
   const closed = runtime.client.close();
   await expect(inFlight).rejects.toEqual(restart("storage-stopped"));
@@ -700,11 +710,13 @@ it("an interrupted sentinel write is completed; a sentinel naming another regist
   await f.save("main", "Kept");
   const sentinel = path.join(f.stateRoot, "registry.id");
   const id = await readFile(sentinel, "utf8");
+  await Promise.all(f.services.map((service: { stop(): Promise<void> }) => service.stop()));
   // Exclusive create succeeded, then the process died before writing the ID.
   await writeFile(sentinel, "");
   const restarted = createKnowledgeService(f.api);
   expect((await restarted.records_detail({}, f.as("main"))).total).toBe(1);
   expect(await readFile(sentinel, "utf8")).toBe(id);
+  await Promise.all(f.services.map((service: { stop(): Promise<void> }) => service.stop()));
   await writeFile(sentinel, "another-registry\n");
   await expect(createKnowledgeService(f.api).records_detail({}, f.as("main"))).rejects.toThrow(
     /registry/,

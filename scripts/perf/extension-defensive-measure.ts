@@ -17,6 +17,7 @@ import { pathToFileURL } from "node:url";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { RegistrySnapshot } from "../../extensions/knowledge/src/store-registry.js";
 import { parsePolicy, storesRevision } from "../../extensions/knowledge/src/stores-config.js";
+import { createTestPluginWorkAccess } from "../../src/plugins/work-access-policy.test-support.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "4000", sourceRoot = process.cwd()] = process.argv.slice(2);
@@ -38,9 +39,12 @@ assert(mode === "timing" || mode === "allocation");
 assert(Number.isSafeInteger(iterations) && iterations >= 5 && iterations % 5 === 0);
 assert(global.gc, "Run with --expose-gc");
 
-// The measured synchronous registry reads never consult the host runtime.
+const workAccess = createTestPluginWorkAccess("knowledge");
 const stores = new Stores(
-  { runtime: {} as OpenClawPluginApi["runtime"] },
+  {
+    runtime: {} as OpenClawPluginApi["runtime"],
+    registerWorkAccessPolicy: workAccess.register,
+  },
   parsePolicy(undefined),
   () => {},
 );
@@ -174,4 +178,6 @@ assert.deepEqual(lastLine, {
   status: "running",
   tool_name: "read",
 });
+await stores.dispose();
+await workAccess.close();
 console.log(JSON.stringify({ node: process.version, results }));
