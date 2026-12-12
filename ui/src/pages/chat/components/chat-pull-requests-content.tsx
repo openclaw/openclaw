@@ -1,4 +1,4 @@
-import { createMemo, For, Show, useContext } from "solid-js";
+import { createMemo, createSignal, For, Show, useContext } from "solid-js";
 import type {
   ControlUiSessionBranch,
   ControlUiSessionPullRequest,
@@ -17,6 +17,7 @@ import type { GitHubPublicationView } from "../../../lib/sessions/github-publica
 import { HoverMarquee } from "../../../lib/solid/hover-marquee.tsx";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { ChatCiAutomationPanel, ChatCiDetailsPanel } from "./chat-ci-panels.tsx";
+import { ChatDetailsMore } from "./chat-details-more.tsx";
 import { GitHubPublicationAction, GitHubPublicationDetails } from "./chat-github-publication.tsx";
 import { PullRequestActions } from "./chat-pull-request-actions.tsx";
 import { ChatPullRequestChecks } from "./chat-pull-request-checks.tsx";
@@ -111,9 +112,13 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
   const visibleBranch = () =>
     props.publishedOnly || props.branchDismissed ? undefined : props.branch;
   const workRow = () => !props.publishedOnly && showWorkRow(props);
-  const visible = createMemo(() => chatPullRequestRows(props));
+  const rows = createMemo(() => chatPullRequestRows(props));
+  const [expanded, setExpanded] = createSignal(false);
+  const hidden = () => (props.previewLimit ? rows().length - props.previewLimit : 0);
+  const visible = () =>
+    hidden() > 0 && !expanded() ? rows().slice(0, props.previewLimit) : rows();
   const ciNotice = createMemo(() => {
-    const parts = visible()
+    const parts = rows()
       .toSorted((left, right) => left.url.localeCompare(right.url))
       .flatMap((entry) => {
         const checks = entry.request?.checks;
@@ -232,11 +237,10 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
     <Show when={hasChatPullRequests(props)}>
       {}
       <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {visible().length > 0
-          ? t(
-              visible().length === 1 ? "chat.pullRequests.countOne" : "chat.pullRequests.countMany",
-              { count: String(visible().length) },
-            )
+        {rows().length > 0
+          ? t(rows().length === 1 ? "chat.pullRequests.countOne" : "chat.pullRequests.countMany", {
+              count: String(rows().length),
+            })
           : undefined}
       </span>
       {}
@@ -257,6 +261,11 @@ export function ChatPullRequestsContent(props: ChatPullRequestsProps) {
                   />
                 )}
               </For>
+              <ChatDetailsMore
+                hidden={hidden()}
+                expanded={expanded()}
+                onExpandedChange={setExpanded}
+              />
               <Show when={recovery()}>
                 {(publication) => (
                   <PublicationRecovery publication={publication()} presented={props.presented} />
