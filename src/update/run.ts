@@ -20,7 +20,6 @@ import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { gitReleaseSlot } from "../infra/git-release-paths.js";
 import { createGitReleaseDirs } from "../infra/git-release.js";
 import { readGitHead } from "../infra/git-root.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
@@ -65,7 +64,7 @@ import {
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
-import { resolveLauncherPath, writeLauncher } from "./launcher.js";
+import { resolveLauncherPath } from "./launcher.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
@@ -153,16 +152,15 @@ export async function prepareUpdate(params: {
   let fallback: { releaseRoot: string; checkout: string } | undefined;
   const finishPublication = async (trial: Trial | null, checkout?: string) => {
     if (fallback) {
-      const slot = gitReleaseSlot(prefix);
       try {
-        await fs.symlink(fallback.releaseRoot, slot, "junction");
-        try {
-          await writeLauncher(prefix);
-          fallback = undefined;
-        } catch (error) {
-          await fs.unlink(slot);
-          throw error;
-        }
+        await attachLauncher({
+          prefix,
+          runningRoot: fallback.releaseRoot,
+          selected: serving.selection,
+          convertService: false,
+          env,
+        });
+        fallback = undefined;
       } catch (error) {
         await writeTrial(trial, prefix);
         throw error;
@@ -715,7 +713,7 @@ export async function prepareUpdate(params: {
         : await attachLauncher({
             prefix,
             runningRoot,
-            selected: serving.selection?.capture.target,
+            selected: serving.selection,
             convertService: globalPackage,
             env,
             warn: (message) => warnings.push(message),
