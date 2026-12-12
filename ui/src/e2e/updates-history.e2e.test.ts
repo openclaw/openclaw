@@ -273,6 +273,45 @@ const steps = (root: Locator) =>
     );
 
 suite.define(() => {
+  it("restores the independently scrolled Updates history on browser Forward", async () => {
+    await suite.withPage(
+      { ...pageOptions(390), viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        const gateway = await openUpdates(page, releaseGitRuns, releaseGitRuns[0]!, {
+          serverVersion: "2026.12.2",
+        });
+        const pane = page.locator("main#control-ui-main");
+        const showAll = pane.getByRole("link", { name: "Show all updates" });
+        const rows = pane.locator("[data-run-id]");
+        const readRows = () =>
+          rows.evaluateAll((items) => items.map((item) => item.getAttribute("data-run-id")));
+        const readTop = () => pane.evaluate((element) => element.scrollTop);
+        await showAll.click();
+        await page.waitForURL((url) => url.searchParams.get("tab") === "history");
+        await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(18);
+        const orderedHistory = await readRows();
+        const bounds = await pane.boundingBox();
+        if (!bounds) {
+          throw new Error("Updates main pane is not visible");
+        }
+        await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+        await page.mouse.wheel(0, 825);
+        await expect.poll(readTop).toBe(825);
+
+        await page.goBack();
+        await showAll.waitFor();
+        expect(await readTop()).not.toBe(825);
+        await page.goForward();
+        await page.waitForURL((url) => url.searchParams.get("tab") === "history");
+        await expect.poll(readRows).toEqual(orderedHistory);
+        await expect.poll(readTop).toBe(825);
+        expect(await gateway.getRequests("update.runs.list")).toContainEqual(
+          expect.objectContaining({ params: { limit: 100 } }),
+        );
+      },
+    );
+  });
+
   it.each([1280, 820, 400])(
     "shows the timeline, past update details and the debug report at %i px",
     async (width) => {

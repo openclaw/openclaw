@@ -33,6 +33,7 @@ import { DevicePairSetup } from "./app-shell-device-pair-setup.tsx";
 import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
+import { trackMainPaneScroll } from "./main-pane-scroll.ts";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
@@ -87,13 +88,19 @@ export function ApplicationShell(props: {
   host: ShellViewHost & { commitRenderedPresentation(view: ShellView): void };
 }): SolidJSX.Element {
   let content!: HTMLElement;
+  let mainScroll: ReturnType<typeof trackMainPaneScroll> | undefined;
   let releaseNavDrawer: (() => void) | undefined;
   onSettled(() => {
     const stops = [
       props.host.shellElement && registerToastContainer(props.host.shellElement, "shell"),
       props.host.navDrawerElement && registerToastContainer(props.host.navDrawerElement, "drawer"),
     ];
+    const entries = props.host.runtime?.history.entries;
+    if (entries) {
+      mainScroll = trackMainPaneScroll(entries, content, () => props.host.routeOutlet);
+    }
     return () => {
+      mainScroll?.stop();
       stops.forEach((stop) => stop?.());
       releaseNavDrawer?.();
     };
@@ -530,6 +537,7 @@ export function ApplicationShell(props: {
               retryContext={view().context}
               retryEnabled={view().gatewayConnected}
               retentionScope={view().presentationScope}
+              onPresentationCommit={() => mainScroll?.present()}
               onNotFound={() => props.host.shellNavigation.recoverNotFoundRoute()}
               notFoundRecoveryReady={view().gatewayConnected}
             />

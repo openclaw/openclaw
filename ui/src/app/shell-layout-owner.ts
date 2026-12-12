@@ -1,6 +1,7 @@
 import { createSignal } from "@solidjs/signals";
 
 const TRAITS = [
+  ["mainPaneLayoutPending", "content--layout-pending"],
   ["pluginEmbed", "content--plugin-embed"],
   ["hubHeader", "content--hub-header"],
   ["toolbarHeader", "content--toolbar-header"],

@@ -26,6 +26,7 @@ import {
   createApplicationContextProvider,
   createNavigationPreferencesFixture,
 } from "../test-helpers/application-context.ts";
+import { installBrowserHistoryIsolation } from "../test-helpers/browser-history.ts";
 import { allMutationObserverOptions } from "../test-helpers/dom-probe.ts";
 import { settleLitElements } from "../test-helpers/lit-settle.ts";
 import "../components/app-sidebar.tsx";
@@ -39,8 +40,11 @@ import {
   mountShellView,
   refreshShellView,
 } from "./app-host-solid.test-support.ts";
+import { createBrowserHistory } from "./browser.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "./context.ts";
 import { ShellLayoutBoundary } from "./shell-layout-traits-solid.tsx";
+
+installBrowserHistoryIsolation();
 
 type PairingAuth = { role: string; scopes?: string[] };
 const operator = (...scopes: string[]): PairingAuth => ({ role: "operator", scopes });
@@ -143,6 +147,7 @@ function createPairingShell(params: {
   shell.runtime = {
     context,
     router,
+    history: createBrowserHistory(),
     documentMode: null,
     warmBoot: false,
     focusLocation: null,

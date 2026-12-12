@@ -19,6 +19,7 @@ import type { NewSessionDraftHandoff } from "../pages/new-session/draft-persiste
 import type { ControlUiPluginCapability } from "../plugins/control-ui-capability.ts";
 import type { AgentSelectionCapability } from "./agent-selection.ts";
 import type { AssistantDock } from "./assistant-dock.ts";
+import type { HistoryEntryLifecycle } from "./browser.ts";
 import type { ApplicationChatSubmissions } from "./chat-submissions.ts";
 import type { ApplicationConfigCapability } from "./config.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
@@ -124,6 +125,7 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly resourceBasePath: string;
   readonly lifecycleAbortSignal?: AbortSignal;
   readonly routeOutlet?: ControlUiReadinessOutlet;
+  readonly historyEntries?: HistoryEntryLifecycle;
   readonly router: Pick<
     Router<RouteId, ApplicationContext, unknown, unknown>,
     "getState" | "subscribe" | "navigate"
