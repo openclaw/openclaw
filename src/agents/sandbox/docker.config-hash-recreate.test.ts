@@ -649,6 +649,43 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       "/tmp/podman-machine-default",
     ]);
   });
+  it("checks writable aliases after translating skills to Docker host paths", async () => {
+    const skillsWorkspaceDir = fs.realpathSync(tempDirs.make("openclaw-skills-"));
+    fs.mkdirSync(path.join(skillsWorkspaceDir, "skills"));
+    resolveDockerSourceNamespace.mockResolvedValue([
+      { type: "bind", source: "/host/work", destination: workspaceDir, writable: true },
+      { type: "bind", source: "/host/state/slot", destination: skillsWorkspaceDir, writable: true },
+    ]);
+    cfg.docker.binds = ["/host/state:/extra:rw"];
+    cfg.docker.dangerouslyAllowExternalBindSources = true;
+    const syncSkills = vi.fn(async () => {});
+    prepareCreation(true);
+    await expect(ensure({ skillsWorkspaceDir, syncSkills })).rejects.toThrow("writable mounts");
+    expect(syncSkills).not.toHaveBeenCalled();
+    expectNoMutation();
+  });
+
+  it("refreshes temporary skills only after accepting the actual Docker mounts", async () => {
+    const syncSkills = vi.fn(async () => {});
+    prepareCreation(true);
+    cfg.docker.tmpfs = ["/tmp:size=32m"];
+    await ensure({ syncSkills });
+    expect(syncSkills).toHaveBeenCalledOnce();
+    spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
+    spawnState.tmpfs = { "/tmp": "size=32m" };
+    cfg.docker.tmpfs = ["/tmp:size=64m"];
+    await ensure({ syncSkills });
+    expect(syncSkills).toHaveBeenCalledTimes(2);
+    cfg.docker.tmpfs = ["/tmp:size=32m"];
+    spawnState.mounts = JSON.stringify([
+      mount(workspaceDir, "/workspace"),
+      mount("/data", "/alias"),
+    ]);
+    await expect(ensure({ syncSkills })).rejects.toThrow("Sandbox mounts changed");
+    expect(syncSkills).toHaveBeenCalledTimes(2);
+    expect(calls("create")).toHaveLength(1);
+  });
+
   it.each(["Docker source change", "Podman tmpfs removal"])(
     "preserves hot %s and replaces it only after stopping",
     async (change) => {

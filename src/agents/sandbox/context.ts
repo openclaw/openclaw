@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { REUSABLE_SANDBOX_STATE_DIR } from "../../config/paths.js";
+import { TEMPORARY_EXEC_SANDBOX } from "../../config/paths.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { AGENT_GIT_SANDBOX_BIN } from "../../infra/agent-git-shim.js";
@@ -263,30 +263,25 @@ async function resolveSandboxContextWithAuthority(
               })()
             : undefined;
           phases.mark("attempt.setup.sandbox.layout");
-          const dockerTarget =
-            REUSABLE_SANDBOX_STATE_DIR &&
+          const preparedDocker =
+            TEMPORARY_EXEC_SANDBOX &&
             cfg.workspaceAccess === "rw" &&
             cfg.scope !== "session" &&
+            !cfg.browser.enabled &&
             runtime.isolationSubject?.kind !== "session" &&
             getSandboxBackendFactory(cfg.backend) === createDockerSandboxBackend
-              ? ((await captureDockerPersistentTarget()) ?? null)
+              ? { target: await captureDockerPersistentTarget() }
               : undefined;
           ownedParams.assertCurrent?.();
-          const {
-            agentWorkspaceDir,
-            scopeKey,
-            skillsEligibility,
-            skillUsagePaths,
-            skillsWorkspaceDir,
-            workspaceDir,
-          } = await timeWorktreePreparationPhase("workspaceLayout", () =>
+          const layout = await timeWorktreePreparationPhase("workspaceLayout", () =>
             ensureSandboxWorkspaceLayout(
-              { ...ownedParams, dockerDaemonId: dockerTarget?.daemonId },
+              { ...ownedParams, dockerDaemonId: preparedDocker?.target?.daemonId },
               selected,
               guard,
               lifetime,
             ),
           );
+          const { agentWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } = layout;
           localWorkspace?.assertCurrent();
           if (cfg.backend === "docker" || cfg.backend === "podman") {
             lifetime.defer(retainSandboxContainerUsage(scopeKey));
@@ -373,7 +368,7 @@ async function resolveSandboxContextWithAuthority(
               operatorAuthority,
               githubIdentity,
               guard,
-              dockerTarget,
+              preparedDocker && { ...preparedDocker, syncSkills: layout.syncSkills },
             );
           };
 
@@ -433,6 +428,7 @@ async function resolveSandboxContextWithAuthority(
               : null;
 
           phases.mark("attempt.setup.sandbox.finalize");
+          const { skillsEligibility, skillUsagePaths } = layout;
           const sandboxContext: SandboxContext & { backend: typeof backend } = {
             [Symbol.dispose]: () => lifetime.dispose(),
             enabled: true,

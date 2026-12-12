@@ -1,6 +1,9 @@
+import path from "node:path";
+import { STATE_DIR } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { acquireFileLock, FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
@@ -21,6 +24,16 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   "syncWorkspaceSkills",
 );
 
+type SandboxWorkspaceLayout = {
+  agentWorkspaceDir: string;
+  scopeKey: string;
+  skillsWorkspaceDir: string;
+  skillsEligibility?: SkillEligibilityContext;
+  skillUsagePaths?: SkillUsagePath[];
+  syncSkills?: () => Promise<void>;
+  workspaceDir: string;
+};
+
 export async function ensureSandboxWorkspaceLayout(
   params: {
     config?: OpenClawConfig;
@@ -35,14 +48,7 @@ export async function ensureSandboxWorkspaceLayout(
   },
   guard?: WorkspaceStateGuard,
   lifetime?: DisposableStack,
-): Promise<{
-  agentWorkspaceDir: string;
-  scopeKey: string;
-  skillsWorkspaceDir: string;
-  skillsEligibility?: SkillEligibilityContext;
-  skillUsagePaths?: SkillUsagePath[];
-  workspaceDir: string;
-}> {
+): Promise<SandboxWorkspaceLayout> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.workspace");
   const { rawSessionKey, runtime, localWorkspace } = selected;
   const assertCurrent = localWorkspace?.assertCurrent ?? params.assertCurrent;
@@ -86,12 +92,17 @@ export async function ensureSandboxWorkspaceLayout(
     cfg.workspaceAccess === "rw" ? skillsWorkspaceDir : sandboxWorkspaceDir;
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
-  async function syncSandboxSkillsToWorkspace(): Promise<{
-    eligibility?: SkillEligibilityContext;
-    skillUsagePaths?: SkillUsagePath[];
-  }> {
+  const result: SandboxWorkspaceLayout = {
+    agentWorkspaceDir,
+    scopeKey,
+    skillsWorkspaceDir,
+    workspaceDir,
+  };
+  async function syncSandboxSkillsToWorkspace() {
+    using skillPhases = observeDiagnosticsTimelinePhases(
+      "attempt.setup.sandbox.layout.skills_import",
+    );
     try {
-      phases.mark("attempt.setup.sandbox.layout.skills_import");
       const [
         syncWorkspaceSkills,
         { getRemoteSkillEligibility },
@@ -102,10 +113,10 @@ export async function ensureSandboxWorkspaceLayout(
         import("../exec-defaults.js"),
       ]);
       assertCurrent?.();
-      phases.mark("attempt.setup.sandbox.layout.remote_skills");
+      skillPhases.mark("attempt.setup.sandbox.layout.remote_skills");
       await prepareRemoteSkillConnections();
       assertCurrent?.();
-      phases.mark("attempt.setup.sandbox.layout.skill_eligibility");
+      skillPhases.mark("attempt.setup.sandbox.layout.skill_eligibility");
       const nodeSkills = await resolveNodeExecEligibilityAsync({
         cfg: config,
         sessionKey: rawSessionKey,
@@ -118,12 +129,11 @@ export async function ensureSandboxWorkspaceLayout(
           advertiseExecNode: nodeSkills.canExec,
         }),
       };
-      phases.mark("attempt.setup.sandbox.layout.skills_sync");
+      skillPhases.mark("attempt.setup.sandbox.layout.skills_sync");
       const skillUsagePaths = await syncWorkspaceSkills({
         sourceWorkspaceDir: agentWorkspaceDir,
         targetWorkspaceDir,
-        readOnlyTarget:
-          layout.reusableSkills || cfg.backend === "docker" || cfg.backend === "podman",
+        readOnlyTarget: cfg.backend === "docker" || cfg.backend === "podman",
         config,
         agentId,
         eligibility,
@@ -132,7 +142,8 @@ export async function ensureSandboxWorkspaceLayout(
         stateOwnerPath: guard?.stateOwnerPath,
       });
       assertCurrent?.();
-      return { eligibility, skillUsagePaths };
+      result.skillsEligibility = eligibility;
+      result.skillUsagePaths = skillUsagePaths;
     } catch (error) {
       assertCurrent?.();
       if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
@@ -143,10 +154,35 @@ export async function ensureSandboxWorkspaceLayout(
       if (layout.reusableSkills || skillsSnapshot?.librarySelections?.length) {
         throw error;
       }
-      return {};
     }
   }
-  const syncedSkills = await syncSandboxSkillsToWorkspace();
+  const owner = layout.reusableSkills;
+  if (owner) {
+    const directory = path.join(skillsWorkspaceDir, "skills");
+    const lock = await acquireFileLock(directory, {
+      retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
+      stale: 0,
+      staleRecovery: "remove-if-definitely-stale",
+      reentrantOwner: STATE_DIR,
+    }).catch((error: unknown) => {
+      if (hasErrnoCode(error, FILE_LOCK_TIMEOUT_ERROR_CODE)) {
+        throw new Error("Another agent exec is using this sandbox. Retry after it finishes.", {
+          cause: error,
+        });
+      }
+      throw error;
+    });
+    owner.defer(lock.release);
+    result.syncSkills = async () => {
+      const { prepareTemporarySkillsMount } =
+        await import("../../skills/loading/workspace-skill-sync-files.js");
+      assertCurrent?.();
+      owner.defer(await prepareTemporarySkillsMount(directory));
+      await syncSandboxSkillsToWorkspace();
+    };
+  } else {
+    await syncSandboxSkillsToWorkspace();
+  }
   phases.mark("attempt.setup.sandbox.layout.mount_sources");
   const createdSkillMountSources = await prepareSandboxMountSources(
     {
@@ -170,12 +206,5 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
 
-  return {
-    agentWorkspaceDir,
-    scopeKey,
-    skillsWorkspaceDir,
-    ...(syncedSkills.eligibility ? { skillsEligibility: syncedSkills.eligibility } : {}),
-    ...(syncedSkills.skillUsagePaths ? { skillUsagePaths: syncedSkills.skillUsagePaths } : {}),
-    workspaceDir,
-  };
+  return result;
 }

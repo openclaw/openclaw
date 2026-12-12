@@ -1,16 +1,17 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { REUSABLE_SANDBOX_STATE_DIR, STATE_DIR } from "../../config/paths.js";
+import { STATE_DIR, TEMPORARY_EXEC_SANDBOX } from "../../config/paths.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../workspace-default.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { hashTextSha256 } from "./hash.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { SandboxConfig, SandboxIsolationSubject } from "./types.js";
 import {
-  normalizeMountContainerPath,
   resolveMaterializedSandboxSkillsWorkspaceDir,
+  sandboxMountOptionsReadOnly,
 } from "./workspace-mounts.js";
 
 const WORKSPACE_SCOPE_SUFFIX_RE = /:workspace:[a-f0-9]{32}$/i;
@@ -105,6 +106,25 @@ export function resolveSandboxAgentId(scopeKey: string): string | undefined {
   return resolveAgentIdFromSessionKey(trimmed);
 }
 
+export function hasWritableSkillsAlias(
+  root: string,
+  binds: readonly string[] = [],
+  workspaceDir?: string,
+) {
+  const skills = resolveSandboxHostPathViaExistingAncestor(root);
+  const overlaps = (source: string) => {
+    const host = resolveSandboxHostPathViaExistingAncestor(source);
+    return isPathInside(host, skills) || isPathInside(skills, host);
+  };
+  if (workspaceDir && overlaps(workspaceDir)) {
+    return true;
+  }
+  return binds.some((bind) => {
+    const parsed = splitSandboxBindSpec(bind);
+    return parsed && !sandboxMountOptionsReadOnly(parsed.options) && overlaps(parsed.host);
+  });
+}
+
 /** Resolves the host-side workspace paths shared by diagnostics and runtime setup. */
 export function resolveSandboxWorkspaceLayoutPaths(params: {
   cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot"> & {
@@ -141,32 +161,31 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     workspaceAccess === "rw" &&
     scope !== "session" &&
     params.isolationSubject?.kind !== "session"
-      ? REUSABLE_SANDBOX_STATE_DIR
+      ? TEMPORARY_EXEC_SANDBOX
       : undefined;
   let skillsWorkspaceDir = sandboxWorkspaceDir;
+  let reusableSkills;
   if (reusableRoot && docker) {
-    const owner = hashTextSha256(
-      JSON.stringify([
-        params.dockerDaemonId,
-        docker.containerPrefix,
-        scopeKey,
-        workspaceDir,
-        normalizeMountContainerPath(docker.workdir),
-        docker.binds,
-        docker.tmpfs,
-      ]),
-    ).slice(0, 32);
-    skillsWorkspaceDir = resolveMaterializedSandboxSkillsWorkspaceDir(
-      path.join(reusableRoot, "sandbox", "skills-workspaces", "agent-exec", owner),
-    );
-    const workspace = resolveSandboxHostPathViaExistingAncestor(workspaceDir);
-    const skills = resolveSandboxHostPathViaExistingAncestor(skillsWorkspaceDir);
-    if (isPathInside(workspace, skills) || isPathInside(skills, workspace)) {
+    const slug = scope === "shared" ? "shared" : slugifySessionKey(scopeKey);
+    const name = buildSandboxContainerName(docker.containerPrefix, slug);
+    const owner = hashTextSha256(JSON.stringify([params.dockerDaemonId, name])).slice(0, 32);
+    const state = resolveSandboxHostPathViaExistingAncestor(reusableRoot.stateDir);
+    const root = path.join(state, "sandbox", "skills-workspaces", "agent-exec", owner);
+    const candidate = resolveMaterializedSandboxSkillsWorkspaceDir(root);
+    const directory = path.join(candidate, "skills");
+    if (
+      resolveSandboxHostPathViaExistingAncestor(directory) === directory &&
+      !hasWritableSkillsAlias(root, docker.binds, workspaceDir)
+    ) {
+      skillsWorkspaceDir = candidate;
+      reusableSkills = reusableRoot.lifetime;
+    } else if (hasWritableSkillsAlias(STATE_DIR, docker.binds, workspaceDir)) {
       throw new Error(
-        "Cannot mount reusable sandbox skills inside the writable workspace. Use a separate --cwd or a --state-dir outside the workspace.",
+        "Sandbox skills would be exposed by a writable mount. Use a separate --cwd or --state-dir.",
       );
     }
-  } else if (workspaceAccess === "rw") {
+  }
+  if (!reusableSkills && workspaceAccess === "rw") {
     skillsWorkspaceDir = resolveMaterializedSandboxSkillsWorkspaceDir(
       resolveSandboxWorkspaceDir(path.join(STATE_DIR, "sandbox", "skills-workspaces"), scopeKey),
     );
@@ -177,7 +196,7 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     scopeKey,
     sandboxWorkspaceDir,
     skillsWorkspaceDir,
-    reusableSkills: Boolean(reusableRoot && docker),
+    reusableSkills,
     workspaceDir,
     workspaceSource: params.cfg.workspaceAccess === "rw" ? "agent" : "sandbox",
   } as const;

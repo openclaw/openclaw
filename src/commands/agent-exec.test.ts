@@ -153,6 +153,7 @@ describe("agent exec command composition", () => {
         workdir?: string;
         daemonId?: string;
         binds?: string[];
+        tmpfs?: string[];
       } = {},
     ) =>
       resolveSandboxWorkspaceLayoutPaths({
@@ -165,7 +166,7 @@ describe("agent exec command composition", () => {
             containerPrefix: options.prefix ?? "test-",
             workdir: options.workdir ?? "/workspace",
             binds: options.binds,
-            tmpfs: ["/tmp"],
+            tmpfs: options.tmpfs ?? ["/tmp"],
           },
         },
         dockerDaemonId: options.daemonId ?? "local",
@@ -187,8 +188,12 @@ describe("agent exec command composition", () => {
           expect(skills("agent", { isolationSubject })).toContain(privateRoot);
           if (!stateDir) {
             const source = skills("agent");
-            expect(skills("agent", { workdir: "/srv/work" })).not.toBe(source);
-            expect(skills("agent", { binds: ["/data:/data:ro"] })).not.toBe(source);
+            expect(skills("agent", { tmpfs: ["/tmp:size=128m"] })).toBe(source);
+            expect(skills("agent", { binds: [`${root}:/data:ro`] })).toBe(source);
+            expect(skills("agent", { binds: [`${root}:/data`] })).toContain(privateRoot);
+            const alias = path.join(parent, "alias");
+            await fs.symlink(root, alias, "junction");
+            expect(skills("agent", { binds: [`${alias}:/data:ro,rw`] })).toContain(privateRoot);
             expect(skills("agent", { daemonId: "other" })).not.toBe(source);
             expect(skills("agent", { backend: "Docker", workdir: "/workspace/" })).toBe(source);
             expect(skills("agent", { daemonId: "" })).toContain(privateRoot);
@@ -197,14 +202,10 @@ describe("agent exec command composition", () => {
             expect(skills("agent", { backend: "ssh", workspaceDir: parent })).toContain(
               privateRoot,
             );
-            expect(skills("shared", { workspaceDir: retained })).not.toBe(skills("shared"));
-            expect(() => skills("agent", { workspaceDir: parent })).toThrow(
-              "inside the writable workspace",
-            );
+            expect(skills("agent", { workspaceDir: parent })).toContain(privateRoot);
             await fs.mkdir(path.dirname(source), { recursive: true });
             await fs.symlink(cwd, source, "junction");
-            await fs.symlink(retained, path.join(cwd, "skills"), "junction");
-            expect(() => skills("agent")).toThrow("inside the writable workspace");
+            expect(skills("agent")).toContain(privateRoot);
           }
         });
       }

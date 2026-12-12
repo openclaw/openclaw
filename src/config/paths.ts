@@ -207,7 +207,8 @@ export function resolveIncludeRoots(
 }
 
 export let STATE_DIR = resolveStateDir();
-export let REUSABLE_SANDBOX_STATE_DIR: string | undefined;
+type TemporaryExecSandbox = { stateDir: string; lifetime: AsyncDisposableStack };
+export let TEMPORARY_EXEC_SANDBOX: TemporaryExecSandbox | undefined;
 
 /**
  * Config file path (JSON or JSON5).
@@ -256,7 +257,7 @@ export let CONFIG_PATH = resolveConfigPathCandidate();
  */
 export function pinRuntimePaths(
   env: NodeJS.ProcessEnv = process.env,
-  options?: { reusableSandboxStateDir?: string },
+  temporaryExecSandbox?: TemporaryExecSandbox,
 ): {
   configPath: string;
   stateDir: string;
@@ -264,7 +265,7 @@ export function pinRuntimePaths(
   normalizeStateDirEnv(env);
   isNixMode = resolveIsNixMode(env);
   STATE_DIR = resolveStateDir(env);
-  REUSABLE_SANDBOX_STATE_DIR = options?.reusableSandboxStateDir;
+  TEMPORARY_EXEC_SANDBOX = temporaryExecSandbox;
   CONFIG_PATH = resolveConfigPathCandidate(env);
   return { configPath: CONFIG_PATH, stateDir: STATE_DIR };
 }

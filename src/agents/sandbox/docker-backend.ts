@@ -56,6 +56,11 @@ import type { SandboxRegistryEntry } from "./registry.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
 
+export type PreparedDockerSandbox = {
+  target?: DockerPersistentExecTarget;
+  syncSkills?: () => Promise<void>;
+};
+
 const dockerSandboxReadiness = new WeakMap<
   SandboxBackendHandle,
   (signal: AbortSignal) => Promise<boolean>
@@ -71,7 +76,7 @@ async function createContainerSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   stateGuard?: WorkspaceStateGuard,
-  preparedTarget?: DockerPersistentExecTarget | null,
+  preparedDocker?: PreparedDockerSandbox,
 ): Promise<SandboxBackendHandle> {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.target");
   const assertCurrent = () => params.assertRuntimeCurrent?.();
@@ -82,9 +87,9 @@ async function createContainerSandboxBackend(
     );
   }
   const dockerTarget =
-    engine.id === "docker" && preparedTarget === undefined
+    engine.id === "docker" && !preparedDocker
       ? await captureDockerPersistentTarget()
-      : preparedTarget;
+      : preparedDocker?.target;
   assertCurrent();
   const configuredEngine = {
     ...(dockerTarget ? bindDockerPersistentTarget(dockerTarget) : engine),
@@ -95,6 +100,7 @@ async function createContainerSandboxBackend(
     {
       engine: configuredEngine,
       ...(dockerTarget ? { dockerTarget } : {}),
+      syncSkills: preparedDocker?.syncSkills,
       scopeKey: params.scopeKey,
       workspaceDir: params.workspaceDir,
       workspaceSource: params.workspaceSource,
@@ -479,7 +485,7 @@ export async function createDockerSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   stateGuard?: WorkspaceStateGuard,
-  preparedTarget?: DockerPersistentExecTarget | null,
+  preparedDocker?: PreparedDockerSandbox,
 ): Promise<SandboxBackendHandle> {
   return await createContainerSandboxBackend(
     DOCKER_SANDBOX_ENGINE,
@@ -487,7 +493,7 @@ export async function createDockerSandboxBackend(
     operatorAuthority,
     githubIdentity,
     stateGuard,
-    preparedTarget,
+    preparedDocker,
   );
 }
 

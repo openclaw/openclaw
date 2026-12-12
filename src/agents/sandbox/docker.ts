@@ -1,5 +1,8 @@
+import path from "node:path";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE } from "../../shared/sandbox-workspace-paths.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { computeSandboxConfigHash } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
 import { allocateSandboxContainer } from "./container-allocation.js";
@@ -48,9 +51,9 @@ import {
   updateRegistry,
 } from "./registry.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
-import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
+import { buildSandboxContainerName, hasWritableSkillsAlias, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
-import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
+import { SANDBOX_MOUNT_FORMAT_VERSION, sandboxMountOptionsReadOnly } from "./workspace-mounts.js";
 
 export { allocateSandboxContainer, buildSandboxCreateArgs } from "./container-allocation.js";
 export {
@@ -99,6 +102,7 @@ type EnsureSandboxContainerParams = {
   engine: SandboxContainerEngine;
   podmanTarget?: SandboxContainerEngineTarget;
   dockerTarget?: DockerPersistentExecTarget;
+  syncSkills?: () => Promise<void>;
   scopeKey: string;
   workspaceDir: string;
   agentWorkspaceDir: string;
@@ -238,6 +242,24 @@ async function ensureSandboxContainerLifecycle<T>(
     tmpfs: params.cfg.docker.tmpfs,
     readOnlyResourceMounts: params.readOnlyResourceMounts,
   });
+  if (params.syncSkills && params.skillsWorkspaceDir) {
+    const destination = path.posix.join(
+      params.cfg.docker.workdir,
+      MATERIALIZED_SANDBOX_SKILLS_WORKSPACE,
+      "skills",
+    );
+    const skillsBind = mountPlan.binds
+      .map((bind) => splitSandboxBindSpec(bind))
+      .find((bind) => bind?.container === destination);
+    if (
+      !skillsBind ||
+      !mountPlan.protectedTargets.includes(destination) ||
+      !sandboxMountOptionsReadOnly(skillsBind.options) ||
+      hasWritableSkillsAlias(path.dirname(skillsBind.host), mountPlan.binds)
+    ) {
+      throw new Error("Docker cannot protect the temporary sandbox skills from writable mounts.");
+    }
+  }
   phases.mark("attempt.setup.sandbox.backend.config_hash");
   const genericConfigHash = computeSandboxConfigHash({
     docker: params.cfg.docker,
@@ -279,6 +301,23 @@ async function ensureSandboxContainerLifecycle<T>(
     }
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
+    if (
+      !hashMismatch &&
+      params.syncSkills &&
+      (await compareSandboxMountPlan({
+        engine,
+        containerName: containerId,
+        plan: mountPlan,
+        mounts: state.mounts,
+      })) !== "match"
+    ) {
+      handleHotSandboxConfigMismatch({
+        containerName,
+        scope: params.cfg.scope,
+        sessionKey: params.scopeKey,
+        mountsChanged: true,
+      });
+    }
     if (hashMismatch) {
       const lastUsedAtMs = registryEntry?.lastUsedAtMs;
       phases.mark("attempt.setup.sandbox.backend.persistent_import");
@@ -348,6 +387,11 @@ async function ensureSandboxContainerLifecycle<T>(
         running = false;
       }
     }
+  }
+  if (params.syncSkills) {
+    params.assertCurrent?.();
+    await params.syncSkills();
+    params.assertCurrent?.();
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");
   const readyEntry = {

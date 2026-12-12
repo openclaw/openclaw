@@ -19,8 +19,8 @@ import {
   createPodmanSandboxBackend,
   dockerSandboxBackendManager,
   podmanSandboxBackendManager,
+  type PreparedDockerSandbox,
 } from "./docker-backend.js";
-import type { DockerPersistentExecTarget } from "./persistent-exec.types.js";
 import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
 import {
   assertSandboxRegistryEntryCurrent,
@@ -163,7 +163,7 @@ export async function createSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   guard?: WorkspaceStateGuard,
-  dockerTarget?: DockerPersistentExecTarget | null,
+  preparedDocker?: PreparedDockerSandbox,
 ): Promise<SandboxBackendHandle> {
   params.assertRuntimeCurrent?.();
   let factory = requireSandboxBackendFactory(params.cfg.backend);
@@ -199,7 +199,7 @@ export async function createSandboxBackend(
       operatorAuthority,
       githubIdentity,
       guard,
-      dockerTarget,
+      preparedDocker,
     );
   }
   if (factory === createPodmanSandboxBackend) {

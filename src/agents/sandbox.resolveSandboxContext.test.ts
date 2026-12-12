@@ -528,7 +528,7 @@ describe("resolveSandboxContext", () => {
     );
   }, 15_000);
 
-  it("stops reusable temporary sandboxes when refreshing the previous skills fails", async () => {
+  it("holds temporary skills through execution and releases the empty mount for retry", async () => {
     const workspaceDir = await createSandboxFixtureDir("exec-workspace");
     const reusableSandboxStateDir = await createSandboxFixtureDir("exec-state");
     const config = sandboxConfig("docker", { scope: "agent", workspaceAccess: "rw" });
@@ -544,14 +544,39 @@ describe("resolveSandboxContext", () => {
         { config, workspaceDir, dockerDaemonId: "local" },
         { rawSessionKey, runtime, cfg },
       );
-    pinRuntimePaths(process.env, { reusableSandboxStateDir });
+    const first = new AsyncDisposableStack();
+    await using next = new AsyncDisposableStack();
+    const enter = (lifetime: AsyncDisposableStack, run: string) =>
+      pinRuntimePaths(
+        { ...process.env, OPENCLAW_STATE_DIR: path.join(reusableSandboxStateDir, run) },
+        {
+          stateDir: reusableSandboxStateDir,
+          lifetime,
+        },
+      );
+    enter(first, "first");
     try {
+      syncSkillsToWorkspaceMock.mockClear();
       const initial = await prepare();
+      expect(syncSkillsToWorkspaceMock).not.toHaveBeenCalled();
+      await initial.syncSkills!();
+      expect(syncSkillsToWorkspaceMock).toHaveBeenCalledOnce();
+      const directory = path.join(initial.skillsWorkspaceDir, "skills");
+      const marker = path.join(directory, "marker");
+      await fs.writeFile(marker, "first");
+      enter(next, "second");
+      await expect(prepare()).rejects.toThrow("Another agent exec");
+      expect(await fs.readFile(marker, "utf8")).toBe("first");
+      await first.disposeAsync();
+      expect(await fs.readdir(directory)).toEqual([]);
+      const second = await prepare();
+      expect(second.skillsWorkspaceDir).toBe(initial.skillsWorkspaceDir);
       const failure = new Error("cannot remove .openclaw-sync.json");
       syncSkillsToWorkspaceMock.mockRejectedValueOnce(failure);
-      await expect(prepare()).rejects.toBe(failure);
-      await expect(prepare()).resolves.toEqual(initial);
+      await expect(second.syncSkills!()).rejects.toBe(failure);
+      await second.syncSkills!();
     } finally {
+      await first.disposeAsync();
       pinRuntimePaths();
     }
   }, 15_000);
