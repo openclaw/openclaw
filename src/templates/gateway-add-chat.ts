@@ -12,7 +12,7 @@ import {
 } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { selectNextTemplateAgentId } from "./add-agent-id.js";
-import { isRetainedTemplateInitialization } from "./add-checkpoint.js";
+import { isRetainedTemplateInitialization, readTemplateMainSession } from "./add-checkpoint.js";
 import {
   applyTemplateAddPlanStateless,
   type StatelessTemplateAddOptions,
@@ -111,7 +111,17 @@ export async function selectChatTemplateAgentId(
   if (input.resume && !retained) {
     throw new Error("The Template creation checkpoint changed; Retry cannot create another agent.");
   }
-  return retained ? preferredId : selectNextTemplateAgentId(preferredId, listAgentIds(config));
+  if (retained) {
+    return preferredId;
+  }
+  // An agent can leave the roster without losing its chat. Deferred creation
+  // needs a new session; never adopt or replace history to make the ID fit.
+  let candidate = selectNextTemplateAgentId(preferredId, listAgentIds(config));
+  while (await readTemplateMainSession(config, candidate, input.assertCurrent)) {
+    input.assertCurrent();
+    candidate = selectNextTemplateAgentId(preferredId, [candidate]);
+  }
+  return candidate;
 }
 
 /**
