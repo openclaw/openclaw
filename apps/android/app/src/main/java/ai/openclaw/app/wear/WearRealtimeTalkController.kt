@@ -567,6 +567,16 @@ internal class WearRealtimeTalkController(
         if (!isCurrent(owner, activeSessionId)) return@synchronized false
         val queue = outputQueue ?: return@synchronized false
         val audioBytes = audio?.size ?: 0
+        if (audio == null) {
+          // A clear makes the backlog obsolete. Sending it first would let the watch keep
+          // talking for as long as the provider was ahead of the playback.
+          while (true) {
+            val dropped = queue.messages.tryReceive()
+            if (!dropped.isSuccess) break
+            val droppedBytes = dropped.getOrNull()?.size ?: 0
+            queue.retainedAudioBytes = (queue.retainedAudioBytes - droppedBytes).coerceAtLeast(0)
+          }
+        }
         if (audioBytes > OUTPUT_QUEUE_BYTE_CAPACITY - queue.retainedAudioBytes) {
           return@synchronized false
         }
@@ -821,8 +831,15 @@ internal class WearRealtimeTalkController(
     const val MAX_CANCELED_ATTEMPTS = 32
     const val MAX_STATUS_LENGTH = 160
     const val INPUT_QUEUE_CAPACITY = 64
-    const val OUTPUT_QUEUE_CAPACITY = 64
-    const val OUTPUT_QUEUE_BYTE_CAPACITY = WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES * 128
+
+    // Providers deliver a reply faster than the watch plays it, and the watch link only drains at
+    // playback speed. Bytes bound that backlog (same budget as phone Talk playout). The Gateway
+    // relay splits output into 20 ms frames, so the entry cap must admit the whole byte budget as
+    // such frames plus clear markers; a cap of 64 entries ended every reply once the provider was
+    // about 1.3 s ahead of the watch.
+    const val OUTPUT_QUEUE_BYTE_CAPACITY = 12 * 1024 * 1024
+    const val RELAY_FRAME_BYTES = WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ * PCM_16_BYTES * 20 / 1000
+    const val OUTPUT_QUEUE_CAPACITY = OUTPUT_QUEUE_BYTE_CAPACITY / RELAY_FRAME_BYTES * 2
     const val OUTPUT_QUEUE_BASE64_CHAR_CAPACITY = (OUTPUT_QUEUE_BYTE_CAPACITY + 2) / 3 * 4
     const val SESSION_CREATE_TIMEOUT_MILLIS = 15_000L
   }
