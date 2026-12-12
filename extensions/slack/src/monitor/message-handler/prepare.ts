@@ -692,7 +692,7 @@ export async function prepareSlackMessage(params: {
         isBotMessage,
         botToken: ctx.botToken,
         client: slackClient,
-        mediaMaxBytes: ctx.mediaMaxBytes,
+        mediaLimit: ctx.mediaLimit,
         resolveUserName: (userId) => ctx.resolveUserName(userId, opts.eventScope),
         preloadedMedia,
       }),
