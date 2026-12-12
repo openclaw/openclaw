@@ -663,30 +663,46 @@ function isExpiredCronScheduleRepairCandidate(
   );
 }
 
-function earlierUserWindowRetry(
+function deferredUserWindowUpdate(
   job: CronJob,
   now: number,
-  userTimezone: string | null | undefined,
+  options?: CronScheduleMaintenanceOptions,
 ) {
   const deferred = job.state.admissionDeferred;
   if (
-    userTimezone === undefined ||
+    options?.activeHoursUserTimezone === undefined ||
     job.schedule.kind !== "at" ||
     !job.activeHours ||
     (job.activeHours.timezone ?? "user") !== "user" ||
-    deferred?.reason !== OUTSIDE_CRON_ACTIVE_HOURS ||
-    deferred.retryAtMs <= now
+    !deferred
   ) {
     return undefined;
   }
-  const opening = firstCronActiveTimeInRange(
-    job.activeHours,
-    now,
-    deferred.retryAtMs - 1,
-    userTimezone ?? undefined,
-  );
-  return opening !== undefined && cronTimerWakeAtMs(opening, now) < deferred.retryAtMs
-    ? opening
+  const activeHoursEligibleAtMs =
+    options.previousActiveHoursUserTimezone === undefined
+      ? deferred.activeHoursEligibleAtMs
+      : (firstCronActiveTimeInRange(
+          job.activeHours,
+          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? now,
+          now,
+          options.previousActiveHoursUserTimezone ?? undefined,
+        ) ?? now);
+  const opening =
+    deferred.reason === OUTSIDE_CRON_ACTIVE_HOURS && deferred.retryAtMs > now
+      ? firstCronActiveTimeInRange(
+          job.activeHours,
+          now,
+          deferred.retryAtMs - 1,
+          options.activeHoursUserTimezone ?? undefined,
+        )
+      : undefined;
+  const retryAtMs =
+    opening !== undefined && cronTimerWakeAtMs(opening, now) < deferred.retryAtMs
+      ? opening
+      : deferred.retryAtMs;
+  return retryAtMs !== deferred.retryAtMs ||
+    activeHoursEligibleAtMs !== deferred.activeHoursEligibleAtMs
+    ? { retryAtMs, activeHoursEligibleAtMs }
     : undefined;
 }
 
@@ -699,6 +715,9 @@ export function needsCronTimerMaintenance(
   if (hasActiveCronRun(job, false)) {
     return false;
   }
+  if (options?.activeHoursUserTimezone !== undefined) {
+    return isJobEnabled(job) && deferredUserWindowUpdate(job, nowMs, options) !== undefined;
+  }
   if (!isTimeScheduledJob(job)) {
     return TIME_SCHEDULE_STATE_FIELDS.some((key) => job.state[key] !== undefined);
   }
@@ -709,7 +728,6 @@ export function needsCronTimerMaintenance(
     );
   }
   return (
-    earlierUserWindowRetry(job, nowMs, options?.activeHoursUserTimezone) !== undefined ||
     (options?.recomputeExpired !== false &&
       isExpiredCronScheduleRepairCandidate(job, nowMs, false)) ||
     (options?.repairFutureCronNextRunAtMs !== false && isStaleFutureCronSlot(job, nowMs)) ||
@@ -724,15 +742,21 @@ export function recomputeSingleJobForMaintenance(
   ownership: CronScheduleOwnership,
 ): boolean {
   const now = opts.nowMs ?? state.deps.nowMs();
+  if (opts.activeHoursUserTimezone !== undefined) {
+    if (!isJobEnabled(job) || hasActiveCronRun(job, ownership.isJobActive(job.id))) {
+      return false;
+    }
+    const deferred = deferredUserWindowUpdate(job, now, opts);
+    if (!deferred || !job.state.admissionDeferred) {
+      return false;
+    }
+    Object.assign(job.state.admissionDeferred, deferred);
+    return true;
+  }
   const tick = normalizeJobTickState({ state, job, ownership });
   let changed = tick.changed;
   if (tick.skip) {
     return changed;
-  }
-  const retry = earlierUserWindowRetry(job, now, opts.activeHoursUserTimezone);
-  if (retry !== undefined && job.state.admissionDeferred) {
-    job.state.admissionDeferred.retryAtMs = retry;
-    changed = true;
   }
   const recomputeExpired = opts.recomputeExpired ?? false;
   const repairFutureCronNextRunAtMs = opts.repairFutureCronNextRunAtMs ?? true;

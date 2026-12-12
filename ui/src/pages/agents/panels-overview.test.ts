@@ -146,6 +146,12 @@ it("shares the Models row order and opens advanced choices without changing conf
     "Utility fallback model",
     "Decision model",
   ]);
+  expect(
+    container
+      .querySelector("#agent-decision-help")
+      ?.closest("openclaw-tooltip")
+      ?.querySelector('[slot="content"]')?.textContent,
+  ).toBe("Use the global decision model, choose an override, or disable decisions for this agent.");
   expect(onModelChange).not.toHaveBeenCalled();
 });
 

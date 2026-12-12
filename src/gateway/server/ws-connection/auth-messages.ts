@@ -65,7 +65,7 @@ export function formatGatewayAuthFailureMessage(params: {
   }
   const uiHint = "open the OpenClaw URL and paste the token in OpenClaw settings";
   const missingUiTokenHint =
-    "paste in OpenClaw settings or openclaw doctor --generate-gateway-token; restart";
+    "run openclaw dashboard on the Gateway host for a one-time sign-in link";
   // Local CLI clients share this gateway's config and have no gateway.remote
   // block; pointing them at gateway.remote.* would be a dead end.
   const tokenHint = isCli
@@ -114,6 +114,10 @@ export function formatGatewayAuthFailureMessage(params: {
       return "unauthorized: this device no longer has access to this claw (ask the owner to invite you again)";
     case PROXY_ATTRIBUTION_REQUIRED_REASON:
       return "unauthorized: proxy client attribution is required (configure gateway.trustedProxies narrowly and make the proxy overwrite or safely rebuild forwarded client headers)";
+    case "issuer-generation-stale":
+      return "The Gateway secret changed. Pair this browser again.";
+    case "legacy-browser-token":
+      return "This browser’s pairing is out of date. Pair this browser again.";
     case "device_token_mismatch":
       return "unauthorized: device token mismatch (rotate/reissue device token)";
     case "scope_mismatch":

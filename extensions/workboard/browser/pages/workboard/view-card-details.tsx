@@ -2,7 +2,6 @@
 import { For, Show, createEffect, createMemo, merge } from "solid-js";
 import { AgentAvatar, SessionSummary, Dialog } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
 import {
@@ -32,7 +31,6 @@ import {
   formatLifecycle,
   formatPriorityLabel,
   workboardSessionName,
-  workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
   renderPriorityIcon,
@@ -132,7 +130,6 @@ function CardDetailsContent(
       : undefined;
   const state = workboardViewState(() => props);
   const noteValue = liveInputValue(() => state().detailCommentBody);
-  const visibleError = () => workboardErrorMessage(state(), props.pageError);
   const card = () => {
     void props.revision;
     return props.card;
@@ -669,7 +666,6 @@ function CardDetailsContent(
             </div>
           </div>
         </aside>
-        <WorkboardErrorToast owner={state()} error={visibleError()} />
       </>
     </Dialog>
   );

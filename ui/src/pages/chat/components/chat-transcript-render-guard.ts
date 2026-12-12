@@ -115,6 +115,7 @@ export function transcriptContextDependencies(
   props: Pick<
     ChatThreadProps,
     | "onRetryRun"
+    | "retryTimer"
     | "onStartNewSession"
     | "failureActionsRunId"
     | "modelCatalog"
@@ -132,6 +133,7 @@ export function transcriptContextDependencies(
         ? [presented, props.sessionKey, props.currentAgentId, props.fullMessageAgentId]
         : []),
       props.onRetryRun,
+      props.retryTimer,
       props.onStartNewSession,
       props.failureActionsRunId,
       // Model names and the failure heading's provider name come from the catalog.

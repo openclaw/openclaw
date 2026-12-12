@@ -121,6 +121,7 @@ afterEach(async () => {
 it.each([false, true])(
   "does not load disabled keep-warm at startup or on transcript wakes, pressure=%s",
   async (lowMemory) => {
+    const clearPrepared = vi.spyOn(promptCacheKeepWarmState.held, "clear");
     setRuntimeConfigSnapshot({ agents: { defaults: { promptCacheKeepWarm: false } } });
     vi.mocked(hostMemory.isMemoryPressureHigh).mockReturnValue(lowMemory);
     start();
@@ -138,6 +139,7 @@ it.each([false, true])(
     expect(mocks.keepWarmLoaded).not.toHaveBeenCalled();
     expect(mocks.keepWarm).not.toHaveBeenCalled();
     expect(promptCacheKeepWarmState.candidates.size).toBe(0);
+    expect(clearPrepared).toHaveBeenCalled();
     expect(scheduler.nextWakeAtMs).toBe(lowMemory ? 245_000 : null);
 
     // Re-enable through the real config publisher, without another transcript change.

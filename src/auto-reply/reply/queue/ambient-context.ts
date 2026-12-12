@@ -1,12 +1,18 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import type { CurrentInboundPromptContext } from "../../../agents/internal-runtime-context.js";
 import { captureGatewayScopeMatcher } from "../../../gateway/session-runtime-scope.js";
 import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { markInboundContextLabel } from "../inbound-context-marker.js";
-import { isFollowupRunAborted, type InternalFollowupRun } from "./types.js";
+import { queuedContextLabel } from "./delivery-context.js";
+import {
+  isFollowupRunAborted,
+  type InternalFollowupRun,
+  type QueuedGroupHistory,
+} from "./types.js";
 
 function roomKey(source: InternalFollowupRun): string {
   return JSON.stringify([
@@ -67,6 +73,150 @@ export function carryPendingGroupHistory(
   }
 }
 
+function carriedHistoryBlock(history: QueuedGroupHistory) {
+  return [
+    markInboundContextLabel("Earlier unread group history:"),
+    ...(history.truncated
+      ? ["[Earlier visible messages omitted at this turn's history limit.]"]
+      : []),
+    ...history.carried.map(({ line }) => line),
+  ].join("\n");
+}
+
+export function retainQueuedHistory(source: InternalFollowupRun): void {
+  const history = source.pendingGroupHistory;
+  const input = source.controllerInput;
+  if (!input || !history?.retainQueuedRows || history.active) {
+    return;
+  }
+  const controller = new AbortController();
+  const close = () => {
+    history.active = undefined;
+    controller.abort();
+  };
+  try {
+    const readBody = history.retainQueuedRows(
+      () =>
+        controller.signal.aborted ||
+        input.retirementRequested ||
+        input.custody.completed ||
+        isFollowupRunAborted(source)
+          ? []
+          : [...history.own, ...history.carried].flatMap(({ editable }) =>
+              editable ? [editable.entry] : [],
+            ),
+      controller.signal,
+    );
+    history.active = { readBody, close };
+    void input.settlement.promise.then(close, close);
+  } catch {
+    close();
+    diagnosticLogger.warn("followup queue could not retain editable group history");
+  }
+}
+
+function readHistoryBlocks(source: InternalFollowupRun) {
+  const history = source.pendingGroupHistory;
+  if (!history?.active) {
+    return undefined;
+  }
+  const { readBody, close } = history.active;
+  const changes = new Map<string, string>();
+  function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
+    const lines = block.split("\n");
+    const offset = lines.length - rows.length;
+    for (const [i, { editable }] of rows.entries()) {
+      if (!editable) {
+        continue;
+      }
+      try {
+        lines[offset + i] = editable.format(readBody(editable.entry)) ?? "";
+      } catch {
+        diagnosticLogger.warn(
+          "followup queue kept a captured group history line after a read failure",
+        );
+      }
+    }
+    const updated = lines.join("\n");
+    if (updated !== block) {
+      changes.set(block, updated);
+    }
+  }
+  try {
+    if (source.controllerInput?.retirementRequested || isFollowupRunAborted(source)) {
+      return undefined;
+    }
+    if (history.ownBlock) {
+      readBlock(history.ownBlock, history.own);
+    }
+    if (history.attached && history.carried.length) {
+      readBlock(carriedHistoryBlock(history), history.carried);
+    }
+    return changes.size ? changes : undefined;
+  } finally {
+    close();
+  }
+}
+
+export function consumePendingGroupHistory(run: InternalFollowupRun): void {
+  const current = run.currentInboundContext;
+  const sources: readonly InternalFollowupRun[] = run.controllerClaim?.sources ?? [
+    run.controllerInput?.source ?? run,
+  ];
+  if (!current || !sources.some((source) => source.pendingGroupHistory?.active)) {
+    return;
+  }
+  const edits = sources.map(readHistoryBlocks);
+  if (!edits.some(Boolean)) {
+    return;
+  }
+
+  const sections =
+    sources.length > 1
+      ? new Map(edits.map((edit, index) => [queuedContextLabel(index), edit]))
+      : undefined;
+  function refreshBlocks(text: string, view = { pending: new Map(edits[0]) }) {
+    const blocks = text.split("\n\n");
+    for (const [i, block] of blocks.entries()) {
+      let prefix = "";
+      if (sections) {
+        const label = block.split("\n", 1)[0]!;
+        if (sections.has(label)) {
+          view.pending = new Map(sections.get(label));
+          if (block === label) {
+            continue;
+          }
+          prefix = label + "\n";
+        }
+      }
+      const original = block.slice(prefix.length);
+      const updated = view.pending.get(original);
+      if (updated !== undefined) {
+        blocks[i] = prefix + updated;
+        view.pending.delete(original);
+      }
+    }
+    return blocks.join("\n\n");
+  }
+  function project<T extends CurrentInboundPromptContext>(context: T) {
+    const view = { pending: new Map(edits[0]) };
+    const fragments = context.fragments?.map((fragment) => {
+      const text = refreshBlocks(fragment.text, view);
+      return text === fragment.text ? fragment : { ...fragment, text };
+    });
+    return { ...context, text: refreshBlocks(context.text), ...(fragments && { fragments }) };
+  }
+  run.currentInboundContext = {
+    ...project(current),
+    ...(current.resumableText !== undefined && {
+      resumableText: refreshBlocks(current.resumableText),
+    }),
+    ...(current.participationAssessed && {
+      participationAssessed: project(current.participationAssessed),
+    }),
+  };
+}
+
 /** Prepend only the missing older rows; the recipient's own history and later queue notes stay intact. */
 export function attachPendingGroupHistory(run: InternalFollowupRun): void {
   const history = run.pendingGroupHistory;
@@ -74,13 +224,7 @@ export function attachPendingGroupHistory(run: InternalFollowupRun): void {
   if (!current || !history || history.attached || (!history.carried.length && !history.truncated)) {
     return;
   }
-  const block = [
-    markInboundContextLabel("Earlier unread group history:"),
-    ...(history.truncated
-      ? ["[Earlier visible messages omitted at this turn's history limit.]"]
-      : []),
-    ...history.carried.map(({ line }) => line),
-  ].join("\n");
+  const block = carriedHistoryBlock(history);
   const prepend = (text: string) => [block, text].filter(Boolean).join("\n\n");
   run.currentInboundContext = {
     ...current,

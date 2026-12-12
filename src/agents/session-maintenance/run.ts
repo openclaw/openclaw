@@ -63,6 +63,7 @@ export type SessionMaintenanceRequest = {
   lifecycleGeneration: string;
   startedAt: number;
   oneShotCliRun?: boolean;
+  compactionPending?: true;
 };
 
 /** Prepare the original complete source cohort before handing data to the synchronous scheduler. */
@@ -380,6 +381,7 @@ export function scheduleSessionMaintenance(
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
+                                compactionPending: request.compactionPending,
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,

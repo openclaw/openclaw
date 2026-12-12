@@ -7,7 +7,7 @@ import {
   releaseChildReuseSha256,
 } from "./lib/full-release-child-request.mjs";
 import { discoverReusableReleaseChild } from "./lib/full-release-child-reuse.mjs";
-import { hasChildRoleWaiver, isWaived } from "./lib/release-validation-waivers.mjs";
+import { isWaived } from "./lib/release-validation-waivers.mjs";
 
 const [workflow, ...args] = process.argv.slice(2);
 const kind = process.env.CHILD_WORKFLOW_KIND;
@@ -22,10 +22,14 @@ const role = {
   performance: "productPerformance",
 }[kind];
 
+if (releaseChildSpec(role).workflow !== workflow) {
+  throw new Error("Child workflow differs from its release role");
+}
+if (!process.env.TARGET_VERSION) {
+  throw new Error("Child waiver policy requires the exact target version");
+}
+
 if (args[0] === "--waiver-only") {
-  if (releaseChildSpec(role).workflow !== workflow) {
-    throw new Error("Child workflow differs from its release role");
-  }
   const waived = isWaived({
     childRole: role,
     targetSha: process.env.TARGET_SHA,
@@ -37,17 +41,14 @@ if (args[0] === "--waiver-only") {
   process.exit(waived ? 0 : 3);
 }
 
+// The P verifier evaluates immutable current-Q waiver data; dispatch inputs
+// still come from the frozen Q workflow.
+const sourcePath = process.env.CHILD_WORKFLOW_DIRECTORY
+  ? resolve(process.env.CHILD_WORKFLOW_DIRECTORY, workflow)
+  : new URL(`../.github/workflows/${workflow}`, import.meta.url);
+const source = readFileSync(sourcePath, "utf8");
 let selection;
 try {
-  if (releaseChildSpec(role).workflow !== workflow) {
-    throw new Error("Child workflow differs from its release role");
-  }
-  // The P verifier evaluates immutable current-Q waiver data; dispatch inputs
-  // still come from the frozen Q workflow.
-  const sourcePath = process.env.CHILD_WORKFLOW_DIRECTORY
-    ? resolve(process.env.CHILD_WORKFLOW_DIRECTORY, workflow)
-    : new URL(`../.github/workflows/${workflow}`, import.meta.url);
-  const source = readFileSync(sourcePath, "utf8");
   selection = await discoverReusableReleaseChild({
     repository: process.env.GITHUB_REPOSITORY,
     targetSha: process.env.TARGET_SHA,
@@ -58,7 +59,8 @@ try {
     excludeRunId: process.env.GITHUB_RUN_ID,
   });
 } catch (error) {
-  console.error(`Child reuse unavailable; dispatching fresh work: ${error.message}`);
+  console.error(`Child reuse verification failed: ${error.message}`);
+  process.exit(1);
 }
 if (selection) {
   const json = JSON.stringify(selection);
@@ -70,20 +72,6 @@ if (selection) {
     process.env.GITHUB_OUTPUT,
     `run_id=${selection.runId}\nrun_attempt=1\nurl=${selection.url}\nchild_reuse=${json}\n`,
   );
-} else if (
-  hasChildRoleWaiver({
-    childRole: role,
-    targetSha: process.env.TARGET_SHA,
-    targetVersion: process.env.TARGET_VERSION,
-  })
-) {
-  // A waiver exists only to carry prior evidence forward. Rerunning the child
-  // would spend hours and ignore it, so the caller must fail instead.
-  console.error(
-    `A waiver covers ${role} for ${process.env.TARGET_VERSION}, but no reusable ${workflow} evidence was found; refusing fresh dispatch.`,
-  );
-  process.exitCode = 4;
 } else {
-  // Only this exit code means a normal miss; callers still dispatch fresh work.
   process.exitCode = 3;
 }

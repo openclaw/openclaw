@@ -212,7 +212,7 @@ describe("renderUpdates", () => {
       title: checkFailure.text,
       update: {
         disabled: true,
-        title: "Check for updates successfully before starting an update.",
+        title: "Select Check for updates when available. The check must succeed first.",
         label: "Update anyway",
       },
     },

@@ -2,6 +2,7 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type {
   RealtimeVoiceBridge,
   RealtimeVoiceBridgeCreateRequest,
+  RealtimeVoiceCloseOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { attachAgentCallControl, createAgentCall } from "./realtime-agent-calls.js";
 import {
@@ -61,13 +62,17 @@ export function createAgentCallsRelay(
     }
   }
 
-  function stop(reason: "completed" | "error", error?: Error) {
+  function stop(
+    reason: "completed" | "error",
+    error?: Error,
+    closeOptions?: RealtimeVoiceCloseOptions,
+  ) {
     if (lifetime.signal.aborted) {
       return;
     }
     lifetime.abort(error ?? new Error("Realtime agent call closed"));
     try {
-      control?.close();
+      control?.close(closeOptions);
     } finally {
       peer?.close();
       clearTimeout(outputIdleTimer);
@@ -151,6 +156,7 @@ export function createAgentCallsRelay(
       controlUrl: call.controlUrl,
       apiKey,
       runAgentConsult,
+      handleDelegationInput: request.handleDelegationInput,
       onReady() {
         agentReady = true;
         ready.resolve();
@@ -198,6 +204,6 @@ export function createAgentCallsRelay(
     },
     setMediaTimestamp() {},
     acknowledgeMark() {},
-    close: () => stop("completed"),
+    close: (closeOptions) => stop("completed", undefined, closeOptions),
   };
 }

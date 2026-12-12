@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawnOomScoreAdjusted } from "openclaw/plugin-sdk/process-runtime";
 
 type SignInContext = {
   openUrl: (url: string) => Promise<void>;
@@ -78,7 +78,7 @@ const OUTPUT_LIMIT = 64 * 1024;
  * The agent environment policy, applied as for ACP agents: a configured allow list replaces
  * the sign-in names (plus the essential names), and a block list always removes names.
  */
-function signInEnvironment(policy: {
+export function nativeCliEnvironment(policy: {
   allow?: readonly string[];
   block?: readonly string[];
 }): NodeJS.ProcessEnv {
@@ -119,8 +119,9 @@ export async function runNativeCliSignIn(params: {
   const { ctx } = params;
   ctx.signal.throwIfAborted();
   const [command = "", ...args] = params.command;
-  const child = spawn(command, args, {
-    env: signInEnvironment({
+  const child = spawnOomScoreAdjusted(command, args, {
+    shell: false,
+    env: nativeCliEnvironment({
       allow: params.agentProcessEnvAllow,
       block: params.agentProcessEnvBlock,
     }),
@@ -180,6 +181,9 @@ export async function runNativeCliSignIn(params: {
       throw error;
     }
     ctx.assertCurrent();
+    if (!child.stdin) {
+      throw new Error(`${params.label} sign-in input is unavailable. Start sign-in again.`);
+    }
     child.stdin.end(`${answer.trim()}\n`);
     const code = await exited;
     ctx.signal.throwIfAborted();

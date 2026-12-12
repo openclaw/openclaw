@@ -369,6 +369,36 @@ describe("unified skill discovery", () => {
     expect(onClawHubQueryChange).toHaveBeenCalledWith("calendar");
   });
 
+  it("merges a discovery page without comparing every remote row with every installation", () => {
+    let originReads = 0;
+    let sourceReads = 0;
+    const skills = Array.from({ length: 52 }, (_, i) => ({
+      ...createSkill({ name: "Installed " + i, skillKey: "installed-" + i }),
+      get source() {
+        sourceReads++;
+        return "workspace";
+      },
+      get clawhub() {
+        originReads++;
+        return undefined;
+      },
+    }));
+    const rows = Array.from({ length: 20 }, (_, i) => remoteSkill("alice", "remote-" + i));
+    const libraries = Array.from({ length: 10 }, (_, i) =>
+      libraryEntry({ skillId: "lib-" + i, name: "command-" + i }),
+    );
+    const container = renderDiscovery({
+      report: createReport(skills),
+      clawhubResults: rows,
+      libraryEntries: libraries,
+    });
+    expect(shelfText(container)).toContain("62");
+    expect(container.querySelector('[data-skill-id="remote:@alice/remote-0"]')).not.toBeNull();
+    // Registry joins may inspect each installed origin, not rescan all origins per feed row.
+    expect(originReads).toBeLessThanOrEqual(skills.length * 3);
+    expect(sourceReads).toBeLessThanOrEqual(skills.length * 3);
+  });
+
   it("deduplicates verified registry identity without hiding namesakes or another publisher", () => {
     const container = renderDiscovery({
       clawhubQuery: "repo",

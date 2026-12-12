@@ -53,6 +53,7 @@ import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
 import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkFailureNotice
 import ai.openclaw.app.voice.VoiceWakePreferences
 import android.Manifest
@@ -635,6 +636,14 @@ class MainViewModel internal constructor(
   val onboardingCompleted: StateFlow<Boolean> = prefs.onboardingCompleted
   val installedAppsSharingEnabled: StateFlow<Boolean> = prefs.installedAppsSharingEnabled
   val accessibilityControlEnabled: StateFlow<Boolean> = prefs.accessibilityControlEnabled
+
+  internal fun talkChimeEnabled(cue: TalkChime): StateFlow<Boolean> = prefs.talkChimeEnabled(cue)
+
+  internal fun setTalkChimeEnabled(
+    cue: TalkChime,
+    enabled: Boolean,
+  ) = prefs.setTalkChimeEnabled(cue, enabled)
+
   val speakerEnabled: StateFlow<Boolean> = prefs.speakerEnabled
   val preferredAudioInputDevice: StateFlow<String?> = prefs.preferredAudioInputDevice
   val voiceWakeEnabled: StateFlow<Boolean> = prefs.voiceWakeEnabled
@@ -692,6 +701,8 @@ class MainViewModel internal constructor(
 
   internal val chatSessionCreating: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.isCreatingSession }
   val chatError: StateFlow<String?> = runtimeState(initial = null) { it.chat.errorText }
+  val chatErrorOffersRefresh: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.errorOffersRefresh }
+  val chatModelDiscoveryRetrying: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.modelDiscoveryRetrying }
   val chatHealthOk: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.healthOk }
   val chatThinkingLevel: StateFlow<String> = runtimeState(initial = "off") { it.chat.thinkingLevel }
   val chatThinkingLevelSelection: StateFlow<ChatThinkingLevelSelection> =

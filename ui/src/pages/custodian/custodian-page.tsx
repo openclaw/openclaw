@@ -73,14 +73,10 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     historyConnection();
     return false;
   });
-  const [historyReceipt, setHistoryReceipt] = createSignal<{
-    owner: ReturnType<typeof historyOwner>;
-    reset: boolean;
-    result: Promise<HistorySnapshot>;
-  } | null>(() => {
-    historyOwner();
-    return null;
-  });
+  const [historyRead, setHistoryRead] = createSignal<{
+    snapshot: HistorySnapshot;
+    loading: "reset" | "more" | null;
+  }>(() => ({ snapshot: historyOwner().snapshot, loading: null }));
   // Setup mode keeps its row for Exit setup, so History stays beside it.
   const [shellLayout, setShellLayout] = createSignal<ShellLayoutOwner>();
   const topbarSlot = createMemo(() =>
@@ -159,7 +155,8 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       return;
     }
     owner.busy = true;
-    const completion = client
+    setHistoryRead({ snapshot: owner.snapshot, loading: reset ? "reset" : "more" });
+    void client
       .request<SystemChangesListResult>("openclaw.changes.list", {
         limit: 50,
         ...(cursor ? { beforeCursor: cursor } : {}),
@@ -167,7 +164,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       .catch(() => null)
       .then((result) => {
         if (disposed || historyOwner() !== owner || context.gateway.snapshot.client !== client) {
-          return owner.snapshot;
+          return;
         }
         owner.busy = false;
         owner.snapshot = {
@@ -181,9 +178,8 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
               }
             : {}),
         };
-        return owner.snapshot;
+        setHistoryRead({ snapshot: owner.snapshot, loading: null });
       });
-    setHistoryReceipt({ owner, reset, result: completion });
   }
   const channelResult = createMemo(() => {
     const state = channels.read();
@@ -340,8 +336,8 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
         historyContent={
           <Show when={historyOpen() && historyAvailable()}>
             <CustodianChangeHistory
-              request={historyReceipt()}
-              previous={historyOwner().snapshot}
+              snapshot={historyRead().snapshot}
+              loading={historyRead().loading}
               canLoad={historyCanLoad()}
               onLoad={loadHistory}
             />

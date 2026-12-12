@@ -10,7 +10,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveWhatsAppAccount } from "./accounts.js";
-import { getSelfIdentity, getSenderIdentity } from "./identity.js";
+import { getSelfIdentity, getSenderIdentity, resolveComparableIdentity } from "./identity.js";
 import { resolveWhatsAppGroupConversationId } from "./inbound/group-conversation.js";
 import type { AdmittedWebInboundMessage } from "./inbound/types.js";
 import { getWhatsAppRuntime } from "./runtime.js";
@@ -25,7 +25,7 @@ const BRAZIL_NINTH_DIGIT_MOBILE_RE = /^\+55(\d{2})9([6-9]\d{7})$/;
 
 function normalizeWhatsAppIngressPhone(value: string): string | null {
   const trimmed = value.trim();
-  if (!trimmed) {
+  if (!trimmed || resolveComparableIdentity({ jid: trimmed }, undefined, false).lid) {
     return null;
   }
   const e164 = normalizeE164(trimmed);

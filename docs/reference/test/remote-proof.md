@@ -98,7 +98,7 @@ path; it does not permit raw native callers or untrusted proof to reuse a
 lease across revisions.
 Older or missing receipts require stopping the owned lease and allocating a
 fresh one through the wrapper. `OPENCLAW_TESTBOX_ALLOW_STALE` cannot bypass
-these checks. All providers require Crabbox 0.83.2 or newer.
+these checks. All providers require Crabbox 0.85.1 or newer.
 
 For ordinary provisioned/direct leases, TTL is total lifetime from creation, including hydration; idle timeout is the inactivity window once ready, and the earlier deadline wins. Registered broker leases and delegated/native routes retain their own lifetime contract. Crabbox defaults both to 30 minutes and the maximum to four hours; coordinator owner or organization overrides and trusted direct-provider configuration can allow up to 24 hours. Read effective policy and clamp notices rather than assuming the requested duration was granted. `--keep` skips normal command cleanup but does not prevent expiry. Plain heartbeats and manual desktop use do not extend total TTL; `run` requests bounded auto-extension only while the command executes. Creation-fixed providers need enough TTL at allocation. Extension refusals and budget exhaustion do not authorize another provider or an unlimited chain of leases.
 
@@ -492,7 +492,7 @@ problem is repaired. Artifact or claim failures remain held until resolved.
 Missing or changed saved outputs prevent removal; recovery never recreates a
 vanished original repository to invent a preservation destination.
 
-Dirty source requires another complete retained copy. After deliberately retaining
+Dirty source requires another retained copy of the exact snapshot. After deliberately retaining
 that snapshot in an independent Git repository and named ref, select it explicitly:
 
 ```bash
@@ -500,7 +500,14 @@ node scripts/crabbox-wrapper.mjs staging recover <id> \
   --witness-repo /path/to/retained-repository --witness-ref refs/heads/saved-source
 ```
 
-Witness verification proves that the selected ref's objects are present and connected.
+Witness verification checks the selected ref's connectivity and independently reads and
+hashes every required source blob without fetching. Partial clones can serve as witnesses
+when the recorded commit, its source tree, and every required blob are already local;
+missing promised objects from unrelated history do not block recovery. Missing required
+source bytes, alternate object stores, and shallow history still prevent removal.
+Existing capsules refused only because of partial-clone metadata can be retried with the
+updated wrapper using the same `staging recover <id>` command. No receipt or Git
+configuration edits are needed.
 For settled capsules, the same witness can also preserve regular-file outputs added
 outside the sealed source and Git metadata. Retain their exact relative paths, modes,
 and bytes in the selected ref before retrying recovery. Recovery verifies those

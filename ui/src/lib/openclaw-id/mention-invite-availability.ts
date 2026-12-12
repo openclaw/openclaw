@@ -1,5 +1,6 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
 
 /**
@@ -23,7 +24,8 @@ export async function openMentionInviteDialog(
     typeof import("../../components/openclaw-id/mention-invite-dialog.tsx").showMentionInviteDialog
   >[0],
 ) {
-  const { showMentionInviteDialog } =
-    await import("../../components/openclaw-id/mention-invite-dialog.tsx");
+  const { showMentionInviteDialog } = await retryControlUiImport(
+    () => import("../../components/openclaw-id/mention-invite-dialog.tsx"),
+  );
   return showMentionInviteDialog(params);
 }

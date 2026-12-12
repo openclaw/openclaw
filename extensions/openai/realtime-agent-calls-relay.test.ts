@@ -41,6 +41,7 @@ function makeCall() {
     onResponseDone: vi.fn(),
     onClose: vi.fn(),
     runAgentConsult: vi.fn(),
+    handleDelegationInput: vi.fn(),
   } satisfies RealtimeVoiceBridgeCreateRequest;
   const bridge = createAgentCallsRelay(request, {
     endpoint: "https://router.example/v1/realtime/calls",
@@ -138,6 +139,7 @@ describe("agent WebRTC calls over the Talk gateway relay", () => {
         const callbacks = vi.mocked(attachAgentCallControl).mock.lastCall?.[0];
         expect(callbacks).toBeDefined();
         expect(callbacks?.runAgentConsult).toBe(request.runAgentConsult);
+        expect(callbacks?.handleDelegationInput).toBe(request.handleDelegationInput);
         expect(peer.applyAnswer).toHaveBeenCalledWith("audio-only answer");
         expect(createAgentCall).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -179,13 +181,13 @@ describe("agent WebRTC calls over the Talk gateway relay", () => {
     },
   );
 
-  it("releases the peer and controller when the client hangs up during negotiation", async () => {
+  it("passes explicit cancellation to the controller and releases the peer during negotiation", async () => {
     const { bridge, request, control, peer, applyingAnswer } = makeCall();
     const pending = bridge.connect();
     await applyingAnswer.promise;
-    await bridge.close();
+    await bridge.close({ disposition: "abort" });
     await expect(pending).rejects.toThrow();
-    expect(control.close).toHaveBeenCalledTimes(1);
+    expect(control.close).toHaveBeenCalledExactlyOnceWith({ disposition: "abort" });
     expect(peer.close).toHaveBeenCalledTimes(1);
     expect(request.onReady).not.toHaveBeenCalled();
     expect(bridge.isConnected()).toBe(false);

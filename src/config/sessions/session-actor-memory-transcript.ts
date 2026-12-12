@@ -11,16 +11,10 @@ import {
 } from "../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../shared/chat-message-content.js";
 import type { OpenClawStateWorkerErrorPayload } from "../../state/openclaw-state-worker-error.js";
-import {
-  applySessionGoalOperation,
-  createSessionTurnGoalIntent,
-  prepareSessionTurnGoalMessage,
-} from "./goals-operation-policy.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
 import type { TranscriptMessageAppendResult } from "./session-accessor.types.js";
 import type { SessionActorAppend, SessionActorAppendCommitted } from "./session-actor-contract.js";
 import { createSessionActorMemoryEvents } from "./session-actor-memory-events.js";
-import { createSessionActorMemoryGoals } from "./session-actor-memory-goals.js";
 import { readSessionActorMemoryHistory } from "./session-actor-memory-history.js";
 import { initializeSessionActorMemoryEntry } from "./session-actor-memory-initialize.js";
 import { createSessionActorMemoryMessages } from "./session-actor-memory-messages.js";
@@ -70,7 +64,6 @@ export function createSessionActorMemoryTranscript(options: {
 }): Pick<SessionActorPhaseBackend, "turn" | "append" | "appendEvent"> {
   const { state, agentId, path, admit, validateSources } = options;
   const pending = createSessionActorMemoryPending(state, options);
-  const goals = createSessionActorMemoryGoals(options);
   const events = createSessionActorMemoryEvents(options);
   const { version, tree, rebasePrepared, appendRaw } = events;
   const { appendMessage } = createSessionActorMemoryMessages(options, events);
@@ -279,8 +272,6 @@ export function createSessionActorMemoryTranscript(options: {
           "Incognito transcript commits confirm Talk metadata through the durable voice worker",
         );
       }
-      const mutation = opts.sessionTurnMutation;
-      goals.assertRouting(mutation?.routingPredicate);
       const previous = state.hot.entry;
       if (input.ownerSources?.length) {
         const sourceValidation = validateSources(input.ownerSources);
@@ -288,22 +279,6 @@ export function createSessionActorMemoryTranscript(options: {
           throw new SessionTranscriptWriterClaimReboundError();
         }
         admit("transaction", { kind: "session-turn-owner", sourceValidation });
-      }
-      const replay = mutation
-        ? goals.readReceipt(opts.expectedSessionId, mutation.operation)
-        : undefined;
-      if (replay && previous?.sessionId === opts.expectedSessionId) {
-        return {
-          kind: "session-turn",
-          result: {
-            appendedMessages: [],
-            sessionEntry: structuredClone(previous),
-            sessionFile: opts.sessionFile,
-            sessionTurnMutationResult: { result: replay, replayed: true },
-          },
-          sequences: [],
-          projectionNeedsReconcile: false,
-        };
       }
       if (
         opts.initialSessionEntry &&
@@ -344,12 +319,6 @@ export function createSessionActorMemoryTranscript(options: {
           throw new Error(error ?? opts.acceptedResultGuard.errorMessage);
         }
       }
-      const goal = mutation
-        ? applySessionGoalOperation(entry, mutation.operation, Date.now())
-        : undefined;
-      if (goal && opts.preparedGoalId) {
-        goal.id = opts.preparedGoalId;
-      }
       const transactionVersion = version();
       let custody: SessionPendingInputWorkerReceipt | undefined;
       const appendedMessages: TranscriptMessageAppendResult<unknown>[] = [];
@@ -384,7 +353,6 @@ export function createSessionActorMemoryTranscript(options: {
         }
         const messageInput = {
           ...append,
-          message: prepareSessionTurnGoalMessage(append.message, mutation, goal?.id),
           cwd: append.cwd ?? opts.cwd,
           custody: input.custody
             ? { facts: input.custody, relocation: input.relocation }
@@ -406,10 +374,7 @@ export function createSessionActorMemoryTranscript(options: {
             }
           },
         };
-        const committed = appendMessage(
-          messageInput,
-          mutation && goal ? createSessionTurnGoalIntent(mutation.operation, goal.id) : undefined,
-        );
+        const committed = appendMessage(messageInput);
         if (committed.result) {
           appendedMessages.push(committed.result);
         }
@@ -434,27 +399,22 @@ export function createSessionActorMemoryTranscript(options: {
         throw new Error("Transcript batch was not wholly inserted or replayed");
       }
       if (
-        (mutation || opts.initialSessionEntry) &&
+        opts.initialSessionEntry &&
         (!appendedMessages.length ||
           appendedMessages.length !== opts.messages.length ||
           appendedMessages.some((message) => !message.appended))
       ) {
         throw new Error(
-          mutation
-            ? "Goal admission requires a new transcript turn in the same transaction."
-            : "Session initialization requires a new transcript turn in the same transaction.",
+          "Session initialization requires a new transcript turn in the same transaction.",
         );
       }
-      const patch = {
-        ...buildExpectedTranscriptTurnSessionPatch({
-          appendedMessages,
-          currentEntry: requireEntry(),
-          expectedSessionState: opts.expectedSessionState,
-          sessionLifecyclePatch: opts.sessionLifecyclePatch,
-          touchSessionEntry: opts.touchSessionEntry,
-        }),
-        ...(mutation ? { goal } : {}),
-      };
+      const patch = buildExpectedTranscriptTurnSessionPatch({
+        appendedMessages,
+        currentEntry: requireEntry(),
+        expectedSessionState: opts.expectedSessionState,
+        sessionLifecyclePatch: opts.sessionLifecyclePatch,
+        touchSessionEntry: opts.touchSessionEntry,
+      });
       state.hot.entry = Object.keys(patch).length
         ? mergeSessionEntry(requireEntry(), patch)
         : requireEntry();
@@ -466,19 +426,6 @@ export function createSessionActorMemoryTranscript(options: {
           sessionEntry: structuredClone(state.hot.entry),
           sessionFile: opts.sessionFile,
           transcriptVersion: version(),
-          ...(mutation
-            ? {
-                sessionTurnMutationResult: {
-                  result: goals.commitReceipt(
-                    opts.expectedSessionId,
-                    mutation.operation,
-                    goal,
-                    mutation.runId,
-                  ),
-                  replayed: false,
-                },
-              }
-            : {}),
         },
         sequences: appendedMessages.map((message) => {
           const position = message.appended

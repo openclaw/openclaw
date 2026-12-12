@@ -72,12 +72,13 @@ function ReaderLoading(props: { target: LinkReaderTarget }) {
 function PanelContent(props: {
   tab: ReaderTab;
   available: boolean;
-  refresh: () => void;
+  refresh: (retryTrigger?: HTMLButtonElement) => void;
   loadSection: (section: ReaderSection) => void;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
   scrollPort: () => HTMLElement | undefined;
 }) {
   const target = () => tabTarget(props.tab);
+  const retrying = () => props.tab.view.status === "error" && props.tab.view.retrying === true;
   return (
     <>
       {!target() ? (
@@ -97,7 +98,9 @@ function PanelContent(props: {
             class="lr-retry"
             type="button"
             disabled={!props.available}
-            onClick={() => props.refresh()}
+            aria-disabled={retrying() ? "true" : undefined}
+            aria-busy={retrying() ? "true" : undefined}
+            onClick={(event) => props.refresh(event.currentTarget)}
           >
             {t("linkReader.retry")}
           </button>
@@ -140,8 +143,6 @@ type PanelElement = SolidBridgeElement<LinkReaderPanelProps, Methods> & PanelHos
 const owners = new WeakMap<HTMLElement, LinkReaderPanelOwner>();
 
 export type LinkReaderPanelProps = LinkReaderOwnerProps & {
-  /** Native mobile shell presentation, independent of the panel's width. */
-  mobile?: boolean;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 };
 
@@ -395,13 +396,15 @@ function PanelView(
                     ref={[registerContent, elementRef(props.onScrollPortRef)]}
                     class="lr-content"
                     tabindex={-1}
+                    role="group"
+                    aria-label={tabLabel(item())}
                     hidden={item().id !== view().state.activeId || initial()}
                     aria-busy={item().view.status === "loading" ? "true" : "false"}
                   >
                     <PanelContent
                       tab={(projection.revision(), item())}
                       available={props.available && Boolean(props.client)}
-                      refresh={() => owner.refresh()}
+                      refresh={owner.refresh}
                       loadSection={(section) => owner.requestSection(section)}
                       onScrollPortRef={props.onScrollPortRef}
                       scrollPort={() => content.get(item().id)}

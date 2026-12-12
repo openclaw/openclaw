@@ -126,6 +126,17 @@ export function maintenanceConfig(storePath: string, enabled = true, afterDays =
   };
 }
 
+export function setColdArchiveTime(options: OpenClawAgentDatabaseOptions, archivedAt: number) {
+  runOpenClawAgentWriteTransaction(({ db }) => {
+    executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<DB>(db)
+        .updateTable("session_transcript_cold_archives")
+        .set({ archived_at: archivedAt }),
+    );
+  }, options);
+}
+
 export function setTranscriptActivity(
   options: OpenClawAgentDatabaseOptions,
   sessionId: string,

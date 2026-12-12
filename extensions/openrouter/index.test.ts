@@ -267,6 +267,40 @@ describe("openrouter provider hooks", () => {
     }
   });
 
+  it.each(["nitro", "floor:exacto"])(
+    "resolves :%s routing variants from the base catalog row",
+    async (suffix) => {
+      loadedCapabilities.mockReset();
+      loadCapabilities.mockClear();
+      loadedCapabilities.mockImplementation((id: string) =>
+        id === "acme/vision-model"
+          ? {
+              name: "Vision model",
+              reasoning: true,
+              input: ["text", "image"],
+              cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 456_789,
+              maxTokens: 23_456,
+            }
+          : undefined,
+      );
+      const modelId = `openrouter/acme/vision-model:${suffix}`;
+      const context = dynamicContext(modelId);
+
+      await provider.prepareDynamicModel?.(context);
+      const model = provider.resolveDynamicModel?.(context);
+
+      expect(loadCapabilities).toHaveBeenCalledWith("acme/vision-model");
+      expect(model).toMatchObject({
+        id: modelId,
+        reasoning: true,
+        input: ["text", "image"],
+        contextWindow: 456_789,
+        maxTokens: 23_456,
+      });
+    },
+  );
+
   it("normalizes OpenRouter API ids before capability loading and lookup", async () => {
     loadedCapabilities.mockReset();
     loadCapabilities.mockClear();
@@ -639,6 +673,21 @@ describe("openrouter provider hooks", () => {
     expect(customRoute?.reasoning).toEqual({ effort: "high" });
   });
 
+  it("removes OpenRouter Anthropic prefill when reasoning is omitted and the model rejects prefill", async () => {
+    const messages = [
+      { role: "user", content: "Say hi." },
+      { role: "assistant", content: "Hi, I am" },
+    ];
+    const payload = await capturePayload(
+      "anthropic/claude-sonnet-5.5",
+      "off",
+      { messages: [...messages] },
+      { baseUrl: API },
+    );
+    expect(payload?.messages).toEqual([messages[0]]);
+    expect(payload).not.toHaveProperty("reasoning");
+  });
+
   function deepSeekModel(compat: Parameters<StreamFn>[0]["compat"] = {}): Parameters<StreamFn>[0] {
     return runtimeModel(DEEPSEEK, {
       api: "openclaw-provider-simple:synthetic",
@@ -810,7 +859,7 @@ describe("openrouter provider hooks", () => {
       },
     );
 
-    it("preserves assistant prefill when the provider reasoning object disables reasoning", async () => {
+    it("removes unsupported assistant prefill when the provider reasoning object disables reasoning", async () => {
       const payload = await captureProviderPayload("anthropic/claude-opus-5", "off", {
         reasoning: { enabled: false },
         messages: [
@@ -819,10 +868,8 @@ describe("openrouter provider hooks", () => {
         ],
       });
 
-      expect(payload.messages).toEqual([
-        { role: "user", content: "Return JSON." },
-        { role: "assistant", content: "{" },
-      ]);
+      expect(payload.messages).toEqual([{ role: "user", content: "Return JSON." }]);
+      expect(payload.reasoning).toEqual({ enabled: false });
     });
 
     it.each(["~anthropic/claude-opus-latest", "openrouter/~anthropic/claude-opus-latest"])(

@@ -280,7 +280,19 @@ export function createApprovalHandlers(
         respondApprovalNotFound(respond);
         return;
       }
-      respond(true, { approval }, undefined);
+      // The visible canonical ID owns both the pending callback and this immutable
+      // evidence. Keep it out of durable snapshots and all broad approval reads.
+      const reviewEvidence =
+        rawParams.includeReviewEvidence &&
+        approval.status === "pending" &&
+        approval.presentation.kind === "plugin"
+          ? params.pluginApprovalManager.getLiveSnapshot(approval.id)?.pluginReviewEvidence
+          : undefined;
+      respond(
+        true,
+        { approval, ...(reviewEvidence !== undefined ? { reviewEvidence } : {}) },
+        undefined,
+      );
     },
 
     "approval.resolve": async (options) => {

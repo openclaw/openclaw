@@ -14,20 +14,55 @@ export function getRenderedMarkdownMathSource(node: Node | null) {
   return node ? renderedSources.get(node) : undefined;
 }
 
-/** Read prose and original equation literals in alternating parts. */
-export function selectedMathParts(range: Range, readText = (part: Range) => part.toString()) {
-  const parts: string[] = [];
-  const part = range.cloneRange();
-  let previousDisplay = false;
+function selectedMathElements(range: Range) {
   const ancestor = range.commonAncestorContainer;
   const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
   const enclosing = root?.closest("openclaw-markdown-math");
   const leaves = enclosing
     ? [enclosing]
     : (root ?? document).getElementsByTagName("openclaw-markdown-math");
-  for (const leaf of leaves) {
+  return Array.from(leaves).filter((leaf) => range.intersectsNode(leaf));
+}
+
+export function selectedMathHtml(range: Range, text: string) {
+  const html = document.createElement("div");
+  html.append(range.cloneContents());
+  const copies = Array.from(html.getElementsByTagName("openclaw-markdown-math"));
+  if (copies.length === 0) {
+    html.textContent = text;
+  } else {
+    const originals = selectedMathElements(range);
+    copies.forEach((copy, index) => {
+      const source = getRenderedMarkdownMathSource(originals[index] ?? null);
+      if (source) {
+        copy.textContent = source.literal;
+      }
+    });
+  }
+  const ancestor = range.commonAncestorContainer;
+  const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+  const link = root?.closest("a");
+  if (link) {
+    const copy = link.cloneNode(false);
+    while (html.firstChild) {
+      copy.appendChild(html.firstChild);
+    }
+    html.append(copy);
+  }
+  for (const anchor of html.getElementsByTagName("a")) {
+    anchor.setAttribute("href", anchor.href);
+  }
+  return html.innerHTML;
+}
+
+/** Read prose and original equation literals in alternating parts. */
+export function selectedMathParts(range: Range, readText = (part: Range) => part.toString()) {
+  const parts: string[] = [];
+  const part = range.cloneRange();
+  let previousDisplay = false;
+  for (const leaf of selectedMathElements(range)) {
     const math = getRenderedMarkdownMathSource(leaf);
-    if (math && range.intersectsNode(leaf)) {
+    if (math) {
       part.setEndBefore(leaf);
       const text = readText(part);
       parts.push(previousDisplay && !text.startsWith("\n") ? `\n${text}` : text, math.literal);

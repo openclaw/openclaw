@@ -9,10 +9,11 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveSlackAccount } from "../accounts.js";
-import { isSlackAppContext } from "../agent-context.js";
+import { isSlackAppContext, normalizeSlackAppContextEntities } from "../agent-context.js";
 import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
+import { normalizeSlackChannelType } from "./channel-type.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
 import type { SlackMonitorContext } from "./context.js";
 import type { SlackEventScope } from "./event-scope.js";
@@ -98,7 +99,9 @@ export function createSlackMessageHandler(params: {
     canAppend: (entry, [first]) =>
       entry.agentViewRootTs === first?.agentViewRootTs &&
       entry.replyRootSessionKey === first?.replyRootSessionKey &&
-      entry.buffered?.laneKey === first?.buffered?.laneKey,
+      entry.buffered?.laneKey === first?.buffered?.laneKey &&
+      JSON.stringify(normalizeSlackAppContextEntities(entry.message.app_context)) ===
+        JSON.stringify(normalizeSlackAppContextEntities(first?.message.app_context)),
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
     // A tap's button acknowledgement belongs to its own flush, so taps never join a batch.
@@ -495,7 +498,10 @@ export function createSlackMessageHandler(params: {
       !replyRootSessionKey &&
       thread_ts &&
       thread_ts !== ts &&
-      (channel_type ?? ctx.recallSlackChannelType(channel, opts.eventScope)) === "mpim"
+      normalizeSlackChannelType(
+        channel_type ?? ctx.recallSlackChannelType(channel, opts.eventScope),
+        channel,
+      ) !== "im"
     ) {
       // Capture the active turn before debounce: it can finish before this reply flushes.
       replyRootSessionKey = getSlackThreadReplySessionKey(ctx, {

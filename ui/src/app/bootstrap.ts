@@ -318,7 +318,7 @@ export function bootstrapApplication(
     connectionBootstrap,
   });
   const stopConfigWriteSuspension = bindUpdateConfigWriteInterlock(overlays, runtimeConfig);
-  const stopUpdateToast = bindUpdateToast(gateway, overlays, () => context.navigate("updates"));
+  const stopUpdateToast = bindUpdateToast(gateway, overlays);
   const navigation = createApplicationNavigationPreferences(theme);
   const nativeChatDrafts = createNativeChatDrafts();
   let shell: MountedApplicationShell | undefined;

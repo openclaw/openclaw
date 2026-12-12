@@ -8,6 +8,7 @@ import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-sig
 import { hasErrnoCode } from "../infra/errors.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
 import { logWarn } from "../logger.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { readCgroupMemoryUsage, watchHostExecMemory } from "../process/child-memory.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import type {
@@ -421,6 +422,17 @@ export async function canStartDurableExecProcess(
     );
 }
 
+function durableProcessTitle(session: ProcessSession): string {
+  if (session.title && redactToolPayloadText(session.title) === session.title) {
+    return session.title;
+  }
+  const executable =
+    /^\s*(?:(?:\/usr(?:\/local)?|\/opt\/homebrew)?\/bin\/)?(bun|deno|go|node|npm|openclaw|pnpm|printf|python3?|ruby|sleep|yarn)(?=\s|$)/u.exec(
+      session.command,
+    )?.[1];
+  return `${executable ?? "Background process"} · ${session.id}`;
+}
+
 export async function startDurableExecProcess(
   session: ProcessSession,
   input: SpawnInput,
@@ -435,6 +447,7 @@ export async function startDurableExecProcess(
   const logPath = path.join(await ensureDurableLogDir(spillOwner), `${unitName}.log`);
   const log = await open(logPath, "wx", 0o600);
   await log.close();
+  const title = durableProcessTitle(session);
   const record: DurableProcessRecord = {
     id: session.id,
     agentId: session.agentId,
@@ -442,6 +455,7 @@ export async function startDurableExecProcess(
     scopeKey: session.scopeKey,
     unitName,
     logPath,
+    title,
     // Arguments may contain credentials. Only the live registry retains the command.
     command: "Durable background exec",
     cwd: session.cwd,
@@ -461,6 +475,7 @@ export async function startDurableExecProcess(
     input.beforeSpawn?.();
   };
   await persistence.upsert(record, assertCurrent);
+  session.title = title;
   const env = Object.fromEntries(
     Object.entries(input.env ?? {}).filter(
       (entry): entry is [string, string] => entry[1] !== undefined,

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SessionActorMemoryBoard } from "../../boards/session-actor-board-contract.js";
 import type { SessionActorMemoryProgressCard } from "../../session-cards/session-actor-progress-card-contract.js";
-import type { SessionGoalOperationResult } from "./goals-operations.types.js";
 import type { SessionActorHotState, SessionActorTarget } from "./session-actor-contract.js";
 import {
   createSessionActorMemoryCollaborationState,
@@ -23,12 +22,6 @@ import type {
 } from "./session-pending-input.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-type SessionActorMemoryGoalReceipt = {
-  fingerprint: string;
-  expiresAt: number;
-  result: SessionGoalOperationResult;
-};
-
 /** Incognito data lives with the actor; releasing a caller does not discard it. */
 export type SessionActorMemoryWindow = {
   hot: SessionActorHotState;
@@ -46,7 +39,6 @@ export type SessionActorMemoryWindow = {
   }>;
   pendingInputs: Map<string, SessionPendingInputRow>;
   completions: Map<string, SessionInputCompletion>;
-  goalReceipts: Map<string, SessionActorMemoryGoalReceipt>;
 };
 
 export type SessionActorMemoryState = SessionActorMemoryWindow &
@@ -113,7 +105,6 @@ export function cloneSessionActorMemoryState(
     events: [...state.events],
     pendingInputs: new Map(state.pendingInputs),
     completions: new Map(state.completions),
-    goalReceipts: new Map(state.goalReceipts),
     historicalWindows: new Map(state.historicalWindows),
   };
 }
@@ -139,7 +130,6 @@ export function selectSessionActorMemoryWindow(
       events: state.events,
       pendingInputs: state.pendingInputs,
       completions: state.completions,
-      goalReceipts: state.goalReceipts,
     });
   }
   const selected = state.historicalWindows.get(nextEntry.sessionId);
@@ -161,7 +151,6 @@ export function selectSessionActorMemoryWindow(
   state.events = selected ? [...selected.events] : [];
   state.pendingInputs = new Map(selected?.pendingInputs);
   state.completions = new Map(selected?.completions);
-  state.goalReceipts = new Map(selected?.goalReceipts);
 }
 
 export function createSessionActorMemoryState(target: SessionActorTarget): SessionActorMemoryState {
@@ -186,7 +175,6 @@ export function createSessionActorMemoryState(target: SessionActorTarget): Sessi
     workerTranscriptCommits: new Map(),
     pendingInputs: new Map(),
     completions: new Map(),
-    goalReceipts: new Map(),
     historicalWindows: new Map(),
   };
 }

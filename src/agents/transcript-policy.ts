@@ -24,6 +24,7 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: false,
   repairToolUseResultPairing: true,
   preserveSignatures: false,
+  preserveSignedThinkingBeforeCompaction: false,
   sanitizeThoughtSignatures: undefined,
   dropThinkingBlocks: false,
   dropReasoningFromHistory: false,
@@ -72,6 +73,7 @@ function buildUnownedProviderTransportReplayFallback(
     isOpenAiResponses && /(?:^|[./:_-])claude(?:$|[./:_-])/.test(modelId);
   return {
     sanitizeMode: isGoogle ? "full" : undefined,
+    preserveSignedThinkingBeforeCompaction: isGoogle ? true : undefined,
     sanitizeToolCallIds: true,
     toolCallIdMode: "strict",
     sanitizeThoughtSignatures: isGoogle
@@ -137,7 +139,6 @@ export function resolveTranscriptPolicy(params: {
       });
     }
   }
-  // Chat Completions opts into references. Other transports may later select a checkpoint or delta.
-  policy.supportsTurnInstructionReferences = isChatCompletions;
+  policy.supportsTurnInstructionReferences ||= isChatCompletions;
   return policy;
 }

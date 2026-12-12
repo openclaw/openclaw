@@ -606,6 +606,9 @@
       "@openclaw/ai/internal/anthropic": [
         "../packages/plugin-sdk/dist/packages/ai/src/internal/anthropic.d.ts"
       ],
+      "@openclaw/ai/internal/google": [
+        "../packages/plugin-sdk/dist/packages/ai/src/internal/google.d.ts"
+      ],
       "@openclaw/ai/internal/openai": [
         "../packages/plugin-sdk/dist/packages/ai/src/internal/openai.d.ts"
       ],

@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
@@ -20,11 +21,17 @@ export function readSessionListSelectionFacts(
     heartbeatIsolatedBaseSessionKey?: string;
     createdSurface?: SessionEntry["createdSurface"];
     parentSessionKey?: string;
+    pinnedAt?: number;
+    sidebarRoot?: boolean;
   } & Omit<Parameters<typeof isSystemCreatedSessionRow>[0], "key" | "classification">,
 ) {
   const parsedKey = parseAgentSessionKey(key);
   return {
     parsedKey,
+    pinnedAt:
+      entry?.pinnedAt !== undefined && isPinnableSessionEntry(key, entry, parsedKey)
+        ? entry.pinnedAt
+        : undefined,
     isCronRun: isCronRunSessionKey(key),
     isCron: isCronSessionDisplayKey(key),
     isDock: entry?.createdSurface === "plugin-dock",

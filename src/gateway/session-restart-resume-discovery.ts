@@ -6,7 +6,9 @@ import { listOrphanedSessionPendingInputTargets } from "../config/sessions/sessi
 import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
   createRestartResumeMarker,
+  hasAdmittedRestartSource,
   isRestartResumeEntryOutOfScope,
+  restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
 import type { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
@@ -107,7 +109,11 @@ async function prepareRestartStore(
                   outOfScope.delete(sessionKey);
                 }
               }
-              if (entry.resumeAfterRestart || entry.mainRestartRecovery || entry.lifecycleRunId) {
+              if (
+                entry.resumeAfterRestart ||
+                entry.mainRestartRecovery ||
+                (entry.lifecycleRunId && entry.status === undefined)
+              ) {
                 return true;
               }
               for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
@@ -222,32 +228,50 @@ export function resolveStartupRestartMarker(
   const stale =
     Boolean(selected.resumeAfterRestart || orphanedRun || parked || selected.mainRestartRecovery) &&
     isRestartResumeEntryOutOfScope(selected);
-  const marker: InternalSessionEntry["resumeAfterRestart"] = stale
-    ? undefined
-    : (selected.resumeAfterRestart ??
-      (parked ||
-      (orphanedRun &&
-        windows?.some(
-          (window) =>
-            selected.startedAt !== undefined &&
-            selected.startedAt >= window.startedAt &&
-            selected.startedAt < window.endedAt,
-        )) ||
-      (selected.mainRestartRecovery &&
-        selected.abortedLastRun === true &&
-        selected.status === "interrupted" &&
-        selected.updatedAt <= performance.timeOrigin &&
-        selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
-        ? createRestartResumeMarker(
-            orphanedRun
-              ? {
-                  sourceRunId: orphanedRun,
-                  ...(retained?.requesterOperatorSource
-                    ? { operatorSource: retained.requesterOperatorSource }
-                    : {}),
-                }
-              : {},
-          )
-        : undefined));
+  const admitted = selected.resumeAfterRestart?.admittedSource
+    ? selected.resumeAfterRestart
+    : undefined;
+  const savedMarker = admitted ? undefined : selected.resumeAfterRestart;
+  if (
+    stale ||
+    (selected.status === "done" &&
+      savedMarker?.sourceRunId !== undefined &&
+      restartResumeMarkerMatchesRun(savedMarker, selected.lastRunId))
+  ) {
+    return { orphanedRun, stale, marker: undefined };
+  }
+  const inCrashWindow = windows?.some(
+    (window) =>
+      selected.startedAt !== undefined &&
+      selected.startedAt >= window.startedAt &&
+      selected.startedAt < window.endedAt,
+  );
+  const crashed =
+    !retained && inCrashWindow && hasAdmittedRestartSource(admitted, orphanedRun)
+      ? admitted
+      : undefined;
+  const operatorSource =
+    inCrashWindow || parked
+      ? (retained?.requesterOperatorSource ?? crashed?.admittedSource)
+      : ({ kind: "unavailable", reason: "no-source" } as const);
+  const marker =
+    savedMarker ??
+    (parked ||
+    (orphanedRun && (inCrashWindow || !skip)) ||
+    (selected.mainRestartRecovery &&
+      selected.abortedLastRun === true &&
+      selected.status === "interrupted" &&
+      selected.updatedAt <= performance.timeOrigin &&
+      selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
+      ? createRestartResumeMarker(
+          orphanedRun
+            ? {
+                sourceRunId: orphanedRun,
+                ...(crashed?.memoryImport && { memoryImport: crashed.memoryImport }),
+                ...(operatorSource && { operatorSource }),
+              }
+            : {},
+        )
+      : undefined);
   return { orphanedRun, stale, marker };
 }

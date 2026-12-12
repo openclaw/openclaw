@@ -22,8 +22,8 @@ export type AgentToolSurfacePlanParams = {
   modelId?: string;
   codeModeOverride?: boolean | "auto";
   disableToolSearch?: true;
-  /** Restore only the restricted catalog of a memory flush on its source's Tool Search pin. */
-  memoryFlushToolSearch?: boolean;
+  /** Restore only the restricted catalog of a memory flush on its source's dispatcher pin. */
+  memoryFlushDispatcher?: "tool-search" | "code-mode";
   toolsEnabled: boolean;
   disableTools?: boolean;
   isRawModelRun: boolean;

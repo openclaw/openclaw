@@ -689,7 +689,9 @@ public actor GatewayChannelActor {
             } else if clearsRejectedToken,
                       selectedAuth.authDeviceToken != nil,
                       let identity,
-                      (error as? GatewayConnectAuthError)?.detail == .authDeviceTokenMismatch
+                      let detail = (error as? GatewayConnectAuthError)?.detail,
+                      detail == .authDeviceTokenMismatch || detail == .authDeviceTokenStale ||
+                      detail == .authDeviceTokenLegacy
             {
                 // Retry failed with an explicit device-token mismatch; clear stale local token.
                 DeviceAuthStore.clearToken(
@@ -1165,13 +1167,22 @@ extension GatewayChannelActor {
     {
         guard self.isConnected(connectionGeneration: connectionGeneration) else { return }
         guard let data = self.decodeMessageData(msg) else { return }
-        guard let frame = try? self.decoder.decode(GatewayFrame.self, from: data) else {
+        guard let incoming = try? self.decoder.decode(IncomingFrame.self, from: data, configuration: self.pending)
+        else {
             self.logger.error("gateway decode failed")
             return
         }
+        let frame: GatewayFrame
+        switch incoming {
+        case let .encodedResponse(id):
+            self.finishRequest(id: id, result: .success(.encoded(data)))
+            return
+        case let .frame(value):
+            frame = value
+        }
         switch frame {
         case let .res(res):
-            self.finishRequest(id: res.id, result: .success(res))
+            self.finishRequest(id: res.id, result: .success(.frame(res)))
         case let .event(evt):
             if evt.event == "connect.challenge" { return }
             if let seq = evt.seq {
@@ -1356,7 +1367,8 @@ extension GatewayChannelActor {
               let storedToken = selectedAuth.storedToken,
               selectedAuth.authToken == storedToken,
               let detail = (error as? GatewayConnectAuthError)?.detail,
-              detail == .authTokenMismatch || detail == .authDeviceTokenMismatch
+              detail == .authTokenMismatch || detail == .authDeviceTokenMismatch ||
+              detail == .authDeviceTokenStale || detail == .authDeviceTokenLegacy
         else { return nil }
         return storedToken
     }
@@ -1412,22 +1424,11 @@ extension GatewayChannelActor {
         params: [String: AnyCodable]?,
         timeoutMs: Double? = nil) async throws -> Data
     {
-        try Task.checkCancellation()
-        try await self.connect()
-        try Task.checkCancellation()
-        let connectionGeneration = self.connectionGeneration
-        guard self.isConnected(connectionGeneration: connectionGeneration),
-              let task = self.task,
-              task.state == .running
-        else {
-            throw Self.failure(5, "gateway socket unavailable")
-        }
-        return try await self.request(
+        try await self.request(
             method: method,
             params: params,
             timeoutMs: timeoutMs,
-            task: task,
-            connectionGeneration: connectionGeneration)
+            responseFormat: .payload)
     }
 
     /// Sends a request only on an already-connected physical socket. Unlike
@@ -1439,17 +1440,44 @@ extension GatewayChannelActor {
         ifCurrentConnectionGeneration expectedGeneration: UInt64,
         reportSocketLoss: Bool = false) async throws -> Data
     {
-        guard self.isConnected(connectionGeneration: expectedGeneration),
+        try await self.request(
+            method: method,
+            params: params,
+            timeoutMs: timeoutMs,
+            ifCurrentConnectionGeneration: expectedGeneration,
+            reportSocketLoss: reportSocketLoss,
+            responseFormat: .payload)
+    }
+
+    func request(
+        method: String,
+        params: [String: AnyCodable]?,
+        timeoutMs: Double?,
+        ifCurrentConnectionGeneration expectedGeneration: UInt64? = nil,
+        reportSocketLoss: Bool = false,
+        responseFormat: ResponseFormat) async throws -> Data
+    {
+        if expectedGeneration == nil {
+            try Task.checkCancellation()
+            try await self.connect()
+            try Task.checkCancellation()
+        }
+        let generation = expectedGeneration ?? self.connectionGeneration
+        guard self.isConnected(connectionGeneration: generation),
               let task = self.task,
               task.state == .running
-        else { throw CancellationError() }
+        else {
+            if expectedGeneration != nil { throw CancellationError() }
+            throw Self.failure(5, "gateway socket unavailable")
+        }
         return try await self.request(
             method: method,
             params: params,
             timeoutMs: timeoutMs,
             task: task,
-            connectionGeneration: expectedGeneration,
-            reportSocketLoss: reportSocketLoss)
+            connectionGeneration: generation,
+            reportSocketLoss: reportSocketLoss,
+            responseFormat: responseFormat)
     }
 
     /// The generation is usable as a lease only while its socket is live.
@@ -1467,22 +1495,27 @@ extension GatewayChannelActor {
         timeoutMs: Double?,
         task: WebSocketTaskBox,
         connectionGeneration: UInt64,
-        reportSocketLoss: Bool = false) async throws -> Data
+        reportSocketLoss: Bool,
+        responseFormat: ResponseFormat) async throws -> Data
     {
         // Zero leaves terminal-operation deadlines to the Gateway owner.
         let effectiveTimeout = Self.resolveRequestTimeoutMs(timeoutMs, defaultMs: self.defaultRequestTimeoutMs)
         let payload = try self.encodeRequest(method: method, params: params, kind: "request")
         let cancellationGate = Mutex(false)
-        let response: ResponseFrame
+        let response: RequestResponse
         do {
             response = try await withTaskCancellationHandler {
                 try Task.checkCancellation()
-                return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ResponseFrame, Error>) in
+                return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<
+                    RequestResponse,
+                    Error,
+                >) in
                     guard !cancellationGate.withLock({ $0 }) else {
                         cont.resume(throwing: CancellationError())
                         return
                     }
-                    var request = PendingRequest(continuation: cont, reportSocketLoss: reportSocketLoss)
+                    var request = PendingRequest(
+                        continuation: cont, responseFormat: responseFormat, reportSocketLoss: reportSocketLoss)
                     if let effectiveTimeout {
                         request.timeoutTask = Task { [weak self] in
                             guard let self else { return }
@@ -1535,14 +1568,19 @@ extension GatewayChannelActor {
         }
         #endif
         try Task.checkCancellation()
-        if response.ok == false {
-            let code = response.error?.code
-            let msg = response.error?.message
-            let details = gatewayErrorDetails(response.error)
-            throw GatewayResponseError(
-                method: method, code: code, message: msg, details: details, retryable: response.error?.retryable)
+        let frame: ResponseFrame
+        switch response {
+        case let .encoded(data): return data
+        case let .frame(value): frame = value
         }
-        if let payload = response.payload {
+        if frame.ok == false {
+            let code = frame.error?.code
+            let msg = frame.error?.message
+            let details = gatewayErrorDetails(frame.error)
+            throw GatewayResponseError(
+                method: method, code: code, message: msg, details: details, retryable: frame.error?.retryable)
+        }
+        if let payload = frame.payload {
             // Encode back to JSON with Swift's encoder to preserve types and avoid ObjC bridging exceptions.
             return try self.encoder.encode(payload)
         }
@@ -1664,7 +1702,7 @@ extension GatewayChannelActor {
         }
     }
 
-    private func finishRequest(id: String, result: Result<ResponseFrame, Error>) {
+    private func finishRequest(id: String, result: Result<RequestResponse, Error>) {
         guard let request = self.pending.removeValue(forKey: id) else { return }
         // A deadline belongs to its pending request, including after caller cancellation or disconnect.
         request.timeoutTask?.cancel()

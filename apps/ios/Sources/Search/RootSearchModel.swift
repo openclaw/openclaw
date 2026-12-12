@@ -41,6 +41,37 @@ struct RootSearchPage: Identifiable, Equatable {
     let target: RootSearchTarget
 }
 
+struct RootSearchPageResults {
+    private var query: String?
+    private var ids: [String] = []
+    private(set) var pages: [RootSearchPage] = []
+
+    mutating func update(
+        query: String,
+        base: @autoclosure () -> [RootSearchPage],
+        catalog: @autoclosure () -> [RootSearchPage])
+    {
+        let changedQuery = self.query != query
+        self.query = query
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            self.ids = []
+            self.pages = []
+            return
+        }
+        let base = base()
+        let catalog = catalog()
+        let ranked = RootSearchRanking.pages(base: base, catalog: catalog, query: query).map(\.id)
+        if changedQuery {
+            self.ids = ranked
+        } else {
+            let seen = Set(self.ids)
+            self.ids += ranked.filter { !seen.contains($0) }.prefix(max(0, ranked.count - seen.count))
+        }
+        let byID = Dictionary((base + catalog).lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.pages = self.ids.compactMap { byID[$0] }
+    }
+}
+
 struct RootSearchMessage: Identifiable, Equatable {
     let session: OpenClawChatSessionEntry
     let snippet: String
@@ -197,6 +228,12 @@ final class RootSearchModel {
     private(set) var plugins: [RootSearchPage] = []
     private var isOffline = false
     private var retryNonce = 0
+    private var isMessageRetry = false
+    private let debounce: @Sendable () async throws -> Void
+
+    init(debounce: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) }) {
+        self.debounce = debounce
+    }
 
     var normalizedQuery: String {
         Self.serverQuery(self.query)
@@ -225,6 +262,7 @@ final class RootSearchModel {
     func retryMessages() {
         guard self.messagePhase == .failed else { return }
         self.messagePhase = .loading
+        self.isMessageRetry = true
         self.retryNonce += 1
     }
 
@@ -234,6 +272,7 @@ final class RootSearchModel {
     }
 
     private func resetServerResults() {
+        self.isMessageRetry = false
         self.archived = []
         self.messages = []
         let phase: Phase = self.asksServer ? .loading : .idle
@@ -244,10 +283,12 @@ final class RootSearchModel {
     typealias Request = @Sendable (OpenClawChatGatewayRequest) async throws -> Data
 
     func runServerSearch(appModel: NodeAppModel) async {
-        guard self.asksServer else { return }
+        guard self.asksServer, !Task.isCancelled else { return }
+        let searchID = self.serverSearchID
         let agentID = appModel.chatDeliveryAgentId
         let session = appModel.operatorSession
         let route = await session.currentRoute()
+        guard searchID == self.serverSearchID else { return }
         await self.runServerSearch(agentID: agentID) { request in
             guard let route else { throw CancellationError() }
             return try await session.request(request, ifCurrentRoute: route)
@@ -255,15 +296,18 @@ final class RootSearchModel {
     }
 
     func runServerSearch(agentID: String?, request: Request) async {
-        guard self.asksServer else { return }
+        guard self.asksServer, !Task.isCancelled else { return }
         let query = self.normalizedQuery
         let searchID = self.serverSearchID
-        // Typing pauses before the server is asked; each keystroke cancels the previous wait.
-        do {
-            try await Task.sleep(for: .milliseconds(250))
-        } catch {
-            return
+        // Coalesce typing, but a retry explicitly asks for the same message search now.
+        if !self.isMessageRetry {
+            do {
+                try await self.debounce()
+            } catch {
+                return
+            }
         }
+        guard !Task.isCancelled, searchID == self.serverSearchID else { return }
         async let transcript: Void = self.searchTranscripts(
             query: query,
             agentID: agentID,

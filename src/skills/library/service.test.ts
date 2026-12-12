@@ -302,6 +302,45 @@ it("makes identical saves a no-op, rejects racing writers, and leaves existing p
   expect(await lib.read(skillId)).toMatchObject({ content, entry: rolledBack.entry });
 });
 
+it("publishes eval prose but refuses dynamic execution and literal credentials", async () => {
+  const { lib } = fixture();
+  const slug = "eval-guide";
+  const prose = [
+    "---\nname: eval-guide\ndescription: Review a test result\n---",
+    "Self-eval (notes)",
+    "## Calibration eval (decision confidence)\n",
+  ].join("\n\n");
+  const saved = await lib.save({ slug, expectedRevision: null, content: prose });
+  expect(saved.state).toBe("published");
+  const revision = { slug, skillId: saved.entry.skillId, expectedRevision: saved.entry.revision };
+  const policyBlock = expect.objectContaining({
+    code: "POLICY_BLOCKED",
+    message: expect.stringContaining("Skill security scan found critical issues."),
+  });
+
+  const fenced = lib.save({ ...revision, content: prose + "\n```js\neval(payload)\n```\n" });
+  await expect(fenced).rejects.toBeInstanceOf(SkillLibraryError);
+  await expect(fenced).rejects.toThrow(policyBlock);
+
+  const script = lib.save({
+    ...revision,
+    content: prose,
+    files: [{ path: "scripts/helper.js", content: "foo-eval (payload)", encoding: "utf8" }],
+  });
+  await expect(script).rejects.toBeInstanceOf(SkillLibraryError);
+  await expect(script).rejects.toThrow(policyBlock);
+
+  const token = `ghp_${"a".repeat(36)}`;
+  const credential = lib.save({ ...revision, content: `${prose}\nCredential example: ${token}\n` });
+  await expect(credential).rejects.toThrow(/recognized literal credential in SKILL\.md/);
+  await expect(credential).rejects.not.toBeInstanceOf(SkillLibraryError);
+
+  await expect(lib.read(saved.entry.skillId)).resolves.toMatchObject({
+    content: prose,
+    entry: { revision: saved.entry.revision },
+  });
+});
+
 it("rejects lost authority after asynchronous publication work without publishing a pointer", async () => {
   const { alice, lib } = fixture();
   let live = true;

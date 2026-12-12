@@ -82,6 +82,7 @@ import { discordSetupContract } from "./setup-adapter.js";
 import { createDiscordPluginBase, discordConfigAdapter } from "./shared.js";
 import { collectDiscordStatusIssues } from "./status-issues.js";
 import {
+  describeDiscordDirectSendFailure,
   normalizeDiscordSnowflake,
   parseDiscordTarget,
   resolveDiscordDirectTarget,
@@ -199,6 +200,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
         targetIdComparison: "lowercase",
         normalizeTarget: normalizeDiscordMessagingTarget,
         resolveDirectTarget: resolveDiscordDirectTarget,
+        describeDirectSendFailure: describeDiscordDirectSendFailure,
         resolveInboundConversation: resolveDiscordInboundConversation,
         normalizeExplicitSessionKey: ({ sessionKey, ctx }) =>
           normalizeExplicitDiscordSessionKey(sessionKey, ctx),

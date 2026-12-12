@@ -1,17 +1,21 @@
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Duplex, Readable } from "node:stream";
 import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
 import { joinProcessCompletionAndOutput } from "../decoded-output.js";
+import type { SpawnResult } from "../exec-result.js";
 import { pipeProcessOutput } from "../pipe-output.js";
 import {
   createServiceChildControlSender,
   spawnServiceChildRelay,
 } from "../spawn-broker/relay-integration.js";
 import { createProcessAdapterEvents } from "./adapters/process-events.js";
+import { getInheritedProcessLineageFds } from "./inherited-process-lineage.js";
 import {
   createCleanupExpiryError,
   createServiceChildCleanupDeadline,
@@ -40,20 +44,53 @@ import {
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
 
+type CommandTreeSignal = "SIGTERM" | "SIGKILL";
+type CommandCleanup = NonNullable<SpawnResult["cleanup"]>;
+type CommandRelayStartup = ProcessAdapterStartup<ServiceChildRelayAdapter> & {
+  stdout: Readable | null;
+  stderr: Readable | null;
+  readonly killed: boolean;
+  result: ReturnType<ServiceChildRelayAdapter["wait"]>;
+  cleanup: Promise<CommandCleanup>;
+};
+
+type CommandRelayOptions = {
+  bindOwner?: (owner: ChildProcess) => void;
+  signal?: AbortSignal;
+  killSignal: CommandTreeSignal;
+  forceKillAfterDelay?: number;
+};
+
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter & AwaitedStdoutConsumer>>;
 export function createServiceChildRelayAdapter(
+  params: ServiceChildRelayParams & { prepareTargetSpawn: () => Promise<void> },
+  commandOptions: CommandRelayOptions,
+): Promise<CommandRelayStartup>;
+export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams,
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>>;
 export async function createServiceChildRelayAdapter(
-  params: ServiceChildRelayParams,
-): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter>> {
+  input: ServiceChildRelayParams,
+  commandOptions?: CommandRelayOptions,
+) {
   const generation = randomUUID();
+  const params: ServiceChildRelayParams =
+    commandOptions && getInheritedProcessLineageFds().length > 0
+      ? { ...input, retainNativeCustody: true, releaseOnRootExit: undefined }
+      : input;
   using preparation = prepareServiceChildRelay(params);
   const { useWindowsJobAnchor, useLinuxSubreaper, retainNativeCustody, controlFd, lineageFd } =
     preparation;
 
+  if (commandOptions && params.retainNativeCustody && !retainNativeCustody) {
+    throw new Error(
+      "The job did not start because this build cannot track every process it launches. " +
+        "Install and start the full OpenClaw Gateway on Linux, then retry the job there. " +
+        "Learn more at https://docs.openclaw.ai/platforms/linux#cli-and-ssh-alternative",
+    );
+  }
   assertServiceChildSpawn(params);
   const { child, cleanup, transportReady } = spawnServiceChildRelay({
     ...preparation.spawn,
@@ -88,7 +125,7 @@ export async function createServiceChildRelayAdapter(
   };
   const stdoutRelay = createOutputRelay(
     child.stdout ?? undefined,
-    false,
+    Boolean(commandOptions),
     params.stdoutConsumption === "awaited"
       ? () => requestedSignal !== "SIGKILL" && kill("SIGKILL")
       : undefined,
@@ -96,10 +133,11 @@ export async function createServiceChildRelayAdapter(
   );
   const stderrRelay = createOutputRelay(
     child.stderr ?? undefined,
-    Boolean(params.stderrDestination),
+    Boolean(params.stderrDestination || commandOptions),
     undefined,
     (error) => outputFailure("stderr", error),
   );
+  commandOptions?.bindOwner?.(child);
   const unpipeStderr =
     child.stderr && params.stderrDestination
       ? pipeProcessOutput(child.stderr, params.stderrDestination, (error) =>
@@ -132,7 +170,10 @@ export async function createServiceChildRelayAdapter(
     : undefined;
   const relayExit = createDeferredCore();
   const lineageEnd = createDeferredCore();
-  let requestedSignal: "SIGTERM" | "SIGKILL" | undefined;
+  let requestedSignal: CommandTreeSignal | undefined;
+  let deliveredSignal: CommandTreeSignal | undefined;
+  let killed = false;
+  const abortCommand = () => kill(commandOptions?.killSignal);
   let waitError: Error | undefined;
   const startup = createDeferredCore();
   const resultCompletion = createDeferredCore<{
@@ -148,6 +189,7 @@ export async function createServiceChildRelayAdapter(
   void Promise.allSettled([resultCompletion.promise, cleanup.outcome]).then(() => {
     completionSettled = true;
     cleanupDeadline.clear();
+    commandOptions?.signal?.removeEventListener("abort", abortCommand);
   });
 
   const settleWait = () => {
@@ -194,6 +236,9 @@ export async function createServiceChildRelayAdapter(
     }
     if (!commandPid) {
       startup.reject(waitError);
+      if (commandOptions) {
+        constructionAbort.reject(waitError);
+      }
     }
     settleWait();
     cleanup.completion.reject(waitError);
@@ -233,6 +278,9 @@ export async function createServiceChildRelayAdapter(
     // Reject pending results before destroy can turn that missing tail into success.
     resultError ??= error;
     startup.reject(error);
+    if (commandOptions) {
+      constructionAbort.reject(error);
+    }
     resultCompletion.reject(error);
     cleanup.completion.reject(error);
     try {
@@ -340,6 +388,11 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     state = "closed";
+    if (!commandPid && requestedSignal) {
+      const error = new Error("Command stopped during startup");
+      startup.reject(error);
+      constructionAbort.reject(error);
+    }
     if (!rootResult && !resultError && !waitError) {
       rootResult = { code: null, signal: requestedSignal ?? null };
       events.emitExit(rootResult.code, rootResult.signal);
@@ -459,7 +512,7 @@ export async function createServiceChildRelayAdapter(
     ) {
       grantServiceChildLaunch({
         params,
-        isStarting: () => state === "starting",
+        isStarting: () => state === "starting" && !(commandOptions && requestedSignal),
         sendControlMessage,
         onError: (error) => loseIdentity(String(error)),
         onRefused: (cause) => {
@@ -508,6 +561,9 @@ export async function createServiceChildRelayAdapter(
       (message.stream === "stdout" ? stdoutRelay : stderrRelay).end();
       settleWait();
     } else if (message.type === "released" && preparation.releaseOnRootExit && state === "active") {
+      if (message.forced) {
+        deliveredSignal = "SIGKILL";
+      }
       // Any other hand-off leaves the channel without a closing receipt, which loses identity.
       state = "closed";
       handOff.accept(message.survivors, message.sequence);
@@ -518,6 +574,9 @@ export async function createServiceChildRelayAdapter(
         return;
       }
       closingReceipt = message.descendantsReaped === true ? "linux-subreaper" : "process-group";
+      if (message.forced) {
+        deliveredSignal = "SIGKILL";
+      }
       state = "closing";
       cleanupDeadline.begin();
       if (useLinuxSubreaper && closingReceipt === "linux-subreaper") {
@@ -646,6 +705,9 @@ export async function createServiceChildRelayAdapter(
   });
 
   const start = createServiceChildStart(params, preparation, generation, Boolean(control));
+  if (commandOptions) {
+    start.detachedPayload = true;
+  }
   const { stdin, ready } = startServiceChildRelayInput({
     params,
     preparation,
@@ -660,7 +722,13 @@ export async function createServiceChildRelayAdapter(
     hasCommand: () => Boolean(commandPid),
     sendControl: sendControlMessage,
     onControlError: recordControlError,
-    onInputError: (error) => events.emitError(error, "stdin"),
+    onInputError: (error) => {
+      events.emitError(error, "stdin");
+      if (commandOptions && !hasErrnoCode(error, "EPIPE")) {
+        resultError ??= error;
+        settleWait();
+      }
+    },
     retire: () => {
       void stdoutRelay.drain();
       unpipeStderr?.();
@@ -672,33 +740,49 @@ export async function createServiceChildRelayAdapter(
 
   function kill(signal: NodeJS.Signals = "SIGKILL") {
     if (handOff.receipt) {
-      // Released processes are no longer ours to stop.
       return;
     }
     const normalized = signal === "SIGTERM" ? "SIGTERM" : "SIGKILL";
-    cleanupDeadline.cancel(normalized);
+    const starting = commandOptions && state === "starting";
+    const active = (state === "active" || starting) && !custody?.confirmed;
+    if (starting) {
+      cleanupDeadline.begin();
+    }
+    cleanupDeadline.cancel(normalized, active ? commandOptions?.forceKillAfterDelay : undefined);
     if (normalized === "SIGKILL") {
       retirement.request();
     }
     // A closing receipt retires group cancellation, not the retained relay handle.
     // Remember force requests until closure events permit anchor reaping and relay retirement.
-    if (state !== "active") {
+    if (
+      !active ||
+      (commandOptions && (requestedSignal === normalized || requestedSignal === "SIGKILL"))
+    ) {
       return;
     }
     requestedSignal = normalized;
+    if (commandOptions) {
+      killed ||= commandPid !== undefined && !rootResult;
+      stdin?.destroy?.();
+    }
+    const sent = () => {
+      if (deliveredSignal !== "SIGKILL") {
+        deliveredSignal = normalized;
+      }
+    };
     if (custody && normalized === "SIGKILL") {
       // Kill only the retained inner anchor. The outside owner must survive
       // long enough to adopt, terminate and reap its descendants.
-      void custody.force().catch(recordControlError);
+      void custody.force().then(sent, recordControlError);
       return;
     }
     // The host never converts the diagnostic command PID into group authority.
     void sendControlMessage({
       type: "cancel",
       signal: normalized,
-    }).catch((error: unknown) => {
+    }).then(sent, (error: unknown) => {
       // Delivery can fail after the anchor has already sent its closing receipt.
-      if (state === "active") {
+      if (state === "active" || (commandOptions && state === "starting")) {
         recordAuthorityError(error, "service child cancellation failed");
       }
     });
@@ -780,5 +864,57 @@ export async function createServiceChildRelayAdapter(
       events.clear();
     },
   };
-  return { adapter, ready };
+  if (!commandOptions) {
+    return { adapter, ready };
+  }
+  commandOptions.signal?.addEventListener("abort", abortCommand, { once: true });
+  if (commandOptions.signal?.aborted) {
+    abortCommand();
+  }
+  const exited = ready.then(() => adapter.wait());
+  const completion = exited
+    .then(
+      ({ code, signal }) => code === 0 && !signal && stdoutRelay.ended && stderrRelay.ended,
+      () => false,
+    )
+    .then(async (cleanExit): Promise<CommandCleanup> => {
+      try {
+        if (!requestedSignal && state !== "closed") {
+          if (cleanExit) {
+            await handOff.request(state === "active", cleanup.outcome);
+          }
+          if (!handOff.receipt && !closingReceipt && !custody?.confirmed) {
+            kill("SIGKILL");
+          }
+        }
+        await cleanup.promise;
+        return deliveredSignal === "SIGKILL"
+          ? "forced"
+          : deliveredSignal
+            ? "cooperative"
+            : "normal";
+      } catch {
+        return "uncertain";
+      } finally {
+        adapter.dispose();
+      }
+    });
+  const result = exited.catch(async (error: unknown) => {
+    if ((rootResult || requestedSignal) && (await completion) === "uncertain") {
+      return rootResult ?? { code: null, signal: null };
+    }
+    throw error;
+  });
+  void result.catch(() => {});
+  return {
+    adapter,
+    ready,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    get killed() {
+      return killed;
+    },
+    result,
+    cleanup: completion,
+  } satisfies CommandRelayStartup;
 }

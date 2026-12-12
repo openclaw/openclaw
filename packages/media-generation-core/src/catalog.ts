@@ -27,6 +27,7 @@ export type MediaGenerationCatalogEntry<TCapabilities = unknown> = {
 
 /** Static catalog metadata that overrides provider defaults for one model. */
 export type MediaGenerationCatalogModelEntry<TCapabilities = unknown> = {
+  label?: string;
   capabilities?: TCapabilities;
   modes?: readonly string[];
 };
@@ -70,8 +71,9 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
         modelCapabilitiesOverride ??
         params.provider.capabilities,
     };
-    if (params.provider.label) {
-      entry.label = params.provider.label;
+    const label = modelCatalogEntry?.label || params.provider.label;
+    if (label) {
+      entry.label = label;
     }
     if (model === defaultModel) {
       entry.default = true;

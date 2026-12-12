@@ -70,8 +70,12 @@ export function canUpgradeMemoryIndexProviderKey(
   );
 }
 
+export function matchesPublishedSettings(key: string, published?: string): boolean {
+  return published === key || published?.startsWith(`${key}:`) === true;
+}
+
 export function resolveMemoryIndexProviderIdentities(params: {
-  provider: { id: string; model: string } | null;
+  provider: { id: string; model: string; weightsSha256?: string } | null;
   cacheKeyData?: Record<string, unknown>;
   aliases?: Array<{ model: string; cacheKeyData: Record<string, unknown> }>;
   documentPrefix?: string;
@@ -98,7 +102,10 @@ export function resolveMemoryIndexProviderIdentities(params: {
             ...(documentPrefix !== undefined ? { documentPrefix } : {}),
           }
         : candidate.cacheKeyData;
-    const providerKey = hashText(JSON.stringify(cacheKeyData));
+    const settingsKey = hashText(JSON.stringify(cacheKeyData));
+    const providerKey = params.provider?.weightsSha256
+      ? `${settingsKey}:${params.provider.weightsSha256}`
+      : settingsKey;
     const key = `${candidate.model}\u0000${providerKey}`;
     if ((index > 0 && !candidate.model) || seen.has(key)) {
       continue;
@@ -137,10 +144,10 @@ function configuredMetaSourcesDiffer(params: {
 }
 
 function openClawIndexMismatch(
-  code: "provenance_version" | "chunking_version" | "embedding_input_format",
+  code: Extract<MemoryIndexIdentityState, { owner: "openclaw"; status: "mismatched" }>["code"],
   reason: string,
   versionOrder: "older" | "newer",
-): MemoryIndexIdentityState {
+): Extract<MemoryIndexIdentityState, { owner: "openclaw"; status: "mismatched" }> {
   return { status: "mismatched", reason, code, owner: "openclaw", versionOrder };
 }
 
@@ -240,6 +247,17 @@ function resolveConfigurationIndexIdentityState(
     params.providerKeyKnown !== false &&
     !matchingModelIdentities.some((identity) => identity.providerKey === meta.providerKey)
   ) {
+    const [settingsKey, weights] = params.providerKey?.split(":") ?? [];
+    if (
+      settingsKey &&
+      matchesPublishedSettings(settingsKey, meta.providerKey) &&
+      (weights || /^[0-9a-f]{64}:[0-9a-f]{64}$/u.test(meta.providerKey ?? ""))
+    ) {
+      return {
+        ...openClawIndexMismatch("embedding_weights", "embedding model weights changed", "older"),
+        lexicalCompatible: resolveContentScopeIdentityState(params, meta).status === "valid",
+      };
+    }
     return configuredIndexMismatch("provider_settings", "index provider settings changed");
   }
   const contentIdentity = resolveContentScopeIdentityState(params, meta);

@@ -16,6 +16,7 @@ export type PreparedCompactionAppend = {
   event: CompactionEntry;
   appendIntent?: "active-branch";
   expectedMutationAt?: number | null;
+  expectedVersion?: SessionTranscriptContextVersion;
   initializeEntry?: boolean;
 };
 

@@ -17,7 +17,7 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
-import { resolveComparableIdentity } from "../identity.js";
+import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
@@ -125,7 +125,6 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     cfg: options.cfg,
     loadConfig: options.loadConfig,
     accountId: options.accountId,
-    authDir: options.authDir,
     verbose: options.verbose,
     socketSession,
     groupMetadata,
@@ -301,7 +300,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
 
     const enriched = await enrichWhatsAppInboundMessage({
-      msg: inbound.mentionEdit ? { ...msg, message: inbound.mentionEdit.message } : msg,
+      msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
       mediaMaxMb: options.mediaMaxMb,
     });
@@ -390,8 +389,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const inboundMessage: WhatsAppQueuedInboundMessage = {
       admission: inbound.access.admission,
       event: {
-        id: inbound.mentionEdit?.id ?? inbound.id,
-        ...(inbound.mentionEdit ? { isEdit: true } : {}),
+        id: inbound.groupEdit?.id ?? inbound.id,
+        ...(inbound.groupEdit ? { isEdit: true } : {}),
         timestamp,
       },
       payload: {
@@ -441,7 +440,10 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
     };
-    if (inbound.id && !inbound.mentionEdit) {
+    if (inbound.groupEdit) {
+      inboundMessage.wasMentioned =
+        mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
+    } else if (inbound.id) {
       const messageAdmission = inboundMessage.admission;
       cacheInboundMessageMeta(
         messageAdmission.accountId,

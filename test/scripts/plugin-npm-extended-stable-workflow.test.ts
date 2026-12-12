@@ -127,6 +127,9 @@ branches = {
 def git_output(_workspace, *args, **kwargs):
     if args[0] == "rev-parse":
         return source
+    if args[0] == "diff":
+        assert args[1:] == ("--name-status", "--no-renames", "-z", source, os.environ["WORKFLOW_SHA"], "--"), args
+        return os.environ["TOOLING_DIFF"].replace("|", chr(0))
     assert args[:3] == ("ls-remote", "--heads", "origin"), args
     return chr(10).join(f"{sha}{chr(9)}{ref}" for ref, sha in branches.items()
                         if any(fnmatch.fnmatchcase(ref, pattern) for pattern in args[3:]))
@@ -135,6 +138,8 @@ def compare(args, **kwargs):
     suffix = "?per_page=1&page=2"
     assert args[-1].startswith(prefix) and args[-1].endswith(suffix)
     base, tip = args[-1].removeprefix(prefix).removesuffix(suffix).split("...")
+    if base == source and tip == os.environ["WORKFLOW_SHA"]:
+        return types.SimpleNamespace(returncode=0, stdout=os.environ["TOOLING_DESCENDANT_STATUS"])
     if base == os.environ["WORKFLOW_SHA"]:
         assert tip == main_tip
         return types.SimpleNamespace(returncode=0, stdout="ahead" if os.environ["TOOLING_REACHABLE"] == "true" else "diverged")
@@ -142,7 +147,9 @@ def compare(args, **kwargs):
     assert tip in (main_tip, release_tip)
     return types.SimpleNamespace(returncode=0, stdout=os.environ["MAIN_STATUS" if tip == main_tip else "RELEASE_STATUS"])
 subprocess.run = compare
-sys.modules["ci_git_owner"] = types.SimpleNamespace(GitFailure=GitFailure, git_output=git_output)
+def fetch(_workspace, sha, *, blobless):
+    assert sha == os.environ["WORKFLOW_SHA"] and blobless
+sys.modules["ci_git_owner"] = types.SimpleNamespace(GitFailure=GitFailure, fetch=fetch, git_output=git_output)
 runpy.run_path(sys.argv[1], run_name="__main__")
 `;
   return spawnSync("python3", ["-c", fixture, policy], {
@@ -154,6 +161,7 @@ runpy.run_path(sys.argv[1], run_name="__main__")
       GITHUB_REPOSITORY: "openclaw/openclaw",
       WORKFLOW_SHA: "b".repeat(40),
       TOOLING_REACHABLE: "true",
+      TOOLING_DESCENDANT_STATUS: "diverged",
       MAIN_STATUS: "ahead",
       RELEASE_STATUS: "diverged",
       BRANCH_TIP: env.SOURCE_REF ?? "a".repeat(40),
@@ -729,6 +737,52 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["waiver ledger only", "ahead", "M|scripts/lib/release-validation-waivers.json|", true],
+  [
+    "waivers on unrelated history",
+    "diverged",
+    "M|scripts/lib/release-validation-waivers.json|",
+    false,
+  ],
+  [
+    "waivers plus executable changes",
+    "ahead",
+    "M|scripts/lib/release-validation-waivers.json|M|scripts/plugin-npm-release-admission.py|",
+    false,
+  ],
+  ["deleted ledger", "ahead", "D|scripts/lib/release-validation-waivers.json|", false],
+  [
+    "renamed ledger",
+    "ahead",
+    "D|scripts/lib/release-validation-waivers.json|A|scripts/lib/renamed.json|",
+    false,
+  ],
+])("checks candidate-derived release-ci tooling: %s", (_label, relation, diff, admitted) => {
+  const root = tempDirs.make("plugin-extended-stable-waiver-preflight-");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ version: "2026.8.33" }));
+  const result = runPublishBranchPolicy(
+    {
+      REQUIRE_NPM_PUBLISH_ENVIRONMENT: "false",
+      WORKFLOW_REF: `refs/heads/release-ci/${"b".repeat(12)}-123`,
+      TOOLING_REACHABLE: "false",
+      TOOLING_DESCENDANT_STATUS: relation,
+      TOOLING_DIFF: diff,
+      PREFLIGHT_ONLY: "true",
+      NPM_DIST_TAG: "extended-stable",
+      PUBLISH_SCOPE: "all-publishable",
+      RELEASE_PLUGINS: "",
+    },
+    root,
+  );
+  expect(result.status, result.stderr).toBe(admitted ? 0 : 1);
+  if (!admitted) {
+    expect(result.stderr).toContain(
+      "release-ci workflow revision is not reachable from current main",
+    );
+  }
+});
 
 it.each([
   ["canonical protected recovery", {}, true, ""],

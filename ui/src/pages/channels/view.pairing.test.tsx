@@ -97,7 +97,7 @@ it("hides cached sender data without pairing access", () => {
   expect(container.textContent).not.toContain("Alice");
 });
 
-it("renders notice and error feedback as status rows without nested callouts", () => {
+it("renders acknowledged changes as status rows without nested callouts", () => {
   const noticeProps = createProps({ pairingNotice: "Request approved" });
   const noticeContainer = renderInto(noticeProps);
   const noticeSelector = '.channels-pairing-feedback[role="status"]';
@@ -112,12 +112,6 @@ it("renders notice and error feedback as status rows without nested callouts", (
   noticeProps.pairingNotice = null;
   renderChannelView(renderChannelPairingQueue, noticeProps, noticeContainer);
   expect(noticeContainer.querySelector(noticeSelector)).toBeNull();
-
-  const errorContainer = renderInto(createProps({ channels: { pairingError: "Approval failed" } }));
-  const error = errorContainer.querySelector('.channels-pairing-feedback[role="alert"]');
-
-  expect(error?.textContent).toContain("Approval failed");
-  expect(errorContainer.querySelector(".callout")).toBeNull();
 });
 
 it("uses the channel picker and clears the account filter when the channel changes", async () => {
@@ -216,15 +210,14 @@ it.each(["approve", "dismiss"] as const)(
       );
       expect(buttons.every((button) => button.disabled)).toBe(true);
       held.reject(new Error("Request failed"));
-      await mutation;
+      await expect(mutation).rejects.toThrow("Request failed");
       renderChannelView(view, props, container);
       expect(confirm.textContent?.trim()).toBe(kind === "approve" ? "Approve" : "Dismiss");
       expect(buttons.map((button) => button.textContent?.trim())).toEqual(["Approve", "Dismiss"]);
       expect(buttons.every((button) => !button.disabled)).toBe(true);
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Request failed");
     } finally {
       held.resolve({});
-      await mutation;
+      await mutation.catch(() => undefined);
       channels.dispose();
     }
   },

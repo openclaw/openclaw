@@ -248,6 +248,7 @@ suite.define(() => {
         totalTokensFresh: true,
         inputTokens: 282_400,
         outputTokens: 10_400,
+        promptCacheExpiresAt: Date.now() + 26 * 3_600_000,
       };
       const gateway = await installMockGateway(page, {
         featureMethods: [...defaultControlUiFeatureMethods, "sessions.usage"],
@@ -307,11 +308,29 @@ suite.define(() => {
       const [runCells, totalCells] = [await cells(run), await cells(total)];
       for (const row of [runCells, totalCells]) {
         expect(new Set(row.map((cell) => cell.top)).size).toBe(1);
-        expect(Math.max(...row.map((cell) => cell.height))).toBeLessThan(20);
+        expect(Math.max(...row.map((cell) => cell.height))).toBe(24);
       }
       expect(runCells.slice(1).map((cell) => cell.right)).toEqual(
         totalCells.slice(1).map((cell) => cell.right),
       );
+      const cacheRow = summary.locator('[data-chat-usage-row="prompt-cache"]');
+      expect(await cacheRow.textContent()).toMatch(/^Prompt cache\s*warm until \S/);
+      const cacheCells = await cells(cacheRow);
+      expect(cacheCells.at(-1)!.right).toBe(totalCells.at(-1)!.right);
+      const cacheColumnSlack = await summary.locator(".context-usage__usage").evaluate((table) => {
+        const column = [
+          ...table.querySelectorAll(
+            ".context-usage__usage-row > :nth-child(2):not(.context-usage__cache)",
+          ),
+        ];
+        const textWidth = (node: Element) => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getBoundingClientRect().width;
+        };
+        return column.at(-1)!.getBoundingClientRect().width - Math.max(...column.map(textWidth));
+      });
+      expect(cacheColumnSlack).toBeLessThan(1);
     });
   });
 

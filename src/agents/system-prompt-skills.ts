@@ -16,10 +16,7 @@ const CATALOG_ENTRY =
 const prose = (value: string) => decodeSkillXml(value).replace(/\s+/gu, " ").trim();
 
 /** Idempotent: an already-compact catalog has no XML entries to rewrite. */
-export function compactCatalogForSkillRead(
-  skillsPrompt: string,
-  withDescriptions: boolean,
-): string {
+export function compactCatalogForSkillRead(skillsPrompt: string, withDescriptions = true): string {
   return skillsPrompt
     .replace(CATALOG_INTRO, "")
     .replace(
@@ -92,10 +89,10 @@ export function buildSkillsSection(params: {
           ]),
       ...(installedSkillSearch
         ? [
-            `For specialized, unfamiliar, or reusable workflows, ${hasListedSkills ? "use a clearly matching listed name or search" : "search"} ${searchCall} by goal/terms (it matches descriptions of installed skills only; skip for simple local file work or self-contained answers).`,
+            `Only when the task needs workflow instructions or domain knowledge you lack, ${hasListedSkills ? "use a clearly matching listed name or search" : "search"} ${searchCall} (it matches installed skill descriptions). When the task names local files or data, read them first.`,
           ]
         : []),
-      "Pick at most one (most specific) up front; read none if irrelevant; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
+      "Pick at most one up front; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
       ...(renderedSkillsPrompt ? [renderedSkillsPrompt] : []),
       "",
     ],

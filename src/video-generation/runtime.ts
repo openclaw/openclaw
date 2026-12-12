@@ -17,7 +17,10 @@ import {
 import { withAcquiredPluginCapabilityProviders } from "../plugins/capability-provider-acquisition.js";
 import { createCapabilityProviderLookup } from "../plugins/provider-registry-shared.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
-import { resolveVideoGenerationModeCapabilities } from "./capabilities.js";
+import {
+  formatUnsupportedVideoReferenceInputError,
+  resolveVideoGenerationModeCapabilities,
+} from "./capabilities.js";
 import {
   normalizeVideoGenerationDuration,
   resolveVideoGenerationSupportedDurations,
@@ -208,7 +211,9 @@ async function runVideoGeneration(
         inputVideoCount,
       });
       const buildCapabilityFailure = (): string | undefined => {
-        const label = `${candidate.provider}/${candidate.model}`;
+        const label =
+          activeProvider.catalogByModel?.[candidate.model]?.label ||
+          `${candidate.provider}/${candidate.model}`;
         const catalogModes = activeProvider.catalogByModel?.[candidate.model]?.modes;
         if (mode && catalogModes && !catalogModes.includes(mode)) {
           const modeLabel =
@@ -221,14 +226,12 @@ async function runVideoGeneration(
         }
         if (inputImageCount > 0 || inputVideoCount > 0) {
           // Reference inputs must be explicitly supported; never silently drop assets.
-          const visualLabel =
-            inputImageCount > 0 && inputVideoCount > 0
-              ? "combined image/video reference inputs"
-              : inputImageCount > 0
-                ? "reference image inputs"
-                : "reference video inputs";
           if (!modeCapabilities || !("enabled" in modeCapabilities) || !modeCapabilities.enabled) {
-            return `${label} does not support ${visualLabel}; skipping to avoid silent reference drop`;
+            return formatUnsupportedVideoReferenceInputError({
+              label,
+              inputImageCount,
+              inputVideoCount,
+            });
           }
         }
         for (const [kind, count, limitKey] of [

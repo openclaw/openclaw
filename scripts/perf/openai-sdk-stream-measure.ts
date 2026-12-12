@@ -15,6 +15,8 @@
  * replay splits its bytes into 1 KiB chunks before starting measurement.
  * For outbound counters, compare --managed --stall-monitor --concurrency 12
  * with and without --outbound-http-metrics, using --sse-padding-bytes 850.
+ * Use --history-turns 100 for long prompts and --native-fixture with --fixture
+ * to measure the native Responses route against an in-process mock fetch.
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -29,10 +31,13 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { promiseHooks } from "node:v8";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
+import { PROVIDER_STATE_SCOPE } from "../../packages/ai/src/provider-types.js";
+import { claimConversationProviderState } from "../../packages/ai/src/session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../packages/ai/src/transports/openai-responses-client.js";
-import type { Model } from "../../packages/ai/src/types.js";
+import type { Context, Model } from "../../packages/ai/src/types.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../../src/infra/diagnostic-trace-context.js";
+import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../../src/shared/immutable-data.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -54,6 +59,8 @@ const { values } = parseArgs({
     concurrency: { type: "string", default: "1" },
     "wire-batch-size": { type: "string", default: "8" },
     "sse-padding-bytes": { type: "string", default: "0" },
+    "history-turns": { type: "string", default: "0" },
+    "native-fixture": { type: "boolean", default: false },
   },
 });
 assert(values.api === "completions" || values.api === "responses");
@@ -71,6 +78,10 @@ const wireBatchSize = Number(values["wire-batch-size"]);
 assert(Number.isSafeInteger(wireBatchSize) && wireBatchSize > 0);
 assert(!values.managed || !values.fixture, "--managed requires the loopback fixture");
 assert(!values["outbound-http-metrics"] || values.managed);
+const nativeFixture = values["native-fixture"];
+assert(!nativeFixture || (values.api === "responses" && values.fixture));
+const historyTurns = Number(values["history-turns"]);
+assert(Number.isSafeInteger(historyTurns) && historyTurns >= 0);
 const warmup = Number(values.warmup);
 assert(Number.isSafeInteger(warmup) && warmup >= 0);
 const {
@@ -243,6 +254,7 @@ if (replay) {
     replay.subarray(index * 1024, (index + 1) * 1024),
   );
   configureAiTransportHost({
+    immutableData: nativeFixture ? { freezeJsonSnapshot, isDeeplyFrozenPlainData } : undefined,
     buildModelFetch: () => async (_input, init) => {
       if (capture) {
         capturedRequest = await new Response(init?.body).text();
@@ -292,13 +304,15 @@ if (!replay) {
 const address = server.address();
 assert(replay || (address && typeof address !== "string"));
 const model: Model = {
-  id: "fixture",
+  id: nativeFixture ? "gpt-6-astra" : "fixture",
   name: "Synthetic fixture",
   provider: "openai",
   api: values.api === "responses" ? "openai-responses" : "openai-completions",
-  baseUrl: replay
-    ? "https://fixture.invalid/v1"
-    : `http://127.0.0.1:${address && typeof address !== "string" ? address.port : 41000}/v1`,
+  baseUrl: nativeFixture
+    ? "https://api.openai.com/v1"
+    : replay
+      ? "https://fixture.invalid/v1"
+      : `http://127.0.0.1:${address && typeof address !== "string" ? address.port : 41000}/v1`,
   reasoning: true,
   input: ["text"],
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -321,8 +335,37 @@ const observedStream = values.diagnostics
       suppressPluginHooks: true,
     })
   : stream;
-const context = {
-  messages: [{ role: "user" as const, content: "Run a synthetic lookup.", timestamp: 1 }],
+const user = { role: "user" as const, content: "Run a synthetic lookup.", timestamp: 1 };
+const context: Context = {
+  messages: [
+    ...Array.from({ length: historyTurns }, (_, index) => [
+      freezeJsonSnapshot({
+        role: "user" as const,
+        content: `Synthetic history question ${index}. ${delta.repeat(24)}`,
+        timestamp: index * 2,
+      }),
+      freezeJsonSnapshot({
+        role: "assistant" as const,
+        content: [
+          { type: "text" as const, text: `Synthetic history answer ${index}. ${delta.repeat(24)}` },
+        ],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { ...model.cost, total: 0 },
+        },
+        stopReason: "stop" as const,
+        timestamp: index * 2 + 1,
+      }),
+    ]).flat(),
+    nativeFixture ? freezeJsonSnapshot(user) : user,
+  ],
   tools: [
     {
       name: "lookup",
@@ -335,12 +378,18 @@ const context = {
     },
   ],
 };
+const stateScope = nativeFixture
+  ? claimConversationProviderState("responses-stream-measure")
+  : undefined;
 let eventCount = 0;
 const run = async (hash?: ReturnType<typeof createHash>) => {
   const options = {
     apiKey: "synthetic-fixture-key",
     transport: "sse" as const,
     firstEventTimeoutMs,
+    ...(nativeFixture
+      ? { reasoningEffort: "low" as const, [PROVIDER_STATE_SCOPE]: stateScope }
+      : {}),
   };
   const result = await observedStream(model, context, options);
   let terminal = false;
@@ -380,6 +429,9 @@ try {
   capture = false;
   const eventHash = hash.digest("hex");
   const requestHash = createHash("sha256").update(capturedRequest).digest("hex");
+  if (nativeFixture) {
+    await writeFile(`${values.output}.request.json`, capturedRequest);
+  }
   for (let i = 0; i < warmup; i++) {
     await run();
   }
@@ -428,6 +480,8 @@ try {
     warmup,
     concurrency,
     wireBatchSize,
+    historyTurns,
+    nativeFixture,
     deltas: turns * deltasPerTurn,
     requests,
     eventCount,

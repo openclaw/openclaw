@@ -3,6 +3,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import pMap from "p-map";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import {
@@ -350,8 +351,10 @@ type CollectorWaitParams = CollectorOwnerScope & {
 
 async function waitForCollector(params: CollectorWaitParams) {
   const state = await waitForCollectorState(params);
-  const completed = await Promise.all(
-    state.completed.map(({ result, entry }) => completeCollectorResult(result, entry)),
+  const completed = await pMap(
+    state.completed,
+    ({ result, entry }) => completeCollectorResult(result, entry),
+    { concurrency: 16 },
   );
   // Transcript reads happen after the registry wait; recheck its effect-time authority.
   params.assertCurrent?.();

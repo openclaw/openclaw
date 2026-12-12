@@ -59,7 +59,7 @@ import {
   readCliStreamRefusalOutput,
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
-import { loadCliPromptImages, selectCliForkImages } from "./cli-runner/helpers.js";
+import { loadCliPromptImagesOrDegrade, selectCliForkImages } from "./cli-runner/helpers.js";
 import { cliBackendLog } from "./cli-runner/log.js";
 import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
@@ -271,7 +271,9 @@ async function runPreparedCliAgentOwned(
   const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
   let historyMessages: unknown[] = [];
   let promptImages: ImageContent[] | undefined;
-  let forkImages: ImageContent[] | undefined;
+  const forkImages = context.historyImages ?? context.forkImages;
+  let inspectedForkImages = forkImages;
+  let promptImageFailedCount = 0;
   const promptForHooks = context.promptForHooks ?? params.prompt;
   const contextWindowFields = () => ({
     ...(context.contextWindowInfo?.tokens
@@ -399,9 +401,7 @@ async function runPreparedCliAgentOwned(
       options?.forkCliSessionOnResume ?? context.params.forkCliSessionOnResume;
     const cliSessionResumeAt =
       cliSessionIdToUse && forkCliSessionOnResume
-        ? (options?.resumeAt ??
-          context.params.cliSessionResumeAt ??
-          context.params.cliSessionBinding?.resumeCheckpointId)
+        ? (options?.resumeAt ?? context.params.cliSessionResumeAt)
         : undefined;
     const persistCliSessionForkSuccessor =
       options?.onForkSuccessorPersisted && context.params.persistCliSessionForkSuccessor
@@ -428,14 +428,19 @@ async function runPreparedCliAgentOwned(
           };
     diagnosticLifecycle?.setPhase("send");
     // Control operations and isolated completions write no transcript, so they collect none.
-    const nativeReplies = collectCliNativeReplies(params, context.modelId);
-    const output = await executePreparedCliRun(
+    const nativeReplies = collectCliNativeReplies(
+      params,
+      context.modelId,
+      context.memoryScribe?.formatReport,
+    );
+    const nativeOutput = await executePreparedCliRun(
       attemptContext,
       cliSessionIdToUse,
       diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
-            forkImages,
+            promptImageFailedCount,
+            forkImages: hasBeforeAgentRunHooks ? inspectedForkImages : forkImages,
             freshForkImageContext: options?.freshForkImageContext,
             ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
             ...(diagnosticLifecycle
@@ -456,6 +461,16 @@ async function runPreparedCliAgentOwned(
       await nativeReplies.persistFailed(error);
       throw error;
     });
+    const report = context.memoryScribe?.formatReport(
+      nativeOutput.rawFinalText ?? nativeOutput.rawText ?? nativeOutput.text,
+    );
+    const output = report
+      ? {
+          ...nativeOutput,
+          text: report,
+          ...(nativeOutput.pendingNativeText ? { pendingNativeText: report } : {}),
+        }
+      : nativeOutput;
     try {
       params.assertCurrent?.();
     } catch (error) {
@@ -464,7 +479,10 @@ async function runPreparedCliAgentOwned(
     }
     // Test facades and non-instrumented executors may not signal the boundary.
     diagnosticLifecycle?.setPhase("resolve");
-    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const preparedReply = prepareCliRunTerminalReply(
+      context,
+      report ? { ...output, rawFinalText: report } : output,
+    );
     const { sourceReplyMirror, completedFinalSource } = preparedReply;
     const assistantText = preparedReply.text;
     const replyExpectation = resolveReplyExpectation(params);
@@ -646,6 +664,10 @@ async function runPreparedCliAgentOwned(
           runParams: params,
           ...resolveCliAssistantRows({
             output,
+            deliveryText:
+              !params.privateCompletion && output.preToolText?.length
+                ? (preparedReply.textParts?.join("\n\n") ?? assistantText)
+                : undefined,
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
             nativeReplies: nativeReplies.replies.values(),
@@ -730,11 +752,8 @@ async function runPreparedCliAgentOwned(
       });
     };
 
-    if (
-      (hasBeforeAgentRunHooks || context.forkImages?.length) &&
-      context.executionTarget.kind !== "node"
-    ) {
-      promptImages = await loadCliPromptImages({
+    if ((hasBeforeAgentRunHooks || forkImages?.length) && context.executionTarget.kind !== "node") {
+      const loaded = await loadCliPromptImagesOrDegrade({
         prompt: params.prompt,
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
@@ -745,13 +764,20 @@ async function runPreparedCliAgentOwned(
         mediaImageLayout: params.mediaImageLayout,
         media: params.media,
       });
+      promptImages = loaded.images;
+      promptImageFailedCount = loaded.failedMediaCount;
       params.abortSignal?.throwIfAborted();
       params.assertCurrent?.();
-      if (context.forkImages?.length) {
-        forkImages = selectCliForkImages(params.prompt, promptImages, context.forkImages);
+      if (forkImages?.length && (hasBeforeAgentRunHooks || hasLlmInputHooks)) {
+        const prompt = resolveCliSessionId(context.reusableCliSession)
+          ? params.prompt
+          : (context.openClawHistoryPrompt ?? params.prompt);
+        inspectedForkImages = selectCliForkImages(prompt, promptImages, forkImages);
       }
     }
-    const gateImages = forkImages?.length ? [...forkImages, ...(promptImages ?? [])] : promptImages;
+    const gateImages = inspectedForkImages?.length
+      ? [...inspectedForkImages, ...(promptImages ?? [])]
+      : promptImages;
     const block = await runBeforeAgentRunGate(
       hookRunner,
       {

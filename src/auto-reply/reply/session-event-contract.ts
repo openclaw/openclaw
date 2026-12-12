@@ -83,6 +83,7 @@ export type SessionEventReceipt = {
 export type SessionEventTarget = {
   /** A queued manual wake must still meet its creating RPC's grant at the fresh start. */
   requiredQueuedStartScope?: "operator.write";
+  capturedEmptyDefaultMain?: true;
   /** Host-captured producer authority, never a structural plugin input. */
   assertCurrent?: () => void;
   /** Captured internal-only completion policy for a retained producer. */
@@ -129,6 +130,7 @@ export type SessionEventOptions = {
   deliveryContext?: DeliveryContext;
   /** Host-owned original reply anchor paired with an interrupted request's saved route. */
   restartReplyToId?: string;
+  memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
   /** Authorized fresh work may create an absent session; captured completions may not. */

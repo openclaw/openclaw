@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
+import { expect, it } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendSessionTranscriptReport,
   appendTranscriptMessage,
@@ -14,10 +10,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptDisplayDelta } from "../../config/sessions/session-accessor.sqlite-history-events.test-support.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
-import {
-  closeOpenClawAgentDatabasesAsync,
-  closeOpenClawAgentDatabasesForTest,
-} from "../../state/openclaw-agent-db.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
@@ -97,15 +90,13 @@ function expectUnknownRead(entries: Awaited<ReturnType<typeof readTail>>["activi
   expect(entries?.[0]?.items[0]).not.toHaveProperty("status");
 }
 
-const tempDirs = createTempDirTracker();
-afterEach(async () => {
-  for (const directory of tempDirs.dirs) {
-    await closeOpenClawAgentDatabasesAsync(directory);
-    closeOpenClawAgentDatabasesForTest(directory);
-  }
-  clearRuntimeConfigSnapshot();
-  tempDirs.cleanup();
-});
+let storePath: string;
+it.aroundEach((runTest) =>
+  withOpenClawTestState({ layout: "state-only", label: "chat-history-delta" }, async (state) => {
+    storePath = path.join(state.sessionsDir(), "sessions.json");
+    await runTest();
+  }),
+);
 const maxBytes = 1_000_000;
 const sessionKey = "agent:main:delta-budget";
 const sessionId = "delta-budget-session";
@@ -120,10 +111,7 @@ async function createTranscript() {
     agentId: "main",
     sessionKey,
     sessionId,
-    storePath: path.join(
-      tempDirs.make("openclaw-delta-budget-"),
-      "agents/main/sessions/sessions.json",
-    ),
+    storePath,
   };
   await replaceSessionEntry(scope, { sessionId, updatedAt: 42 });
   await replaceTranscriptEvents(scope, [{ type: "session", version: 3, id: sessionId }]);

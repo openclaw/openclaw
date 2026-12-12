@@ -165,6 +165,7 @@ describe("runtime-guard", () => {
     ["doctor", "--lint", "--json"],
     ["update", "status"],
     ["update"],
+    ["--update", "--dry-run"],
     ["triage", "--json"],
     ["triage", "--non-interactive"],
     ["--profile", "fixture", "gateway", "status", "--deep"],

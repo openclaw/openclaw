@@ -58,6 +58,7 @@ function renderFiles(
       presentationRetired: createProps().presentationRetired,
       agentId: "alpha",
       listRead: null,
+      listLoading: false,
       agentFileConflict: null,
       canWrite: true,
       agentFilesLoading: false,
@@ -607,8 +608,8 @@ describe("renderAgentFiles", () => {
       );
       if (!showMissing) {
         resolutionButtons.forEach((button) => button.click());
-        expect(onFileReload).toHaveBeenCalledWith("SOUL.md");
-        expect(onFileOverwrite).toHaveBeenCalledWith("SOUL.md");
+        expect(onFileReload).toHaveBeenCalledExactlyOnceWith("SOUL.md", expect.any(Function));
+        expect(onFileOverwrite).toHaveBeenCalledExactlyOnceWith("SOUL.md", expect.any(Function));
       }
     },
   );

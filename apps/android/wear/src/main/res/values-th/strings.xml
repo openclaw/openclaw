@@ -107,6 +107,7 @@
     <string name="notification_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"คำตอบจาก OpenClaw"</string>
     <string name="notification_reply_failed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"ส่งข้อความตอบกลับไม่สำเร็จ"</string>
     <string name="notification_reply_failed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"แตะส่งอีกครั้งเพื่อลองส่งข้อความของคุณใหม่"</string>
+    <string name="notification_reply_choose_chat" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"เลือกแชทเดิมแล้วป้อนข้อความตอบกลับอีกครั้ง"</string>
     <string name="notification_reply_gateway_offline" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"เชื่อมต่อ Gateway ของแชตนี้อีกครั้งบนโทรศัพท์ของคุณ"</string>
     <string name="notification_phone_changed_title" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"เปิด OpenClaw เพื่อตอบกลับ"</string>
     <string name="notification_phone_changed_text" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"โทรศัพท์ที่คุณตั้งเป็นเครื่องหลักเปลี่ยนไปแล้ว เปิดแอปเพื่อโหลดเซสชันใหม่ก่อนตอบกลับ"</string>

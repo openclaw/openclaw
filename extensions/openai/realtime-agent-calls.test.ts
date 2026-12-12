@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
+import type { RealtimeVoiceAgentConsultRunner } from "openclaw/plugin-sdk/realtime-voice";
 import { describe, expect, it, vi } from "vitest";
 import { attachAgentCallControl, createAgentCall } from "./realtime-agent-calls.js";
 import { parseAgentCallsEndpoint } from "./realtime-agent-endpoint.js";
@@ -82,6 +84,74 @@ describe("agent calls", () => {
       createAgentCall({ ...call, instructions: "ä".repeat(4097), fetchImpl }),
     ).rejects.toThrow("8 KiB");
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+  it.each([
+    { ending: "hangup", disposition: undefined, aborted: false },
+    { ending: "voice replacement", disposition: "detach", aborted: false },
+    { ending: "explicit cancellation", disposition: "abort", aborted: true },
+  ] as const)(
+    "closes the router on $ending and respects accepted work",
+    async ({ disposition, aborted }) => {
+      const socket = new ControllerSocket();
+      const result = Promise.withResolvers<{ text: string }>();
+      const runAgentConsult = vi.fn<RealtimeVoiceAgentConsultRunner>(() => result.promise);
+      const onError = vi.fn();
+      const control = attachAgentCallControl({
+        controlUrl: "wss://voice.example/v1/realtime/calls/opaque/control",
+        apiKey: "dedicated",
+        runAgentConsult,
+        onReady: vi.fn(),
+        onClose: vi.fn(),
+        onError,
+        createSocket: () => socket,
+      });
+      socket.event("controller.registered");
+      socket.event("agent.ready");
+      socket.event("delegation.created", { request_id: "one", task: "Find my train" });
+      await nextEventLoopTurn();
+      expect(runAgentConsult).toHaveBeenCalledOnce();
+      const { signal } = runAgentConsult.mock.calls[0]![0];
+      socket.event("delegation.created", { request_id: "two", task: "Still pending" });
+      control.close(disposition ? { disposition } : undefined);
+      result.resolve({ text: "Platform 3" });
+      await nextEventLoopTurn();
+      expect(signal?.aborted).toBe(aborted);
+      expect(runAgentConsult).toHaveBeenCalledOnce();
+      expect(socket.sent).toEqual([{ type: "session.close" }]);
+      expect(onError).not.toHaveBeenCalled();
+    },
+  );
+  it("bounds a provider outage even when the control socket stays connected", async () => {
+    vi.useFakeTimers();
+    const socket = new ControllerSocket();
+    const onError = vi.fn();
+    const control = attachAgentCallControl({
+      controlUrl: "wss://voice.example/v1/realtime/calls/opaque/control",
+      apiKey: "dedicated",
+      runAgentConsult: vi.fn(),
+      onReady: vi.fn(),
+      onClose: vi.fn(),
+      onError,
+      createSocket: () => socket,
+    });
+    try {
+      socket.event("controller.registered");
+      socket.event("agent.ready");
+      socket.event("provider.unavailable");
+      vi.advanceTimersByTime(14_000);
+      socket.event("agent.ready");
+      vi.advanceTimersByTime(1_000);
+      expect(onError).not.toHaveBeenCalled();
+      socket.event("provider.unavailable");
+      vi.advanceTimersByTime(14_000);
+      socket.event("provider.unavailable");
+      vi.advanceTimersByTime(1_000);
+      expect(onError).toHaveBeenCalledOnce();
+      expect(socket.sent).toEqual([{ type: "session.close" }]);
+    } finally {
+      control.close();
+      vi.useRealTimers();
+    }
   });
   it("holds the microphone on reconnect and reuses an in-flight consult result after replay", async () => {
     vi.useFakeTimers();

@@ -14,6 +14,8 @@ export function createTuiLastSessionRestore(params: {
 }) {
   const { state } = params;
   let applied = params.explicitSession;
+  let lookupFailed = false;
+  let missingAfterRetry = false;
   let provisionalSessionKey: string | null = null;
   const resolveCandidate = async () => {
     const agentId = state.currentAgentId;
@@ -30,6 +32,9 @@ export function createTuiLastSessionRestore(params: {
   return {
     get pending() {
       return !applied;
+    },
+    get missingAfterRetry() {
+      return missingAfterRetry;
     },
     get provisionalSessionKey() {
       return provisionalSessionKey;
@@ -95,6 +100,7 @@ export function createTuiLastSessionRestore(params: {
       const confirmingPreview = provisionalSessionKey === rememberedKey;
       provisionalSessionKey = null;
       if (!description) {
+        lookupFailed = true;
         return;
       }
       applied = true;
@@ -111,6 +117,8 @@ export function createTuiLastSessionRestore(params: {
         } else {
           applySessionSelection({ key: restored, agentId: currentAgentId });
         }
+      } else {
+        missingAfterRetry = lookupFailed;
       }
     },
   };

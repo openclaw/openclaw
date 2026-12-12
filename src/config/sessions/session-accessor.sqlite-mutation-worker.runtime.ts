@@ -211,8 +211,23 @@ async function runColdMutationWorker(
           sourceGuard,
         );
       } else {
+        const preparedDetach =
+          data.plan.kind === "cold-detach"
+            ? (
+                await import("./session-cold-storage-detach.worker.js")
+              ).prepareColdDetachmentInWorker(
+                { ...data.plan.databaseOptions, path: data.plan.storePath },
+                data.plan.candidate,
+              )
+            : undefined;
         result = await admit(() =>
-          mutateSessionColdTranscriptInWorker(data.plan, undefined, onCommit, sourceGuard),
+          mutateSessionColdTranscriptInWorker(
+            data.plan,
+            undefined,
+            onCommit,
+            sourceGuard,
+            preparedDetach,
+          ),
         );
       }
     } catch (error) {

@@ -67,7 +67,11 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
 vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: service.readCommand }),
 }));
-vi.mock("../../daemon/service-audit.js", () => ({
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
+vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (
+    await importOriginal<typeof import("../../daemon/service-audit.js")>()
+  ).reportableDefinitionError,
   auditGatewayServiceConfig: service.audit,
 }));
 vi.mock("../../daemon/runtime-paths.js", () => ({
@@ -178,7 +182,7 @@ it.each([
         v: 2,
         runId: "fixture-trial",
         phase: fixture.phase,
-        target: "/candidate/openclaw",
+        target: path.join(state, "checkout", "openclaw"),
         previous: selected,
         version: "9999.0.1",
         buildId: "candidate-build",
@@ -187,6 +191,7 @@ it.each([
       }
     : null;
   if (trial) {
+    await fs.mkdir(path.join(trial.target, ".git"), { recursive: true });
     await fs.writeFile(path.join(prefix, "releases", ".trial"), JSON.stringify(trial));
   }
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(cli);
@@ -230,7 +235,8 @@ it.each([
     expect(result.releaseStatus.notice).toContain("openclaw --profile work update");
   }
   if (fixture.phase) {
-    expectOutput("Release trial", "9999.0.1", fixture.phase);
+    expectOutput("Release trial", "9999.0.1 · Git build of", fixture.phase);
+    expect(result.releaseStatus.trialCheckout).toBe(await fs.realpath(trial!.target));
     expect(JSON.parse(await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8"))).toEqual(
       trial,
     );
@@ -314,25 +320,40 @@ it.each([
 
 it.each([
   { json: false, failure: null },
+  { json: false, failure: "read" },
   { json: true, failure: "read" },
   { json: true, failure: "audit" },
+  { json: false, failure: "unmanaged" },
 ])("service facts (JSON: $json, failure: $failure)", async ({ json, failure }) => {
   const drift = [{ message: "Service.KillMode: missing; installer expects mixed." }];
   service.readCommand.mockResolvedValue({ programArguments: ["/fixture/gateway"] });
   service.audit.mockResolvedValue({ ok: true, issues: [], definitionDrift: drift });
   if (failure === "read") {
     service.readCommand.mockRejectedValue(new Error("Service manager unavailable"));
-  } else if (failure === "audit") {
+  } else if (failure !== null) {
     service.audit.mockResolvedValue({
       ok: true,
       issues: [],
       definitionDriftError: "Service definition inspection failed: unit unreadable",
+      ...(failure === "unmanaged" ? { definitionUnmanaged: true } : {}),
     });
   }
 
   await updateStatus({ json });
 
-  if (failure) {
+  if (failure === "unmanaged") {
+    expect(outputText()).not.toContain("inspection failed");
+  } else if (failure === "read" && !json) {
+    expect(outputText().split("Service manager unavailable")).toHaveLength(2);
+  } else if (failure === "read") {
+    expect(jsonResult()).not.toHaveProperty("serviceDefinition");
+    expect(jsonResult()).toMatchObject({
+      availability: expect.any(Object),
+      inspectionErrors: [
+        { section: "service command", message: expect.stringContaining("unavailable") },
+      ],
+    });
+  } else if (failure === "audit") {
     expect(jsonResult()).toMatchObject({
       availability: expect.any(Object),
       serviceDefinition: {
@@ -684,7 +705,7 @@ it.each([true, false])("unreadable migration preserves availability (JSON: %s)",
   }
 });
 
-it("reports retained session migration warnings without an update ledger", async () => {
+it("separates validated import notices from current warnings without changing retained evidence", async () => {
   const stateDir = process.env.OPENCLAW_STATE_DIR!;
   const targets = ["main", "other"].map((agentId) => ({
     agentId,
@@ -707,23 +728,40 @@ it("reports retained session migration warnings without an update ledger", async
     (target, index) =>
       `${target.storePath}: [${warnings[index]!.code}] ${warnings[index]!.message}`,
   );
-  const expectWarnings = async (expected: string[]) => {
+  const expectStatus = async (expected: string[], historical: string[]) => {
     runtime.log.mockClear();
     runtime.writeJson.mockClear();
     const result = await jsonStatus();
     expect(result.migrationWarnings).toEqual(expected);
+    expect(result.historicalMigrationNotices ?? []).toEqual(historical);
     expect(result).not.toHaveProperty("lastRun");
   };
-  await expectWarnings(expectedWarnings);
+  const original = await fs.readFile(first.manifestPath);
+  await expectStatus(expectedWarnings.slice(1), expectedWarnings.slice(0, 1));
+  const output = await textStatus();
+  expect(output).toContain(`Past session import: ${expectedWarnings[0]}`);
+  expect(output).not.toContain(`Warning: ${expectedWarnings[0]}`);
+  expect(output).toContain(`Warning: ${expectedWarnings[1]}`);
+  expect(await fs.readFile(first.manifestPath)).toEqual(original);
+
+  first.manifest.failedAt = first.manifest.completedAt;
+  writeMigration(first);
+  await expectStatus(expectedWarnings, []);
+  delete first.manifest.failedAt;
+  for (const validationBeforeArchive of ["not_run", "failed"] as const) {
+    updateMigration(first, targets[0]!, [warnings[0]!], { validationBeforeArchive });
+    await expectStatus(expectedWarnings, []);
+  }
+  updateMigration(first, targets[0]!, [warnings[0]!], { validationBeforeArchive: "passed" });
 
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
   const retry = createMigration(process.env, [targets[0]!]);
-  await expectWarnings(expectedWarnings);
+  await expectStatus(expectedWarnings.slice(1), expectedWarnings.slice(0, 1));
   retry.manifest.completedAt = new Date().toISOString();
   updateMigration(retry, targets[0]!, [], {
     validationBeforeArchive: "passed",
   });
-  await expectWarnings(expectedWarnings.slice(1));
+  await expectStatus(expectedWarnings.slice(1), []);
 });
 
 it("preserves readable history when reconciliation is refused", async () => {

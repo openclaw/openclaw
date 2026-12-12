@@ -242,3 +242,22 @@ it("does not retry request errors", async () => {
 it("rejects unsupported wav output on clip model", async () => {
   await expect(generateMusic({ format: "wav" })).rejects.toThrow("supports mp3 output");
 });
+
+it("asks for a credential that may call the music API", async () => {
+  const resolveSpy = vi
+    .spyOn(providerAuthRuntime, "resolveApiKeyForProvider")
+    .mockRejectedValue(new Error("credential lookup stopped"));
+
+  await expect(
+    googleMusicGenerationProvider.generateMusic({
+      provider: "google",
+      model: "lyria-3-clip-preview",
+      prompt: "upbeat synthpop anthem",
+      cfg: {},
+    }),
+  ).rejects.toThrow("credential lookup stopped");
+  expect(resolveSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ provider: "google", capability: "music-generation" }),
+  );
+  expect(generateContentMock).not.toHaveBeenCalled();
+});

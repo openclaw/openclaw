@@ -394,6 +394,27 @@ describe("config CLI file imports", () => {
 });
 
 describe("config CLI rejections", () => {
+  it.each(["ask", "allowlist"])(
+    "keeps the requested exec mode=%s in legacy-policy refusal guidance",
+    async (mode) => {
+      const raw = '{"tools":{"exec":{"security":"full","ask":"off"}}}\n';
+      await withConfig(raw, async ({ configPath }) => {
+        await reject(set("tools.exec.mode", mode));
+        const output = errors.join("\n");
+        expect(output).toContain("Config change declined. No settings were saved.");
+        expect(output).toContain(`Remove security/ask and keep mode="${mode}"`);
+        expect(output).not.toContain('mode="full"');
+        expect(read(configPath)).toBe(raw);
+        expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
+
+        errors.length = 0;
+        await set("tools.exec", JSON.stringify({ mode }), "--strict-json");
+        expect(errors).toEqual([]);
+        expect(readJson(configPath).tools.exec).toEqual({ mode });
+      });
+    },
+  );
+
   it("explains rejected settings without saving and accepts their correction", async () => {
     const setting = "channels.discord.guilds.123456789012345678.requireMention";
     const raw =

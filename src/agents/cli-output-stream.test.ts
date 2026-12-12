@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type * as Cli from "./cli-output-contracts.js";
+import { transformCliResultText } from "./cli-output-results.js";
 import { parseCliOutput } from "./cli-output.js";
 import {
   createClaudeParser,
@@ -9,6 +10,7 @@ import {
   claudeTextDelta,
   localCliBackend,
 } from "./cli-output.test-helpers.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 
 type ParserOptions = Cli.CliJsonlStreamingParserOptions;
 type ExpectedOutput = Pick<Cli.CliOutput, "text"> & Partial<Cli.CliOutput>;
@@ -454,7 +456,7 @@ it.each<
   },
 );
 
-it("preserves indentation across streamed and native replies", () => {
+it("preserves indentation and narration positions after a held reply and a discarded draft", () => {
   const answer = "    The file names two colors.";
   const chunks: string[] = [];
   const native: string[] = [];
@@ -465,19 +467,63 @@ it("preserves indentation across streamed and native replies", () => {
   finishFrames(
     parser,
     init("indented-reply"),
-    ...message("Reading the file."),
-    toolStart(),
+    ...message("Interim."),
+    { ...assistant([{ type: "text", text: "Interim." }]), uuid: "saved-interim" },
+    toolStart("first-read", 1),
+    claudeStreamEvent({ type: "content_block_stop", index: 1 }),
+    messageStop,
+    result("Interim.", { openclaw_interim_result: true }),
+    ...draftMessage,
+    ...message("First.\n\n"),
+    { ...assistant([{ type: "text", text: "First.\n\n" }]), uuid: "saved-prefix" },
+    claudeTextDelta("Reading the file."),
+    toolStart("read", 1),
+    claudeStreamEvent({ type: "content_block_stop", index: 1 }),
     messageStop,
     ...message(answer),
     { ...assistant([{ type: "text", text: answer }]), uuid: "native-answer" },
     result(answer),
   );
-  expect(chunks.join("")).toBe("Reading the file.\n\n    The file names two colors.");
+  expect(chunks.join("")).toBe(
+    "Interim.\n\nDraft.\n\nFirst.\n\nReading the file.\n\n    The file names two colors.",
+  );
   expect(parser.getOutput()).toMatchObject({
-    text: "Reading the file.\n\n    The file names two colors.",
+    text: "Interim.\nFirst.\n\nReading the file.\n\n    The file names two colors.",
     rawFinalText: answer,
+    preToolText: [{ offset: "Interim.\n\nFirst.\n\n".length, text: "Reading the file." }],
   });
-  expect(native).toEqual([answer]);
+  expect(native).toEqual(["Interim.", "First.", answer]);
+});
+
+it("maps a narration span through the same non-global replacement as the delivered reply", () => {
+  const source = "red two, red three.\n\n";
+  const observed = { messageId: "step", text: source, offset: 9, timestamp: 1, line: 1 };
+  const output = transformCliResultText(
+    { text: `red one\n\n${source}Done.`, preToolText: [observed] },
+    [{ from: "red", to: "blue" }],
+  );
+  const native = (externalId: string, sourceText: string, line: number) => ({
+    cliSessionId: "native",
+    messageId: "step",
+    externalId,
+    sourceText,
+    line,
+    timestamp: 1,
+    text: sourceText.trimEnd().replace("red", "blue"),
+  });
+  const final = native("last", "Done.", 5);
+  const recover = (nativeReplies: Cli.CliNativeReply[]) =>
+    resolveCliAssistantRows({
+      output,
+      deliveryText: output.text,
+      finalMessageText: final.text,
+      cliSessionId: "native",
+      sourceReplyWasDelivered: false,
+      nativeReplies,
+    }).nativeReplies;
+  expect(recover([final])).toContainEqual({ ...observed, sourceText: source, offset: 10 });
+  const saved = [native("one", "red two, ", 2), native("two", "red three.", 3), final];
+  expect(recover(saved)).toEqual(saved);
 });
 
 const checkingMessage = [...message("Checking now."), toolStart("toolu_1", 1), messageStop];

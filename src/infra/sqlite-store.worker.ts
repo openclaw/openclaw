@@ -215,7 +215,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         bindPostgresPool(request.postgresPool);
       }
       if (request.databaseAdmissions) {
-        installSqliteDatabaseAdmissions(request.databaseAdmissions);
+        installSqliteDatabaseAdmissions(request.databaseAdmissions, "parent");
       }
       let value: unknown;
       let closeReceipt: SqliteWorkerCloseReceipt | undefined;

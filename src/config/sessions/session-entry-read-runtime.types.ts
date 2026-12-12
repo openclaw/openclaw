@@ -47,7 +47,15 @@ export type SessionStoreWorkerReadInput = Omit<SessionStoreWorkerReadScope, "age
 export type SessionEntrySummaryWorkerRead = Omit<SessionStoreWorkerReadScope, "agentId"> &
   Pick<
     SessionEntryListWorkerInput["scope"],
-    "agentId" | "cleanupSession" | "keySelection" | "readConsistency"
+    | "agentId"
+    | "cleanup"
+    | "fields"
+    | "includeParticipants"
+    | "keySelection"
+    | "sessionKeys"
+    | "sessionId"
+    | "spawnedBy"
+    | "readConsistency"
   >;
 
 export type PreparedSessionEntryWorkerRead = {

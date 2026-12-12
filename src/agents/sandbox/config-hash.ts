@@ -55,7 +55,8 @@ function normalizeForHash(value: unknown): unknown {
 
 /** Computes the sandbox container config hash. */
 export function computeSandboxConfigHash(input: SandboxHashInput): string {
-  return hashTextSha256(JSON.stringify(normalizeForHash(input)));
+  const { agentBindSource: _agentBindSource, ...docker } = input.docker;
+  return hashTextSha256(JSON.stringify(normalizeForHash({ ...input, docker })));
 }
 
 /** Computes the browser-enabled sandbox container config hash. */
