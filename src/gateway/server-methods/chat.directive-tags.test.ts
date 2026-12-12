@@ -4735,7 +4735,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     });
   });
 
-  it("does not duplicate fallback user transcript rows when chat.send is replayed", async () => {
+  it("replays a failed chat.send as an error without repeating dispatch or the user row", async () => {
     await createSqliteTranscriptFixture("openclaw-chat-send-user-transcript-error-replay-");
     mockState.dispatchError = new Error("upstream unavailable");
 
@@ -4744,15 +4744,15 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       message: "hello from replayed failed dispatch",
     };
     await sendNewChatRequest({ ...request, expectBroadcast: false });
-    const dispatchCallsBeforeReplay = dispatchInboundMessageMock.mock.calls.length;
+    mockState.dispatchError = null;
     const { respond } = await sendNewChatRequest({ ...request, waitFor: "none" });
     expect(respond).toHaveBeenCalledExactlyOnceWith(
-      true,
-      { runId: "idem-user-transcript-error-replay", status: "ok", messageSeq: 1 },
-      undefined,
-      { cached: true, runId: "idem-user-transcript-error-replay" },
+      false,
+      expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
+      expect.objectContaining({ code: "UNAVAILABLE" }),
+      expect.objectContaining({ cached: true }),
     );
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatchCallsBeforeReplay);
+    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
 
     expect(readPersistedUserMessages()).toEqual([
       expect.objectContaining({

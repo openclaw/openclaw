@@ -55,7 +55,10 @@ import {
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
 import { isChatSendTextCommand } from "./chat-send-request.js";
-import { readChatSendRetryComparison } from "./chat-send-retry-comparison.js";
+import {
+  readChatSendRetryComparison,
+  respondRecordedChatSend,
+} from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
@@ -420,16 +423,7 @@ export async function handleChatSendWithStorage(
         assertInputAdmissionCurrent();
         admission.cleanupAdmittedRun();
         clearAgentRunContext(clientRunId, lifecycleGeneration);
-        respond(
-          true,
-          {
-            runId: clientRunId,
-            status: "ok",
-            ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
-          },
-          undefined,
-          { cached: true, runId: clientRunId },
-        );
+        respondRecordedChatSend(respond, clientRunId, comparison);
         return;
       }
       if (!staged) {

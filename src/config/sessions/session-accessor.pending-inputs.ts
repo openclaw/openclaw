@@ -78,6 +78,7 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
+import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
@@ -312,6 +313,51 @@ export function stageSessionPendingInput(
       ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
       : stage();
   });
+}
+
+export async function recordFailedSessionInput(
+  input: TranscriptEntryAnchor,
+  runId: string,
+  lifecycleGeneration: string,
+  assertCurrent: () => void,
+) {
+  const guard = () => {
+    assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+    assertCurrent();
+  };
+  const store = await preparePendingInputStore(input, guard);
+  try {
+    const identity = {
+      sessionKey: store.sessionKey,
+      sessionId: input.sessionId,
+      idempotencyKey: `${runId}:user`,
+    };
+    const saved = await store.read({ ...identity, kind: "stage", trackCompletion: true });
+    if (saved.kind !== "stage" || !saved.current || saved.previous) {
+      return;
+    }
+    const { existing, committed } = saved;
+    const requestHash = existing
+      ? existing.consumed_event_id === input.entryId && existing.request_hash
+      : committed?.messageId === input.entryId &&
+        preparePendingInputRequest({ runId, message: committed.message }).requestHash;
+    if (!requestHash) {
+      return;
+    }
+    await store.mutate(
+      {
+        ...identity,
+        kind: "complete",
+        runId,
+        requestHash,
+        lifecycleGeneration,
+        outcome: { status: "error", reason: "failed" },
+      },
+      guard,
+    );
+  } finally {
+    await store.release();
+  }
 }
 
 async function stagePreparedPendingInput(

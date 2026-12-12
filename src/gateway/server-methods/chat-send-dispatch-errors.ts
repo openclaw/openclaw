@@ -18,6 +18,7 @@ import {
   readAgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
+import { recordFailedSessionInput } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { ProjectCloneError } from "../../projects/project-clone-runtime.js";
@@ -328,7 +329,8 @@ export function createChatSendDispatchErrorLifecycle(params: {
     | "getPendingInputMessage"
     | "isPendingInputConsumed"
     | "relinquishPendingInput"
-  >;
+  > &
+    Partial<Pick<UserTurnTranscriptRecorder, "getAdmissionReceipt">>;
 }) {
   const {
     admission,
@@ -551,6 +553,19 @@ export function createChatSendDispatchErrorLifecycle(params: {
   };
 
   const persistLifecycleError = async (dispatchError: PendingDispatchLifecycleError) => {
+    const assertCommitAllowed = () => {
+      if (!isSourceCurrent()) {
+        throw new Error("Chat input was replaced before its failure could be persisted");
+      }
+    };
+    const input = userTurnRecorder.getAdmissionReceipt?.();
+    if (input && !dispatchError.terminationFields.aborted) {
+      try {
+        await recordFailedSessionInput(input, clientRunId, lifecycleGeneration, assertCommitAllowed);
+      } catch (error) {
+        context.logGateway.warn(`Failed to record chat input failure: ${formatForLog(error)}`);
+      }
+    }
     try {
       let failureNoticeRecorded = false;
       // A yielded source can still hold its own controller claim. The
@@ -564,11 +579,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           sessionId: dispatchError.sessionId,
           lifecycleRevision: dispatchError.lifecycleRevision,
         },
-        assertCommitAllowed: () => {
-          if (!isSourceCurrent()) {
-            throw new Error("Chat input was replaced before its failure could be persisted");
-          }
-        },
+        assertCommitAllowed,
         recordFailureNotice: dispatchError.recordFailureNotice,
         onFailureNoticeRecorded: () => {
           failureNoticeRecorded = true;
