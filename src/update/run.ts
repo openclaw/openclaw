@@ -725,16 +725,16 @@ export async function prepareUpdate(params: {
         env,
         warn: (message) => warnings.push(message),
       });
-      if (target.kind === "git" && target.checkout !== runningRoot) {
-        await markForwarding(target.checkout, launcher, prefix);
-      } else if (
-        install.kind === "git" &&
-        target.kind === "package" &&
-        admittedRoot !== runningRoot
-      ) {
-        // The admitted frontend keeps reaching the launcher after conversion; the serving
-        // worktree remains the service and rollback source.
-        await markForwarding(admittedRoot, launcher, prefix);
+      // The invoking and target checkouts can differ from the serving worktree. Retain each
+      // physical frontend once, while the serving worktree stays the service and rollback source.
+      const frontends = target.kind === "git" ? [await fs.realpath(target.checkout)] : [];
+      if (install.kind === "git") {
+        frontends.push(admittedRoot);
+      }
+      for (const frontendRoot of new Set(frontends)) {
+        if (frontendRoot !== runningRoot) {
+          await markForwarding(frontendRoot, launcher, prefix);
+        }
       }
       if (warnings.length > 0) {
         await recordStep({

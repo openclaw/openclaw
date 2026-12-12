@@ -102,14 +102,40 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-it.each(["committed", "rolled-back", "foreign", "marker-failure"] as const)(
-  "retains the invoking Git frontend through package conversion (%s)",
-  async (outcome) => {
+it.each(
+  (["git", "package"] as const).flatMap((kind) =>
+    (["committed", "rolled-back", "foreign", "marker-failure"] as const).map((outcome) => ({
+      kind,
+      outcome,
+    })),
+  ),
+)(
+  "retains the invoking Git frontend through $kind update ($outcome)",
+  async ({ kind, outcome }) => {
     const fixture = await selectedRelease();
     await fs.unlink(path.join(fixture.prefix, "openclaw"));
-    const serving = path.join(root, "serving-checkout");
-    await fixture.git("worktree", "move", fixture.serving, serving);
-    const frontend = outcome === "foreign" ? path.join(root, "foreign-checkout") : fixture.checkout;
+    const serving = kind === "git" ? fixture.checkout : path.join(root, "serving-checkout");
+    if (kind === "package") {
+      await fixture.git("worktree", "move", fixture.serving, serving);
+    } else {
+      await fixture.git("reset", "--hard", fixture.servingSha);
+      await fs.rm(path.join(serving, "local-work.txt"));
+      await fs.mkdir(path.join(serving, "dist"), { recursive: true });
+      await fs.writeFile(
+        path.join(serving, "dist", "build-info.json"),
+        JSON.stringify({
+          version: servingVersion,
+          commit: fixture.servingSha,
+          buildId: "serving-build",
+        }),
+      );
+    }
+    const frontend =
+      outcome === "foreign"
+        ? path.join(root, "foreign-checkout")
+        : kind === "git"
+          ? fixture.updater
+          : fixture.checkout;
     if (outcome === "foreign") {
       await fs.mkdir(frontend);
       await exec("git", ["init", "--template=", frontend]);
@@ -118,8 +144,14 @@ it.each(["committed", "rolled-back", "foreign", "marker-failure"] as const)(
         '{"name":"openclaw","version":"2026.11.20"}',
       );
     }
-    const frontendMarker = path.join(frontend, ".git", "openclaw-launcher");
-    const servingMarker = path.join(serving, ".openclaw-launcher");
+    const frontendMarker =
+      kind === "git" && outcome !== "foreign"
+        ? path.join(frontend, ".openclaw-launcher")
+        : path.join(frontend, ".git", "openclaw-launcher");
+    const servingMarker =
+      kind === "git"
+        ? path.join(serving, ".git", "openclaw-launcher")
+        : path.join(serving, ".openclaw-launcher");
     const entry = path.join(frontend, "frontend.mjs");
     await fs.copyFile(
       new URL("../../release-launcher-forward.mjs", import.meta.url),
@@ -129,7 +161,9 @@ it.each(["committed", "rolled-back", "foreign", "marker-failure"] as const)(
       entry,
       'import { forwardToReleaseLauncher } from "./release-launcher-forward.mjs"; if (!(await forwardToReleaseLauncher(new URL("./", import.meta.url)))) console.log("old-frontend");',
     );
-    await fs.writeFile(path.join(serving, "openclaw.mjs"), 'console.log("serving-release");');
+    if (kind === "package") {
+      await fs.writeFile(path.join(serving, "openclaw.mjs"), 'console.log("serving-release");');
+    }
     await fs.writeFile(path.join(serving, "dist", "entry.js"), 'console.log("serving-release");');
     await fs.writeFile(
       path.join(serving, "dist", "index.js"),
@@ -157,14 +191,14 @@ it.each(["committed", "rolled-back", "foreign", "marker-failure"] as const)(
     );
     await fs.writeFile(
       path.join(packed, "openclaw.mjs"),
-      'console.log(process.argv.includes("check-release") ? JSON.stringify({ok:true,surfaces:[]}) : "package-release");',
+      'console.log(process.argv.includes("check-release") ? JSON.stringify({ok:true,surfaces:[]}) : "candidate-release");',
     );
-    await fs.writeFile(path.join(packed, "dist", "entry.js"), 'console.log("package-release");');
+    await fs.writeFile(path.join(packed, "dist", "entry.js"), 'console.log("candidate-release");');
     await fs.writeFile(path.join(packed, "dist", "build-info.json"), '{"buildId":"package-build"}');
     await fs.writeFile(
       path.join(packed, "dist", "index.js"),
       outcome === "committed"
-        ? 'process.on("message", m => { if (m.type === "openclaw.stop") process.exit(0); if (m.type === "openclaw.trial" && m.trial?.phase === "committed") console.log("package-ready"); }); process.send({type:"openclaw.ready",buildId:"package-build"}); setInterval(() => {},1000);'
+        ? 'process.on("message", m => { if (m.type === "openclaw.stop") process.exit(0); if (m.type === "openclaw.trial" && m.trial?.phase === "committed") console.log("candidate-ready"); }); process.send({type:"openclaw.ready",buildId:"package-build"}); setInterval(() => {},1000);'
         : "process.exit(78);",
     );
     for (const name of ["check-release", "gateway-trial"]) {
@@ -173,12 +207,43 @@ it.each(["committed", "rolled-back", "foreign", "marker-failure"] as const)(
     const archive = path.join(root, "candidate.tgz");
     await exec("tar", ["-czf", archive, "-C", path.dirname(packed), "package"]);
     await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
-    vi.spyOn(targets, "resolveTarget").mockResolvedValue({
-      kind: "package",
-      version: targetVersion,
-      spec: archive,
-      engines: {},
-    });
+    let targetSha: string | undefined;
+    if (kind === "package") {
+      vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+        kind: "package",
+        version: targetVersion,
+        spec: archive,
+        engines: {},
+      });
+    } else {
+      const sourceGit = async (...args: string[]) =>
+        (await exec("git", ["-C", fixture.source, ...args])).stdout.trim();
+      await sourceGit("fetch", path.join(root, "remote.git"), "main");
+      await sourceGit("reset", "--hard", "FETCH_HEAD");
+      const manifest = JSON.parse(
+        await fs.readFile(path.join(fixture.source, "package.json"), "utf8"),
+      );
+      await fs.writeFile(
+        path.join(fixture.source, "package.json"),
+        JSON.stringify({ ...manifest, type: "module", version: targetVersion }),
+      );
+      const runtimeFiles: Record<string, string> = {};
+      for (const file of await fs.readdir(path.join(packed, "dist"))) {
+        runtimeFiles[file] = await fs.readFile(path.join(packed, "dist", file), "utf8");
+      }
+      await fs.copyFile(
+        path.join(packed, "openclaw.mjs"),
+        path.join(fixture.source, "openclaw.mjs"),
+      );
+      await fs.writeFile(
+        path.join(fixture.source, "build.cjs"),
+        `const fs=require('node:fs'); fs.mkdirSync('dist',{recursive:true}); for(const [file,content] of Object.entries(${JSON.stringify(runtimeFiles)})) fs.writeFileSync('dist/'+file,content);`,
+      );
+      await sourceGit("add", "package.json", "openclaw.mjs", "build.cjs");
+      await sourceGit("commit", "-m", "candidate runtime");
+      await sourceGit("push", path.join(root, "remote.git"), "HEAD:main");
+      targetSha = await sourceGit("rev-parse", "HEAD");
+    }
     if (outcome === "marker-failure") {
       const write = fs.writeFile.bind(fs);
       vi.spyOn(fs, "writeFile").mockImplementation(async (file, ...args) => {
@@ -190,7 +255,8 @@ it.each(["committed", "rolled-back", "foreign", "marker-failure"] as const)(
     }
     const update = runReleaseUpdateCli({
       runningRoot: frontend,
-      channel: "stable",
+      channel: kind === "git" ? "dev" : "stable",
+      ...(targetSha ? { sha: targetSha } : {}),
       yes: true,
       json: true,
       restart: false,
@@ -219,7 +285,7 @@ it.each(["committed", "rolled-back", "foreign", "marker-failure"] as const)(
         phase: "activating",
         before: { version: servingVersion },
       });
-      expect(stageService).toHaveBeenCalledOnce();
+      expect(stageService).toHaveBeenCalledTimes(kind === "package" ? 1 : 0);
       expect(await fs.readFile(frontendMarker, "utf8")).toBe(
         `${path.join(fixture.prefix, "openclaw-launcher.mjs")}\n`,
       );
@@ -239,11 +305,11 @@ it.each(["committed", "rolled-back", "foreign", "marker-failure"] as const)(
           signal: AbortSignal.timeout(10_000),
         });
         expect(String(output)).toContain(
-          outcome === "committed" ? "package-ready" : "serving-ready",
+          outcome === "committed" ? "candidate-ready" : "serving-ready",
         );
         expect(await readTrial()).toMatchObject({ phase: outcome });
         expect((await exec(node, [entry, "--version"], { env })).stdout.trim()).toBe(
-          outcome === "committed" ? "package-release" : "serving-release",
+          outcome === "committed" ? "candidate-release" : "serving-release",
         );
       } finally {
         await stopChildProcess(gateway, 5_000);
@@ -1289,6 +1355,7 @@ describe("preparing the selected Git release", () => {
         before: { version: invoker === "serving" ? servingVersion : targetVersion },
       });
 
+      const writes = vi.spyOn(fs, "writeFile");
       const result = await prepareUpdate({
         runId: run.runId,
         runningRoot: fixture[invoker],
@@ -1317,6 +1384,8 @@ describe("preparing the selected Git release", () => {
       expect(worktrees).toContain(`worktree ${fixture.serving}\n`);
       expect(worktrees).toContain(`worktree ${fixture.updater}\n`);
       if (invoker === "checkout") {
+        const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
+        expect(writes.mock.calls.filter(([file]) => file === marker)).toHaveLength(1);
         expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("selected-release");
       }
     },
