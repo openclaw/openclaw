@@ -140,17 +140,25 @@ function expectCall(mock: unknown, fields: object) {
 }
 
 describe("status scans", () => {
-  it.each([42, 43])("checks the deep status maintenance holder %i", async (pid) => {
+  it.each([
+    [42, 5000],
+    [43, 5000],
+    [43, 0],
+    [43, 1],
+  ])("checks deep status holder %i with %i ms left", async (pid, remaining) => {
     const services = await import("../daemon/service.js");
     const owners = await import("../infra/gateway-state-owner.js");
     const service = createMockGatewayService({
-      readRuntime: async () => ({ status: "running", pid: 42 }),
+      readRuntime: async () => {
+        vi.mocked(performance.now).mockReturnValue(1);
+        return { status: "running", pid: 42 };
+      },
     });
     vi.spyOn(services, "resolveGatewayService").mockReturnValue(service);
     vi.spyOn(owners, "assertStateDatabaseAccessAllowed").mockReturnValue(undefined);
     const held = new StateDatabaseOfflineMaintenanceError("state.sqlite", "busy", pid, true);
     mocks.readConfigFileSnapshotWithPluginMetadata.mockRejectedValueOnce(held);
-    const scan = scanStatus({ ...createStatusGatewayProbeBudget(5000), deep: true });
+    const scan = scanStatus({ gatewayProbeDeadlineMs: remaining, deep: true });
     if (pid !== 42) {
       await expect(scan).rejects.toBe(held);
       return;

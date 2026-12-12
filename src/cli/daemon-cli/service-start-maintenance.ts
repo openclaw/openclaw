@@ -3,6 +3,7 @@ import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { createConfigReadError, isConfigReadFailure } from "../../config/io.invalid-config.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { assertServiceInspectionFallbackAllowed } from "../../daemon/service-inspection-error.js";
 import { getGatewayServiceStartContext } from "../../infra/gateway-service-installation-context.js";
 import {
   StateDatabaseAccessError,
@@ -169,12 +170,21 @@ async function waitForServiceStartupMaintenance<T extends object>(
   let attributed = false;
   try {
     const { resolveGatewayService } = await import("../../daemon/service.js");
-    const runtime = await deadline.run(() =>
-      resolveGatewayService().readRuntime(process.env, {
-        timeoutMs: Math.min(ordinaryStart.deadlineMs, deadline.remainingMs()),
-      }),
-    );
-    if (runtime.status !== "running" || !runtime.pid) {
+    const runtime = await deadline
+      .run(() =>
+        resolveGatewayService().readRuntime(process.env, {
+          timeoutMs: Math.min(ordinaryStart.deadlineMs, deadline.remainingMs()),
+        }),
+      )
+      .catch((error: unknown) => {
+        if (action !== "status") {
+          throw error;
+        }
+        signal?.throwIfAborted();
+        assertServiceInspectionFallbackAllowed(error);
+        return undefined;
+      });
+    if (runtime?.status !== "running" || !runtime.pid) {
       return undefined;
     }
     const holder = inspectStartupHolder(held, runtime.pid, false);
@@ -227,7 +237,10 @@ async function waitForServiceStartupMaintenance<T extends object>(
       );
     }
   } catch (error) {
-    if (action === "status" && attributed && error === timeoutError) {
+    if (action === "status" && error === timeoutError) {
+      if (!attributed) {
+        return undefined;
+      }
       throw new StateDatabaseAccessError("The Gateway is still starting. Try again in a moment.", {
         cause: error,
       });
