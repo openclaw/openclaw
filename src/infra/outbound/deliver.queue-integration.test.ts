@@ -1,13 +1,32 @@
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { chunkText } from "../../auto-reply/chunk.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { sendCronAnnouncePayloadStrict } from "../../cron/delivery.js";
+import { makeJob } from "../../cron/isolated-agent.test-harness.js";
+import { buildDirectCronDeliveryIdempotencyKey } from "../../cron/isolated-agent/delivery-dispatch-policy.js";
+import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
+import { CronService } from "../../cron/service.js";
+import { saveCronStore } from "../../cron/store.js";
+import { claimCronRunReceiptForTest } from "../../cron/store/run-receipt-store.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import {
+  captureDeliveryQueueStateContext,
+  inspectDeliveryQueueReceipt,
+} from "../delivery-queue-sqlite.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
@@ -546,6 +565,261 @@ describe("durable outbound queue delivery", () => {
       expect(deliver).toHaveBeenCalledOnce();
       expect(recoverySendMatrix).toHaveBeenCalledOnce();
       expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+    },
+  );
+  it("source-prep accepts a real adapter-selected thread during generic recovery", async () => {
+    const id = "generic-recovery-adapter-thread";
+    const threads: Array<string | number | null | undefined> = [];
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "matrix",
+          source: "test",
+          plugin: createOutboundTestPlugin({
+            id: "matrix",
+            outbound: {
+              deliveryMode: "direct",
+              sendText: async ({ threadId, onPlatformSendDispatch }) => {
+                await onPlatformSendDispatch?.();
+                threads.push(threadId);
+                return {
+                  channel: "matrix",
+                  messageId: `part-${threads.length}`,
+                  receipt: createMessageReceiptFromOutboundResults({
+                    results: [{ channel: "matrix", messageId: `part-${threads.length}` }],
+                    threadId: "adapter-created-thread",
+                  }),
+                };
+              },
+              adoptTargetFromDelivery: ({ result }) =>
+                result.receipt?.threadId ? { threadId: result.receipt.threadId } : null,
+            },
+          }),
+        },
+      ]),
+    );
+    expect(
+      await sendCronAnnouncePayloadStrict({
+        deps: {},
+        cfg: {},
+        agentId: "main",
+        jobId: "live-adapter-thread",
+        target: { channel: "matrix", to: "!room:example" },
+        payload: [{ text: "thread starter" }, { text: "same-thread continuation" }],
+        abortSignal: new AbortController().signal,
+      }),
+    ).toMatchObject({ status: "sent" });
+    expect(threads).toEqual([undefined, "adapter-created-thread"]);
+    threads.length = 0;
+    await enqueueDeliveryOnce(
+      {
+        channel: "matrix",
+        to: "!room:example",
+        payloads: [{ text: "thread starter" }, { text: "same-thread continuation" }],
+        queuePolicy: "required",
+        completionRetention: "permanent",
+      },
+      id,
+      tmpDir,
+    );
+    const deliver = vi.fn<DeliverFn>((params) => deliverOutboundPayloads(params));
+    await drainMatrixReconnect({ deliver, stateDir: tmpDir });
+    expect(threads).toEqual([undefined, "adapter-created-thread"]);
+    expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir)).toBe("completed");
+    expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
+    await drainMatrixReconnect({ deliver, stateDir: tmpDir });
+    expect(threads).toHaveLength(2);
+    expect(deliver).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { name: "correct chat", reportedChat: -100123, confirmed: true, retargeted: false },
+    { name: "operator retarget", reportedChat: -100123, confirmed: true, retargeted: true },
+    { name: "wrong chat", reportedChat: -100999, confirmed: false, retargeted: false },
+  ])(
+    "confirms Telegram from actual lookup evidence: $name",
+    async ({ reportedChat, confirmed, retargeted }) => {
+      for (const key of [
+        "ALL_PROXY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "OPENCLAW_PROXY_URL",
+        "OPENCLAW_PROXY_ACTIVE",
+      ]) {
+        vi.stubEnv(key, undefined);
+        vi.stubEnv(key.toLowerCase(), undefined);
+      }
+      vi.stubEnv("NO_PROXY", "127.0.0.1,localhost,::1");
+      vi.stubEnv("no_proxy", "127.0.0.1,localhost,::1");
+      const requests: Array<{ method: string; fields: Record<string, unknown> }> = [];
+      let retarget: (() => Promise<unknown>) | undefined;
+      let cron: CronService | undefined;
+      const server = createServer((request, response) => {
+        void (async () => {
+          const fields = JSON.parse((await buffer(request)).toString("utf8")) as Record<
+            string,
+            unknown
+          >;
+          const method = request.url?.split("/").at(-1) ?? "";
+          requests.push({ method, fields });
+          if (method === "sendMessage") {
+            await retarget?.();
+          }
+          const result =
+            method === "getChat"
+              ? { id: -100123, type: "supergroup", title: "Operations", username: "opsupdates" }
+              : method === "getMe"
+                ? { id: 123456, is_bot: true, first_name: "Fixture", username: "fixture_bot" }
+                : method === "sendMessage"
+                  ? {
+                      message_id: 501,
+                      date: 1700000000,
+                      text: fields.text,
+                      chat: { id: reportedChat, type: "supergroup", title: "Operations" },
+                      message_thread_id: fields.message_thread_id,
+                    }
+                  : undefined;
+          response.setHeader("content-type", "application/json");
+          response.statusCode = result === undefined ? 400 : 200;
+          response.end(
+            JSON.stringify(
+              result === undefined
+                ? { ok: false, error_code: 400, description: `Unexpected fixture method ${method}` }
+                : { ok: true, result },
+            ),
+          );
+        })().catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+      });
+      await new Promise<void>((resolve) => {
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      try {
+        const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>(
+          {
+            pluginId: "telegram",
+            artifactBasename: "api.ts",
+          },
+        );
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+        );
+        const storedJob = makeJob({ kind: "agentTurn", message: "Resolve recipient once" });
+        const startedAt = Date.now();
+        storedJob.agentId = "main";
+        storedJob.enabled = false;
+        storedJob.delivery = {
+          mode: "announce",
+          channel: "telegram",
+          to: "https://t.me/OPSUpdates",
+        };
+        storedJob.state = {
+          lastRunAtMs: startedAt,
+          lastRunStatus: "ok",
+          lastDelivered: false,
+          lastDeliveryStatus: "not-delivered",
+        };
+        const storePath = path.join(tmpDir, "cron", "jobs.json");
+        await saveCronStore(storePath, { version: 1, jobs: [storedJob] });
+        const handle = claimCronRunReceiptForTest(storePath, storedJob, startedAt);
+        cron = new CronService(cronTestDeps({ storePath, cronEnabled: false }));
+        if (retargeted) {
+          retarget = () =>
+            cron!.update(storedJob.id, {
+              delivery: { mode: "announce", channel: "telegram", to: "-100777" },
+            });
+        }
+        const receipts = vi.fn();
+        const states: string[] = [];
+        const result = await sendCronAnnouncePayloadStrict({
+          cfg: {
+            channels: {
+              telegram: {
+                botToken: "123456:source-prep-fixture",
+                richMessages: false,
+                apiRoot: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+              },
+            },
+          },
+          deps: {},
+          agentId: "main",
+          jobId: storedJob.id,
+          target: { channel: "telegram", to: "https://t.me/OPSUpdates", threadId: 71 },
+          payload: { text: "Operations: backup completed." },
+          abortSignal: new AbortController().signal,
+          completion: {
+            job: storedJob,
+            runStartedAt: startedAt,
+            deliveryAttemptFence: {
+              assertCurrent() {},
+              async beforeAttempt() {},
+              standingGrantAuthority: {
+                context: captureOpenClawStateWorkerContext(),
+                handle,
+                assertCurrent() {},
+              },
+            },
+          },
+          onDeliveryReceipt: receipts,
+          onDeliveryState: (state) => states.push(state),
+        }).then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        );
+        expect(requests.filter(({ method }) => method === "getChat")).toMatchObject([
+          { fields: { chat_id: "@OPSUpdates" } },
+        ]);
+        expect(requests.filter(({ method }) => method === "sendMessage")).toMatchObject([
+          { fields: { chat_id: "-100123", message_thread_id: 71 } },
+        ]);
+        expect(requests.findIndex(({ method }) => method === "getChat")).toBeLessThan(
+          requests.findIndex(({ method }) => method === "sendMessage"),
+        );
+        expect(receipts).toHaveBeenCalledWith(
+          expect.objectContaining({ to: String(reportedChat), messageId: "501" }),
+        );
+        const retained = await inspectDeliveryQueueReceipt(
+          OUTBOUND_DELIVERY_QUEUE_NAME,
+          buildDirectCronDeliveryIdempotencyKey({
+            jobId: storedJob.id,
+            runStartedAt: startedAt,
+            delivery: { channel: "telegram", to: "https://t.me/OPSUpdates", threadId: 71 },
+          }),
+          false,
+          captureDeliveryQueueStateContext(),
+        );
+        if (confirmed) {
+          expect(retained.cronRunReceipt).toMatchObject({
+            receiptId: handle.receiptId,
+            resolvedTarget: { requestedTo: "https://t.me/OPSUpdates", canonicalTo: "-100123" },
+          });
+        } else {
+          expect(retained.status).not.toBe("completed");
+        }
+        const current = await cron.readJob(storedJob.id);
+        expect(current?.delivery?.to).toBe(retargeted ? "-100777" : "-100123");
+        expect(current?.state).toMatchObject({
+          lastRunAtMs: startedAt,
+          lastRunStatus: "ok",
+          lastDelivered: confirmed && !retargeted,
+          lastDeliveryStatus: confirmed && !retargeted ? "delivered" : "not-delivered",
+        });
+        if (confirmed) {
+          expect(result).toMatchObject({ value: { status: "sent" } });
+          expect(states).toContain("delivered");
+        } else {
+          expect(result).toHaveProperty("error");
+          expect(states).not.toContain("delivered");
+        }
+      } finally {
+        cron?.stop();
+        await cron?.waitForIdle();
+        vi.unstubAllEnvs();
+        server.closeAllConnections();
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
     },
   );
 });

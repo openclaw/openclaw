@@ -88,6 +88,7 @@ export function applyTriggerRunResult(
       job.state.streamSourceIdentity = createCronSourceIdentity();
     }
     job.enabled = false;
+    job.state.oneShotEnded = true;
     job.state.nextRunAtMs = undefined;
   }
 }

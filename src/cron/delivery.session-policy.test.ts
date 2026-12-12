@@ -33,11 +33,19 @@ vi.mock("../logging/subsystem.js", () => ({
 // mock-isolation: Confirm transport success without queue custody or a network channel.
 vi.mock("../channels/message/runtime.js", () => ({
   sendDurableMessageBatchCore: vi.fn(
-    async (params: DurableMessageSendContextParams): Promise<DurableMessageBatchSendResult> => {
+    async (
+      params: DurableMessageSendContextParams,
+      _target?: unknown,
+      _context?: unknown,
+      _generation?: unknown,
+      _reasoning?: true,
+      onDeliveryBatch?: (confirmed: boolean) => void,
+    ): Promise<DurableMessageBatchSendResult> => {
       const results = params.payloads.map((_payload, index) => ({
         channel: params.channel,
         messageId: `notification-${index + 1}`,
       }));
+      onDeliveryBatch?.(true);
       return {
         status: "sent",
         results,

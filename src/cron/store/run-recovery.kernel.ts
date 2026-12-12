@@ -24,10 +24,7 @@ import {
   recordCronRunInDatabase,
   recordSkippedCronRequestInDatabase,
 } from "./run-history.kernel.js";
-import {
-  captureSupersededCronDelivery,
-  restoreCompletedCronDeliveryInDatabase,
-} from "./run-receipt-delivery.js";
+import { resolveCompletedCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import type { CronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -193,19 +190,23 @@ export function recoverCronJobInDatabase(
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;
   const finalized = task.finalized;
-  const supersededDelivery = captureSupersededCronDelivery(
-    database.db,
-    job,
-    receipt ??
-      (receiptId ? { receiptId, storeKey, jobId: job.id, startedAtMs: runningAtMs } : undefined),
+  const primaryDelivery =
     finalized?.triggerEval?.fired !== false &&
-      (finalized?.entry.delivered === true || finalized?.entry.deliveryStatus === "delivered"),
-  );
+    finalized?.entry.deliveryStatus !== "not-requested" &&
+    receiptId
+      ? resolveCompletedCronDeliveryInDatabase(
+          database.db,
+          job,
+          { receiptId, storeKey, jobId: job.id, startedAtMs: runningAtMs },
+          finalized?.entry.delivered === true,
+        )
+      : undefined;
   const restored = finalized
     ? restoreFinalizedStartupRun({
         state,
         job,
         runningAtMs,
+        primaryDelivery,
         preservedOccurrenceAtMs,
         entry: finalized.entry,
         triggerStateRetired: receiptId
@@ -225,6 +226,7 @@ export function recoverCronJobInDatabase(
       state,
       job,
       runningAtMs,
+      primaryDelivery,
       preservedOccurrenceAtMs,
       nowMs,
       restartRetryAtMs:
@@ -259,16 +261,6 @@ export function recoverCronJobInDatabase(
   if (restored?.shouldDelete) {
     deleteCronJobRowInDatabase(database.db, storeKey, job.id);
     return { removed: true, skipStartupCatchup: true };
-  }
-  if (!restored || finalized?.triggerEval?.fired !== false) {
-    restoreCompletedCronDeliveryInDatabase(
-      database.db,
-      job,
-      runningAtMs,
-      receiptId,
-      storeKey,
-      supersededDelivery,
-    );
   }
   updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
   return {

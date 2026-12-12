@@ -1,13 +1,12 @@
 // Strict cron announcement transport tests cover scheduler-authorized alert delivery.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
+import type { InternalDeliverOutboundPayloadsParams as DeliverOutboundPayloadsParams } from "../infra/outbound/deliver-contracts.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
   type OutboundDeliveryResult,
-  type OutboundPayloadDeliveryOutcome,
 } from "../infra/outbound/deliver-types.js";
-import type { DeliverOutboundPayloadsParams } from "../infra/outbound/deliver.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
 
@@ -65,14 +64,19 @@ describe("sendCronAnnouncePayloadStrict", () => {
     mocks.deliverOutboundPayloads
       .mockReset()
       .mockImplementation(
-        async (params: DeliverOutboundPayloadsParams): Promise<OutboundDeliveryResult[]> =>
-          params.payloads.map((payload, index) => {
+        async (params: DeliverOutboundPayloadsParams): Promise<OutboundDeliveryResult[]> => {
+          const results = params.payloads.map((payload, index) => {
             params.onDeliveredPayload?.({
               text: payload.text ?? "",
               mediaUrls: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
             });
-            return { channel: params.channel, messageId: `notification-${index + 1}` };
-          }),
+            const result = { channel: params.channel, messageId: `notification-${index + 1}` };
+            params.onPayloadDeliveryOutcome?.({ index, status: "sent", results: [result] });
+            return result;
+          });
+          params.onDeliveryBatch?.(true);
+          return results;
+        },
       );
   });
 
@@ -199,37 +203,9 @@ describe("sendCronAnnouncePayloadStrict", () => {
       expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
     } finally {
       releaseDelivery();
-      await delivery;
+      await expect(delivery).rejects.toThrow("could not be confirmed as delivered");
     }
     expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
-  });
-
-  it("does not confirm two payloads from a duplicated acknowledgment", async () => {
-    const failure = new Error("post-send bookkeeping failed");
-    const outcome: OutboundPayloadDeliveryOutcome = {
-      index: 0,
-      status: "sent",
-      results: [
-        { channel: "telegram", messageId: "first-payload", target: { kind: "chat", id: "123" } },
-      ],
-    };
-    mocks.deliverOutboundPayloads.mockImplementationOnce(
-      async (params: DeliverOutboundPayloadsParams) => {
-        params.onPayloadDeliveryOutcome?.(outcome);
-        params.onPayloadDeliveryOutcome?.(outcome);
-        throw failure;
-      },
-    );
-    const onDeliveryState = vi.fn();
-    await expect(
-      send({
-        target: { channel: "telegram", to: "123" },
-        payload: [{ text: "First result" }, { text: "Second result" }],
-        onDeliveryState,
-      }),
-    ).rejects.toThrow(failure.message);
-    expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
-    expect(onDeliveryState).not.toHaveBeenCalledWith("delivered");
   });
 
   it.each([

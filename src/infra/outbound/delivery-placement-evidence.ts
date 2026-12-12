@@ -1,58 +1,115 @@
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { listMessageReceiptSourceTargets } from "../../channels/message/receipt.js";
+import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.types.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 
 export type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.types.js";
 
+export function isConcreteDeliveryMessageId(value: unknown): value is string {
+  const id = typeof value === "string" ? value.trim() : "";
+  return Boolean(id && id !== "unknown" && id !== "suppressed");
+}
+
+type TransportContext = Readonly<Record<string, string | number | undefined>>;
+type RecordedPlacement = DeliveryPlacementEvidence & {
+  readonly transportContexts?: readonly TransportContext[];
+  readonly preparedThreadId?: string | number | null;
+};
+type PlacementContext = { channel: string; to: string; threadId?: string | number | null };
+type PlacementProof = { canonicalTo?: string };
+type PlacementApi = {
+  captureTransportContext?: (result: OutboundDeliveryResult) => TransportContext | undefined;
+  resolveDeliveryPlacement?: (params: {
+    intended: PlacementContext;
+    reported: DeliveryPlacementEvidence;
+    contexts: readonly TransportContext[];
+  }) => PlacementProof | undefined;
+};
+function placementApi(channel: string): PlacementApi | undefined {
+  return loadOptionalBundledChannelPublicArtifact({
+    channelId: channel,
+    artifactBasename: "thread-binding-api.js",
+  });
+}
+
 /** Missing placement adds no contradiction; every reported physical send must match the owner. */
-export function deliveryPlacementMatchesContext(
+export function resolveDeliveryPlacementEvidence(
   placement: DeliveryPlacementEvidence | undefined,
-  context: { channel: string; to: string; threadId?: string | number | null },
+  context: PlacementContext,
   options?: { allowConversationRoute: true },
-): boolean {
+): PlacementProof | undefined {
   if (!placement) {
-    return true;
+    return {};
   }
   if (placement.invalid || placement.channels.some((channel) => channel !== context.channel)) {
-    return false;
+    return undefined;
+  }
+  if (placement.targets.length === 0 && placement.threads.length === 0) {
+    return {};
   }
   if (!options?.allowConversationRoute) {
-    return (
-      placement.targets.every(
-        (target) =>
-          normalizeTargetForProvider(context.channel, target) ===
-          normalizeTargetForProvider(context.channel, context.to),
-      ) && placement.threads.every((thread) => thread === String(context.threadId ?? "").trim())
-    );
+    return placement.targets.every(
+      (target) =>
+        normalizeTargetForProvider(context.channel, target) ===
+        normalizeTargetForProvider(context.channel, context.to),
+    ) && placement.threads.every((thread) => thread === String(context.threadId ?? "").trim())
+      ? {}
+      : undefined;
   }
-  const targets = placement.targets.length ? placement.targets : [context.to];
-  const threads = placement.threads.length ? placement.threads : [context.threadId];
-  const expectedTarget = normalizeTargetForProvider(context.channel, context.to);
+  const preparedThreadId = (placement as RecordedPlacement).preparedThreadId;
+  const intended =
+    context.threadId == null && preparedThreadId != null
+      ? { ...context, threadId: preparedThreadId }
+      : context;
+  const api = placementApi(context.channel);
+  if (api?.resolveDeliveryPlacement) {
+    return api.resolveDeliveryPlacement({
+      intended,
+      reported: placement,
+      contexts: (placement as RecordedPlacement).transportContexts ?? [],
+    });
+  }
+  const targets = placement.targets.length ? placement.targets : [intended.to];
+  const threads = placement.threads.length ? placement.threads : [intended.threadId];
+  const expectedTarget = normalizeTargetForProvider(intended.channel, intended.to);
   return targets.every((to) =>
     threads.every(
       (threadId) =>
         deliveryRoutesShareConversation({
           channel: context.channel,
-          left: { to: context.to, threadId: context.threadId, transport: true },
+          left: { to: intended.to, threadId: intended.threadId, transport: true },
           right: { to, threadId, transport: true },
           allowMissingRightThread: placement.threads.length === 0,
         }) ??
         (normalizeTargetForProvider(context.channel, to) === expectedTarget &&
-          String(threadId ?? "").trim() === String(context.threadId ?? "").trim()),
+          String(threadId ?? "").trim() === String(intended.threadId ?? "").trim()),
     ),
-  );
+  )
+    ? {}
+    : undefined;
+}
+
+export function deliveryPlacementMatchesContext(
+  placement: DeliveryPlacementEvidence | undefined,
+  context: PlacementContext,
+  options?: { allowConversationRoute: true },
+): boolean {
+  return resolveDeliveryPlacementEvidence(placement, context, options) !== undefined;
 }
 
 /** One logical payload retains every observation before adapter/user callbacks can mutate it. */
-export function createDeliveryPlacementEvidenceRecorder() {
+export function createDeliveryPlacementEvidenceRecorder(channel?: string) {
   const channels = new Set<string>();
   const targets = new Set<string>();
   const threads = new Set<string>();
   let invalid = false;
+  const transportContexts: TransportContext[] = [];
   return {
     observe(result: OutboundDeliveryResult) {
+      let api: PlacementApi | undefined;
+      let apiLoaded = false;
       for (const target of listMessageReceiptSourceTargets(result)) {
         targets.add(target);
       }
@@ -69,7 +126,20 @@ export function createDeliveryPlacementEvidenceRecorder() {
         }
         // SAFETY: only optional receipt fields are read after excluding primitives and arrays.
         const record = item as Record<string, unknown>;
+        if (channel && record.meta) {
+          if (!apiLoaded) {
+            api = placementApi(channel);
+            apiLoaded = true;
+          }
+          const fact = api?.captureTransportContext?.(record as OutboundDeliveryResult);
+          if (fact) {
+            transportContexts.push(Object.freeze({ ...fact }));
+          }
+        }
         invalid ||= record.outcome === "not_sent";
+        if (typeof record.messageId === "string" && record.messageId.trim()) {
+          invalid ||= !isConcreteDeliveryMessageId(record.messageId);
+        }
         if (record.channel !== undefined) {
           if (typeof record.channel === "string") {
             if (record.channel.trim()) {
@@ -84,8 +154,7 @@ export function createDeliveryPlacementEvidenceRecorder() {
             invalid ||=
               !source ||
               source.outcome === "not_sent" ||
-              typeof source.messageId !== "string" ||
-              !source.messageId.trim();
+              !isConcreteDeliveryMessageId(source.messageId);
           }
           pending.push(...record.sourceResults);
         }
@@ -96,30 +165,49 @@ export function createDeliveryPlacementEvidenceRecorder() {
             invalid = true;
           }
         }
+        if (
+          Array.isArray(record.platformMessageIds) &&
+          (!Array.isArray(record.parts) || record.parts.length === 0)
+        ) {
+          invalid ||= record.platformMessageIds.some((id) => !isConcreteDeliveryMessageId(id));
+        }
         if (Array.isArray(record.parts)) {
           invalid ||= record.parts.some(
-            (part) =>
-              !part || typeof part.platformMessageId !== "string" || !part.platformMessageId.trim(),
+            (part) => !part || !isConcreteDeliveryMessageId(part.platformMessageId),
           );
         }
         pending.push(record.receipt, record.raw, record.parts);
       }
     },
-    snapshot(): DeliveryPlacementEvidence {
-      return Object.freeze({
+    snapshot(preparedThreadId?: string | number | null): DeliveryPlacementEvidence {
+      const snapshot = {
         channels: Object.freeze([...channels]),
         targets: Object.freeze([...targets]),
         threads: Object.freeze([...threads]),
         invalid,
-      });
+      };
+      if (transportContexts.length) {
+        Object.defineProperty(snapshot, "transportContexts", {
+          value: Object.freeze([...transportContexts]),
+          enumerable: false,
+        });
+      }
+      if (preparedThreadId != null) {
+        Object.defineProperty(snapshot, "preparedThreadId", {
+          value: preparedThreadId,
+          enumerable: false,
+        });
+      }
+      return Object.freeze(snapshot);
     },
   };
 }
 
 export function captureDeliveryPlacementEvidence(
   result: OutboundDeliveryResult,
+  channel?: string,
 ): DeliveryPlacementEvidence {
-  const recorder = createDeliveryPlacementEvidenceRecorder();
+  const recorder = createDeliveryPlacementEvidenceRecorder(channel);
   recorder.observe(result);
   return recorder.snapshot();
 }

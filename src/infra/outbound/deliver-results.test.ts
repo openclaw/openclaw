@@ -1,5 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { createChannelHandler } from "./deliver-channel.js";
 import type {
   ChannelHandler,
@@ -8,7 +16,8 @@ import type {
 } from "./deliver-contracts.js";
 import { deliverOutboundPayloadsCore } from "./deliver-core.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
-import { hasConfirmedDeliveryEvidence } from "./delivery-completion.js";
+import { resolveConfirmedDeliveryEvidence } from "./delivery-completion.js";
+import { deliveryPlacementMatchesContext } from "./delivery-placement-evidence.js";
 import type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.types.js";
 import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 
@@ -24,7 +33,7 @@ beforeEach(() => {
 type DeliveryOptions = Partial<
   Pick<
     DeliverOutboundPayloadsCoreParams,
-    "channel" | "payloads" | "onDeliveryResult" | "onPayloadDeliveryOutcome"
+    "channel" | "to" | "payloads" | "onDeliveryResult" | "onPayloadDeliveryOutcome"
   >
 >;
 async function unexpectedSend(): Promise<never> {
@@ -158,30 +167,163 @@ describe("delivery result reconciliation", () => {
   });
 });
 
-it.each(["", "second"])(
-  "confirms a live aggregate only when every physical send has identity: %s",
-  async (messageId) => {
+it.each([
+  ["parts", "", false],
+  ["parts", "second", false],
+  ["parts", "unknown", false],
+  ["id-list", "suppressed", true],
+  ["primary", "unknown", true],
+  ["id-list", " ", true],
+  ["id-list", "second", false],
+  ["primary", "second", "clear"],
+] as const)(
+  "confirms every aggregate physical ID (%s, %s, observer mutation=%s)",
+  async (representation, messageId, mutate) => {
     let confirmed: boolean | undefined;
     const aggregate = {
       channel: "line",
-      messageId: "first",
-      receipt: createMessageReceiptFromOutboundResults({
-        results: [{ messageId: "first" }, { messageId }],
-      }),
+      messageId: representation === "primary" ? messageId : "first",
+      receipt:
+        representation === "id-list"
+          ? { platformMessageIds: ["first", messageId], parts: [], sentAt: 1000 }
+          : createMessageReceiptFromOutboundResults({
+              results: [
+                { messageId: "first" },
+                { messageId: representation === "primary" ? "second" : messageId },
+              ],
+            }),
     };
+    let invalid: boolean | undefined;
     await deliver(() => ({ sendText: async () => aggregate }), {
+      onDeliveryResult: mutate
+        ? () => {
+            if (mutate === "clear") {
+              Object.assign(aggregate, { messageId: "", receipt: undefined });
+            } else {
+              aggregate.receipt.platformMessageIds[1] = "second";
+              aggregate.messageId = "first";
+            }
+          }
+        : undefined,
       onPayloadDeliveryOutcome: (outcome) => {
         expect(outcome.status).toBe("sent");
         if (outcome.status !== "sent") {
           return;
         }
-        expect(outcome.reportedPlacement?.invalid).toBe(messageId === "");
-        confirmed = hasConfirmedDeliveryEvidence(
-          { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] },
-          { channel: "line", to: "recipient" },
+        invalid = outcome.reportedPlacement?.invalid;
+        confirmed = Boolean(
+          resolveConfirmedDeliveryEvidence(
+            { results: outcome.results, payloadCount: 1, payloadOutcomes: [outcome] },
+            { channel: "line", to: "recipient" },
+          ),
         );
       },
     });
-    expect(confirmed).toBe(messageId !== "");
+    const hasIdentity = Boolean(messageId.trim() && !["unknown", "suppressed"].includes(messageId));
+    expect(confirmed).toBe(hasIdentity);
+    expect(invalid).toBe(!hasIdentity);
   },
 );
+
+it.each([
+  {
+    to: "987654:topic:71",
+    target: "555555",
+    reported: "71",
+    confirmed: false,
+    meta: {
+      telegramPreparedRoute: {
+        requestedTo: "987654:topic:71",
+        chatId: "555555",
+        threadId: 71,
+        threadScope: "dm",
+      },
+    },
+  },
+  { to: "987654:direct-topic:71", target: "987654", reported: "71", confirmed: true },
+  {
+    to: "987654:direct-topic:71",
+    target: "987654:direct-topic:71",
+    reported: "71",
+    confirmed: true,
+  },
+  { to: "987654:direct-topic:71", target: "987654", reported: "72", confirmed: false },
+  { to: "987654:direct-topic:71", target: "987654:topic:71", reported: "71", confirmed: false },
+  { to: "987654:direct-topic:71", target: "987654", reported: "555555:topic:71", confirmed: false },
+  { reported: undefined, explicit: undefined, confirmed: true },
+  { reported: "72", explicit: undefined, confirmed: false },
+  { reported: "72", explicit: "72", confirmed: true },
+  { reported: "71", explicit: "72", confirmed: false },
+])(
+  "confirms only the intended Telegram topic: reported $reported / explicit $explicit",
+  async ({
+    to = "987654:topic:71",
+    target = "987654",
+    reported: threadId,
+    explicit,
+    confirmed: expected,
+    meta,
+  }) => {
+    const previous = captureActivePluginRegistrySnapshot();
+    try {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      const destination = {
+        channel: "telegram" as const,
+        to,
+        threadId: explicit,
+      };
+      const result: OutboundDeliveryResult = {
+        channel: "telegram",
+        messageId: "confirmed",
+        target: { kind: "chat", id: target },
+        ...(meta ? { meta } : {}),
+        receipt: createMessageReceiptFromOutboundResults({
+          results: [{ messageId: "confirmed", threadId }],
+        }),
+      };
+      let confirmed: boolean | undefined;
+      await deliver(() => ({ sendText: async () => result }), {
+        ...destination,
+        onPayloadDeliveryOutcome: (outcome) => {
+          confirmed = Boolean(
+            resolveConfirmedDeliveryEvidence(
+              { results: [result], payloadCount: 1, payloadOutcomes: [outcome] },
+              destination,
+            ),
+          );
+          if (outcome.status === "sent") {
+            expect(deliveryPlacementMatchesContext(outcome.reportedPlacement, destination)).toBe(
+              false,
+            );
+          }
+        },
+      });
+      expect(confirmed).toBe(expected);
+    } finally {
+      restoreActivePluginRegistrySnapshot(previous);
+    }
+  },
+);
+
+it("does not confirm two source payloads from one acknowledged index", async () => {
+  await deliver(() => ({ sendText: async () => ({ channel: "line", messageId: "accepted" }) }), {
+    onPayloadDeliveryOutcome: (outcome) => {
+      expect(outcome.status).toBe("sent");
+      if (outcome.status !== "sent") {
+        throw new Error("Expected an accepted physical send");
+      }
+      expect(
+        resolveConfirmedDeliveryEvidence(
+          { results: outcome.results, payloadCount: 2, payloadOutcomes: [outcome, outcome] },
+          { channel: "line", to: "recipient" },
+        ),
+      ).toBeUndefined();
+    },
+  });
+});

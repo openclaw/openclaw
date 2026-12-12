@@ -54,7 +54,13 @@ export async function ackDelivery(
   const capturedOptions: AckDeliveryOptions | undefined = options
     ? {
         retainSpoolArtifacts: options.retainSpoolArtifacts,
-        confirmedDelivery: options.confirmedDelivery,
+        confirmedDelivery:
+          typeof options.confirmedDelivery === "object"
+            ? {
+                canonicalTo: options.confirmedDelivery.canonicalTo,
+                directDelivery: options.confirmedDelivery.directDelivery,
+              }
+            : options.confirmedDelivery,
         suppressCompletionReceipt: options.suppressCompletionReceipt,
         ...("expectedPlatformSendAttemptId" in options
           ? { expectedPlatformSendAttemptId: options.expectedPlatformSendAttemptId }

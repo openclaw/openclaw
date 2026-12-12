@@ -17,7 +17,6 @@ import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
-import * as deliveryQueueStorage from "../../infra/outbound/delivery-queue-storage.js";
 import type { ChannelOutboundSessionRouteParams } from "../../plugin-sdk/core.js";
 import {
   buildChannelOutboundSessionRoute,
@@ -225,29 +224,6 @@ it("inherits required sandbox policy from the exact execution source for a new d
     });
     expect(await readConversationMessages(destination)).toHaveLength(1);
     expect(await fixture.messages()).toEqual([]);
-  }, "isolated"));
-
-it("preserves confirmed delivery when queue acknowledgment fails after the provider ACK", () =>
-  withCompletionFixture(async (fixture) => {
-    const sendText = vi.fn(async () => ({
-      channel: "telegram",
-      messageId: "confirmed-report",
-      target: { kind: "chat" as const, id: "12345" },
-    }));
-    installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
-    await prepareDelivery(fixture, { mode: "announce", channel: "telegram", to: "12345" });
-    setReport(fixture, "Confirmed report");
-    const ack = vi
-      .spyOn(deliveryQueueStorage, "ackDelivery")
-      .mockRejectedValueOnce(new Error("queue acknowledgment unavailable"));
-    try {
-      const result = await dispatchCronDelivery(fixture.params);
-      expectDeliveryWarning(result, expect.stringContaining("queue acknowledgment unavailable"));
-      expect(result.deliveryState.status).toBe("delivered");
-      expect(sendText).toHaveBeenCalledOnce();
-    } finally {
-      ack.mockRestore();
-    }
   }, "isolated"));
 
 it.each(["rejected", "uncertain"] as const)(

@@ -57,6 +57,8 @@ import {
 import {
   captureDeliveryPlacementEvidence,
   deliveryPlacementMatchesContext,
+  resolveDeliveryPlacementEvidence,
+  isConcreteDeliveryMessageId,
   type DeliveryPlacementEvidence,
 } from "./delivery-placement-evidence.js";
 import type { DurableDeliveryCompletion } from "./delivery-queue-types.js";
@@ -266,67 +268,68 @@ export async function settlePendingFinalDelivery(
   return { state: settled };
 }
 
-function hasCompleteDeliveryBatchEvidence(batch: DeliveryEvidenceBatch): boolean {
-  const indices = new Set(batch.payloadOutcomes.map((outcome) => outcome.index));
-  return (
-    batch.payloadCount > 0 &&
-    batch.payloadOutcomes.some((outcome) => outcome.status === "sent") &&
-    batch.payloadOutcomes.length === batch.payloadCount &&
-    indices.size === batch.payloadCount &&
-    batch.payloadOutcomes.every(
-      (outcome) =>
-        outcome.index >= 0 &&
-        outcome.index < batch.payloadCount &&
-        (outcome.status === "sent"
-          ? outcome.incompleteReason === undefined && outcome.results.length > 0
-          : outcome.status === "suppressed" &&
-            outcome.reason !== "adapter_returned_no_send" &&
-            outcome.reason !== "adapter_returned_no_identity"),
-    )
-  );
-}
-
-export function hasConfirmedDeliveryEvidence(
-  evidence:
-    | DeliveryEvidenceBatch
-    | {
-        results: OutboundDeliveryResult[];
-        payloadOutcomes?: readonly (
-          | Exclude<DeliveryEvidenceBatch["payloadOutcomes"][number], { status: "suppressed" }>
-          | { status: "suppressed"; reason: string }
-        )[];
-      },
+export function resolveConfirmedDeliveryEvidence(
+  batch: DeliveryEvidenceBatch,
   destination: Parameters<typeof deliveryPlacementMatchesContext>[1],
-): boolean {
-  if ("payloadCount" in evidence && !hasCompleteDeliveryBatchEvidence(evidence)) {
-    return false;
+): { canonicalTo?: string } | undefined {
+  if (batch.payloadCount <= 0 || batch.payloadOutcomes.length !== batch.payloadCount) {
+    return undefined;
   }
-  const matches = (result: OutboundDeliveryResult) =>
-    Boolean(resolveReceiptSourceId(result)) &&
-    deliveryPlacementMatchesContext(captureDeliveryPlacementEvidence(result), destination, {
-      allowConversationRoute: true,
-    });
-  const outcomes = evidence.payloadOutcomes;
-  return (
-    evidence.results.length > 0 &&
-    (outcomes?.length
-      ? outcomes.some((outcome) => outcome.status === "sent") &&
-        outcomes.every((outcome) =>
-          outcome.status === "sent"
-            ? outcome.incompleteReason === undefined &&
-              outcome.results.length > 0 &&
-              outcome.results.every((result) => Boolean(resolveReceiptSourceId(result))) &&
-              (outcome.reportedPlacement
-                ? deliveryPlacementMatchesContext(outcome.reportedPlacement, destination, {
-                    allowConversationRoute: true,
-                  })
-                : outcome.results.every(matches))
-            : outcome.status === "suppressed" &&
-              outcome.reason !== "adapter_returned_no_send" &&
-              outcome.reason !== "adapter_returned_no_identity",
-        )
-      : evidence.results.every(matches))
-  );
+  const indices = new Set<number>();
+  let sent = false;
+  let canonicalTo: string | undefined;
+  for (const outcome of batch.payloadOutcomes) {
+    if (
+      !Number.isInteger(outcome.index) ||
+      outcome.index < 0 ||
+      outcome.index >= batch.payloadCount ||
+      indices.has(outcome.index)
+    ) {
+      return undefined;
+    }
+    indices.add(outcome.index);
+    if (outcome.status === "suppressed") {
+      if (
+        outcome.reason === "adapter_returned_no_send" ||
+        outcome.reason === "adapter_returned_no_identity"
+      ) {
+        return undefined;
+      }
+      continue;
+    }
+    if (
+      outcome.status !== "sent" ||
+      outcome.incompleteReason ||
+      outcome.results.length === 0 ||
+      (!outcome.reportedPlacement &&
+        !outcome.results.every((result) =>
+          isConcreteDeliveryMessageId(resolveReceiptSourceId(result)),
+        ))
+    ) {
+      return undefined;
+    }
+    const placements = outcome.reportedPlacement
+      ? [outcome.reportedPlacement]
+      : outcome.results.map((result) =>
+          captureDeliveryPlacementEvidence(result, destination.channel),
+        );
+    for (const placement of placements) {
+      const proof = resolveDeliveryPlacementEvidence(placement, destination, {
+        allowConversationRoute: true,
+      });
+      if (
+        !proof ||
+        (canonicalTo !== undefined &&
+          proof.canonicalTo !== undefined &&
+          canonicalTo !== proof.canonicalTo)
+      ) {
+        return undefined;
+      }
+      canonicalTo ??= proof.canonicalTo;
+    }
+    sent = true;
+  }
+  return sent ? (canonicalTo !== undefined ? { canonicalTo } : {}) : undefined;
 }
 
 /** Keep contradictions until every physical send has been checked against captured routing. */

@@ -6,91 +6,97 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import {
+  readJsonPredicateScalar,
+  scanJsonObjectFields,
+} from "../../state/json-predicate-fields.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import { resolveCronDeliveryMode } from "../delivery-defaults.js";
-import type { CronJob } from "../types.js";
+import type { CronFailureNotificationDelivery, CronJob } from "../types.js";
 import { rowToCronJob } from "./row-codec.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import type { CronRunDeliveryReceipt, CronRunReceiptHandle } from "./run-receipt.types.js";
 import { getCronStoreKysely } from "./schema.js";
 
-type CronDeliverySnapshot = Pick<
-  CronJob["state"],
-  "lastDelivered" | "lastDeliveryStatus" | "lastDeliveryError"
->;
-
-function matchesCronDeliveryRevision(job: CronJob, configRevision: string): boolean {
-  return (
-    resolveCronJobConfigRevision(job) === configRevision ||
-    (job.schedule.kind === "at" &&
-      !job.enabled &&
-      job.state.oneShotEnded === true &&
-      resolveCronJobConfigRevision({ ...job, enabled: true }) === configRevision)
+function matchesCronDeliveryRevision(job: CronJob, receipt: CronRunDeliveryReceipt): boolean {
+  const matches = (candidate: CronJob) =>
+    resolveCronJobConfigRevision(candidate) === receipt.configRevision ||
+    ((candidate.schedule.kind === "at" || candidate.trigger?.once === true) &&
+      !candidate.enabled &&
+      candidate.state.oneShotEnded === true &&
+      receipt.scheduleActivatedAtMs !== undefined &&
+      (candidate.state.scheduleActivatedAtMs ?? null) === receipt.scheduleActivatedAtMs &&
+      resolveCronJobConfigRevision({ ...candidate, enabled: true }) === receipt.configRevision);
+  if (matches(job)) {
+    return true;
+  }
+  const target = receipt.resolvedTarget;
+  return Boolean(
+    target &&
+    typeof target.requestedTo === "string" &&
+    typeof target.canonicalTo === "string" &&
+    job.delivery?.to === target.canonicalTo &&
+    matches({ ...job, delivery: { ...job.delivery, to: target.requestedTo } }),
   );
 }
 
-export function captureSupersededCronDelivery(
+export function resolveCompletedCronDeliveryInDatabase(
   database: EngineConnection,
   job: CronJob,
   receipt: CronRunDeliveryReceipt | undefined,
-  confirmed: boolean,
-): CronDeliverySnapshot | undefined {
-  if (
-    !confirmed ||
-    !receipt ||
-    (receipt.configRevision && matchesCronDeliveryRevision(job, receipt.configRevision))
-  ) {
+  capturedDelivered = false,
+): CronFailureNotificationDelivery | undefined {
+  if (!receipt) {
     return undefined;
   }
   const proof = readCompletedCronDeliveryInDatabase(database, receipt);
-  if (!proof?.configRevision || matchesCronDeliveryRevision(job, proof.configRevision)) {
+  if (!proof?.configRevision || (proof.directDelivery && capturedDelivered)) {
     return undefined;
   }
-  return {
-    lastDelivered: job.state.lastDelivered,
-    lastDeliveryStatus: job.state.lastDeliveryStatus,
-    lastDeliveryError: job.state.lastDeliveryError,
-  };
-}
-
-function applyConfirmedCronDelivery(job: CronJob, receipt: CronRunDeliveryReceipt): boolean {
-  const state = job.state;
-  if (
-    !receipt.configRevision ||
-    state.lastRunAtMs !== receipt.startedAtMs ||
-    (state.lastDelivered === true &&
-      state.lastDeliveryStatus === "delivered" &&
-      state.lastDeliveryError === undefined)
-  ) {
-    return false;
-  }
-  if (!matchesCronDeliveryRevision(job, receipt.configRevision)) {
-    return false;
-  }
-  state.lastDelivered = true;
-  state.lastDeliveryStatus = "delivered";
-  delete state.lastDeliveryError;
-  return true;
+  const delivered = matchesCronDeliveryRevision(job, proof);
+  return { delivered, status: delivered ? "delivered" : "unknown" };
 }
 
 export function settleCronDeliveryInDatabase(
   database: EngineConnection,
   receipt: CronRunDeliveryReceipt,
 ): string | undefined {
+  if (!receipt.configRevision) {
+    return undefined;
+  }
   const row = executeSqliteQueryTakeFirstSync(
     database,
     getCronStoreKysely(database)
       .selectFrom("cron_jobs")
-      .selectAll()
+      .select(["job_id", "job_json", "state_json", "runtime_updated_at_ms", "updated_at"])
       .where("store_key", "=", receipt.storeKey)
       .where("job_id", "=", receipt.jobId),
   );
-  const definition = row && safeParseJsonRecord(row.job_json);
-  const state = row && safeParseJsonRecord(row.state_json);
-  const job = row && definition && state ? rowToCronJob(row, definition) : undefined;
-  if (!job || !applyConfirmedCronDelivery(job, receipt)) {
+  if (!row) {
     return undefined;
   }
+  const fields = scanJsonObjectFields(row.state_json, [
+    "lastRunAtMs",
+    "lastDelivered",
+    "lastDeliveryStatus",
+    "lastDeliveryError",
+  ]);
+  if (
+    !fields.valid ||
+    readJsonPredicateScalar(fields.last.get("lastRunAtMs")) !== receipt.startedAtMs ||
+    (readJsonPredicateScalar(fields.last.get("lastDelivered")) === true &&
+      readJsonPredicateScalar(fields.last.get("lastDeliveryStatus")) === "delivered" &&
+      !fields.last.has("lastDeliveryError"))
+  ) {
+    return undefined;
+  }
+  const definition = safeParseJsonRecord(row.job_json);
+  const job = definition && rowToCronJob(row, definition);
+  if (!job || !matchesCronDeliveryRevision(job, receipt)) {
+    return undefined;
+  }
+  job.state.lastDelivered = true;
+  job.state.lastDeliveryStatus = "delivered";
+  delete job.state.lastDeliveryError;
   executeSqliteQuerySync(
     database,
     getCronStoreKysely(database)
@@ -100,38 +106,6 @@ export function settleCronDeliveryInDatabase(
       .where("job_id", "=", receipt.jobId),
   );
   return receipt.storeKey;
-}
-
-export function restoreCompletedCronDeliveryInDatabase(
-  database: EngineConnection,
-  job: CronJob,
-  startedAtMs: number,
-  expectedReceiptId: string | undefined,
-  storeKey: string,
-  supersededDelivery?: CronDeliverySnapshot,
-): void {
-  if (supersededDelivery) {
-    if (job.state.lastDelivered === true || job.state.lastDeliveryStatus === "delivered") {
-      Object.assign(job.state, supersededDelivery);
-    }
-    return;
-  }
-  if (
-    !expectedReceiptId ||
-    job.state.lastDelivered === true ||
-    resolveCronDeliveryMode(job) !== "announce"
-  ) {
-    return;
-  }
-  const receipt = readCompletedCronDeliveryInDatabase(database, {
-    receiptId: expectedReceiptId,
-    storeKey,
-    jobId: job.id,
-    startedAtMs,
-  });
-  if (receipt) {
-    applyConfirmedCronDelivery(job, receipt);
-  }
 }
 
 export function hasCronRunDeliveryStartedInDatabase(

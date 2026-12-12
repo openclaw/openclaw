@@ -22,9 +22,8 @@ import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
 import { readNewestCronRunRecordsInDatabase } from "./run-history-read.worker.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
 import {
-  captureSupersededCronDelivery,
   hasCronRunDeliveryStartedInDatabase,
-  restoreCompletedCronDeliveryInDatabase,
+  resolveCompletedCronDeliveryInDatabase,
 } from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
@@ -189,15 +188,14 @@ export function finalizeCronRunsInWorker(
               completed.status === "ok" && completed.triggerEval?.fired === false;
             const announcementRun =
               !quietTrigger && resolveCronDeliveryMode(completed.job) === "announce";
-            const supersededDelivery = captureSupersededCronDelivery(
-              db,
-              job,
-              receipt,
-              announcementRun &&
-                (completed.deliveryState
-                  ? completed.deliveryState.status === "delivered"
-                  : (completed.delivered ?? completed.delivery?.delivered) === true),
-            );
+            const primaryDelivery = announcementRun
+              ? resolveCompletedCronDeliveryInDatabase(
+                  db,
+                  job,
+                  receipt,
+                  completed.deliveryState?.delivered === true,
+                )
+              : undefined;
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
@@ -209,19 +207,10 @@ export function finalizeCronRunsInWorker(
                 request: completed.request,
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
+                primaryDelivery,
               },
             );
             if (currentJob && ownsRunningMarker) {
-              if (announcementRun) {
-                restoreCompletedCronDeliveryInDatabase(
-                  db,
-                  job,
-                  completed.startedAt,
-                  receipt?.receiptId,
-                  input.storeKey,
-                  supersededDelivery,
-                );
-              }
               if (shouldDelete) {
                 outcome.removedJobs.push(job);
               } else {

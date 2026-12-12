@@ -51,7 +51,7 @@ import {
 } from "./delivery-commit-hooks.js";
 import {
   completeDurableDelivery,
-  hasConfirmedDeliveryEvidence,
+  resolveConfirmedDeliveryEvidence,
   markDurableDeliveryQueued,
   settleDurableDelivery,
 } from "./delivery-completion.js";
@@ -560,11 +560,36 @@ async function drainQueuedEntry(
     if (reconciliation?.status === "sent") {
       try {
         const result = buildReconciledSentResult(entry, reconciliation);
-        const batch = {
-          results: [result],
-          payloadCount: entry.preparedBatch.sourcePayloadCount,
-          payloadOutcomes: [{ index: 0, status: "sent" as const, results: [result] }],
-        };
+        const acceptedEntries = acceptedPreparedOutboundEntries(entry.preparedBatch);
+        const acceptedEntry = acceptedEntries.length === 1 ? acceptedEntries[0] : undefined;
+        const batch = entry.cronRunReceipt
+          ? {
+              results: [result],
+              payloadCount: entry.preparedBatch.sourcePayloadCount,
+              payloadOutcomes: [
+                ...preparedOutboundSuppressionOutcomes(entry.preparedBatch),
+                ...(acceptedEntry
+                  ? [
+                      {
+                        index: acceptedEntry.sourceIndex,
+                        status: "sent" as const,
+                        results: [result],
+                      },
+                    ]
+                  : []),
+              ],
+            }
+          : undefined;
+        const proof = batch && resolveConfirmedDeliveryEvidence(batch, entry);
+        if (batch && !proof) {
+          const error =
+            "Reconciliation did not confirm the complete queued delivery at its destination";
+          opts.log.warn(`Delivery entry ${entry.id} ${error}`);
+          opts.onFailed?.(entry, error);
+          return attemptBudgetExhausted
+            ? settleQueuedFailure({ ...opts, error }, stateContext)
+            : recordRecoveryFailure(owner, error);
+        }
         if (entry.deliveryCompletion) {
           await completeDurableDelivery(
             entry.deliveryCompletion,
@@ -572,27 +597,14 @@ async function drainQueuedEntry(
             opts.stateDir,
             stateContext,
             undefined,
-            batch,
+            batch ?? {
+              results: [result],
+              payloadCount: entry.preparedBatch.sourcePayloadCount,
+              payloadOutcomes: [{ index: 0, status: "sent", results: [result] }],
+            },
           );
         }
-        const acceptedEntries = acceptedPreparedOutboundEntries(entry.preparedBatch);
-        const acceptedEntry = acceptedEntries.length === 1 ? acceptedEntries[0] : undefined;
-        await owner.ack(
-          entry.cronRunReceipt &&
-            acceptedEntry &&
-            hasConfirmedDeliveryEvidence(
-              {
-                ...batch,
-                payloadOutcomes: [
-                  ...preparedOutboundSuppressionOutcomes(entry.preparedBatch),
-                  { index: acceptedEntry.sourceIndex, status: "sent", results: [result] },
-                ],
-              },
-              entry,
-            )
-            ? { confirmedDelivery: true }
-            : undefined,
-        );
+        await owner.ack(proof ? { confirmedDelivery: proof } : undefined);
         await commitRecoveredVisibleMessages(opts, stateContext);
         emitRecoveredTerminalEvents(entry, { result });
         await runReconciledSentCommitHooks({
@@ -604,7 +616,7 @@ async function drainQueuedEntry(
         });
         emitQueuedDeliveryResults(entry, [result]);
         opts.onRecovered?.(entry);
-        opts.onDelivered?.([result], []);
+        opts.onDelivered?.([result], batch?.payloadOutcomes ?? []);
         opts.log.info(`Delivery entry ${entry.id} reconciled unknown_after_send as already sent`);
         return "recovered";
       } catch (ackErr) {
@@ -654,9 +666,17 @@ async function drainQueuedEntry(
   let attemptError: OutboundDeliveryError | undefined;
   let deliveredResults: OutboundDeliveryResult[] = [];
   let commitHooksRun = false;
+  const observedOutcomes = new Set<OutboundPayloadDeliveryOutcome>();
   const collectPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
-    if (!payloadOutcomes.includes(outcome)) {
-      payloadOutcomes.push(outcome);
+    if (!observedOutcomes.has(outcome)) {
+      observedOutcomes.add(outcome);
+      payloadOutcomes.push(
+        entry.cronRunReceipt
+          ? outcome.status === "sent"
+            ? { ...outcome, results: [...outcome.results] }
+            : { ...outcome }
+          : outcome,
+      );
     }
   };
   const recordAttemptError = (error: unknown): void => {
@@ -797,8 +817,20 @@ async function drainQueuedEntry(
     });
     const results = isOutboundDeliveryResultArray(result) ? result : [];
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
+    const confirmedBatch =
+      Boolean(entry.cronRunReceipt) &&
+      failedOutcomes.length === 0 &&
+      results.length > 0 &&
+      resolveConfirmedDeliveryEvidence(
+        { results, payloadCount: entry.preparedBatch.sourcePayloadCount, payloadOutcomes },
+        entry,
+      );
     if (
       payloadOutcomes.some(hasMissingDeliveryIdentity) ||
+      (entry.cronRunReceipt &&
+        results.length > 0 &&
+        failedOutcomes.length === 0 &&
+        !confirmedBatch) ||
       (results.length === 0 &&
         // Reported failures carry dispatch evidence and own retry classification.
         // Adapter handoff alone cannot override a proven pre-send failure.
@@ -867,16 +899,8 @@ async function drainQueuedEntry(
         await owner.ack(
           results.length === 0 && typeof entry.completionRetention === "object"
             ? { suppressCompletionReceipt: true }
-            : entry.cronRunReceipt &&
-                hasConfirmedDeliveryEvidence(
-                  {
-                    results,
-                    payloadCount: entry.preparedBatch.sourcePayloadCount,
-                    payloadOutcomes,
-                  },
-                  entry,
-                )
-              ? { confirmedDelivery: true }
+            : entry.cronRunReceipt && confirmedBatch
+              ? { confirmedDelivery: confirmedBatch }
               : undefined,
         );
         postSendState = "acked";

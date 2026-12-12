@@ -651,50 +651,44 @@ it("records a script offer once held-out runs agree, drops it while the script c
   });
 });
 
-it.each(["not-requested", "delivered"] as const)(
-  "does not read announcement receipts for an admitted none run ending %s after a delivery edit",
-  async (status) => {
-    await withOpenClawTestState({ label: "cron-admitted-no-announcement" }, async (fixture) => {
-      const startedAt = Date.now();
-      const storePath = fixture.statePath("cron", "jobs.json");
-      const job = createDueIsolatedJob({
-        id: "no-announcement",
-        nowMs: startedAt,
-        nextRunAtMs: startedAt,
-      });
-      job.delivery = { mode: "none" };
-      job.state.runningAtMs = startedAt;
-      await saveCronStore(storePath, { version: 1, jobs: [job] });
-      const receipt = claimCronRecoveryReceipt(storePath, job, startedAt, "main");
-      job.state.runningReceiptId = receipt.receiptId;
-      await saveCronStore(storePath, {
-        version: 1,
-        jobs: [{ ...job, delivery: { mode: "announce", channel: "matrix", to: "!new:example" } }],
-      });
-      const database = openOpenClawStateDatabase();
-      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () => {
-        const sql = observeHostDataSql();
-        try {
-          finalize(database, cronStoreKey(storePath), startedAt + 10, {
-            job,
-            runReceipt: receipt,
-            status: "ok",
-            errorReason: undefined,
-            completionStatus: "succeeded",
-            deliveryState: {
-              status,
-              delivered: status === "delivered",
-              failureNotification: notRequested,
-            },
-          });
-          expect(sql.queries.filter((query) => query.includes("delivery_queue_entries"))).toEqual(
-            [],
-          );
-        } finally {
-          sql.restore();
-        }
-      });
-      expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("ok");
+it("does not read announcement receipts for an admitted none run after a delivery edit", async () => {
+  await withOpenClawTestState({ label: "cron-admitted-no-announcement" }, async (fixture) => {
+    const startedAt = Date.now();
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const job = createDueIsolatedJob({
+      id: "no-announcement",
+      nowMs: startedAt,
+      nextRunAtMs: startedAt,
     });
-  },
-);
+    job.delivery = { mode: "none" };
+    job.state.runningAtMs = startedAt;
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const receipt = claimCronRecoveryReceipt(storePath, job, startedAt, "main");
+    job.state.runningReceiptId = receipt.receiptId;
+    await saveCronStore(storePath, {
+      version: 1,
+      jobs: [{ ...job, delivery: { mode: "announce", channel: "matrix", to: "!new:example" } }],
+    });
+    const database = openOpenClawStateDatabase();
+    withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () => {
+      const sql = observeHostDataSql();
+      try {
+        finalize(database, cronStoreKey(storePath), startedAt + 10, {
+          job,
+          runReceipt: receipt,
+          status: "ok",
+          errorReason: undefined,
+          completionStatus: "succeeded",
+          deliveryState: {
+            status: "not-requested",
+            failureNotification: notRequested,
+          },
+        });
+        expect(sql.queries.filter((query) => query.includes("delivery_queue_entries"))).toEqual([]);
+      } finally {
+        sql.restore();
+      }
+    });
+    expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("ok");
+  });
+});

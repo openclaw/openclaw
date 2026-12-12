@@ -124,11 +124,32 @@ export function ackDeliveryInDatabase(
         preparedOutboundPayloads(current.preparedBatch),
         stateDir,
       );
+      const positive =
+        hasExpectedClaim && options?.suppressCompletionReceipt !== true
+          ? options?.confirmedDelivery
+          : undefined;
+      const canonicalTo = typeof positive === "object" ? positive.canonicalTo : undefined;
+      const custody = current.cronRunReceipt;
       const cronRunReceipt =
-        hasExpectedClaim &&
-        options?.confirmedDelivery === true &&
-        options.suppressCompletionReceipt !== true
-          ? current.cronRunReceipt
+        positive && custody
+          ? {
+              receiptId: custody.receiptId,
+              storeKey: custody.storeKey,
+              jobId: custody.jobId,
+              startedAtMs: custody.startedAtMs,
+              ...(custody.configRevision !== undefined
+                ? { configRevision: custody.configRevision }
+                : {}),
+              ...(custody.scheduleActivatedAtMs !== undefined
+                ? { scheduleActivatedAtMs: custody.scheduleActivatedAtMs }
+                : {}),
+              ...(typeof positive === "object" && positive.directDelivery
+                ? { directDelivery: true as const }
+                : {}),
+              ...(typeof canonicalTo === "string" && canonicalTo !== current.to
+                ? { resolvedTarget: { requestedTo: current.to, canonicalTo } }
+                : {}),
+            }
           : undefined;
       if (current.completionRetention && options?.suppressCompletionReceipt !== true) {
         completeLoadedDeliveryQueueEntryInDatabase(

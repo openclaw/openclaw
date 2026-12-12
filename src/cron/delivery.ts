@@ -14,8 +14,6 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
-import type { OutboundPayloadDeliveryOutcome } from "../infra/outbound/deliver-types.js";
-import { hasConfirmedDeliveryEvidence } from "../infra/outbound/delivery-completion.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
@@ -108,6 +106,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
         jobId: handle.jobId,
         startedAtMs: handle.startedAtMs,
         configRevision: handle.configRevision,
+        scheduleActivatedAtMs: params.completion?.job.state.scheduleActivatedAtMs ?? null,
       }
     : undefined;
   let recipientReached = false;
@@ -186,7 +185,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
     shouldRetryError: () => !recipientReached,
     run: async () => {
       const deliveredPayloads: ReplyPayload[] = [];
-      const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
+      let confirmed = false;
       await fence?.beforeAttempt();
       params.abortSignal.throwIfAborted();
       fence?.assertCurrent();
@@ -231,23 +230,8 @@ export async function sendCronAnnouncePayloadStrict(params: {
             }
           },
           onPayloadDeliveryOutcome: (outcome) => {
-            payloadOutcomes.push(outcome);
             if (outcome.status === "sent") {
               reachRecipient();
-            }
-            if (payloadOutcomes.length !== payloads.length) {
-              return;
-            }
-            const results = payloadOutcomes.flatMap((entry) =>
-              entry.status === "sent" ? entry.results : [],
-            );
-            if (
-              hasConfirmedDeliveryEvidence(
-                { payloadCount: payloads.length, payloadOutcomes, results },
-                delivery,
-              )
-            ) {
-              params.onDeliveryState?.("delivered");
             }
           },
           onDeliveredPayload: ({ hookContent, ...payload }) =>
@@ -274,6 +258,12 @@ export async function sendCronAnnouncePayloadStrict(params: {
         queueContext,
         params.sessionGeneration,
         params.admittedReasoning,
+        (batchConfirmed) => {
+          confirmed = batchConfirmed;
+          if (confirmed) {
+            params.onDeliveryState?.("delivered");
+          }
+        },
         cronRunReceipt,
       );
       if (durableMessageBatchMayHaveReachedRecipient(result)) {
@@ -296,7 +286,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
         throw result.error;
       }
       if (result.status === "sent") {
-        if (!hasConfirmedDeliveryEvidence(result, delivery)) {
+        if (!confirmed) {
           throw new Error(
             "The full automation result could not be confirmed as delivered. Check the destination before running the automation again to avoid duplicate messages.",
           );

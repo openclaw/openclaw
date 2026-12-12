@@ -115,6 +115,14 @@ function reportPayloadFailure(
 ) {
   params.onPayloadDeliveryOutcome?.(payloadFailure(error, overrides));
 }
+function reportSentPayload(
+  params: PayloadOutcomeSink,
+  results: OutboundDeliveryResult[],
+  index = 0,
+) {
+  params.onPayloadDeliveryOutcome?.({ index, status: "sent", results });
+  return results;
+}
 function deliveryFailure(
   message: string,
   error: Error,
@@ -399,7 +407,7 @@ describe("delivery-queue recovery", () => {
         routeFingerprint: "route-recovery",
       });
       await params.onDeliveryResult?.(deliveryResult);
-      return [deliveryResult];
+      return reportSentPayload(params, [deliveryResult]);
     });
     // Exercise settlement, not deadline expiry under host load. The pacing test
     // covers real recovery budget deferral with a controlled clock.
@@ -784,6 +792,7 @@ describe("delivery-queue recovery", () => {
         requiresProducerClaim: true,
         cronRunReceipt,
         preparedBatch,
+        ...(kind === "partial-id" ? { maxRetries: 1 } : {}),
       });
       await markDeliveryPlatformOutcomeUnknown(id, tmpDir(), originalClaimId);
       const leaseExpiry = (await loadPendingDeliveries(tmpDir()))[0]?.availableAt;
@@ -831,14 +840,27 @@ describe("delivery-queue recovery", () => {
       expect(deliver).not.toHaveBeenCalled();
       vi.setSystemTime(leaseExpiry + 1);
       const secondRun = await recover({ deliver });
-      expect(secondRun.result).toMatchObject({ recovered: 1, failed: 0 });
+      expect(secondRun.result).toMatchObject({
+        recovered: confirmed ? 1 : 0,
+        failed: confirmed ? 0 : 1,
+      });
       expect(reconcileUnknownSend).toHaveBeenCalledOnce();
       expect(deliver).not.toHaveBeenCalled();
-      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
-      expect(readQueuedEntry(tmpDir(), id).cronRunReceipt).toEqual(
-        confirmed ? cronRunReceipt : undefined,
-      );
-      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+      if (confirmed) {
+        expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
+        expect(readQueuedEntry(tmpDir(), id).cronRunReceipt).toEqual(cronRunReceipt);
+        expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+      } else {
+        expect(readOutboundQueueStatus(tmpDir(), id)).toBe("pending");
+        await expectPending({ id, recoveryState: "unknown_after_send" });
+        if (kind === "partial-id") {
+          vi.setSystemTime(leaseExpiry + 600_001);
+          expect((await recover({ deliver })).result).toMatchObject({ recovered: 0, failed: 1 });
+          expect(await loadPendingDeliveries(tmpDir())).toEqual([]);
+          expect(readOutboundQueueStatus(tmpDir(), id)).not.toBe("completed");
+          expect(deliver).not.toHaveBeenCalled();
+        }
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -864,7 +886,9 @@ describe("delivery-queue recovery", () => {
         { replyToId: null },
         params.deliveryProducerClaimId,
       );
-      return [{ channel: "demo-channel-a", messageId: "fenced-reconciled-message" }];
+      return reportSentPayload(params, [
+        { channel: "demo-channel-a", messageId: "fenced-reconciled-message" },
+      ]);
     });
     const { result } = await recover({ deliver });
     expect(result).toMatchObject({ recovered: 1, failed: 0 });
@@ -1018,7 +1042,9 @@ describe("delivery-queue recovery", () => {
           params.onPayloadDeliveryOutcome?.(failure);
           throw deliveryFailure("socket reset", transportError, [failure]);
         }
-        return [{ channel: "demo-channel-a", messageId: "recovered-final" }];
+        return reportSentPayload(params, [
+          { channel: "demo-channel-a", messageId: "recovered-final" },
+        ]);
       });
       await recover({ deliver });
       expect(deliver).toHaveBeenCalledTimes(outcome === "untyped" ? 0 : 1);
@@ -1130,7 +1156,7 @@ describe("delivery-queue recovery", () => {
         throw new Error("commit hook offline");
       },
     );
-    deliver = vi.fn().mockResolvedValue([result]);
+    deliver = vi.fn((params: SendParams) => reportSentPayload(params, [result]));
     const { result: summary } = await recover({ deliver });
     expect(summary).toEqual(RECOVERY_SUMMARY.recovered);
     expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
@@ -1148,7 +1174,7 @@ describe("delivery-queue recovery", () => {
     let recoveryStateAtAck: string | undefined;
     deliver = vi.fn(async (params: Parameters<DeliverFn>[0]) => {
       if (mode !== "zero-result-ack") {
-        return [{ channel: "demo-channel-a", messageId: "m1" }];
+        return reportSentPayload(params, [{ channel: "demo-channel-a", messageId: "m1" }]);
       }
       return suppressSend(id, params);
     });
@@ -1222,6 +1248,8 @@ describe("delivery-queue recovery", () => {
       await pruneOrphanedDeliveryQueueMedia({ stateDir: tmpDir() });
       expect(await fs.readFile(secondArtifact, "utf8")).toBe("second-audio");
       await params.onDeliveryResult?.(secondResult);
+      reportSentPayload(params, [firstResult], 0);
+      reportSentPayload(params, [secondResult], 1);
       return [firstResult, secondResult];
     });
     const { summary } = await recoverWithFaults({
