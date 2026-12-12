@@ -128,6 +128,7 @@ actor OutboxTransportState {
     var sendGate: OutboxTestGate?
     var historyGate: OutboxTestGate?
     var routeLeaseGate: OutboxTestGate?
+    var collaborationLease: OpenClawChatCollaborationRouteLease?
     var commandListGate: DeleteGate?
     let commandListStarted = DeleteGate()
     var sessionListGate: DeleteGate?
@@ -532,6 +533,10 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
             throw OutboxSendError()
         }
         return OpenClawChatSendResponse(runId: idempotencyKey, status: "accepted")
+    }
+
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        await self.state.collaborationLease
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
@@ -2475,6 +2480,48 @@ struct ChatViewModelOutboxTests {
         #expect(await store.loadCommands().isEmpty)
         #expect(await MainActor.run { vm.sessionKey } == (switchSession ? "other" : "main"))
         #expect(await MainActor.run { vm.input } == "keep the newer draft")
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `editing a suggestion preserves the active draft after the receipt`(switchChat: Bool) async throws {
+        let transport = OutboxTestTransport(healthy: true)
+        let gate = OutboxTestGate()
+        let vm = OpenClawChatViewModel(sessionKey: "agent:main:first", transport: transport)
+        defer { vm.detachTransport() }
+        func suggestion(_ state: String) -> OpenClawSessionSuggestion {
+            .init(
+                id: "s",
+                sessionKey: vm.sessionKey,
+                agentId: "main",
+                author: .init(id: "guest"),
+                text: "Proposal",
+                createdAt: 1,
+                state: state)
+        }
+        let offer = suggestion("pending")
+        let receipt = try JSONEncoder().encode(["suggestion": suggestion("edited")])
+        vm.sessionParticipation.suggestions.target = vm.currentSessionTarget
+        vm.sessionParticipation.suggestions.role = "owner"
+        vm.sessionParticipation.suggestions.apply(offer)
+        await transport.state.update {
+            $0.collaborationLease = .init(
+                routeID: UUID(),
+                methods: ["session.suggestions.resolve"],
+                userID: nil,
+                isCurrent: { true },
+                send: { _ in
+                    await gate.wait()
+                    return receipt
+                })
+        }
+        let edit = Task { await vm.resolveSessionSuggestion(offer, resolution: "edit") }
+        await gate.waitUntilStarted()
+        if switchChat { vm.switchSession(to: "agent:main:second") }
+        vm.input = "New text"
+        await gate.release()
+
+        #expect(await edit.value == !switchChat)
+        #expect(vm.input == (switchChat ? "New text" : "New text\n\nProposal"))
     }
 
     @Test func `definitive live-send rejection restores draft without queueing`() async throws {
