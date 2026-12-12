@@ -93,16 +93,16 @@ export function planCronJobMutation(
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
   } else {
-    const options: typeof mutation.options =
-      mutation.kind === "update" && isCronJobPausePatch(mutation.patch)
-        ? {
-            captured: false,
-            watchedCommandExited: mutation.options.watchedCommandExited,
-            offerOwnerProfileId: mutation.options.offerOwnerProfileId,
-            expectedOfferedOwner: mutation.options.expectedOfferedOwner,
-            requireOwnerReauthorization: mutation.options.requireOwnerReauthorization,
-          }
-        : mutation.options;
+    const pauseOnly = mutation.kind === "update" && isCronJobPausePatch(mutation.patch);
+    const options: typeof mutation.options = pauseOnly
+      ? {
+          captured: false,
+          watchedCommandExited: mutation.options.watchedCommandExited,
+          offerOwnerProfileId: mutation.options.offerOwnerProfileId,
+          expectedOfferedOwner: mutation.options.expectedOfferedOwner,
+          requireOwnerReauthorization: mutation.options.requireOwnerReauthorization,
+        }
+      : mutation.options;
     const validation = { ...options, defaultAgentId, cronConfig, configuredChannels };
     let previousJob: CronStoredJob | undefined;
     let nextJob: CronStoredJob;
@@ -375,7 +375,10 @@ export function planCronJobMutation(
         nextJob.state.oneShotEnded = true;
       }
     }
-    if (previousJob?.pluginCommand !== undefined) {
+    if (
+      previousJob?.pluginCommand !== undefined ||
+      (pauseOnly && !options.requireOwnerReauthorization)
+    ) {
       // Disable preserves the original envelope, requester authority, and attempt count.
       plan.job = nextJob;
       plan.created = false;

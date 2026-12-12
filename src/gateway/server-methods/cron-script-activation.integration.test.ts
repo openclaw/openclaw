@@ -230,6 +230,19 @@ it("runs a script copy only with the cloner’s authority across another operato
           expectedSource = (await cron.readJob(id))?.operatorSource;
           const resavedScopes = expectedSource?.source.snapshot.scopes;
           expect(resavedScopes).toEqual(["operator.write"]);
+          const staleStore = await loadCronStore(storePath);
+          const staleCopy = expectDefined(
+            staleStore.jobs.find((job) => job.id === id),
+            "script copy",
+          );
+          expectDefined(staleCopy.operatorSource, "narrow copy source").executionRevision = "stale";
+          await saveCronStore(storePath, staleStore);
+          await rpc(cloner, "cron.update", {
+            id,
+            patch: { ...settings, name: staleCopy.name, payload: staleCopy.payload },
+          });
+          expectedSource = (await cron.readJob(id))?.operatorSource;
+          expect(expectedSource?.source.snapshot.scopes).toEqual(resavedScopes);
           // Settings resends the unchanged target, wake mode and delivery with an edit.
           for (const [caller, everyMs] of [
             [manager, 90_000],

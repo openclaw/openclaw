@@ -457,6 +457,11 @@ export const cronHandlers: GatewayRequestHandlers = {
           nextJob.enabled = false;
         }
       }
+      keepExecutionSource ||=
+        sealed !== undefined &&
+        !currentJob.ownerTransferPending &&
+        patch.enabled === true &&
+        Object.keys(patch).length === 1;
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       const sourceBound = Boolean(
         client?.internal?.openclawIdPrincipal ||
@@ -465,17 +470,18 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
-      const renewScriptCopy =
-        currentJob.requiresOperatorSource &&
-        sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) &&
+      const authenticatedSave =
         !creatorScope &&
         isDirectGatewayUserClient(client) &&
         client?.internal?.authenticatedControlUi === true &&
+        (touchesToolRuntime || "name" in patch || "description" in patch || "displayName" in patch);
+      const renewScriptCopy =
+        authenticatedSave &&
+        currentJob.requiresOperatorSource &&
         currentJob.createdActor?.type === "human" &&
         currentJob.createdActor.source === "profile" &&
-        currentJob.createdActor.id === client.authenticatedUserProfile?.profileId &&
-        currentJob.ownerProfileId === client.authenticatedUserProfile?.profileId &&
-        (touchesToolRuntime || "name" in patch || "description" in patch || "displayName" in patch);
+        currentJob.createdActor.id === client?.authenticatedUserProfile?.profileId &&
+        currentJob.ownerProfileId === client?.authenticatedUserProfile?.profileId;
       const captureSource =
         requiresStreamExec ||
         takingOwnership ||
@@ -483,7 +489,8 @@ export const cronHandlers: GatewayRequestHandlers = {
           ? renewScriptCopy ||
             resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
               resolveCronOperatorExecutionRevision(currentJob)
-          : creatorScope ||
+          : authenticatedSave ||
+            creatorScope ||
             (!sealed &&
               (patch.enabled === true ||
                 (nextJob.payload.kind === "script" || nextJob.trigger !== undefined
@@ -548,7 +555,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         } else {
           operatorCapture = retainCronControlSource({
             job: currentJob,
-            patch,
+            nextJob,
             capture: operatorCapture,
             context,
           });

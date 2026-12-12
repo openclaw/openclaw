@@ -4,9 +4,12 @@ import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
 import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
-import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
+import {
+  resolveCronOperatorExecutionRevision,
+  resolveCronScriptCopyEditRevision,
+} from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
-import type { CronJobPatch, CronStoredJob } from "../cron/types.js";
+import type { CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
@@ -183,7 +186,7 @@ type CronSourceCapture = {
 /** Timing controls retain the task's requester; they never promote its code to the editing admin. */
 export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
-  patch: CronJobPatch;
+  nextJob: CronStoredJob;
   capture: T;
   context: GatewayRequestContext;
 }): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent"> {
@@ -192,19 +195,10 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (!previous) {
     return params.capture;
   }
-  const processDefinition =
-    params.patch.schedule !== undefined &&
-    (params.job.schedule.kind === "stream" ||
-      params.patch.schedule.kind === "stream" ||
-      ((params.job.schedule.kind === "on-exit" || params.patch.schedule.kind === "on-exit") &&
-        !isDeepStrictEqual(params.job.schedule, params.patch.schedule)));
-  // Script copies reach fresh capture only for effective executable changes.
   const controlOnly =
-    !params.job.requiresOperatorSource &&
-    !processDefinition &&
-    Object.keys(params.patch).every((key) =>
-      ["schedule", "enabled", "description", "displayName"].includes(key),
-    );
+    (params.job.requiresOperatorSource || params.job.name === params.nextJob.name) &&
+    resolveCronScriptCopyEditRevision(params.job, params.nextJob) ===
+      resolveCronOperatorExecutionRevision(params.job);
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
     !participantControl &&

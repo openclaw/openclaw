@@ -88,7 +88,7 @@ it.each([false, true])(
       ]) {
         const control = retainCronControlSource({
           job,
-          patch: { enabled: true },
+          nextJob: { ...job, enabled: true },
           context,
           capture: { operatorSource: fresh ? { ...source, snapshot: fresh } : undefined },
         });
