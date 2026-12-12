@@ -380,7 +380,7 @@ async function routeReplyOperation(
           placement.invalid ||
           placement.targets.length > 1 ||
           placement.threads.length > 1 ||
-          placement.channels.some((channel) => channel !== channelId)
+          placement.channels.some((reported) => reported !== channelId)
         ) {
           return undefined;
         }
