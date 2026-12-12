@@ -23,7 +23,7 @@ import { toErrorObject } from "./errors.js";
 import { resolveExecutableFromPathEnv } from "./executable-path.js";
 import { retryAsync } from "./retry.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
-import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { resolveRuntimeWorkerEnv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import {
   isTransientTailscaleStatusError,
   parsePossiblyNoisyJsonObject,
@@ -217,6 +217,7 @@ async function startTailscaleRouteOwner(
     fileURLToPath(workerUrl),
     [TAILSCALE_ROUTE_OWNER_ARG, JSON.stringify({ argv })],
     {
+      env: resolveRuntimeWorkerEnv(workerUrl, process.env),
       execArgv,
       detached: process.platform !== "win32",
       stdio: ["ignore", "ignore", "pipe", "ipc"],

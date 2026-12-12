@@ -15,8 +15,8 @@ import type {
 export function clearRetargetedCronDeliveryAccount(
   delivery: CronDelivery | CronFailureAlert | false | undefined,
   patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
-  before: Partial<Pick<CronDelivery, "mode" | "channel">> | null,
-  after: Partial<Pick<CronDelivery, "mode" | "channel">> | null,
+  before: Pick<CronDelivery, "channel"> | null,
+  after: Pick<CronDelivery, "channel"> | null,
 ): boolean {
   if (
     delivery &&
@@ -24,9 +24,9 @@ export function clearRetargetedCronDeliveryAccount(
     patch &&
     !("accountId" in patch) &&
     ("channel" in patch || "to" in patch) &&
-    before?.mode === "announce" &&
-    after?.mode === "announce" &&
+    before?.channel &&
     before.channel !== "last" &&
+    after?.channel &&
     after.channel !== "last" &&
     before.channel !== after.channel
   ) {

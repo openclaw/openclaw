@@ -198,6 +198,16 @@ export function forEachTrackedWorker(visit: (script: string, poolId?: number) =>
   trackedWorkers.workers.forEach((source) => visit(source.script, source.poolId));
 }
 
+export function findTrackedWorker(threadId: number) {
+  pruneExitedWorkers();
+  for (const [worker, source] of trackedWorkers.workers) {
+    if (worker.threadId === threadId) {
+      return { worker, script: source.script, retiring: source.retirementReason !== undefined };
+    }
+  }
+  return undefined;
+}
+
 /** Pool identity follows its live Workers without retaining the pool itself. */
 export function attributeWorkerToPool(
   worker: WorkerCpuHandle,
