@@ -19,6 +19,9 @@ import {
 } from "./host-paths.js";
 import { formatPodmanNetworkBlockedMessage, getBlockedNetworkModeReason } from "./network-mode.js";
 
+const ROOT_HOME = "/root";
+const ROOT_HOME_WORKSPACE = "/root/.openclaw/workspace";
+
 // Targeted denylist: host paths that should never be exposed inside sandbox containers.
 const BLOCKED_HOST_PATHS = [
   "/etc",
@@ -26,7 +29,7 @@ const BLOCKED_HOST_PATHS = [
   "/proc",
   "/sys",
   "/dev",
-  "/root",
+  ROOT_HOME,
   "/boot",
   // Directories that commonly contain (or alias) the Docker socket.
   "/run",
@@ -92,19 +95,42 @@ function parseBindSourcePath(bind: string): string {
  * - binds that cover the system root (mounting "/" is never safe)
  * - non-absolute source paths (relative / volume names) because they are hard to validate safely
  */
-export function getBlockedBindReason(bind: string): BlockedBindReason | null {
+export function getBlockedBindReason(
+  bind: string,
+  allowedRoots?: readonly string[],
+): BlockedBindReason | null {
   const sourceRaw = parseBindSourcePath(bind);
   if (!isSandboxHostPathAbsolute(sourceRaw)) {
     return { kind: "non_absolute", sourcePath: sourceRaw };
   }
   const normalized = normalizeSandboxHostPath(sourceRaw);
-  const blockedHostPaths = getBlockedHostPaths();
+  let blockedHostPaths = getBlockedHostPaths();
+  let canonical: string | undefined;
+  if (
+    isPathInsidePolicyPath(ROOT_HOME_WORKSPACE, normalized) &&
+    !sourceRaw.split("/").includes("..") &&
+    resolveRequiredHomeDir() === ROOT_HOME
+  ) {
+    const resolvedSource = resolveSandboxHostPathViaExistingAncestor(normalized);
+    canonical = resolvedSource;
+    if (
+      isPathInsidePolicyPath(ROOT_HOME_WORKSPACE, resolvedSource) &&
+      (allowedRoots === undefined ||
+        allowedRoots.some(
+          (root) =>
+            isPathInsidePolicyPath(root, normalized) &&
+            isPathInsidePolicyPath(root, resolvedSource),
+        ))
+    ) {
+      blockedHostPaths = blockedHostPaths.filter((blocked) => blocked !== ROOT_HOME);
+    }
+  }
   const directReason = getBlockedReasonForSourcePath(normalized, blockedHostPaths);
   if (directReason) {
     return directReason;
   }
 
-  const canonical = resolveSandboxHostPathViaExistingAncestor(normalized);
+  canonical ??= resolveSandboxHostPathViaExistingAncestor(normalized);
   if (canonical !== normalized) {
     return getBlockedReasonForSourcePath(canonical, blockedHostPaths);
   }
@@ -240,7 +266,11 @@ function getReservedTargetReason(bind: string): BlockedBindReason | null {
   return null;
 }
 
-function formatBindBlockedError(params: { bind: string; reason: BlockedBindReason }): Error {
+function formatBindBlockedError(params: {
+  bind: string;
+  reason: BlockedBindReason;
+  allowedRoots?: string[];
+}): Error {
   if (params.reason.kind === "non_absolute") {
     return new Error(
       `Sandbox security: bind mount "${params.bind}" uses a non-absolute source path ` +
@@ -261,10 +291,13 @@ function formatBindBlockedError(params: { bind: string; reason: BlockedBindReaso
     );
   }
   const verb = params.reason.kind === "covers" ? "covers" : "targets";
+  const workspaceHint = params.allowedRoots?.length
+    ? `Use a path inside an allowed workspace (${params.allowedRoots.join(", ")}).`
+    : "Use a project-specific path instead.";
   return new Error(
     `Sandbox security: bind mount "${params.bind}" ${verb} blocked path "${params.reason.blockedPath}". ` +
       "Mounting system directories, credential paths, or Docker socket paths into sandbox containers is not allowed. " +
-      "Use project-specific paths instead (e.g. /home/user/myproject).",
+      workspaceHint,
   );
 }
 
@@ -288,9 +321,9 @@ function validateBindMounts(
     }
 
     // Checks both lexical and canonical sources against blocked paths.
-    const blocked = getBlockedBindReason(bind);
+    const blocked = getBlockedBindReason(bind, allowedRoots);
     if (blocked) {
-      throw formatBindBlockedError({ bind, reason: blocked });
+      throw formatBindBlockedError({ bind, reason: blocked, allowedRoots });
     }
 
     if (!options?.allowReservedContainerTargets) {

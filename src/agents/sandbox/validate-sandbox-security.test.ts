@@ -1,8 +1,11 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as boundaryPath from "../../infra/boundary-path.js";
 import { withEnv } from "../../test-utils/env.js";
+import { resolveSandboxConfigForAgent } from "./config.js";
+import { buildSandboxCreateArgs } from "./container-allocation.js";
 import { validateNetworkMode, validateSandboxSecurity } from "./validate-sandbox-security.js";
 
 type SandboxSecurityConfig = Parameters<typeof validateSandboxSecurity>[0];
@@ -72,6 +75,67 @@ describe("credential binds", () => {
     });
   });
 });
+
+describe.runIf(process.platform !== "win32")(
+  "sandbox create args for a root-home workspace",
+  () => {
+    const workspace = "/root/.openclaw/workspace";
+    const createArgs = (source: string, allowExternal = false, allowedRoot = workspace) =>
+      buildSandboxCreateArgs({
+        name: "root-workspace-test",
+        scopeKey: "root-workspace-test",
+        cfg: {
+          ...resolveSandboxConfigForAgent().docker,
+          binds: [`${source}:/data:ro`],
+          dangerouslyAllowExternalBindSources: allowExternal,
+        },
+        bindSourceRoots: [allowedRoot],
+      });
+
+    it("accepts a bind inside the workspace when /root is the Gateway home", () => {
+      withEnv({ HOME: "/root", OPENCLAW_HOME: undefined }, () => {
+        expect(() => createArgs(`${workspace}/data`)).not.toThrow();
+      });
+    });
+
+    it("blocks /root workspace binds when the Gateway home is elsewhere", () => {
+      withEnv({ HOME: "/home/bob", OPENCLAW_HOME: undefined }, () => {
+        expect(() => createArgs(`${workspace}/data`)).toThrow('blocked path "/root"');
+      });
+    });
+
+    it("keeps credentials and workspace parents blocked even with external binds enabled", () => {
+      withEnv({ HOME: "/root", OPENCLAW_HOME: undefined }, () => {
+        for (const source of ["/root/.ssh", "/root/.aws", "/root/.openclaw", "/root"]) {
+          expect(() => createArgs(source, true)).toThrow('blocked path "/root"');
+        }
+        expect(() => createArgs("/root/.ssh")).toThrow(
+          `Use a path inside an allowed workspace (${workspace}).`,
+        );
+        expect(() => createArgs(`${workspace}/data`, true, "/srv/workspace")).toThrow(
+          'blocked path "/root"',
+        );
+      });
+    });
+
+    it("blocks a workspace source that resolves outside the workspace", () => {
+      const source = `${workspace}/alias/data`;
+      const realResolve = boundaryPath.resolvePathViaExistingAncestorSync;
+      const resolve = vi
+        .spyOn(boundaryPath, "resolvePathViaExistingAncestorSync")
+        .mockImplementation((candidate) =>
+          candidate === source ? "/srv/outside/data" : realResolve(candidate),
+        );
+      try {
+        withEnv({ HOME: "/root", OPENCLAW_HOME: undefined }, () => {
+          expect(() => createArgs(source, true)).toThrow('blocked path "/root"');
+        });
+      } finally {
+        resolve.mockRestore();
+      }
+    });
+  },
+);
 
 describe("validateBindMounts", () => {
   it.runIf(process.platform !== "win32")(

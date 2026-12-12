@@ -5,7 +5,7 @@ import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SandboxDockerSettings } from "../config/types.sandbox.js";
-import { withEnvAsync } from "../test-utils/env.js";
+import { withEnv, withEnvAsync } from "../test-utils/env.js";
 import {
   collectSandboxDangerousConfigFindings,
   collectSandboxDockerNoopFindings,
@@ -85,6 +85,27 @@ describe("security audit sandbox docker config", () => {
       );
     }
   });
+
+  it.runIf(process.platform !== "win32")(
+    "reports blocked root binds, not the root-home workspace",
+    () => {
+      withEnv({ HOME: "/root", OPENCLAW_HOME: undefined }, () => {
+        const findings = collect(
+          sandboxConfig({
+            binds: ["/root/.openclaw/workspace/data:/data:ro", "/root/.ssh:/ssh:ro"],
+          }),
+        );
+        expect(
+          findings.filter(({ checkId }) => checkId === "sandbox.dangerous_bind_mount"),
+        ).toEqual([
+          finding("dangerous_bind_mount", {
+            severity: "critical",
+            detail: expect.stringContaining("/root/.ssh:/ssh:ro"),
+          }),
+        ]);
+      });
+    },
+  );
 });
 
 it.each([
