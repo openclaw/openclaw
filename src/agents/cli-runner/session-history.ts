@@ -840,7 +840,7 @@ export async function loadCliSessionPromptContext(
       : undefined
     : handoff?.context;
   const resume = {
-    freshForkImageContext: loaded?.images.length ? handoff?.freshForkImageContext : undefined,
+    freshForkImageContext: loaded ? handoff?.freshForkImageContext : undefined,
     resumeContext:
       loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)
         ? [imageContext, "[Some requester images could not be included.]"]

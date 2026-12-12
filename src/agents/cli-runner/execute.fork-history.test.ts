@@ -55,8 +55,20 @@ it.for([
       sessionId: "parent",
       storePath: path.join(dir, "openclaw-agent.sqlite"),
     };
-    const parentEntry = { sessionId: parent.sessionId, updatedAt: 1 };
+    const native = { sessionId: "native-parent", resumeCheckpointId: "checkpoint" };
+    const parentEntry = {
+      sessionId: parent.sessionId,
+      updatedAt: 1,
+      cliSessionBindings: { "claude-cli": native },
+    };
     await upsertSessionEntryCore(parent, parentEntry);
+    await persistCliAssistantTranscript({
+      runParams: { ...context.params, ...parent, persistAssistantTranscript: true },
+      text: "checkpoint",
+      modelId: "sonnet",
+      stopReason: "stop",
+      nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
+    });
     const images = await Promise.all(
       [
         { r: 255, g: 0, b: 0 },
@@ -92,15 +104,19 @@ it.for([
     });
     assert(fork.status === "created");
     const target = { ...parent, sessionKey, sessionId: fork.transcript.sessionId };
+    const binding = forkCliSessionBindings(parentEntry, () => true)?.["claude-cli"];
+    assert(binding?.forkNextResume);
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
     if (missing) {
       await fs.unlink(images[1]!.path);
     }
-    const load = () =>
+    const load = (nativeSessionId?: string) =>
       loadCliSessionPromptContext({
         ...context.params,
         ...target,
         sessionTarget: target,
+        nativeSessionId,
+        cliSessionBinding: binding,
         rawTranscriptReseedReason: "message-policy",
         allowRawTranscriptReseed: true,
         forkRequesterUserEntryId: opener,
@@ -144,6 +160,31 @@ it.for([
       expect(execute.mock.lastCall?.[0].promptContext?.appendContext).toContain(
         "Attached screenshots in order: none. Other numbered screenshots are unavailable.",
       );
+      Object.assign(context, await load(binding.sessionId));
+      context.openClawHistoryPrompt = context.params.prompt;
+      context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
+      context.params.forkCliSessionOnResume = true;
+      await runCliRecovery({
+        context,
+        executeAttempt: async (sessionId, options) => {
+          if (sessionId) {
+            throw new FailoverError("cannot resume fork", { reason: "session_expired" });
+          }
+          return executePreparedCliRun(context, undefined, {
+            ...options,
+            forkImages: context.forkImages,
+          });
+        },
+        finishAttempt: async () => ({ meta: { durationMs: 0 } }),
+      });
+      expect(execute.mock.lastCall?.[0].promptContext?.prependContext).toContain(
+        "Use these instead",
+      );
+      expect(execute.mock.lastCall?.[0].promptContext?.appendContext).toContain(
+        "Attached screenshots in order: none. Other numbered screenshots are unavailable.",
+      );
+      context.reusableCliSession = { mode: "none" };
+      context.params.forkCliSessionOnResume = false;
       Object.assign(
         context,
         await prepareCliSessionHistoryInput({
