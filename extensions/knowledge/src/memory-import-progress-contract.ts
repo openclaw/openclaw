@@ -446,7 +446,11 @@ function workspaceDateEvidence(
       }
       if (tag && !words(outside) && gap.startsWith(",") && gap.endsWith(",")) {
         const phrase = gap.slice(1, -1).trim();
-        if (!phrase || separatesEvents.test(phrase) || dateMentions(phrase, calendar).length) {
+        const modifiers = phrase.split(/\band\b/u);
+        if (
+          modifiers.some((part) => !words(part) || separatesEvents.test(part)) ||
+          dateMentions(phrase, calendar).length
+        ) {
           continue;
         }
         const parsed = tag(phrase);
