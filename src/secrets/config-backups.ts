@@ -9,7 +9,10 @@ import { migrateLegacyOpenAICodexProvider } from "../commands/doctor/shared/lega
 import { listLegacyChannelCredentialMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tier-eval.js";
 import { listLegacyTtsConfigMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tts.js";
 import { listLegacyWebConfigMoves } from "../commands/doctor/shared/legacy-web-tools-migrate.js";
-import { planProviderRenames } from "../commands/doctor/shared/provider-rename.js";
+import {
+  planProviderRenames,
+  type ProviderRename,
+} from "../commands/doctor/shared/provider-rename.js";
 import { ConfigBackupInspectionError, rewriteConfigBackups } from "../config/backup-rotation.js";
 import { isInternalIncludeWriteTarget, resolveConfigIncludeWritePath } from "../config/includes.js";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
@@ -198,17 +201,17 @@ export function parseSecretsConfigBackup(
         resolveDiscoveredChannelSetupPromotionSurface(key, liveConfig, manifestRegistry),
     });
     if (isRecord(config.talk)) {
-      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<
-        typeof import("../../extensions/elevenlabs/doctor-contract-api.js")
-      >({ dirName: "elevenlabs", artifactCandidates: ["doctor-contract-api.js"] });
+      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
+        migrateElevenLabsLegacyTalkConfig(raw: typeof config, move: typeof onMove): void;
+      }>({ dirName: "elevenlabs", artifactCandidates: ["doctor-contract-api.js"] });
       owner?.migrateElevenLabsLegacyTalkConfig(config, onMove);
     }
     const voiceCallPath = ["plugins", "entries", "voice-call", "config"];
     const voiceCall = getPath(config, voiceCallPath);
     if (isRecord(voiceCall)) {
-      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<
-        typeof import("../../extensions/voice-call/doctor-contract-api.js")
-      >({ dirName: "voice-call", artifactCandidates: ["doctor-contract-api.js"] });
+      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
+        migrateVoiceCallLegacyConfigInput(params: { value: unknown; onMove: typeof onMove }): void;
+      }>({ dirName: "voice-call", artifactCandidates: ["doctor-contract-api.js"] });
       owner?.migrateVoiceCallLegacyConfigInput({
         value: voiceCall,
         onMove: (source, target) =>
@@ -216,9 +219,9 @@ export function parseSecretsConfigBackup(
       });
     }
     if (getPath(config, ["models", "providers", "ollama"])) {
-      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<
-        typeof import("../../extensions/ollama/doctor-contract-api.js")
-      >({ dirName: "ollama", artifactCandidates: ["doctor-contract-api.js"] });
+      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
+        providerRenames: readonly ProviderRename[];
+      }>({ dirName: "ollama", artifactCandidates: ["doctor-contract-api.js"] });
       for (const { from, to } of planProviderRenames(config, owner?.providerRenames ?? [])) {
         onMove(["models", "providers", from], ["models", "providers", to]);
       }
