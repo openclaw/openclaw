@@ -682,31 +682,32 @@ export async function deliverOutboundPayloadsCore(
           if (content === "") {
             caption = permanent ? "rejected" : "missing";
           }
-          const parts = receipt?.parts;
+          const media = receipt?.parts.filter((part) => part.kind === "media");
           if (
             !mediaResults &&
-            parts?.[0] &&
-            parts.length <= payloadSummary.mediaUrls.length &&
+            receipt &&
+            media?.[0] &&
+            media.length <= payloadSummary.mediaUrls.length &&
             (!permanent ||
               (attemptedMediaCount !== undefined &&
                 Number.isSafeInteger(attemptedMediaCount) &&
-                attemptedMediaCount >= parts.length &&
-                (attemptedMediaCount > parts.length || caption === "rejected") &&
+                attemptedMediaCount >= media.length &&
+                (attemptedMediaCount > media.length || caption === "rejected") &&
                 attemptedMediaCount <= payloadSummary.mediaUrls.length)) &&
-            parts.every(
+            receipt.parts.every(
               (part, index) =>
-                part.kind === "media" &&
+                (part.kind === "media" || part.kind === "text") &&
                 part.index === index &&
                 isConcreteDeliveryMessageId(part.platformMessageId),
             )
           ) {
             payloadEvidence.placement.observe({
               channel,
-              messageId: parts[0].platformMessageId,
+              messageId: media[0].platformMessageId,
               receipt,
             });
             const placement = payloadEvidence.placement.snapshot(preparedTarget.threadId);
-            mediaResults = parts.map(() => placement);
+            mediaResults = media.map(() => placement);
             if (permanent && attemptedMediaCount !== undefined) {
               while (mediaResults.length < attemptedMediaCount) {
                 mediaResults.push("rejected");

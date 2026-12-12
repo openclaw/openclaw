@@ -198,6 +198,7 @@ describe("prepared reply routing", () => {
     "refused-album",
     "refused-caption",
     "receipt-other-room",
+    "accepted-caption",
     "album-caption",
     "no-id-other",
     "no-id-matching",
@@ -211,7 +212,7 @@ describe("prepared reply routing", () => {
       mode === "refused-caption";
     const album = mode === "album-caption";
     const noId = mode === "no-id-other" || mode === "no-id-matching";
-    if (permanent) {
+    if (permanent || mode === "accepted-caption") {
       files.push("https://example.invalid/three.png");
     }
     const caption = album ? "x".repeat(1200) : "Results";
@@ -238,8 +239,12 @@ describe("prepared reply routing", () => {
             : results,
         kind: "media",
       });
+      if (mode === "accepted-caption" || mode === "refused-album") {
+        receipt.parts.push({ kind: "text", platformMessageId: "caption", index: 1 });
+        receipt.platformMessageIds.push("caption");
+      }
       throw createChannelPartialDeliveryError(refused(), {
-        messageIds: results.map((result) => result.messageId),
+        messageIds: receipt.platformMessageIds,
         visibleReplySent: true,
         content: mode === "split-caption" || mode === "refused-caption" || album ? "" : caption,
         attemptedMediaCount:
@@ -278,7 +283,11 @@ describe("prepared reply routing", () => {
         return accepted;
       },
       sendPayload:
-        mode === "group" || mode === "receipt-other-room" || album || permanent
+        mode === "group" ||
+        mode === "accepted-caption" ||
+        mode === "receipt-other-room" ||
+        album ||
+        permanent
           ? async ({ onDeliveryResult }) => first(onDeliveryResult)
           : undefined,
       sendMedia:
@@ -344,6 +353,7 @@ describe("prepared reply routing", () => {
         "split-caption": [room],
         "album-caption": [room, room],
         "receipt-other-room": [undefined, undefined],
+        "accepted-caption": [room, undefined, undefined],
         fallback: [],
         reorder: [undefined, room],
         "permanent-group": [room, "rejected", undefined],
