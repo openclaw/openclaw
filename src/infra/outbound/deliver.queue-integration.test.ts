@@ -123,7 +123,7 @@ describe("durable outbound queue delivery", () => {
 
   it("keeps a retained delivery pending when its best-effort pre-send marker fails", async () => {
     const deliveryIntentId = "cron-direct-delivery:v1:before-send";
-    const sendMatrix = vi.fn().mockResolvedValue({ messageId: "recovered" });
+    const sendMatrix = vi.fn(async (_to: string, text: string) => ({ messageId: text }));
     const status = () =>
       getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir);
     const recover = () =>
@@ -131,20 +131,23 @@ describe("durable outbound queue delivery", () => {
         stateDir: tmpDir,
         deliver: (params) => deliverOutboundPayloads({ ...params, deps: { matrix: sendMatrix } }),
       });
-    const marker = vi
-      .spyOn(queueStorage, "markDeliveryPlatformSendAttemptStarted")
-      .mockRejectedValue(new Error("marker unavailable"));
+    const marker = vi.spyOn(queueStorage, "markDeliveryPlatformSendAttemptStarted");
     try {
+      marker.mockRejectedValueOnce(new Error("marker unavailable"));
       await expect(
         deliverMatrix({
-          payloads: [{ text: "scheduled result" }],
+          payloads: [{ text: "first" }, { text: "second" }],
           deps: { matrix: sendMatrix },
           deliveryIntentId,
+          bestEffort: true,
+          reusePendingDeliveryIntent: true,
           queuePolicy: "best_effort",
           completionRetention: boundedCronCompletionRetention,
         }),
       ).rejects.toThrow("marker unavailable");
       expect(status()).toBe("pending");
+      expect(sendMatrix).not.toHaveBeenCalled();
+      marker.mockRejectedValueOnce(new Error("marker unavailable"));
       await recover();
       expect(marker).toHaveBeenCalledTimes(2);
       expect(status()).toBe("pending");
@@ -154,7 +157,7 @@ describe("durable outbound queue delivery", () => {
     }
 
     await recover();
-    expect(sendMatrix).toHaveBeenCalledOnce();
+    expect(sendMatrix.mock.calls.map(([, text]) => text)).toEqual(["first", "second"]);
     expect(status()).toBe("completed");
   });
 

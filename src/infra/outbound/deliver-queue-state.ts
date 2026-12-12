@@ -288,7 +288,10 @@ export async function persistQueuedPreSendState(
     return "marked";
   } catch (markErr: unknown) {
     if (params.queuePolicy === "required") {
-      throw markErr;
+      throw new OutboundDeliveryError(formatErrorMessage(markErr), {
+        cause: markErr,
+        stage: "queue",
+      });
     }
     log.warn(
       `failed to mark queued delivery ${owner.queueId} as platform-send-attempt-started; removing replay intent before best-effort send: ${formatErrorMessage(markErr)}`,
