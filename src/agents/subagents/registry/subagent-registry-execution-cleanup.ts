@@ -26,7 +26,6 @@ import {
   getSubagentRunsForChildSession,
   subagentRuns,
 } from "./subagent-registry-memory.js";
-import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
@@ -223,15 +222,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
   }
 }
 
-/** Capture controller topology once for a synchronous cancellation selection. */
 export function captureSubagentRetainedWork() {
-  const children = new Map<string, SubagentRunRecord[]>();
-  for (const entry of subagentRuns.values()) {
-    const key = resolveControllerSessionKey(entry);
-    const group = children.get(key) ?? [];
-    group.push(entry);
-    children.set(key, group);
-  }
   const hasRetainedWork = (entry: SubagentRunRecord, visited = new Set<string>()): boolean => {
     if (visited.has(entry.runId)) {
       return false;
@@ -250,7 +241,9 @@ export function captureSubagentRetainedWork() {
         sessionId: entry.childSessionIdentity?.sessionId,
         agentId: entry.childAgentId,
       }).owners.length > 0 ||
-      (children.get(entry.childSessionKey) ?? []).some((child) => hasRetainedWork(child, visited))
+      subagentRuns.readLookup
+        .selectControllers(new Set([entry.childSessionKey]))
+        .some((id) => hasRetainedWork(subagentRuns.get(id)!, visited))
     );
   };
   return (entry: SubagentRunRecord) => hasRetainedWork(entry);
