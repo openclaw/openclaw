@@ -75,15 +75,19 @@ const REVIEWED_CRITICAL_FINDING_LIMITS = new Map<string, number>([
   ["source:@openclaw/voice-call:dangerous-exec:src/webhook/tailscale.ts", 1],
 ]);
 
-const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, string>([
+const REVIEWED_CRITICAL_FINDING_CONTENT_SHA256 = new Map<string, readonly string[]>([
   [
     "setup:@openclaw/imessage:dangerous-exec:dist/.setup/sanitize-outbound-<hash>.mjs",
-    "34833261f1e012015e6e28f35903d78f77efcfdac68f924310b8a3761264878b",
+    ["34833261f1e012015e6e28f35903d78f77efcfdac68f924310b8a3761264878b"],
   ],
-  // The 2026.11.13 File Transfer activation fix changes the bundle but not the worker spawn path.
+  // The 2026.11.13 File Transfer activation fix and the 2026.12.12-beta.2 creation-source
+  // backport (#215736) change the bundle but not the worker spawn path.
   [
     "setup:@openclaw/openshell-sandbox:dangerous-exec:dist/.setup/worker-cli-<hash>.mjs",
-    "73d435cea904b94edeb728818251ed063c462b34fc4c2489c5fc2d0731d8702c",
+    [
+      "73d435cea904b94edeb728818251ed063c462b34fc4c2489c5fc2d0731d8702c",
+      "821333918406aeeb08e0668c11c58b641b32470efe722031db3bea103e3311cc",
+    ],
   ],
 ]);
 
@@ -350,7 +354,8 @@ export function scanPluginNpmArtifactSecurity(params: {
       : REVIEWED_CRITICAL_FINDING_CONTENT_SHA256.get(key);
     if (
       count > (reviewedLimit ?? 0) ||
-      (reviewedContentSha256 !== undefined && finding.contentSha256 !== reviewedContentSha256)
+      (reviewedContentSha256 !== undefined &&
+        !reviewedContentSha256.includes(finding.contentSha256))
     ) {
       unexpected.push(finding);
     }

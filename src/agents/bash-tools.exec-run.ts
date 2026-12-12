@@ -336,7 +336,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         throw new Error(
           [
             "exec host=sandbox requires a sandbox runtime for this session.",
-            'Enable sandbox mode (`agents.defaults.sandbox.mode="non-main"` or `"all"`) or use host=auto/gateway/node.',
+            "This session is not sandboxed under the current sandbox mode.",
+            'Enable sandbox mode (`agents.defaults.sandbox.mode="all"`, or `agents.entries.<id>.sandbox.mode="all"` for an agent override) or set tools.exec.host to "gateway" with approvals (`tools.exec.mode="ask"`).',
           ].join("\n"),
         );
       }
