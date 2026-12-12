@@ -2,6 +2,7 @@ import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sour
 import { recordCronDashboardReadOrigin } from "../cron-creator-authority-grant.js";
 import { withRepositoryChatDispatch } from "../repository-dispatch.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
+import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
 
 /** External input carries only its current caller's capabilities into execution. */
 export function runChatSendExternalDispatch<T>(
@@ -20,7 +21,11 @@ export function runChatSendExternalDispatch<T>(
           params.admission.activeRunAbort.controller.signal,
         )
       : dispatch();
-  const assertRepositoryCurrent = externalAuthorityAdmission && assertDashboardReadCurrent;
+  const assertRepositoryCurrent =
+    params.request.goalContinuation && isDirectGatewayUserClient(params.client)
+      ? params.admission.operatorAuthority &&
+        (() => params.admission.activeRunAbort.controller.signal.throwIfAborted())
+      : externalAuthorityAdmission && assertDashboardReadCurrent;
   return assertRepositoryCurrent
     ? withRepositoryChatDispatch(
         {
