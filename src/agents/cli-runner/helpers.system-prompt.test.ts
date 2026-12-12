@@ -109,9 +109,7 @@ describe("buildCliAgentSystemPrompt", () => {
         modelDisplay: "test/model",
       });
 
-      expect(
-        prompt.includes("For explicit plugin/skill search/install or missing capability"),
-      ).toBe(available);
+      expect(prompt.includes("follow the ClawHub skill when available")).toBe(available);
     },
   );
 
@@ -124,7 +122,7 @@ describe("buildCliAgentSystemPrompt", () => {
     });
 
     expect(prompt).toContain("No OpenClaw tool list is injected");
-    expect(prompt).not.toContain("Approval-pending:");
+    expect(prompt).not.toContain("## Exec Approvals");
   });
 
   it("distinguishes the CLI working directory from the agent workspace", async () => {
@@ -157,7 +155,7 @@ describe("buildCliAgentSystemPrompt", () => {
     });
 
     expect(prompt).toContain("## Bootstrap Pending");
-    expect(prompt).toContain("Can finish BOOTSTRAP.md here: do it.");
+    expect(prompt).toContain("If you can finish BOOTSTRAP.md in this run, do it.");
   });
 
   it("renders limited bootstrap guidance when the run cannot complete bootstrap", async () => {

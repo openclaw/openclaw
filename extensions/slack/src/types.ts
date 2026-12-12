@@ -41,7 +41,7 @@ type SlackMessageBase = Omit<
 export interface SlackMessageEvent extends SlackMessageBase {
   channel_type?: "im" | "mpim" | "channel" | "group";
   subtype?: string;
-  root?: Pick<ThreadBroadcastMessageEvent["root"], "user">;
+  root?: Pick<ThreadBroadcastMessageEvent["root"], "user" | "bot_id">;
   username?: string;
   files?: SlackFile[];
   attachments?: SlackAttachment[];

@@ -87,24 +87,27 @@ openclaw-pending-session-create {
   }
 }
 
-/* Keep the neighbor frame even when the generic toast sheet loads later.
-   The link, the action and the dismiss share one row centered on the copy. */
+/* The composer frame must win even when the generic toast sheet loads later. */
+.chat-composer-neighbor-card,
 .chat-error.app-toast.chat-composer-neighbor-card {
-  --app-toast-row: 20px;
   display: grid;
   align-items: center;
+  gap: 10px;
+  background: var(--chat-composer-surface, var(--popover));
+  color: var(--text);
+  box-shadow: none;
+}
+
+.chat-error.app-toast.chat-composer-neighbor-card {
+  --app-toast-row: 20px;
   /* The dismiss is optional: it takes an implicit track, so the copy keeps
      the full width when there is none. */
   grid-template-columns: 18px minmax(0, 1fr);
   grid-auto-columns: auto;
   grid-auto-flow: column;
-  gap: 10px;
   min-width: 0;
   padding: 10px 10px 10px 12px;
   border: 1px solid color-mix(in srgb, var(--danger) 16%, transparent);
-  background: var(--chat-composer-surface, var(--popover));
-  color: var(--text);
-  box-shadow: none;
 
   > .app-toast__icon {
     width: 18px;
@@ -126,15 +129,6 @@ openclaw-pending-session-create {
     align-items: center;
     gap: 12px;
     margin: 0;
-  }
-
-  /* Reporting stays a quiet secondary link beside the recovery action. */
-  .report-issue-link {
-    color: var(--muted);
-  }
-
-  .report-issue-link:hover {
-    color: var(--text);
   }
 }
 
@@ -316,19 +310,6 @@ openclaw-pending-session-create {
   color: MarkText;
 }
 
-.chat-workspace-conflict-notice,
-.chat-cloud-disk-space-notice {
-  flex: 0 0 auto;
-  margin: 12px 16px 0;
-  color: var(--text);
-}
-
-.chat-cloud-disk-space-notice {
-  display: grid;
-  gap: 8px;
-}
-
-.chat-cloud-disk-space-notice p,
 .chat-workspace-conflict-notice__content p,
 .chat-workspace-conflict-event p {
   margin: 0;
@@ -398,19 +379,13 @@ openclaw-pending-session-create {
 }
 
 .chat-composer-neighbor-card {
-  display: grid;
-  align-items: center;
-  gap: 10px;
   padding: 10px 12px;
-  background: var(--chat-composer-surface, var(--popover));
-  color: var(--text);
   grid-template-columns: 18px minmax(0, 1fr) auto;
   width: calc(100% - 36px);
   max-width: var(--chat-thread-max-width, 48rem);
   min-height: 52px;
   margin: 8px auto 0;
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  box-shadow: none;
 }
 
 .chat-composer-neighbor-card__icon {
@@ -475,13 +450,9 @@ openclaw-pending-session-create {
   color: color-mix(in srgb, var(--danger) 80%, var(--text));
 }
 
-.chat-composer-neighbor-card.chat-cloud-disk-space-notice,
-.chat-composer-neighbor-card.chat-workspace-conflict-notice {
-  width: calc(100% - 36px);
-  max-width: var(--chat-thread-max-width, 48rem);
-  margin: 8px auto 0;
-  background: var(--chat-composer-surface, var(--popover));
-  box-shadow: none;
+.chat-cloud-disk-space-notice,
+.chat-workspace-conflict-notice {
+  flex: 0 0 auto;
   animation: none;
 }
 
@@ -1092,23 +1063,27 @@ openclaw-pending-session-create {
   animation: fade-in 150ms var(--ease-out);
 }
 
-.context-usage__header,
 .context-usage__actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  margin-top: 3.7px;
 }
 /* The panel's own gutter already insets the heading. */
 .oc-menu-heading.context-usage__header {
+  min-height: 14px;
   padding-inline: 0;
+  > * {
+    line-height: 14px;
+  }
 }
 .context-usage__open {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  padding: 0;
+  height: 24px;
+  padding: 0 0 0 16px;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -1130,12 +1105,6 @@ openclaw-pending-session-create {
       }
     }
   }
-}
-/* The label's caps sit 1px above its content-box center. Lift only the outline so it
-   centers on the line it shares with View context; both labels keep one baseline. */
-.context-usage__actions .chat-context__compact {
-  margin-top: -2px;
-  padding-top: 2px;
 }
 /* Shared Compact control: the composer popover and the context panel size it. */
 .chat-context__compact {
@@ -1167,17 +1136,21 @@ openclaw-pending-session-create {
 }
 .context-usage__separator {
   height: 1px;
-  margin: 10px 0;
+  margin: 12px 0 8.92px;
   background: var(--details-separator);
 }
 /* Usage table: label, then right-aligned Cache and Cost columns shared by every row. */
 .context-usage__usage {
   display: grid;
-  gap: 4px 16px;
-  align-items: baseline;
+  gap: 0 16px;
   color: var(--muted);
   font-size: 12px;
+  line-height: 24px;
   white-space: nowrap;
+
+  &:last-child {
+    margin-bottom: -4.92px;
+  }
 }
 .context-usage__usage-row {
   display: contents;
@@ -1186,13 +1159,22 @@ openclaw-pending-session-create {
   }
   b {
     color: var(--text);
-    font-weight: 650;
+    font-weight: 600;
   }
 }
+.context-usage__cache {
+  display: flex;
+  justify-content: flex-end;
+  grid-column: 2 / -1;
+  contain: inline-size;
+}
 .context-usage__usage-head > * {
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  padding-bottom: 1.64px;
+  line-height: 14px;
+  &:not(:first-child) {
+    font-weight: 500;
+    margin-inline-end: -0.06em;
+  }
 }
 .context-usage__stats {
   margin: 0;
@@ -1326,17 +1308,19 @@ openclaw-pending-session-create {
   color: var(--danger);
 }
 .context-usage__report-skeleton {
-  margin-top: 10px;
-  height: 141px;
+  margin-top: 9px;
+  height: 129px;
 }
 .context-usage__skeleton-bar {
   height: 5px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--muted) 20%, transparent);
 }
 .context-usage__skeleton-row {
-  height: 26px;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: 8px;
+  height: 24px;
   :is(i, span, b) {
     height: 8px;
     border-radius: 2px;
@@ -1344,7 +1328,6 @@ openclaw-pending-session-create {
   }
   i {
     width: 8px;
-    justify-self: center;
   }
   span {
     width: 70%;
@@ -2094,7 +2077,7 @@ button.chat-pr__diff {
   background: var(--bg-hover);
 }
 
-.chat-ci__automation-options:disabled .chat-ci__automation-option {
+.chat-ci__automation-options:disabled:not([aria-busy]) > div > label {
   opacity: 0.6;
 }
 
@@ -2816,6 +2799,10 @@ openclaw-chat-ci-details {
   }
 }
 @media (max-width: 560px) {
+  .agent-chat__input--chat.agent-chat__input--mobile-toolbar {
+    --chat-composer-primary-icon-size: var(--chat-mobile-row-icon-size);
+  }
+
   .agent-chat__input--chat .chat-mobile-primary-action {
     display: inline-flex;
     margin-inline-start: var(--chat-mobile-row-action-gap);
@@ -2837,11 +2824,6 @@ openclaw-chat-ci-details {
     stroke-width: var(--chat-mobile-row-permission-stroke);
   }
 
-  .agent-chat__input--chat :is(.chat-send-btn--send, .chat-send-btn--stop) > svg {
-    width: var(--chat-mobile-row-icon-size);
-    height: var(--chat-mobile-row-icon-size);
-  }
-
   /* Stop keeps its smaller target regardless of lazy composer stylesheet order. */
   .agent-chat__input--chat .chat-send-btn.chat-send-btn--stop {
     width: var(--chat-mobile-row-target-size);
@@ -2858,6 +2840,10 @@ openclaw-chat-ci-details {
     fill: currentColor;
     stroke: none;
   }
+}
+
+.agent-chat__input--chat .chat-talk-control .chat-talk-input-picker:focus-within {
+  display: inline-flex;
 }
 
 :root::highlight(openclaw-comment) {
@@ -3079,4 +3065,27 @@ openclaw-chat-ci-details {
 .chat-pane__chat-toggle[aria-pressed="true"] {
   color: var(--text);
   background: var(--bg-hover);
+}
+
+.chat-mobile-people__list,
+.chat-outputs__group,
+.chat-pr-mobile__group,
+.chat-sharing-options,
+.chat-sharing-mobile__group,
+:where(.session-automation-mobile__group) {
+  border-radius: var(--radius-lg);
+  background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
+}
+
+/* These collections clip rows at the group corners instead of rounding each row. */
+.chat-outputs__group,
+.chat-pr-mobile__group,
+.chat-sharing-mobile__group,
+.session-automation-mobile__group {
+  overflow: hidden;
+}
+
+.chat-pr-mobile__group,
+.session-automation-mobile__group {
+  min-width: 0;
 }

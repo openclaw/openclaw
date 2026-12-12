@@ -83,6 +83,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./mcp-auth-login.js").then((module) => module.mcpAuthLoginHandlers),
   "mcp-auth-logout": () =>
     import("./mcp-auth-logout.js").then((module) => module.mcpAuthLogoutHandlers),
+  "mcp-auth-status": () =>
+    import("./mcp-auth-status.js").then((module) => module.mcpAuthStatusHandlers),
   "models-auth-order": () =>
     import("./models-auth-order.js").then((module) => module.modelsAuthOrderHandlers),
   models: () => import("./models.js").then((module) => module.modelsHandlers),
@@ -121,6 +123,8 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./sessions-abort.js").then((module) => module.sessionAbortHandlers),
   "sessions-compact": () =>
     import("./sessions-compact.js").then((module) => module.sessionCompactHandlers),
+  "sessions-trajectory-archive": () =>
+    import("./sessions-trajectory-archive.js").then((module) => module.trajectoryArchiveHandlers),
   "sessions-create": () =>
     import("./sessions-create.js").then((module) => module.sessionCreateHandlers),
   "sessions-title": () =>

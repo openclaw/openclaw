@@ -1,4 +1,6 @@
 /** Effect-free replay transforms shared by the host and transcript preparation worker. */
+import { withoutAnthropicProgressUpdateSignature } from "@openclaw/ai/internal/anthropic";
+import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "../runtime/index.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
@@ -13,16 +15,17 @@ function isToolCallBlock(block: AssistantContentBlock): boolean {
   return type === "toolCall" || type === "tool_use" || type === "function_call";
 }
 
-export type ThinkingReplayAdapter<T, B> = {
+type ThinkingReplayAdapter<T, B> = {
   role(message: T): string | undefined;
   content(message: T): readonly B[] | undefined;
   thinking(block: B): boolean;
   signature(block: B): boolean;
   toolCall(block: B): boolean;
+  withoutThinkingSignature(block: B): B;
   replace(message: T, content: B[], placeholder: string): T;
 };
 
-export function transformThinkingReplay<T, B>(
+function transformThinkingReplay<T, B>(
   messages: T[],
   adapter: ThinkingReplayAdapter<T, B>,
   operation: "invalid-signatures" | "drop-thinking" | "drop-reasoning" | "strip-all",
@@ -43,16 +46,60 @@ export function transformThinkingReplay<T, B>(
     if (!isAssistant(message) || index === preserved) {
       return message;
     }
-    const content = adapter.content(message)!;
-    const filtered = content.filter(
-      (block) =>
-        !adapter.thinking(block) ||
-        (operation === "invalid-signatures" && adapter.signature(block)),
-    );
-    const next =
-      filtered.length === content.length
-        ? message
-        : adapter.replace(message, filtered, OMITTED_ASSISTANT_REASONING_TEXT);
+    const next = withoutThinking(message, adapter, operation === "invalid-signatures");
+    touched ||= next !== message;
+    return next;
+  });
+  return touched ? result : messages;
+}
+
+function withoutThinking<T, B>(
+  message: T,
+  adapter: ThinkingReplayAdapter<T, B>,
+  keepSigned: boolean,
+): T {
+  const content = adapter.content(message)!;
+  const filtered: B[] = [];
+  let changed = false;
+  for (const block of content) {
+    if (adapter.thinking(block) && !(keepSigned && adapter.signature(block))) {
+      changed = true;
+      continue;
+    }
+    const next = keepSigned ? block : adapter.withoutThinkingSignature(block);
+    filtered.push(next);
+    changed ||= next !== block;
+  }
+  return changed ? adapter.replace(message, filtered, OMITTED_ASSISTANT_REASONING_TEXT) : message;
+}
+
+function dropStaleThinkingWithAdapter<T, B>(
+  messages: T[],
+  adapter: ThinkingReplayAdapter<T, B>,
+  timestamp: (message: T) => number | undefined,
+  keepSigned: boolean,
+): T[] {
+  let latestCompaction: number | undefined;
+  for (const message of messages) {
+    const at = adapter.role(message) === "compactionSummary" ? timestamp(message) : undefined;
+    if (at !== undefined && (latestCompaction === undefined || at > latestCompaction)) {
+      latestCompaction = at;
+    }
+  }
+  if (latestCompaction === undefined) {
+    return messages;
+  }
+  const compactedAt = latestCompaction;
+  let touched = false;
+  const result = messages.map((message) => {
+    if (adapter.role(message) !== "assistant" || adapter.content(message) === undefined) {
+      return message;
+    }
+    const at = timestamp(message);
+    if (at === undefined || at >= compactedAt) {
+      return message;
+    }
+    const next = withoutThinking(message, adapter, keepSigned);
     touched ||= next !== message;
     return next;
   });
@@ -81,6 +128,8 @@ const thinkingArrayAdapter: ThinkingReplayAdapter<AgentMessage, AssistantContent
   thinking: isThinkingLikeBlock,
   signature: hasReplayableThinkingSignature,
   toolCall: isToolCallBlock,
+  withoutThinkingSignature: (block) =>
+    block.type === "text" ? withoutAnthropicProgressUpdateSignature(block) : block,
   replace: (message, content, placeholder) =>
     message.role === "assistant"
       ? {
@@ -90,7 +139,7 @@ const thinkingArrayAdapter: ThinkingReplayAdapter<AgentMessage, AssistantContent
       : message,
 };
 
-export function hasReplayableThinkingSignature(block: AssistantContentBlock): boolean {
+function hasReplayableThinkingSignature(block: AssistantContentBlock): boolean {
   const record = asOptionalObjectRecord(block);
   if (!record) {
     return false;
@@ -131,6 +180,18 @@ export function shouldPreserveLatestAssistantThinking(messages: AgentMessage[]):
     latest >= 0 &&
     (latest === messages.length - 1 ||
       latest === findCurrentThinkingToolTurn(messages, thinkingArrayAdapter))
+  );
+}
+
+export function dropStaleThinking(
+  messages: AgentMessage[],
+  options?: { preserveSigned?: boolean },
+): AgentMessage[] {
+  return dropStaleThinkingWithAdapter(
+    messages,
+    thinkingArrayAdapter,
+    (message) => parseDateFirstTimestampMs(message.timestamp),
+    options?.preserveSigned === true,
   );
 }
 

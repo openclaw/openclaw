@@ -1,5 +1,6 @@
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { createTurnTaintReader } from "../../../packages/agent-core/src/turn-taint.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { deriveContextPromptTokens, hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
 import {
@@ -55,6 +56,7 @@ function readTranscriptAccountingSnapshot(
 } {
   let scanUsage = options.includeUsage;
   let scanTaint = options.includeTurnTaint === true;
+  const readTaint = createTurnTaintReader();
   let latestUsage: ReturnType<typeof normalizeUsage>;
   const trailingMessages: AgentMessage[] = [];
   let boundaryFound = false;
@@ -91,15 +93,11 @@ function readTranscriptAccountingSnapshot(
       }
     }
     if (scanTaint && message) {
-      if (message.role === "user") {
+      const classification = readTaint(message);
+      if (classification !== undefined) {
+        tainted = classification;
         boundaryFound = true;
         scanTaint = false;
-      } else {
-        const metadata = asOptionalRecord(messageRecord?.["__openclaw"]);
-        if (metadata?.turnTainted === true || metadata?.resultContentSource === "network") {
-          tainted = true;
-          scanTaint = false;
-        }
       }
     }
     if (!scanUsage && !scanTaint) {

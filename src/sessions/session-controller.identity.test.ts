@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   controllerSource as reserve,
@@ -88,7 +89,7 @@ afterEach(async () => {
     entry.active?.complete();
     const mailbox = entry.mailbox;
     if (mailbox) {
-      clearMailbox(mailbox, () => {});
+      clearMailbox(mailbox, () => {}, "reset");
       if (mailbox.claim) {
         receipts.push(mailbox.claim.settlement.promise);
         releaseClaim(mailbox.claim);
@@ -131,7 +132,7 @@ it("treats equal active identities in two stores as busy and mutates only the se
     target: a,
     kind: "reset",
     policy: "preempt",
-    preempt: { activeRun: "abort", waitingInputs: "cancel" },
+    preempt: { activeRun: "abort", waitingInputs: "cancel", cause: "reset" },
     prepare: async ({ operations }) => {
       expect(operations).toEqual([ownerA]);
       preparation.resolve();
@@ -149,18 +150,66 @@ it("treats equal active identities in two stores as busy and mutates only the se
   await expect(idleReceipt).resolves.toBe(true);
 });
 
-it("explains an ambiguous session even when the store is known", () => {
+it("warns again when ambiguous owners change or persist, while resolving every lookup", () => {
+  const alias = "shared-warning-incarnation";
+  const start = (store: string, id: string) =>
+    createReplyOperation({
+      sessionKey: key,
+      sessionId: id,
+      target: target(store, key, id),
+      resetTriggered: false,
+    });
+  const first = start("/stores/first.sqlite", "first");
+  const second = start("/stores/second.sqlite", "second");
+  const third = start("/stores/third.sqlite", "third");
+  first.updateSessionId(alias);
+  second.updateSessionId(alias);
+  const firstStore = target("/stores/first.sqlite", alias, alias);
+  using warn = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+  using clock = vi.spyOn(performance, "now").mockReturnValue(1_000);
+  const read = () => {
+    expect(() => getOperation(alias)).toThrow(ReplyRunAlreadyActiveError);
+    expect(getOperation(alias, firstStore)).toBe(first);
+    return resolveRun(alias);
+  };
+  for (let n = 0; n < 3; n++) {
+    expect(read()).toEqual({ kind: "ambiguous", operations: [first, second] });
+  }
+  expect(warn.mock.calls.map(([message]) => message)).toEqual([
+    expect.stringContaining(`sessionKey=${alias} entryIds=`),
+    expect.stringContaining(`sessionId=${alias} entryIds=`),
+  ]);
+
+  third.updateSessionId(alias);
+  expect(read()).toEqual({ kind: "ambiguous", operations: [first, second, third] });
+  expect(warn).toHaveBeenCalledTimes(4);
+  clock.mockReturnValue(60_999);
+  read();
+  expect(warn).toHaveBeenCalledTimes(4);
+  clock.mockReturnValue(61_000);
+  read();
+  expect(warn).toHaveBeenCalledTimes(6);
+});
+
+it("reports each ambiguous selector in a known store while the key alone resolves", () => {
   const storeScope = "/stores/overlap.sqlite";
   const current = reserve(target(storeScope, key, "current"));
   const previous = reserve(target(storeScope, key + ":previous", "previous"));
+  const other = reserve(target(storeScope, key + ":other", "other"));
   try {
-    const overlap = captureTarget({ storeScope, sessionKey: key, aliases: ["previous"] });
-    expect(() => reserve(overlap)).toThrow(
-      "OpenClaw found conflicting session records and couldn’t tell which session to use. Try again in a moment.",
-    );
+    using warn = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+    for (const alias of ["previous", "other", "previous", "other"]) {
+      const overlap = captureTarget({ storeScope, sessionKey: key, aliases: [alias] });
+      expect(() => reserve(overlap)).toThrow(
+        "OpenClaw found conflicting session records and couldn’t tell which session to use. Try again in a moment.",
+      );
+      expect(findEntry(key)?.mailbox).toBe(current.mailbox);
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
   } finally {
     retireInput(current);
     retireInput(previous);
+    retireInput(other);
   }
 });
 
@@ -378,7 +427,7 @@ it("retains claimed source adoption until the callback settles", async () => {
   const claim = await claimTask(input, () => {});
   const adoption = createDeferredCore();
   input.custody.adopting = adoption.promise;
-  clearMailbox(input.mailbox, () => {});
+  clearMailbox(input.mailbox, () => {}, "reset");
   releaseClaim(claim);
   expect(claim.released).toBe(false);
   expect(input.mailbox.claim).toBe(claim);
@@ -395,7 +444,7 @@ it("cancels atomically while holding selection and refuses unavailable withdrawa
   const pending = claimTask(input, selected);
   const reason = new Error("Source cancelled by request");
   const rejection = expect(pending).rejects.toBe(reason);
-  expect(abortInput(input)).toBe(false);
+  expect(abortInput(input, undefined)).toBe(false);
   expect(hold.cancel(() => {}, reason)).toBe(true);
   hold();
   await rejection;
@@ -414,7 +463,7 @@ it("stale disposal cannot delete a successor created by settlement callbacks", a
     },
   });
   const mailbox = input.mailbox;
-  clearMailbox(mailbox, () => {});
+  clearMailbox(mailbox, () => {}, "reset");
   await sourceSettlement(input);
   expect(successor).toMatchObject({ phase: "preparing", abortSignal: { aborted: false } });
   mailbox.wake();

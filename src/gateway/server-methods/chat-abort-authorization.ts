@@ -88,7 +88,7 @@ export function captureSessionAbortRequestOrigin(
     ? {
         target: {
           agentId: session.agentId,
-          storePath: session.storePath,
+          storePath: session.readSource?.path ?? session.storePath,
           sessionKey: session.canonicalKey,
           sessionId: session.entry.sessionId,
           lifecycleRevision: session.entry.lifecycleRevision ?? null,
@@ -99,7 +99,6 @@ export function captureSessionAbortRequestOrigin(
 }
 
 type PreRegisteredAgentDedupePayload = {
-  goalFingerprint?: unknown;
   agentId?: unknown;
   attemptId?: unknown;
   controlUiVisible?: unknown;

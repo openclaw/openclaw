@@ -11,6 +11,7 @@ import {
 import {
   getRegistryWorktreeInDatabase,
   rowToRecord,
+  WORKTREE_RECORD_COLUMNS,
   worktreeGcRevision,
 } from "./registry-read.kernel.js";
 import { assertWorktreeRegistryPredicates } from "./registry-run-end.worker.js";
@@ -53,7 +54,7 @@ export function deferWorktreeCleanupInWorker(
                 reason === null ? null : JSON.stringify({ revision, reason, retry }),
             })
             .where("id", "=", observed.id)
-            .returningAll(),
+            .returning(WORKTREE_RECORD_COLUMNS),
         ).rows;
         worktreeRegistryPublication.rows(db, rows);
         requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
@@ -109,7 +110,7 @@ export function retireMissingWorktreeInWorker(
             .where("last_active_at", "=", observed.lastActiveAt)
             .where("repo_root", "=", observed.repoRoot)
             .where("repo_fingerprint", "=", observed.repoFingerprint)
-            .returningAll(),
+            .returning(WORKTREE_RECORD_COLUMNS),
         ).rows[0];
         worktreeRegistryPublication.rows(db, retired ? [retired] : []);
         const record = retired

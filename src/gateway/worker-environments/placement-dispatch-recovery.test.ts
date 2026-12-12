@@ -353,10 +353,12 @@ describe("worker placement restart recovery", () => {
           });
           expect(harness.environments.destroy).not.toHaveBeenCalled();
         } else {
-          const expectedError =
-            scenario === "claimed turn" && mode === "startup"
-              ? "Active worker turn claim cannot be proven live after gateway restart"
-              : `cloud worker disappeared: ${error}`;
+          let expectedError = `cloud worker disappeared: ${error}`;
+          if (scenario === "pending result") {
+            expectedError = `Workspace recovery ended before the result was accepted: ${expectedError}`;
+          } else if (scenario === "claimed turn" && mode === "startup") {
+            expectedError = "Active worker turn claim cannot be proven live after gateway restart";
+          }
           expectPlacement(placements, "failed", {
             terminalReason: expectedError,
             recoveryError: expectedError,
@@ -454,7 +456,7 @@ describe("worker placement restart recovery", () => {
         destroyRequestedAtMs: 1_000,
       };
       vi.mocked(harness.environments.get).mockReturnValue(environment);
-      vi.mocked(harness.environments.stopTunnel).mockRejectedValue(
+      vi.mocked(harness.environments.destroy).mockRejectedValue(
         new Error("node role revoked before stop confirmation"),
       );
       await harness.placements.seedActive(environment.ownerEpoch);
@@ -605,10 +607,6 @@ describe("worker placement restart recovery", () => {
         unrelatedEnvironment.environmentId,
       );
       if (matchingEnvironmentExists) {
-        expect(harness.environments.stopTunnel).toHaveBeenCalledWith(
-          harness.ready.environmentId,
-          harness.ready.ownerEpoch,
-        );
         expect(harness.environments.destroy).toHaveBeenCalledWith(harness.ready.environmentId);
       } else {
         expect(harness.environments.stopTunnel).not.toHaveBeenCalled();

@@ -192,13 +192,18 @@ export async function writeCliOutput(options: { output?: string }, text: string)
   process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
 }
 
-export async function promptInput(message: string): Promise<string> {
+export async function promptInput(message: string, signal?: AbortSignal): Promise<string> {
   const rl = createInterface({
     input: process.stdin,
     output: process.stderr,
   });
+  // Ctrl-C at the prompt ends the command, as it does while the browser sign-in waits.
+  const interrupted = new AbortController();
+  rl.once("SIGINT", () => interrupted.abort(new Error("Sign-in cancelled.")));
   try {
-    return await rl.question(message);
+    return await rl.question(message, {
+      signal: signal ? AbortSignal.any([signal, interrupted.signal]) : interrupted.signal,
+    });
   } finally {
     rl.close();
   }

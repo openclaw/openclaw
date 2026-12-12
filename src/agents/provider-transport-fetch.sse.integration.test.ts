@@ -20,6 +20,7 @@ import {
   getModelTransportContext,
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
+import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { streamWithIdleTimeout } from "./embedded-agent-runner/run/llm-idle-timeout.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
@@ -28,6 +29,113 @@ import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.
 
 const sseEvent = (data: unknown, event?: string) =>
   `${event ? `event: ${event}\n` : ""}data: ${JSON.stringify(data)}\n\n`;
+
+it("refreshes the guarded body timeout on a filtered SSE heartbeat", async ({ signal }) => {
+  const firstEvent = sseEvent({ text: "initial data" });
+  const peer = createDeferred<ServerResponse>();
+  const heartbeat = createDeferred();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    await withServer(
+      (request, response) => {
+        request.resume();
+        response.setHeader("Content-Type", "text/event-stream");
+        response.write(firstEvent);
+        peer.resolve(response);
+      },
+      async (origin) => {
+        const model = makeProviderModelFixture({
+          id: "synthetic-timeout",
+          api: "openai-completions",
+          provider: "openrouter",
+          baseUrl: `${origin}/v1`,
+        });
+        const response = await buildGuardedModelFetch(model, 1_000, {
+          onSseComment: heartbeat.resolve,
+        })(`${model.baseUrl}/chat/completions`);
+        const reader = response.body!.getReader();
+        try {
+          const first = await withinTest(reader.read(), signal);
+          expect(new TextDecoder().decode(first.value)).toBe(firstEvent);
+          const pending = reader.read();
+          let settled = false;
+          void pending
+            .catch(() => undefined)
+            .then(() => {
+              settled = true;
+            });
+          await vi.advanceTimersByTimeAsync(900);
+          (await peer.promise).write(": heartbeat\n\n");
+          await withinTest(heartbeat.promise, signal);
+          await vi.advanceTimersByTimeAsync(999);
+          expect(settled).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          await expect(withinTest(pending, signal)).rejects.toMatchObject({
+            name: "TimeoutError",
+            message: "request timed out",
+          });
+        } finally {
+          await reader.cancel().catch(() => undefined);
+          reader.releaseLock();
+        }
+      },
+    );
+  } finally {
+    vi.useRealTimers();
+    await closeProviderTransportDispatcherPool();
+  }
+});
+
+it("batches SSE data events without splitting them into lines", async () => {
+  const event = sseEvent({ text: "λ".repeat(200) });
+  const eventCount = 3_000;
+  const expected = event.repeat(eventCount);
+  let eventLineSplits = 0;
+  // oxlint-disable-next-line typescript/unbound-method -- The spy uses the original receiver.
+  const split = String.prototype.split;
+  using splitSpy = vi.spyOn(String.prototype, "split");
+  splitSpy.mockImplementation(function (this: string, separator, limit) {
+    if (typeof this === "string" && this.startsWith(event)) {
+      eventLineSplits++;
+    }
+    return split.call(this, separator, limit);
+  });
+  try {
+    await withServer(
+      (request, response) => {
+        request.resume();
+        response.setHeader("Content-Type", "text/event-stream");
+        response.end((": ignored\n\n" + event).repeat(eventCount));
+      },
+      async (origin) => {
+        const model = makeProviderModelFixture({
+          id: "synthetic-sse",
+          api: "openai-responses",
+          provider: "openrouter",
+          baseUrl: `${origin}/v1`,
+        });
+        const response = await buildGuardedModelFetch(model)(`${origin}/v1/responses`);
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let actual = "";
+        let chunks = 0;
+        try {
+          for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+            actual += decoder.decode(chunk.value, { stream: true });
+            chunks++;
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        expect(actual + decoder.decode()).toBe(expected);
+        expect(chunks).toBeLessThan(eventCount / 10);
+        expect(eventLineSplits).toBe(0);
+      },
+    );
+  } finally {
+    await closeProviderTransportDispatcherPool();
+  }
+});
 const initialResponse = {
   id: "resp_keepalive",
   object: "response",

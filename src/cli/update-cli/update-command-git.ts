@@ -1,14 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
-import { readRegularFile } from "../../infra/fs-safe.js";
 import {
   gitReleaseForwardingEntry,
   GIT_RELEASE_LAUNCHER,
   resolveGitReleasePrefix,
 } from "../../infra/git-release-paths.js";
 import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update-npm-root.js";
-import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { DEV_BRANCH, type UpdateChannel } from "../../infra/update-channels.js";
 import {
   resolveDevUpdateTargetRevision,
@@ -18,7 +15,6 @@ import {
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
 } from "../../infra/update-git-metadata.js";
-import type { CommandRunner as GlobalCommandRunner } from "../../infra/update-global-command-runner.js";
 import {
   createGlobalInstallEnv,
   resolveGlobalInstallTarget,
@@ -29,9 +25,15 @@ import {
   UPDATE_RUNNER_TIMEOUT_MS,
 } from "../../infra/update-run-timeouts.js";
 import { buildUpdateCommandRunner } from "../../infra/update-runner-command.js";
+import { createGitStepFactory } from "../../infra/update-runner-git-commands.js";
 import { updateGitRelease } from "../../infra/update-runner-git-release.js";
 import { readGitTargetSchemaVersions } from "../../infra/update-runner-git-schema.js";
-import { readBranchName, selectChannelTag } from "../../infra/update-runner-git-target.js";
+import {
+  readBranchName,
+  readGitReleaseSource,
+  readRemoteTagRevisions,
+  selectChannelTag,
+} from "../../infra/update-runner-git-target.js";
 import type {
   CommandRunner as UpdateRunnerCommandRunner,
   UpdateRunnerOptions,
@@ -41,167 +43,23 @@ import type {
 import { createSystemPackageOwnershipInspection } from "../../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
-import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
-import { splitShellArgs } from "../../utils/shell-argv.js";
-import { ensureGitCheckout, resolveGitInstallDir, resolveGlobalManager } from "./shared.js";
+import {
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  type OpenClawSchemaVersions,
+} from "../../state/openclaw-schema-versions.js";
+import { resolveGitReleaseCheckout, retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
+import {
+  ensureGitCheckout,
+  resolveGitInstallDir,
+  resolveGlobalManager,
+  UpdatePreMutationError,
+} from "./shared.js";
 import { readPackageUpdateIdentity } from "./update-command-package-identity.js";
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
 
-/**
- * The installer's `openclaw` wrapper for a checkout: retired after a switch to a package,
- * or pointed at the launcher beside `replacementRoot` (the release link) once a Git install runs
- * from releases. `previousRoot` is the checkout the installer wrote the wrapper for; a wrapper an
- * earlier Git update pointed at this installation's launcher is recognized too.
- */
-export async function retireStandaloneGitWrapper(params: {
-  previousRoot: string;
-  replacementRoot?: string;
-  platform?: NodeJS.Platform;
-  searchDirs?: readonly string[];
-  assertCurrent?: () => void;
-}): Promise<{ error?: string }> {
-  const platform = params.platform ?? process.platform;
-  const wrapperName = platform === "win32" ? "openclaw.cmd" : "openclaw";
-  const searchDirs = params.searchDirs ?? (process.env.PATH ?? "").split(path.delimiter);
-  const pathApi = platform === "win32" ? path.win32 : path;
-  const expectedEntries = [
-    pathApi.join(params.previousRoot, "dist", "entry.js"),
-    pathApi.join(resolveGitReleasePrefix(), GIT_RELEASE_LAUNCHER),
-  ];
-  const seen = new Set<string>();
-
-  for (const directory of searchDirs) {
-    if (!directory) {
-      continue;
-    }
-    const wrapperPath = path.resolve(directory, wrapperName);
-    if (seen.has(wrapperPath)) {
-      continue;
-    }
-    seen.add(wrapperPath);
-
-    let stat;
-    try {
-      stat = await fs.lstat(wrapperPath, { bigint: true });
-    } catch (error) {
-      if (hasNodeErrorCode(error, "ENOENT")) {
-        continue;
-      }
-      return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
-    }
-    if (
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.size > 4096n ||
-      (platform !== "win32" && (stat.mode & 0o111n) === 0n)
-    ) {
-      continue;
-    }
-
-    let contents: string;
-    try {
-      contents = await fs.readFile(wrapperPath, "utf8");
-    } catch (error) {
-      return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
-    }
-    const lines = contents.trimEnd().split(/\r?\n/u);
-    // The installer's two-line wrapper, or the one an earlier update wrote (see below). install.ps1
-    // wrote `dist\\entry.js` (a literal double backslash) before this fix; Windows resolves that and
-    // differently-cased spellings to the same file.
-    const windowsEntry =
-      platform === "win32" &&
-      ((lines.length === 2 && lines[0] === "@echo off") ||
-        (lines.length === 5 &&
-          lines[0] === "@goto run" &&
-          /^@rem x*$/u.test(lines[1] ?? "") &&
-          lines[2] === WINDOWS_WRAPPER_EXIT &&
-          lines[3] === ":run"))
-        ? /^@?node "(?<entry>[^"]+)" %\*$/u.exec(lines.at(-1) ?? "")?.groups?.entry
-        : undefined;
-    const sameWindowsPath = (left: string, right: string) =>
-      path.win32.normalize(left).toLowerCase() === path.win32.normalize(right).toLowerCase();
-    const matchesWindows =
-      windowsEntry !== undefined &&
-      expectedEntries.some((entry) => sameWindowsPath(windowsEntry, entry));
-    const execArgs =
-      platform === "win32" || lines.length !== 3 ? null : splitShellArgs(lines[2] ?? "");
-    const matchesPosix =
-      platform !== "win32" &&
-      lines[0] === "#!/usr/bin/env bash" &&
-      lines[1] === "set -euo pipefail" &&
-      execArgs?.length === 4 &&
-      execArgs[0] === "exec" &&
-      expectedEntries.includes(execArgs[2] ?? "") &&
-      execArgs[3] === "$@";
-    if (!matchesWindows && !matchesPosix) {
-      continue;
-    }
-    await createSystemPackageOwnershipInspection(UPDATE_RUNNER_TIMEOUT_MS).assertEntryUnowned(
-      wrapperPath,
-    );
-    try {
-      // Filesystem and pkg reads can outlive this wrapper or the update's authority.
-      const currentFile = await readRegularFile({ filePath: wrapperPath, maxBytes: 4096 });
-      const current = await fs.lstat(wrapperPath, { bigint: true });
-      if (
-        !current.isFile() ||
-        !sameFileIdentity(stat, currentFile.exactIdentity) ||
-        !sameFileIdentity(currentFile.exactIdentity, current) ||
-        currentFile.buffer.toString("utf8") !== contents
-      ) {
-        throw new Error("The installer wrapper changed before retirement.");
-      }
-    } catch (error) {
-      return { error: `Could not retire ${wrapperPath}: ${String(error)}` };
-    }
-    // Ownership refusals must remain errors, never optional filesystem warnings.
-    params.assertCurrent?.();
-    try {
-      if (params.replacementRoot) {
-        // The installer's formats, which its wrapper checks (`install.sh`, `install.ps1`) also
-        // recognize with the launcher entry. The launcher selects a pending release and counts a
-        // foreground Gateway start.
-        const entry = pathApi.join(pathApi.dirname(params.replacementRoot), GIT_RELEASE_LAUNCHER);
-        if (
-          windowsEntry !== undefined
-            ? lines.length === 5 && sameWindowsPath(windowsEntry, entry)
-            : execArgs?.[2] === entry
-        ) {
-          // Already this release's launcher; rewriting would only grow the padding below.
-          continue;
-        }
-        // cmd.exe rereads a running batch file at its saved byte offset, and `openclaw update` usually
-        // runs through this wrapper: once it returns, cmd resumes in the new file at the old file's
-        // length. The padded comment ends exactly there, so cmd runs the exit line (keeping the
-        // update's exit code) instead of the middle of the new command.
-        const head = "@goto run\r\n@rem ";
-        const pad = "x".repeat(Math.max(0, Buffer.byteLength(contents) - head.length - 2));
-        const next =
-          platform === "win32"
-            ? `${head}${pad}\r\n${WINDOWS_WRAPPER_EXIT}\r\n:run\r\n@node "${entry}" %*\r\n`
-            : `${lines[0]}\n${lines[1]}\nexec ${shellQuote(execArgs![1]!)} ${shellQuote(entry)} "$@"\n`;
-        const temporary = `${wrapperPath}.${process.pid}.tmp`;
-        await fs.writeFile(temporary, next, { mode: 0o755 });
-        await fs.rename(temporary, wrapperPath);
-      } else {
-        await fs.unlink(wrapperPath);
-      }
-    } catch (error) {
-      return {
-        error: `Could not ${params.replacementRoot ? "update" : "retire"} ${wrapperPath}: ${String(error)}`,
-      };
-    }
-  }
-  return {};
-}
-
-const WINDOWS_WRAPPER_EXIT = "@exit /b %errorlevel%";
-
-/** Bash `printf %q` style quoting, as the installer writes the wrapper. */
-const shellQuote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
-
 type GitInspectionParams = {
-  runCommand: GlobalCommandRunner;
+  runCommand: UpdateRunnerCommandRunner;
   root: string;
   timeoutMs: number;
 };
@@ -266,29 +124,27 @@ function readExactRemoteRevision(stdout: string, ref: string): string | null {
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
-  const direct = new Map<string, string>();
-  const peeled = new Map<string, string>();
-  for (const line of stdout.split("\n")) {
-    const [sha = "", ref = "", extra] = line.trim().split(/\s+/u);
-    if (extra || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
-      if (line.trim()) {
-        return null;
-      }
-      continue;
-    }
-    const match = /^refs\/tags\/(v.+?)(\^\{\})?$/u.exec(ref);
-    if (!match) {
-      return null;
-    }
-    (match[2] ? peeled : direct).set(match[1]!, sha);
-  }
-  return new Map([...direct, ...peeled]);
-}
-
 async function resolveCurrentRemoteTagRevision(
-  params: GitInspectionParams & { channel: Exclude<UpdateChannel, "dev" | "extended-stable"> },
+  params: GitInspectionParams & {
+    channel: Exclude<UpdateChannel, "dev" | "extended-stable">;
+    releaseTag?: string;
+  },
 ): Promise<{ revision?: string; metadataUnreadable?: string }> {
+  if (params.releaseTag) {
+    const step = createGitStepFactory(params.root, (name, argv, cwd) => ({
+      name,
+      argv,
+      cwd,
+      runCommand: params.runCommand,
+      timeoutMs: params.timeoutMs,
+      stepIndex: 0,
+      totalSteps: 0,
+    }));
+    const source = await readGitReleaseSource(step, params.releaseTag);
+    return source?.revision
+      ? { revision: source.revision }
+      : { metadataUnreadable: "could not resolve the selected Git release tag" };
+  }
   const remoteList = await runReadOnlyGitCommand({ ...params, args: ["remote"] });
   if (remoteList?.code !== 0) {
     return { metadataUnreadable: "could not inspect configured Git remotes" };
@@ -304,7 +160,7 @@ async function resolveCurrentRemoteTagRevision(
   for (const remote of remotes) {
     const result = await runReadOnlyGitCommand({
       ...params,
-      args: ["ls-remote", "--tags", remote, "refs/tags/v*"],
+      args: ["ls-remote", "--tags", "--", remote, "refs/tags/v*"],
     });
     const remoteTags = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
     if (!remoteTags) {
@@ -319,8 +175,9 @@ async function resolveCurrentRemoteTagRevision(
     }
   }
   const tag = selectChannelTag([...tagRevisions.keys()], params.channel);
-  return tag
-    ? { revision: tagRevisions.get(tag) }
+  const revision = tag && tagRevisions.get(tag);
+  return revision
+    ? { revision }
     : { metadataUnreadable: "could not resolve the selected Git release tag" };
 }
 
@@ -329,7 +186,9 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   timeoutMs: number;
   channel: UpdateChannel;
   devTarget?: DevUpdateTarget;
+  releaseTag?: string;
 }): Promise<{
+  version?: string;
   schemaVersions?: OpenClawSchemaVersions;
   nodeEngine?: string | null;
   metadataUnreadable?: string;
@@ -345,12 +204,17 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   if (params.channel === "extended-stable") {
     return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
   }
-  if (params.channel !== "dev") {
+  const root = params.releaseTag
+    ? await resolveGitReleaseCheckout(params.root, params.root, params.timeoutMs)
+    : params.root;
+  const tagChannel = params.releaseTag ? "stable" : params.channel;
+  if (tagChannel !== "dev") {
     const resolved = await resolveCurrentRemoteTagRevision({
       runCommand,
-      root: params.root,
+      root,
       timeoutMs: params.timeoutMs,
-      channel: params.channel,
+      channel: tagChannel,
+      releaseTag: params.releaseTag,
     });
     if (resolved.metadataUnreadable) {
       return { metadataUnreadable: resolved.metadataUnreadable };
@@ -363,10 +227,10 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
     }
     revision = selected;
   } else {
-    const branch = await readBranchName(runCommand, params.root, params.timeoutMs);
+    const branch = await readBranchName(runCommand, root, params.timeoutMs);
     const resolved = await resolveCurrentRemoteBranchRevision({
       runCommand,
-      root: params.root,
+      root,
       timeoutMs: params.timeoutMs,
       useDevDefault: branch !== DEV_BRANCH,
     });
@@ -381,12 +245,16 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   }
   const target = await readGitTargetSchemaVersions({
     runCommand,
-    root: params.root,
+    root,
     revision,
     timeoutMs: params.timeoutMs,
   });
   return target.status === "ok"
-    ? { schemaVersions: target.schemaVersions, nodeEngine: target.nodeEngine }
+    ? {
+        version: target.version,
+        schemaVersions: target.schemaVersions,
+        nodeEngine: target.nodeEngine,
+      }
     : {
         metadataUnreadable: target.reason,
         ...(target.reason.startsWith("git show ")
@@ -477,7 +345,21 @@ export async function updateGitInstall(params: {
         await createSystemPackageOwnershipInspection(effectiveTimeout).assertUnowned(gitRoot);
         assertCurrent?.();
       },
-      inspectGitTarget: (target) => params.inspectGitTarget(target, installTarget ?? undefined),
+      inspectGitTarget: async (target) => {
+        if (
+          params.devTarget?.mode === "detached" &&
+          params.devTarget.cursor &&
+          target.schemaVersions &&
+          (target.schemaVersions.state > OPENCLAW_STATE_SCHEMA_VERSION ||
+            target.schemaVersions.agent > OPENCLAW_AGENT_SCHEMA_VERSION)
+        ) {
+          throw new UpdatePreMutationError(
+            "requires-release-trial",
+            "This fallback raises a database schema. Select it directly for a release trial.",
+          );
+        }
+        await params.inspectGitTarget(target, installTarget ?? undefined);
+      },
       validateCandidate: params.validateCandidate,
     },
   });
@@ -507,6 +389,7 @@ export async function updateGitInstall(params: {
           exposeGlobalPackageThroughRelease(packageRoot, releaseRoot, checkoutRoot),
         ),
       )),
+      // Historical candidates predate readiness attachment. Retire this caller with that route.
       (
         await retireStandaloneGitWrapper({
           previousRoot: checkoutRoot,
@@ -533,20 +416,6 @@ export async function updateGitInstall(params: {
     steps,
     durationMs: Date.now() - params.startedAt,
   };
-}
-
-/** The checkout a release is a worktree of. */
-export async function resolveGitReleaseCheckout(
-  release: string,
-  fallback: string,
-  timeoutMs: number,
-) {
-  const res = await runCommandWithTimeout(
-    ["git", "-C", release, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs },
-  ).catch(() => null);
-  const commonDir = res?.code === 0 ? res.stdout.trim() : "";
-  return path.basename(commonDir) === ".git" ? path.dirname(commonDir) : fallback;
 }
 
 /** Global packages (npm, pnpm or Bun) linked to this checkout, by a user or an earlier switch. */
@@ -598,7 +467,7 @@ async function isLinkTo(link: string, dir: string): Promise<boolean> {
  * definition may still name its `dist/index.js`. Its disk space stays used until a switch back to
  * npm replaces it (destination ownership recognizes this exact entry).
  *
- * An updater before #200578 switched to Git by linking the global package to the checkout, which
+ * The legacy updater switched to Git by linking the global package to the checkout, which
  * it then rebuilt in place. Releases never rebuild the checkout, so that link is replaced by a
  * directory holding only the entries (writing through it would edit the checkout). Its
  * `dist/index.js` also starts the launcher, for a service definition that names the package path

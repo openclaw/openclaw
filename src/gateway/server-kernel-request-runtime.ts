@@ -17,6 +17,7 @@ import { registerGatewayLifecycleRuntime } from "./server-lifecycle-runtime-cont
 import { attachInitialGatewayLifetimeSidecars } from "./server-lifetime-sidecars.js";
 import { readPreparedServerMethodModelCatalogs } from "./server-methods/optional-model-catalog.js";
 import type { GatewayHostLifecycle } from "./server-public.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
 
 type GatewayCoreRuntime = Awaited<ReturnType<typeof startGatewayCoreRuntime>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -67,25 +68,9 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     });
   });
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
-  const projectionReady = runtime.opts.updateCanary
-    ? undefined
-    : startupTrace.measure("sessions.projection", async () => {
-        const { createSessionRowProjection } = await import("./session-row-projection.js");
-        return createSessionRowProjection({
-          cfg: getRuntimeConfig(),
-          getConfig: getRuntimeConfig,
-          getPolicyConfig: gatewayRequestContext.getCommittedRuntimeConfig ?? getRuntimeConfig,
-          getModelCatalog: () =>
-            readPreparedServerMethodModelCatalogs(
-              gatewayRequestContext,
-              listAgentIds(getRuntimeConfig()),
-            ),
-          context: gatewayRequestContext,
-          placementFactsReader: runtime.workerEnvironmentStartup?.placementStore,
-        });
-      });
-  // Startup and teardown retain this work even if transport setup fails first.
-  void projectionReady?.catch(() => {});
+  gatewayRequestContext.restartLoopBreakerTripped =
+    runtime.opts.channelAutostartSuppression?.reason === "crash-loop-breaker";
+  let projectionReady: Promise<SessionRowProjection> | undefined;
   let requestRuntimeReady: Promise<void> | undefined;
   const projectionLifetime: { closing: boolean; detach?: () => void } = { closing: false };
   runtime.registerGatewayLifetimeSidecars({
@@ -106,8 +91,29 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       projection?.dispose();
     },
   });
-  // An early request may initialize this while other listeners bind; keep startup ownership.
+  // Start after a listener binds, retaining startup ownership if its first request gets here first.
   const initializeRequestRuntime = AsyncLocalStorage.bind(async () => {
+    runtime.connectionWork.signal.throwIfAborted();
+    projectionReady = runtime.opts.updateCanary
+      ? undefined
+      : startupTrace.measure("sessions.projection", async () => {
+          const { createSessionRowProjection } = await startupTrace.measure(
+            "sessions.projection-import",
+            () => import("./session-row-projection.js"),
+          );
+          return createSessionRowProjection({
+            cfg: getRuntimeConfig(),
+            getConfig: getRuntimeConfig,
+            getPolicyConfig: gatewayRequestContext.getCommittedRuntimeConfig ?? getRuntimeConfig,
+            getModelCatalog: () =>
+              readPreparedServerMethodModelCatalogs(
+                gatewayRequestContext,
+                listAgentIds(getRuntimeConfig()),
+              ),
+            context: gatewayRequestContext,
+            placementFactsReader: runtime.workerEnvironmentStartup?.placementStore,
+          });
+        });
     const projection = await projectionReady;
     if (projectionLifetime.closing) {
       throw new Error("Gateway closed during session projection startup");
@@ -137,7 +143,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       }
       // The initial roster must be usable before reconnecting clients can issue lists.
       // Load-bearing: exact preparations outrank the bulk drain, so an un-awaited drain can
-      // stay incomplete under traffic and every read re-prepares rows (#184368, reverted).
+      // stay incomplete under traffic and every read re-prepares rows.
       await startupTrace.measure("sessions.materialize", () => projection.ensureMaterialized());
       if (projectionLifetime.closing) {
         throw new Error("Gateway closed during session projection startup");
@@ -186,6 +192,10 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           gatewayRequestContext,
           flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
           minimalTestGateway,
+          canStartUsageBackfill:
+            getResourceProfile() === "lean"
+              ? params.waitForPostReadyWork?.().then(() => !runtime.lifecycle.closePreludeStarted)
+              : undefined,
           logWarning: (message) => log.warn(message),
           ...(!workerPlacementRuntime && githubPublicationRuntime
             ? { reconcileGitHubPublications: githubPublicationRuntime.reconcilePublications }

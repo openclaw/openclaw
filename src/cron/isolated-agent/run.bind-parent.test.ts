@@ -108,7 +108,7 @@ afterEach(() => {
 });
 
 /**
- * Seeds a pre-#172590 shape: an account policy naming the parent by key, no incarnation.
+ * Seeds a legacy shape: an account policy naming the parent by key, no incarnation.
  * Older jobs may omit agentId and run as the configured default agent.
  */
 async function seedKeyOnlyJob(
@@ -287,7 +287,7 @@ it.each([
   expect(seeded.agentId).toBe(scenario.includes("without an agent id") ? undefined : "main");
   expect(resolveScheduledPrincipal(seeded, { trigger: "cron", agentId: "main" })).toEqual({
     kind: "unbound-parent",
-    parentSessionKey: SESSION,
+    parent: { agentId: "main", sessionKey: SESSION },
   });
   let bindResult: unknown;
   try {

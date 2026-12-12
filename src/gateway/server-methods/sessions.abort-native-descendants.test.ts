@@ -22,6 +22,7 @@ import {
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { createActiveRun, invokeChatAbortHandler } from "./chat.abort.test-helpers.js";
@@ -63,8 +64,8 @@ function installHarness(hook: DescendantCancellation) {
 
 afterEach(() => resetPluginRuntimeStateForTest());
 
-async function seedYieldedParent() {
-  await seedYieldedSession(fixture.stateDir, sessionKey, sessionId, runId, lifecycleRevision);
+async function seedYieldedParent(parentRunId = runId) {
+  await seedYieldedSession(fixture.stateDir, sessionKey, sessionId, parentRunId, lifecycleRevision);
   expect(loadSessionEntry(target)?.status).toBeUndefined();
 }
 
@@ -183,13 +184,21 @@ it.each([
   "natural success",
   "new run",
   "new revision",
+  "compacted transcript",
   "failed settlement",
   "partial settlement",
   "retired owner",
 ] as const)(
   "registered sessions.abort preserves the %s outcome of a native-only yielded parent",
   async (race) => {
-    await seedYieldedParent();
+    const parkedRunId = `yielded-${race.replaceAll(" ", "-")}`;
+    const parkedRequester = {
+      ...target,
+      sessionId,
+      lifecycleRevision,
+      requesterTurnRunId: parkedRunId,
+    };
+    await seedYieldedParent(parkedRunId);
     const entered = createDeferred();
     const settled = createDeferred();
     const cancel = vi.fn(async () => {
@@ -205,7 +214,7 @@ it.each([
             ...(race === "partial settlement"
               ? { errors: [new Error("Sibling cancellation failed")] }
               : {}),
-            cancelledRequesters: [requester],
+            cancelledRequesters: [parkedRequester],
           };
     });
     installHarness(async (params, run) => {
@@ -218,18 +227,21 @@ it.each([
       return result;
     });
     const respond = vi.fn<RespondFn>();
-    const stop = Promise.resolve(stopSession(sessionKey, respond));
+    const context = abortContext();
+    const stop = Promise.resolve(stopSession(sessionKey, respond, context));
     try {
       await awaitGateBeforeSettlement(entered.promise, stop, "Stop skipped its registered harness");
       expect(respond).not.toHaveBeenCalled();
       const before = expectDefined(loadSessionEntry(target), "yielded requester");
       if (race === "new revision") {
         await replaceSessionEntry(target, { ...before, lifecycleRevision: "replacement" });
+      } else if (race === "compacted transcript") {
+        await replaceSessionEntry(target, { ...before, sessionId: "compacted-successor" });
       } else if (race === "new run" || race === "natural success") {
         await persistGatewaySessionLifecycleEvent({
           ...target,
           event: {
-            runId: race === "new run" ? "replacement-run" : runId,
+            runId: race === "new run" ? "replacement-run" : parkedRunId,
             sessionId,
             lifecycleGeneration: getAgentEventLifecycleGeneration(),
             ts: Date.now(),
@@ -251,11 +263,29 @@ it.each([
       expect(cancel).toHaveBeenCalledOnce();
       const failures = ["failed settlement", "partial settlement"];
       expect(respond.mock.calls[0]?.[0]).toBe(!failures.includes(race));
+      const terminal = expect.objectContaining({
+        sessionKey,
+        runId: parkedRunId,
+        state: "aborted",
+      });
       if (race === "cancelled" || race === "partial settlement" || race === "retired owner") {
-        expectCancelledSession(loadSessionEntry(target), runId, { sessionId });
+        expect(context.broadcast).toHaveBeenCalledWith("chat", terminal, expect.anything());
+        expectCancelledSession(loadSessionEntry(target), parkedRunId, { sessionId });
         expect(loadSessionEntry(target)?.lifecycleRunId).toBeUndefined();
       } else {
+        if (race === "new run" || race === "compacted transcript") {
+          // The same chat gets the wake; its newer writer keeps the row.
+          expect(context.broadcast).toHaveBeenCalledWith("chat", terminal, expect.anything());
+        } else {
+          expect(context.broadcast).not.toHaveBeenCalledWith("chat", terminal, expect.anything());
+        }
         expect(loadSessionEntry(target)).toEqual(expected);
+      }
+      if (race === "new revision" || race === "compacted transcript") {
+        await expect(waitForAgentJob({ runId: parkedRunId, timeoutMs: 0 })).resolves.toMatchObject({
+          status: "error",
+          stopReason: "rpc",
+        });
       }
     } finally {
       settled.resolve();

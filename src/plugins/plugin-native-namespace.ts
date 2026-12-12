@@ -154,6 +154,8 @@ function inspectDirectory(
   const members = new Map<string, NamespaceMember>();
   const directories = new Map<string, string>();
   const ancestors = new Set<string>();
+  const excludedOutputRoot =
+    outputRoot && isPathInside(directory, outputRoot) ? outputRoot : undefined;
   const resolve = createPluginDependencyResolver();
   const visit = (
     filename: string,
@@ -162,7 +164,7 @@ function inspectDirectory(
     admittedDependency = false,
   ) => {
     const source = fs.realpathSync(filename);
-    if (outputRoot && isPathInside(outputRoot, source)) {
+    if (excludedOutputRoot && isPathInside(excludedOutputRoot, source)) {
       return;
     }
     if (!isPathInside(packageBoundary, source)) {
@@ -449,6 +451,9 @@ export function capturePluginNativeNamespace(params: {
     throw new Error("Native plugin directory changed during admission");
   }
   const changed = new Map<string, string>();
+  const packageParent = path.dirname(sourceDirectory);
+  const scope = path.basename(packageParent);
+  const siblingModules = path.join("node_modules", scope.startsWith("@") ? scope : "");
   const fact: PluginNativeNamespaceFact = {
     sourceDirectory,
     capturedRoot,
@@ -467,10 +472,23 @@ export function capturePluginNativeNamespace(params: {
         if (old) {
           old.capturedIdentity = member.identity;
         }
+        const source = old?.source ?? member.source;
+        if (
+          !referenceRoot &&
+          member.stat.isDirectory() &&
+          path.dirname(relative) === siblingModules &&
+          isPluginSourceEntry(path.basename(relative)) &&
+          source === path.join(packageParent, path.basename(relative))
+        ) {
+          const sibling = path.join(capturedRoot, path.basename(relative));
+          if (!fs.existsSync(sibling)) {
+            fs.symlinkSync(path.join(directory, relative), sibling, "junction");
+          }
+        }
         return [
           relative,
           {
-            source: old?.source ?? member.source,
+            source,
             sourceIdentity: old?.sourceIdentity ?? member.identity,
             capturedIdentity: captured.get(relative)!.identity,
             boundaryChecked: old?.boundaryChecked ?? boundaryFiles.has(member.source),

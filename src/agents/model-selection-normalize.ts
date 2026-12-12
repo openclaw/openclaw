@@ -12,8 +12,10 @@ import {
   normalizeStaticProviderModelIdWithPolicies,
 } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveManifestModelIdNormalizationPolicies } from "../plugins/manifest-model-id-normalization.js";
 import { modelKey, stripRedundantProviderPrefix } from "../shared/model-key.js";
+import { resolveConfiguredSelfPrefixedModelId } from "./configured-provider-model.js";
 import type {
   ModelRef,
   ModelRefNormalizeOptions,
@@ -22,6 +24,10 @@ import type {
 import { normalizeProviderModelIdWithRuntime } from "./provider-model-normalization.runtime.js";
 
 const OPENROUTER_AUTO_COMPAT_ALIAS = "openrouter:auto";
+type ConfiguredModelRefNormalizeOptions = ModelRefNormalizeOptions & {
+  cfg?: OpenClawConfig;
+  allowShortenedConfiguredRef?: boolean;
+};
 
 /** Find a provider value by normalized provider ID. */
 export function findNormalizedProviderValue<T>(
@@ -35,7 +41,7 @@ export function findNormalizedProviderValue<T>(
 export function parseModelRef(
   raw: string,
   defaultProvider: string,
-  options?: ModelRefNormalizeOptions,
+  options?: ConfiguredModelRefNormalizeOptions,
 ): ModelRef | null {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -142,10 +148,17 @@ function normalizeProviderModelId(
 export function normalizeModelRef(
   provider: string,
   model: string,
-  options?: ModelRefNormalizeOptions,
+  options?: ConfiguredModelRefNormalizeOptions,
 ): ModelRef {
   const normalizedProvider = normalizeProviderId(provider);
-  const normalizedModel = normalizeProviderModelId(normalizedProvider, model.trim(), options);
+  const id = model.trim();
+  const normalizedModel =
+    resolveConfiguredSelfPrefixedModelId({
+      cfg: options?.cfg,
+      provider: normalizedProvider,
+      model: id,
+      allowShortened: options?.allowShortenedConfiguredRef,
+    }) ?? normalizeProviderModelId(normalizedProvider, id, options);
   return { provider: normalizedProvider, model: normalizedModel };
 }
 

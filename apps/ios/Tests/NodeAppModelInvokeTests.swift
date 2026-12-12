@@ -1333,7 +1333,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(model.newChatRequestID == 0)
         #expect(model.connectedGatewayID == stableID)
         #expect(model.selectedAgentId == "research")
-        let cache = try #require(model.makeChatOfflineStore())
+        let cache = try #require(await model.prepareChatOfflineStore())
         let identity = try #require(OpenClawChatSessionRoutingIdentity(
             scope: "per-sender", mainSessionKey: "home", defaultAgentID: "main"))
         await cache.storeSessionRoutingIdentity(identity)
@@ -1873,7 +1873,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.pendingExecApprovalPrompt?.commandText == "echo tapped-b")
     }
 
-    @Test @MainActor func `approval inbox discovers inactive sessions across kinds without granting system actions`() async throws {
+    @Test @MainActor func `inactive session approvals cannot resolve unreviewed system requests`() async throws {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
         defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
         let (watchService, appModel) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
@@ -1908,7 +1908,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(exec.expiresAtMs == 4_000_000_000_000)
         let system = try #require(appModel.pendingExecApprovalInboxItems.first { $0.prompt.id == "system-inactive" })
         #expect(system.prompt.kind == "system-agent")
-        #expect(system.prompt.allowedDecisions.isEmpty)
+        #expect(system.prompt.allowedDecisions == ["allow-once", "deny"])
         appModel.presentPendingExecApprovalFromInbox(system.id)
         await appModel.resolvePendingExecApprovalPrompt(decision: "deny")
         #expect(appModel.pendingExecApprovalPromptOutcome == nil)
@@ -1929,6 +1929,51 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel._test_setUnifiedExecApprovalGetResponse(makePendingExecApprovalJSON("exec-inactive"))
         await appModel.presentExecApprovalGatewayEventPrompt(approvalId: "exec-inactive")
         #expect(appModel.pendingApprovalAttentionRequests.first { $0.id == "exec-inactive" }?.createdAtMs == 51)
+    }
+
+    @Test(arguments: [([String](), false), (["operator.approvals"], true), (["operator.admin"], true)])
+    @MainActor func `approval inbox asks for lists only when the connection may review approvals`(
+        _ grantedScopes: [String],
+        expectsLists: Bool) async throws
+    {
+        NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
+        defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
+        let (_, appModel) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        configureMockApprovalRoute(appModel)
+        let methods = WatchApprovalReadbackProbe()
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+            guard sendIndex > 0,
+                  let id = GatewayWebSocketTestSupport.requestID(from: message),
+                  let method = GatewayWebSocketTestSupport.requestMethod(from: message)
+            else { return }
+            await methods.record(method)
+            socket.emitReceiveSuccess(.data(Data(#"{"type":"res","id":"\#(id)","ok":true,"payload":[]}"#.utf8)))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect",
+                scopes: ["operator.read", "operator.write"] + grantedScopes))
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = "test-gateway"
+        try await appModel.operatorSession.connect(
+            url: #require(URL(string: "ws://approval-scope-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+
+        await appModel.refreshPendingApprovalInbox()
+        await appModel.operatorSession.disconnect()
+
+        let listed = await methods.snapshot().filter { $0.hasSuffix(".approval.list") }
+        #expect(listed == (expectsLists
+                ? ["exec.approval.list", "plugin.approval.list", "openclaw.approval.list"]
+                : []))
     }
 
     @Test @MainActor func `the session card resolves its own request rather than the selected inbox review`() async throws {
@@ -1962,6 +2007,104 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(await writes.snapshot() == ["request-a:deny"])
         #expect(model.pendingApproval(forSession: "agent:worker:room-a", agentID: "worker") == nil)
         #expect(model.pendingApproval(forSession: "agent:worker:room-b", agentID: "worker")?.id == other.id)
+    }
+
+    @Test @MainActor func `a command opens its review and only the review offers always allow`() async throws {
+        NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
+        defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        configureMockApprovalRoute(model)
+        try model._test_setUnifiedExecApprovalGetResponses([
+            ("request-a", makePendingExecApprovalJSON("request-a")),
+        ], listResponses: [
+            "exec.approval.list": makePendingApprovalListJSON(
+                id: "request-a", kind: .exec, sessionKey: "agent:worker:room-a"),
+        ])
+        await model.refreshPendingApprovalInbox()
+        let card = try #require(model.pendingApproval(forSession: "agent:worker:room-a", agentID: "worker"))
+        #expect(model.approvalReviewItem(for: card.prompt) == card)
+        #expect(model.systemApprovalReviewItem(for: card.prompt) == nil)
+
+        let prompt = try #require(NodeAppModel._test_makeExecApprovalPrompt(
+            id: "approval-2",
+            commandText: "echo second",
+            allowedDecisions: ["allow-once", "allow-always", "deny"],
+            expiresAtMs: 2))
+        #expect(prompt.cardDecisions == [.deny, .allowOnce])
+        #expect(prompt.reviewDecisions == [.deny, .allowAlways, .allowOnce])
+    }
+
+    @Test(arguments: ["allow-once", "deny", "account", "gateway", "other-reviewer", "expired"])
+    @MainActor func `system approval only resolves the reviewed request`(_ scenario: String) async throws {
+        NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
+        defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        configureMockApprovalRoute(model)
+        model.apply(.connected(GatewaySessionInfo(hasAdminScope: true, profileID: "first")), to: .operator, route: nil)
+        let id = "system-request"
+        let presentation = systemAgentApprovalPresentation()
+        try model._test_setUnifiedExecApprovalGetResponses([
+            (id, makePendingApprovalJSON(id: id, presentation: presentation)),
+        ], listResponses: [
+            "openclaw.approval.list": makePendingApprovalListJSON(
+                id: id, kind: .systemAgent, sessionKey: "agent:main:main"),
+        ])
+        await model.refreshPendingApprovalInbox()
+        let item = try #require(model.pendingExecApprovalInboxItems.first)
+        #expect(model.systemApprovalReviewItem(for: item.prompt) == item)
+        model.presentPendingExecApprovalFromInbox(item.id)
+        let writes = WatchApprovalReadbackProbe()
+        model._test_setExecApprovalResolutionSuccessHandler { id, kind, decision, _ in
+            await writes.record([id, kind.rawValue, decision].joined(separator: ":"))
+        }
+        await model.resolveSessionApproval(item, decision: .allowAlways)
+        #expect(await writes.snapshot().isEmpty)
+        switch scenario {
+        case "account":
+            model.apply(
+                .connected(GatewaySessionInfo(hasAdminScope: true, profileID: "second")),
+                to: .operator,
+                route: nil)
+        case "gateway":
+            configureMockApprovalRoute(model, stableID: "second-gateway")
+        case "other-reviewer", "expired":
+            let terminal: TerminalApprovalSnapshot = scenario == "expired"
+                ? .expired(ExpiredApprovalSnapshot(
+                    id: id,
+                    urlpath: "/approve/" + id,
+                    createdatms: 100,
+                    expiresatms: 200,
+                    presentation: presentation,
+                    resolvedatms: 200,
+                    status: "expired",
+                    reason: .timeout))
+                : .denied(DeniedApprovalSnapshot(
+                    id: id,
+                    urlpath: "/approve/" + id,
+                    createdatms: 100,
+                    expiresatms: 200,
+                    presentation: presentation,
+                    resolvedatms: 150,
+                    status: "denied",
+                    decision: "deny",
+                    reason: .user))
+            let result = ApprovalResolveResult(applied: false, approval: terminal)
+            #expect(try await model._test_applyUnifiedExecApprovalResolveResult(
+                encodedFixtureJSON(result), approvalID: id, attemptedDecision: .allowOnce))
+            #expect(model.pendingExecApprovalPromptResolvedText == (scenario == "expired"
+                    ? "This approval has expired." : "This approval was already denied."))
+        default:
+            let decision = try #require(ApprovalDecision(rawValue: scenario))
+            await model.resolveSessionApproval(item, decision: decision)
+            #expect(await writes.snapshot() == [id + ":system-agent:" + scenario])
+            #expect(model
+                .pendingExecApprovalPromptResolvedText ==
+                (decision == .deny ? "Approval denied." : "Approval allowed once."))
+            return
+        }
+        #expect(model.systemApprovalReviewItem(for: item.prompt) == nil)
+        await model.resolveSessionApproval(item, decision: .allowOnce)
+        #expect(await writes.snapshot().isEmpty)
     }
 
     @Test(arguments: ["terminal", "gateway", "operator"])
@@ -2037,7 +2180,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
     }
 
     @Test(arguments: [ApprovalKind.exec, .plugin, .systemAgent])
-    @MainActor func `requested approval events retain source session without changing native powers`(
+    @MainActor func `requested approval events retain source session and advertised decisions`(
         _ kind: ApprovalKind) async throws
     {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
@@ -2071,7 +2214,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(request.createdAtMs == 75)
         let prompt = try #require(appModel.pendingExecApprovalInboxItems.first?.prompt)
         #expect(prompt.kind == kind.rawValue)
-        #expect(prompt.allowedDecisions == (kind == .systemAgent ? [] : ["allow-once", "deny"]))
+        #expect(prompt.allowedDecisions == ["allow-once", "deny"])
     }
 
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {
@@ -3547,8 +3690,10 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let appModel = NodeAppModel(audioAdmissionInitiallyAllowed: false)
         defer { appModel.voiceWake.stop() }
 
-        // The first activation must recover even without a chat facade or active gateway.
         appModel.setScenePhase(.active)
+        #expect(databases.hasPendingGatewayRemoval(gatewayID: keptID))
+        #expect(databases.hasPendingGatewayRemoval(gatewayID: forgottenID))
+        _ = try await appModel.localMediaCacheBytes()
 
         #expect(!databases.hasPendingGatewayRemoval(gatewayID: keptID))
         #expect(!databases.hasPendingGatewayRemoval(gatewayID: forgottenID))
@@ -3579,6 +3724,23 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(!FileManager.default.fileExists(atPath: forgottenURL.path))
     }
 
+    @Test @MainActor func `cold chat presentation waits for database preparation`() async {
+        let appModel = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let gatewayID = "cold-storage-\(UUID().uuidString)"
+        appModel.connectedGatewayID = gatewayID
+        defer {
+            appModel.voiceWake.stop()
+            appModel.chatPresentation.viewModel?.detachTransport()
+        }
+        appModel.chatPresentation.sync(appModel: appModel)
+        #expect(appModel.chatPresentation.viewModel == nil)
+        await appModel.restoreChatSessionRoutingIdentityIfNeeded()
+        appModel.chatPresentation.sync(appModel: appModel)
+        #expect(appModel.chatPresentation.viewModel != nil)
+        #expect(appModel.makeChatOfflineStore()?.gatewayID == gatewayID)
+        _ = await appModel.purgeChatTranscriptCache(gatewayID: gatewayID)
+    }
+
     @Test @MainActor func `offline stores keep byte-distinct gateway owners isolated`() async throws {
         let appModel = NodeAppModel()
         let suffix = UUID().uuidString
@@ -3593,12 +3755,12 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
 
         appModel.connectedGatewayID = composedGatewayID
-        let composedStore = try #require(appModel.makeChatOfflineStore())
+        let composedStore = try #require(await appModel.prepareChatOfflineStore())
         let composedOwnerID = appModel.chatViewModelOwnerID
         #expect(await appModel.stageChatOfflineDataRemoval(gatewayID: composedGatewayID))
 
         appModel.connectedGatewayID = decomposedGatewayID
-        let decomposedStore = try #require(appModel.makeChatOfflineStore())
+        let decomposedStore = try #require(await appModel.prepareChatOfflineStore())
 
         #expect(ObjectIdentifier(composedStore) != ObjectIdentifier(decomposedStore))
         #expect(Array(composedStore.gatewayID.utf8) == Array(composedGatewayID.utf8))
@@ -3614,7 +3776,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let appModel = NodeAppModel()
         let gatewayID = "offline-reset-failure-\(UUID().uuidString)"
         appModel.connectedGatewayID = gatewayID
-        let originalStore = try #require(appModel.makeChatOfflineStore())
+        let originalStore = try #require(await appModel.prepareChatOfflineStore())
         let defaults = UserDefaults.standard
         let queueKey = "watch.chat.command.queue.v1"
         let metadataKey = "watch.message.outbox.metadata.v1"
@@ -3642,7 +3804,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let didPurge = await appModel.purgeChatTranscriptCache()
         #expect(!didPurge)
         #expect(reachedRemoval)
-        let replacementStore = try #require(appModel.makeChatOfflineStore())
+        let replacementStore = try #require(await appModel.prepareChatOfflineStore())
 
         #expect(ObjectIdentifier(originalStore) != ObjectIdentifier(replacementStore))
         appModel.testRemoveAllChatDatabaseFilesHandler = nil
@@ -6271,6 +6433,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.pendingExecApprovalPrompt?.id == "approval-a")
     }
 
+    @Test @MainActor
+    func `Reconnect prepares a preview only for an installed Watch companion`() async throws {
+        let (watchService, appModel) = makeWatchModel()
+        appModel.enterAppleReviewDemoMode()
+        watchService.currentStatus.reachable = false
+        watchService.currentStatus.paired = false
+        watchService.currentStatus.appInstalled = false
+        await appModel.onNodeGatewayConnected()
+        #expect(watchService.lastSentAppSnapshot == nil)
+
+        watchService.currentStatus.paired = true
+        await appModel.onNodeGatewayConnected()
+        #expect(watchService.lastSentAppSnapshot == nil)
+
+        watchService.currentStatus.appInstalled = true
+        await appModel.onNodeGatewayConnected()
+        let preview = try #require(watchService.lastSentAppSnapshot?.chatItems)
+        #expect(!preview.isEmpty)
+    }
+
     @Test @MainActor func `watch app snapshot request publishes current dashboard state`() async throws {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
         defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
@@ -7076,7 +7258,6 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     .utf8),
             forKey: "watch.message.outbox.metadata.v1")
         let snapshot = try WatchMessageLegacyDefaults.prepare(defaults)
-        try #require(snapshot.hasSource)
         try await withWatchDeliveryFixture(legacy: snapshot.legacyImport) { fixture in
             let entries = try await fixture.journal.entries()
             let entry = try #require(entries.first { $0.commandId == "legacy-command" })
@@ -7108,10 +7289,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 #expect(try WatchMessageLegacyDefaults.finish(snapshot, defaults: defaults))
             }
             #expect(defaults.object(forKey: "watch.chat.command.queue.v1") == nil)
-            #expect(defaults.object(forKey: "watch.message.outbox.metadata.v1") == nil)
-            let empty = try WatchMessageLegacyDefaults.prepare(defaults)
-            #expect(!empty.hasSource)
-            #expect(try WatchMessageLegacyDefaults.finish(empty, defaults: defaults))
+            let remainder = try WatchMessageLegacyDefaults.prepare(defaults)
+            let metadataSurvived = removedAfterCommit == "none" || removedAfterCommit == "queue"
+            #expect(remainder.legacyImport.recentMessageIDs == (metadataSurvived ? ["old-delivered"] : []))
             // The committed import receipt must survive stale defaults after cleanup or discard.
             _ = try await fixture.journal.discard(id: entry.commandId, exactOwner: entry.owner)
             try await fixture.journal.importLegacy(snapshot.legacyImport, nowMs: WatchMessagingPayloadCodec.nowMs())
@@ -7277,7 +7457,231 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(defaults.object(forKey: queueKey) == nil)
     }
 
-    @Test(arguments: ["before-stage", "before-commit"])
+    @Test(arguments: [false, true]) @MainActor
+    func `committed removal retires Watch transfers before cache cleanup can fail`(recovering: Bool) async throws {
+        let (messaging, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        let gatewayID = "watch-erasure-\(UUID())"
+        let databases = try #require(await model.prepareClientDatabases())
+        let gate = WatchMessageSendGate()
+        defer {
+            gate.release()
+            messaging.sendChatDeliveryReceiptHandler = nil
+            try? databases.cacheQueue.write { try $0.execute(sql: "DROP TRIGGER IF EXISTS reject_watch_cleanup") }
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+            model.disconnectGateway()
+        }
+        let identity = try #require(OpenClawChatSessionRoutingIdentity(contract: "per-sender|main|main"))
+        await databases.store(gatewayID: gatewayID).storeSessionRoutingIdentity(identity)
+        let journal = try await model.watchMessageJournal()
+        let route = try #require(try await journal.route(gatewayStableID: gatewayID))
+        let context = try OpenClawWatchChatDeliveryContext(
+            gatewayStableID: gatewayID,
+            routeGeneration: #require(route.owner.routeGeneration),
+            agentId: "main",
+            sessionKey: "main",
+            deliverySessionKey: "agent:main:main",
+            sessionRoutingContract: identity.contract)
+        let command = OpenClawWatchChatDeliveryCommand(
+            context: context,
+            commandId: UUID().uuidString,
+            submittedAtMs: WatchMessagingPayloadCodec.nowMs(),
+            body: .chat(text: "Pending Watch message"))
+        let retirement = Mutex((cancelled: false, atCacheDelete: Bool?.none))
+        let result = messaging.nextSendResult
+        messaging.sendChatDeliveryReceiptHandler = { receipt in
+            await withTaskCancellationHandler {
+                _ = await gate.holdFirstSend(commandID: receipt.commandId)
+                return result
+            } onCancel: {
+                retirement.withLock { $0.cancelled = true }
+            }
+        }
+        try await model.admitWatchChatDelivery(command)
+        try #require(try await gate.waitForFirstSend() == command.commandId)
+        try await databases.cacheQueue.write { db in
+            try db.execute(
+                sql: """
+                INSERT INTO cached_sessions(gateway_id, session_key, position, updated_at, payload_json)
+                VALUES (?, 'watch-cleanup-test', 0, 0, '{}')
+                """,
+                arguments: [gatewayID])
+            db.add(function: DatabaseFunction("fail_watch_cleanup", argumentCount: 0) { _ in
+                retirement.withLock { $0.atCacheDelete = $0.cancelled }
+                throw DatabaseError(message: "cache cleanup failed")
+            })
+            try db.execute(sql: """
+            CREATE TEMP TRIGGER reject_watch_cleanup BEFORE DELETE ON cached_sessions
+            WHEN OLD.session_key = 'watch-cleanup-test'
+            BEGIN SELECT fail_watch_cleanup(); END
+            """)
+        }
+        if recovering {
+            try databases.stageGatewayRemoval(gatewayID: gatewayID)
+            model.setScenePhase(.active)
+        } else {
+            try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true))
+            try await messaging.emitChatDelivery(command)
+            let incoming = OpenClawWatchChatDeliveryCommand(
+                context: context,
+                commandId: UUID().uuidString,
+                submittedAtMs: WatchMessagingPayloadCodec.nowMs(),
+                body: .chat(text: "Arrived during pairing"))
+            let paused = await #expect(throws: OpenClawWatchChatDeliveryError.self) {
+                try await messaging.emitChatDelivery(incoming)
+            }
+            #expect(paused?.code == "gateway_removal_pending")
+            model.cancelChatOfflineDataRemoval(gatewayID: gatewayID)
+            try await messaging.emitChatDelivery(incoming)
+            #expect(try await journal.entries(owner: route.owner).contains { $0.command == incoming })
+            try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true))
+            #expect(model.commitChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true) == false)
+        }
+        #expect(databases.hasPendingGatewayRemoval(gatewayID: gatewayID))
+        #expect(try await journal.entries(owner: route.owner).isEmpty)
+        #expect(retirement.withLock { $0.atCacheDelete } == true)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `interrupted bootstrap preserves offline work`(registered: Bool) async throws {
+        let registry = await GatewayRegistryTestIsolation()
+        defer { registry.restore() }
+        let gatewayID = "staged-bootstrap-\(UUID())"
+        if registered {
+            try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(.init(
+                stableID: gatewayID,
+                kind: .manual,
+                name: "Bootstrap",
+                host: "localhost",
+                port: 443,
+                useTLS: true,
+                lastConnectedAtMs: nil)))
+        }
+        let model = NodeAppModel()
+        let databases = try #require(await model.prepareClientDatabases())
+        defer {
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+            model.disconnectGateway()
+        }
+        let journal = try await model.watchMessageJournal()
+        let legacyID = UUID().uuidString
+        let changed = "Changed \(legacyID)"
+        let notes = ["Original", changed].map {
+            OpenClawWatchMessageLegacyImport.Message(
+                id: legacyID, gatewayStableID: gatewayID, text: $0, submittedAtMs: 1)
+        }
+        let copies = try await journal.importLegacy(.init(messages: notes, recentMessageIDs: []), nowMs: 2)
+        let held = try #require(copies.first { $0.displayText == changed })
+        let target = OpenClawChatSessionTarget(sessionKey: "main", agentID: nil)
+        let store = databases.store(gatewayID: gatewayID)
+        store.saveQuickChatDraft("Offline draft", for: target) { _ in }
+        try #require(await store.quickChatDraft(for: target) == "Offline draft")
+
+        try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID, replacingPairing: true))
+        #expect(await store.quickChatDraft(for: target) == "Offline draft")
+        let relaunched = NodeAppModel()
+        defer { relaunched.disconnectGateway() }
+        let reopened = try #require(await relaunched.prepareClientDatabases())
+        #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
+        #expect(await reopened.store(gatewayID: gatewayID).quickChatDraft(for: target) == "Offline draft")
+        #expect(try await reopened.watchMessages.entries()
+            .contains { $0.displayText == "Original" && $0.owner?.gatewayStableID == gatewayID })
+        _ = try await journal.discard(id: held.commandId, exactOwner: held.owner)
+    }
+
+    @Test @MainActor func `a disputed Watch copy only blocks Forget for its connection`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: "watch-forget-\(UUID())")
+        defer { state.restore() }
+        let defaults = UserDefaults.standard
+        let queue = "watch.chat.command.queue.v1"
+        let metadata = "watch.message.outbox.metadata.v1"
+        let oldQueue = defaults.object(forKey: queue)
+        let oldMetadata = defaults.object(forKey: metadata)
+        let owner = "watch-owner-\(UUID())"
+        let other = " \(owner) "
+        let id = UUID().uuidString
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        let fixture = try IngressTestHarness()
+        var profile = fixture.profileRows[0]
+        profile.stableID = owner
+        try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(profile))
+        fixture.persisted = try String(data: JSONEncoder().encode(fixture.nextSession), encoding: .utf8)
+        let db = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        var rejectAccessCleanup = true
+        var stagedAtAccessCleanup = false
+        let ingress = fixture.controller(useSavedProfiles: true, persistence: .init(
+            load: { _ in fixture.persisted },
+            save: { _, value in fixture.persisted = value
+                return true
+            },
+            delete: { _ in
+                stagedAtAccessCleanup = db.hasPendingGatewayRemoval(gatewayID: owner)
+                guard !rejectAccessCleanup else { return false }
+                fixture.persisted = nil
+                return true
+            }))
+        let access = try await ingress.prepare(
+            route: .init(url: fixture.route.url, stableID: owner, tls: nil),
+            userInitiated: false,
+            admissionCheckpoint: ingress.admissionCheckpoint())
+        let session = try #require(access)
+        let saved = try #require(fixture.persisted)
+        let controller = GatewayConnectionController(appModel: model, startDiscovery: false, ingress: ingress)
+        defer {
+            defaults.set(oldQueue, forKey: queue)
+            defaults.set(oldMetadata, forKey: metadata)
+            try? db.removeGatewayData(gatewayID: owner)
+            try? db.close()
+            model.disconnectGateway()
+        }
+        defaults.removeObject(forKey: metadata)
+        try defaults.set(makeLegacyWatchQueue(id, gateway: owner, text: "Saved"), forKey: queue)
+        let journal = try await model.refreshWatchMessageJournal()
+        try defaults.set(makeLegacyWatchQueue(id, gateway: owner, text: "Different"), forKey: queue)
+        try defaults.set(JSONSerialization.data(withJSONObject: [
+            "recentMessageIDs": ["retired"],
+            "promptRoutes": [
+                ["promptID": "first", "gatewayStableID": other],
+                ["promptID": "second", "gatewayStableID": owner],
+            ],
+        ]), forKey: metadata)
+        #expect(await controller.forgetGateway(stableID: owner) == false)
+        #expect(GatewaySettingsStore.loadGatewayRegistry().entries.contains { $0.id == profile.id })
+        let sessionWasPreserved = fixture.persisted == saved
+        #expect(sessionWasPreserved)
+        #expect(session.isCurrent())
+        let held = try #require(model.heldWatchMessages.first { $0.needsRecovery(beforeForgetting: owner) })
+        #expect(held.displayText == "Different")
+        #expect(defaults.object(forKey: queue) == nil)
+        let cleaned = try #require(defaults.data(forKey: metadata))
+        let object = try #require(try JSONSerialization.jsonObject(with: cleaned) as? [String: Any])
+        #expect(object["promptRoutes"] as? [[String: String]] == [])
+        #expect(!model.hasHeldWatchMessages(for: other))
+        let savedEntries = try await journal.entries()
+        let original = try #require(savedEntries.first {
+            $0.displayText == "Saved" && $0.owner?.gatewayStableID == owner
+        })
+        let reservation = try #require(savedEntries.first { $0.commandId == id })
+        let paired = await GatewayOnboardingReset.prepareForBootstrapPairing(
+            appModel: model,
+            instanceId: GatewaySettingsStore.currentInstanceID(),
+            gatewayStableID: owner,
+            disconnectGateway: false)
+        #expect(paired)
+        let recovered = try await journal.entries()
+        #expect(recovered.contains(original) && recovered.contains(reservation) && recovered.contains(held))
+        #expect(try await model.discardWatchMessage(held, in: journal) == .applied)
+        #expect(try WatchMessageLegacyDefaults.prepare(defaults).legacyImport.recentMessageIDs == ["retired"])
+        #expect(await controller.forgetGateway(stableID: owner) == false)
+        #expect(stagedAtAccessCleanup)
+        #expect(!db.hasPendingGatewayRemoval(gatewayID: owner))
+        rejectAccessCleanup = false
+        #expect(await controller.forgetGateway(stableID: owner))
+        #expect(try await !(journal.entries()).contains { $0.id == original.id })
+    }
+
+    @Test(arguments: ["before-stage", "restart-before-commit", "replay-before-commit"])
     @MainActor func `gateway Forget accounts for legacy writes before irreversible cleanup`(
         writeAt: String) async throws
     {
@@ -7288,7 +7692,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let previousMetadata = defaults.object(forKey: metadataKey)
         let gatewayID = "watch-legacy-forget-\(UUID().uuidString)"
         let firstID = UUID().uuidString
-        let laterID = UUID().uuidString
+        let laterID = writeAt == "before-stage" ? UUID().uuidString : firstID
         let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
         let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
         defer {
@@ -7302,7 +7706,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         defaults.removeObject(forKey: metadataKey)
         try defaults.set(makeLegacyWatchQueue(firstID, gateway: gatewayID, text: "Already imported"), forKey: queueKey)
         let journal = try await model.watchMessageJournal()
-        let later = try makeLegacyWatchQueue(laterID, gateway: gatewayID, text: "Written before Forget")
+        let replay = writeAt == "replay-before-commit"
+        let text = replay ? "Already imported" : "Written before Forget"
+        let later = try makeLegacyWatchQueue(laterID, gateway: gatewayID, text: text)
         if writeAt == "before-stage" { defaults.set(later, forKey: queueKey) }
         try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID))
         if writeAt == "before-stage" {
@@ -7310,9 +7716,24 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(try await journal.entries().contains { $0.commandId == laterID })
         } else {
             defaults.set(later, forKey: queueKey)
-            #expect(model.commitChatOfflineDataRemoval(gatewayID: gatewayID) == false)
-            #expect(defaults.data(forKey: queueKey) == later)
-            #expect(try await journal.entries().contains { $0.commandId == firstID })
+            if replay {
+                #expect(model.commitChatOfflineDataRemoval(gatewayID: gatewayID) == false)
+                try #require(await waitForMainActorWork { !databases.hasPendingGatewayRemoval(gatewayID: gatewayID) })
+                #expect(model.makeChatOfflineStore(for: gatewayID) != nil)
+                #expect(defaults.object(forKey: queueKey) == nil)
+                return
+            }
+            #expect(databases.hasPendingGatewayRemoval(gatewayID: gatewayID))
+            let (_, relaunched) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+            defer { relaunched.disconnectGateway() }
+            let reopened = try #require(await relaunched.prepareClientDatabases())
+            try #require(await waitForMainActorWork { !reopened.hasPendingGatewayRemoval(gatewayID: gatewayID) })
+            #expect(defaults.object(forKey: queueKey) == nil)
+            let restored = try await relaunched.watchMessageJournal()
+            let held = try #require(relaunched.heldWatchMessages
+                .first { $0.needsRecovery(beforeForgetting: gatewayID) })
+            #expect(held.displayText == "Written before Forget")
+            #expect(try await restored.entries().contains(held))
         }
     }
 
@@ -7800,9 +8221,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
     }
 
-    @Test(arguments: [false, true])
+    @Test(arguments: ["history", "removal", "side", "side-error"])
     @MainActor func `Watch reconnect resumes accepted readback after the old observer exits`(
-        retiredDuringRemoval: Bool) async throws
+        scenario: String) async throws
     {
         try await withWatchDeliveryFixture { fixture in
             let receipts = AsyncStream<OpenClawWatchChatDeliveryReceipt>
@@ -7816,7 +8237,13 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 fixture.messaging.sendChatDeliveryReceiptHandler = nil
                 receipts.continuation.finish()
             }
-            let command = fixture.command()
+            let side = scenario.hasPrefix("side")
+            let command = side ? fixture.command(body: .chat(text: "/btw question")) : fixture.command()
+            let expected: OpenClawWatchChatDeliveryOutcome = switch scenario {
+            case "side": .reply(text: "Side answer")
+            case "side-error": .failed(code: "gateway_run_failed", message: "Side failure")
+            default: .reply(text: "Recovered after reconnect")
+            }
             let owner = OpenClawWatchMessageOwner(context: command.context)
             _ = try await fixture.journal.admit(command, nowMs: WatchMessagingPayloadCodec.nowMs())
             let claim = try #require(try await fixture.journal.claim(
@@ -7841,10 +8268,21 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     let payload: [String: Any]
                     switch method {
                     case "agent.wait":
-                        payload = ["status": "ok"]
+                        var reply: [String: Any] = ["text": "Ordinary output"]
+                        if side {
+                            reply["btw"] = ["question": "question"]
+                            reply["text"] = scenario == "side" ? "Side answer" : "Side failure"
+                            reply["isError"] = scenario == "side-error"
+                        }
+                        payload = [
+                            "status": "ok", "runId": holdingHistory ? "another-run" : command.commandId,
+                            "payloads": [reply],
+                        ]
                     case "chat.history":
                         if holdingHistory {
                             _ = await historyGate.holdFirstSend(commandID: command.commandId)
+                        }
+                        if holdingHistory || side {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": []]
                         } else {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": [[
@@ -7889,7 +8327,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             try #require(try await historyGate.waitForFirstSend() == command.commandId)
             #expect(historyGate.commandIDs == [command.commandId])
             await fixture.gateway.disconnect()
-            if retiredDuringRemoval {
+            if scenario == "removal" {
                 try fixture.databases.stageGatewayRemoval(gatewayID: owner.gatewayStableID)
                 fixture.coordinator.retire(gatewayStableID: owner.gatewayStableID)
                 try fixture.databases.cancelGatewayRemoval(gatewayID: owner.gatewayStableID)
@@ -7904,17 +8342,16 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 onTimeout: { URLError(.timedOut) })
             {
                 for await receipt in receipts.stream
-                    where receipt.commandId == command.commandId && receipt.terminal?
-                    .outcome == .reply(text: "Recovered after reconnect")
+                    where receipt.commandId == command.commandId && receipt.isFinal
                 {
-                    return true
+                    return receipt.outcome == expected
                 }
                 return false
             }
             #expect(recovered)
             #expect(!requests.commandIDs.contains("chat.send"))
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
-            #expect(stored.receipt?.terminal?.outcome == .reply(text: "Recovered after reconnect"))
+            #expect(stored.receipt?.terminal?.outcome == expected)
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }
@@ -8034,7 +8471,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(row.phase == .queued)
     }
 
-    @Test(arguments: ["reachable", "refresh", "refresh-command"])
+    @Test(arguments: ["reachable", "refresh", "refresh-command", "canceled-forget"])
     @MainActor func `Watch recovery retries a retained terminal receipt without a Gateway reconnect`(
         trigger: String) async throws
     {
@@ -8085,6 +8522,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         case "reachable":
             messaging.emitStatus(.init(
                 supported: true, paired: true, appInstalled: true, reachable: true, activationState: "activated"))
+        case "canceled-forget":
+            try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID))
+            model.cancelChatOfflineDataRemoval(gatewayID: gatewayID)
         case "refresh":
             messaging.emitAppSnapshotRequest(.init(
                 requestId: UUID().uuidString, sentAtMs: WatchMessagingPayloadCodec.nowMs(), transport: "sendMessage"))
@@ -8980,6 +9420,49 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(res.error?.code == .unavailable)
         #expect(res.error?.message == "NOT_AUTHORIZED: notifications")
         #expect(center.addCalls == 0)
+    }
+
+    @Test @MainActor func `notification invokes check authorization only when serving`() async throws {
+        let requests = try [
+            (makeInvokeRequest(
+                id: "notify",
+                command: OpenClawSystemCommand.notify.rawValue,
+                params: OpenClawSystemNotifyParams(title: "Build", body: "Finished")), false),
+            (makeInvokeRequest(
+                id: "push",
+                command: OpenClawChatCommand.push.rawValue,
+                params: OpenClawChatPushParams(text: "Build finished", speak: false)), false),
+            (makeInvokeRequest(
+                id: "push-speech",
+                command: OpenClawChatCommand.push.rawValue,
+                params: OpenClawChatPushParams(text: "Build finished", speak: true)), true),
+        ]
+        for (request, shouldSpeak) in requests {
+            for enabled in [false, true] {
+                let restore = overrideNotificationServingPreference(enabled)
+                defer { restore() }
+                let (center, model) = makeNotificationModel(status: .authorized)
+                let reads = Mutex(0)
+                center.authorizationStatusHandler = {
+                    reads.withLock { $0 += 1 }
+                    return .authorized
+                }
+
+                let response = await model.handleInvoke(request)
+                if shouldSpeak {
+                    await Task.yield()
+                    TalkSystemSpeechSynthesizer.shared.stop()
+                }
+                let count = reads.withLock { $0 }
+                #expect(count == (enabled ? 1 : 0))
+                #expect(center.addCalls == (enabled ? 1 : 0))
+                #expect(response.ok == (enabled || shouldSpeak))
+                if !enabled, !shouldSpeak {
+                    #expect(response.error?.code == .unavailable)
+                    #expect(response.error?.message == "NOT_AUTHORIZED: notifications")
+                }
+            }
+        }
     }
 
     @Test @MainActor func `apns registration requires notification authorization and relay disclosure`() async {

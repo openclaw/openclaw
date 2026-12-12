@@ -3,6 +3,11 @@ import type { ModelInferenceCapabilities } from "@openclaw/model-catalog-core/mo
 import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
+export type {
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "../agents/model-profile.types.js";
+
 /** Private selected-request facts; omission means the host cannot establish applicability. */
 export type ProviderFastModePolicyContext = {
   provider: string;
@@ -11,6 +16,7 @@ export type ProviderFastModePolicyContext = {
   baseUrl?: string;
   authMode?: string;
   runtimeId?: string;
+  supportedServiceTiers?: readonly string[];
   modelParams?: Record<string, unknown>;
   params?: Record<string, unknown>;
   requestCapabilities: {

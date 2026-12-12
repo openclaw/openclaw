@@ -1,7 +1,7 @@
 import { onTestFinished } from "vitest";
 import type { GitHubPublicationRequesterSnapshot } from "../state/github-publication-requester.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
-import { restoreGitHubPublicationRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createRequesterPolicyFixture,
@@ -59,13 +59,12 @@ export async function restorePublicationMemberRequester(
   json: string,
   f: Awaited<ReturnType<typeof createRequesterPolicyFixture>>,
 ) {
-  const requester = await restoreGitHubPublicationRequester(
-    json,
-    f.guestSource.session,
-    f.guestSource.context.getCommittedRuntimeConfig,
-  );
-  onTestFinished(requester.release);
-  return requester;
+  const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+    stored: json,
+    getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+  });
+  onTestFinished(restored.release);
+  return restored.requester;
 }
 
 export function memberRetryMismatchCases() {

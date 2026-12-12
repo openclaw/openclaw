@@ -100,6 +100,20 @@ it("disables tools whenever an available route explicitly rejects them", async (
   ]);
 });
 
+it("takes reasoning from the listing's reasoning object, not the model id", async () => {
+  stubModels([
+    { id: "test/plain-9b", reasoning: { mandatory: false, default_enabled: true } },
+    { id: "test/r1-reasoner-thinking", reasoning: null },
+    { id: "test/unlisted" },
+  ]);
+  const models = await discoverHuggingfaceModels("hf_test_token");
+  expect(models.map(({ id, reasoning }) => [id, reasoning])).toEqual([
+    ["test/plain-9b", true],
+    ["test/r1-reasoner-thinking", false],
+    ["test/unlisted", false],
+  ]);
+});
+
 it.each([
   { label: "default", timeoutMs: undefined, expected: 30_000 },
   { label: "custom", timeoutMs: 25_000, expected: 25_000 },

@@ -1,8 +1,8 @@
-import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
-import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
+import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
+import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
 
-type ModelTransportRoute = {
+export type ModelTransportRoute = {
   api?: unknown;
   baseUrl?: unknown;
 };
@@ -39,7 +39,7 @@ function normalizeBaseUrl(value: unknown, api: string): string {
     : "";
 }
 
-export function modelTransportRoutesMatch(
+export function modelTransportRoutesPhysicallyMatch(
   catalogRoute: ModelTransportRoute,
   configuredRoute: ModelTransportRoute,
 ): boolean {
@@ -52,6 +52,43 @@ export function modelTransportRoutesMatch(
   );
 }
 
+export function modelTransportRoutesMatch(
+  catalogRoute: ModelTransportRoute,
+  configuredRoute: ModelTransportRoute,
+): boolean {
+  if (modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute)) {
+    return true;
+  }
+  const api = normalizeApi(catalogRoute.api);
+  if ((normalizeApi(configuredRoute.api) || api) !== api) {
+    return false;
+  }
+  const catalogBaseUrl = normalizeBaseUrl(catalogRoute.baseUrl, api);
+  const configuredBaseUrl = normalizeBaseUrl(configuredRoute.baseUrl, api);
+  if (!catalogBaseUrl || !configuredBaseUrl) {
+    return false;
+  }
+  const endpoints =
+    (
+      snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
+        allowWorkspaceScopedSnapshot: true,
+      }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
+    )?.owners.providerEndpoints ?? [];
+  const endpointClass = (baseUrl: string) => {
+    const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
+    const normalizedBaseUrl = baseUrl.toLowerCase();
+    return endpoints.find((endpoint) =>
+      matchesPluginProviderEndpoint(endpoint, { host, normalizedBaseUrl }),
+    )?.endpointClass;
+  };
+  const catalogClass = endpointClass(catalogBaseUrl);
+  return (
+    catalogClass !== undefined &&
+    catalogClass !== "custom" &&
+    endpointClass(configuredBaseUrl) === catalogClass
+  );
+}
+
 /** Returns one unambiguous physical catalog route for destructive config cleanup. */
 export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
   catalogRoutes: readonly T[] | undefined,
@@ -59,7 +96,7 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
 ): T | undefined {
   let match: T | undefined;
   for (const route of catalogRoutes ?? []) {
-    if (!modelTransportRoutesMatch(route, configuredRoute)) {
+    if (!modelTransportRoutesPhysicallyMatch(route, configuredRoute)) {
       continue;
     }
     if (match) {
@@ -68,79 +105,4 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
     match = route;
   }
   return match;
-}
-
-/**
- * Configured effort facts (list, map or support flag) replace a profile the catalog row owns,
- * unless config states its own ladder or default, so the provider derives the ladder from them.
- */
-export function withoutOverriddenThinkingProfile(
-  catalogCompat: ModelCompatConfig | undefined,
-  configuredCompat: ModelCompatConfig | undefined,
-): ModelCompatConfig | undefined {
-  const declaresEfforts =
-    configuredCompat?.supportedReasoningEfforts !== undefined ||
-    configuredCompat?.supportsReasoningEffort !== undefined ||
-    configuredCompat?.reasoningEffortMap !== undefined;
-  if (!catalogCompat || !declaresEfforts || ownsThinkingProfile(configuredCompat)) {
-    return catalogCompat;
-  }
-  const { defaultThinkingLevel: _default, thinkingLevels: _levels, ...rest } = catalogCompat;
-  return rest;
-}
-
-/** Catalogs own route defaults; operator reasoning declarations take precedence. */
-export function resolveCatalogOwnedModelCompat(params: {
-  catalogRoute?: ModelTransportRoute;
-  catalogCompat?: ModelCompatConfig;
-  configuredRoute?: ModelTransportRoute;
-  configuredCompat?: ModelCompatConfig;
-}): ModelCompatConfig | undefined {
-  if (
-    !params.catalogRoute ||
-    !modelTransportRoutesMatch(params.catalogRoute, params.configuredRoute ?? {})
-  ) {
-    return params.configuredCompat;
-  }
-  const configured = params.configuredCompat;
-  // Thinking-profile settings a config states explicitly win over the catalog's.
-  const thinkingOverrides = Object.fromEntries(
-    (
-      [
-        "defaultThinkingLevel",
-        "thinkingLevels",
-        "adaptiveThinking",
-        "thinkingRequired",
-        "thinkingLevelLabels",
-      ] as const
-    ).flatMap((key) => (configured?.[key] === undefined ? [] : [[key, configured[key]]])),
-  );
-  const efforts = configured?.supportedReasoningEfforts;
-  if (
-    efforts === undefined &&
-    configured?.supportsReasoningEffort === undefined &&
-    configured?.reasoningEffortMap === undefined
-  ) {
-    return Object.keys(thinkingOverrides).length > 0
-      ? { ...params.catalogCompat, ...thinkingOverrides }
-      : params.catalogCompat;
-  }
-  return {
-    ...withoutOverriddenThinkingProfile(params.catalogCompat, configured),
-    ...(efforts !== undefined
-      ? { supportedReasoningEfforts: efforts, supportsReasoningEffort: efforts.length > 0 }
-      : configured?.supportsReasoningEffort !== false &&
-          (Object.keys(configured?.reasoningEffortMap ?? {}).length > 0 ||
-            (configured?.supportsReasoningEffort === true &&
-              params.catalogCompat?.supportedReasoningEfforts?.length === 0))
-        ? { supportedReasoningEfforts: undefined, supportsReasoningEffort: true }
-        : {}),
-    ...(configured?.supportsReasoningEffort !== undefined
-      ? { supportsReasoningEffort: configured.supportsReasoningEffort }
-      : {}),
-    ...(configured?.reasoningEffortMap !== undefined
-      ? { reasoningEffortMap: configured.reasoningEffortMap }
-      : {}),
-    ...thinkingOverrides,
-  };
 }

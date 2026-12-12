@@ -48,6 +48,9 @@ const mocks = vi.hoisted(() => ({
   tryFastApproveFromMessage: vi.fn<() => Promise<FastApproveResult>>(async () => ({
     handled: false,
   })),
+  tryRedeemChannelLinkCode: vi.fn<
+    () => Promise<{ handled: false } | { handled: true; reply: ReplyPayload }>
+  >(async () => ({ handled: false })),
 }));
 const globalMocks = vi.hoisted(() => ({
   logVerbose: vi.fn(),
@@ -323,6 +326,11 @@ vi.mock("./fast-approve.runtime.js", () => ({
   tryFastApproveFromMessage: mocks.tryFastApproveFromMessage,
 }));
 
+// mock-isolation: Link-code redemption writes canonical identity state outside this dispatch fixture.
+vi.mock("./channel-link-code.runtime.js", () => ({
+  tryRedeemChannelLinkCode: mocks.tryRedeemChannelLinkCode,
+}));
+
 vi.mock("../../globals.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../globals.js")>();
   return {
@@ -513,9 +521,11 @@ vi.mock("../../acp/runtime/session-meta.js", () => ({
   upsertAcpSessionMetaForControl:
     vi.fn<typeof import("../../acp/runtime/session-meta.js").upsertAcpSessionMetaForControl>(),
 }));
-vi.mock("../../acp/runtime/registry.js", () => ({
+vi.mock("../../acp/runtime/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../acp/runtime/registry.js")>()),
   getAcpRuntimeBackend: acpMocks.getAcpRuntimeBackend,
   requireAcpRuntimeBackend: acpMocks.requireAcpRuntimeBackend,
+  resolveAcpRuntimeBackendOwner: () => undefined,
 }));
 vi.mock("../../infra/outbound/session-binding-service.js", () => sessionBindingModule);
 vi.mock("../../infra/agent-events.js", () => ({

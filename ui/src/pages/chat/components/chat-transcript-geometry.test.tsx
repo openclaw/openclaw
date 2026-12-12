@@ -461,6 +461,7 @@ it.each([false, true])(
       container.dispatchEvent(new Event("scroll"));
       flushFrames();
       renderRows(rows);
+      measureRows(container, 1200);
       flushFrames();
       // Join native scroll idle and the owner's stable end before counting idle work.
       await waitForSolid(() => {

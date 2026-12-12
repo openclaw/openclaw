@@ -1831,7 +1831,12 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       loader: Parameters<
         typeof validateCandidateChangelogProvenance
       >[0]["loadShippedBaseline"] = loadShippedBaseline,
-    ) => checkProvenance(source, { targetSha: recordedTarget, loadShippedBaseline: loader });
+    ) =>
+      checkProvenance(source, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: loader,
+        loadShippedHistoryPullRequests: () => new Set(),
+      });
     expect(validate()).toEqual({
       status: "passed",
       base,
@@ -1853,6 +1858,22 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         pullRequests: new Set([...shippedPullRequests].slice(1)),
       })),
     ).toThrow("lists PRs absent from shipped baseline v2026.6.11: #101");
+    // A beta record row without a stable carrier commit is not shipment evidence.
+    expect(() =>
+      checkProvenance(changelog, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: () => ({ ref: "v2026.6.11", pullRequests: new Set([102]) }),
+        loadShippedHistoryPullRequests: () => new Set(),
+      }),
+    ).toThrow("lists PRs absent from shipped baseline v2026.6.11: #101");
+    // Work carried into the stable tag by a backport commit is accepted.
+    expect(
+      checkProvenance(changelog, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: () => ({ ref: "v2026.6.11", pullRequests: new Set([102]) }),
+        loadShippedHistoryPullRequests: () => new Set([101]),
+      }).status,
+    ).toBe("passed");
     expect(() =>
       validate(
         changelog.replace("- **PR #123** fix: example.", "- **PR #101** fix: already shipped."),

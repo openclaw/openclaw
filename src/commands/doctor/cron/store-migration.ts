@@ -19,7 +19,6 @@ import { resolveCronCurrentSessionTarget } from "../../../cron/session-target.js
 import { normalizeCronStaggerMs, resolveDefaultCronStaggerMs } from "../../../cron/stagger.js";
 import { decodeStoredCronJobConfig } from "../../../cron/store/job-config-codec.js";
 import type { CronQuarantinedJob, QuarantinedCronConfigJob } from "../../../cron/types-shared.js";
-import { migrateGeminiModelRef } from "../shared/gemini-pilot-migration.js";
 import {
   hasLegacyToolNameList,
   IMAGE_INSPECTION_TOOL_NAME_MIGRATION,
@@ -47,7 +46,6 @@ type CronStoreIssueKey =
   | "legacyScheduleKind"
   | "legacyPayloadKind"
   | "legacyPayloadCodexModel"
-  | "legacyPayloadGeminiModel"
   | "legacyImageInspectionToolName"
   | "legacyTaskSuggestionToolName"
   | "legacyAgentTurnCommandPayload"
@@ -98,7 +96,9 @@ export function collectStoredCronCodexRuntimePolicyTargets(
   return [...targets.values()];
 }
 
-type NormalizeCronStoreJobsResult = {
+type LegacyCronAuthorityJob = { id: string | undefined; enabled: boolean };
+
+export type NormalizeCronStoreJobsResult = {
   codexRuntimePolicyTargets: CronCodexRuntimePolicyTarget[];
   issues: CronStoreIssues;
   unresolvedAgentTurnCommandPromptJobs: string[];
@@ -106,10 +106,10 @@ type NormalizeCronStoreJobsResult = {
   legacyTriggerScriptJobs: string[];
   unsupportedLegacyTriggerScriptJobs: string[];
   unsupportedDeliveryModeJobs: string[];
-  legacyScheduledToolPolicyJobs: string[];
-  invalidScheduledToolPolicyJobs: string[];
+  legacyScheduledToolPolicyJobs: LegacyCronAuthorityJob[];
+  invalidScheduledToolPolicyJobs: LegacyCronAuthorityJob[];
   pausedUnprovenHumanOwnerJobs: string[];
-  legacyGatewayExecJobs: string[];
+  legacyGatewayExecJobs: LegacyCronAuthorityJob[];
   jobs: Array<Record<string, unknown>>;
   mutated: boolean;
   removedJobs: Array<{ job: Record<string, unknown>; reason: string; sourceIndex: number }>;
@@ -165,8 +165,6 @@ export function normalizeStoredCronJobs(
   options: {
     migrateCodexModelRefs?: boolean;
     shouldMigrateCodexRuntimePolicyTarget?: (target: CronCodexRuntimePolicyTarget) => boolean;
-    authProfileIdMap?: ReadonlyMap<string, string>;
-    migrateUnpinnedGemini?: boolean;
   } = {},
 ): NormalizeCronStoreJobsResult {
   const issues: CronStoreIssues = {};
@@ -175,9 +173,9 @@ export function normalizeStoredCronJobs(
   const legacyTriggerScriptJobs: string[] = [];
   const unsupportedLegacyTriggerScriptJobs: string[] = [];
   const unsupportedDeliveryModeJobs: string[] = [];
-  const legacyGatewayExecJobs: string[] = [];
-  const legacyScheduledToolPolicyJobs: string[] = [];
-  const invalidScheduledToolPolicyJobs: string[] = [];
+  const legacyGatewayExecJobs: LegacyCronAuthorityJob[] = [];
+  const legacyScheduledToolPolicyJobs: LegacyCronAuthorityJob[] = [];
+  const invalidScheduledToolPolicyJobs: LegacyCronAuthorityJob[] = [];
   const pausedUnprovenHumanOwnerJobs: string[] = [];
   const unresolvedAgentTurnPromptJobsByKind = {
     commandPromptWithoutShellAccess: unresolvedAgentTurnCommandPromptJobs,
@@ -213,6 +211,7 @@ export function normalizeStoredCronJobs(
       }
     };
 
+    const storedId = storedCronJobId(raw);
     const identityMutated = normalizeStoredCronJobIdentity(raw, trackIssue);
     mutated ||= identityMutated;
 
@@ -264,6 +263,8 @@ export function normalizeStoredCronJobs(
       setField(raw, "enabled", true);
     }
 
+    const authorityJob = { id: storedId, enabled: raw.enabled !== false };
+
     setField(
       raw,
       "wakeMode",
@@ -311,19 +312,11 @@ export function normalizeStoredCronJobs(
             typeof tool === "string" && normalizeOptionalLowercaseString(tool) === "gateway_exec",
         );
       if (hasLegacyGatewayExec && jobName) {
-        legacyGatewayExecJobs.push(jobName);
+        legacyGatewayExecJobs.push(authorityJob);
       }
       const hadLegacyPayloadProvider = Boolean(normalizeOptionalString(payloadRecord.provider));
       const legacyCodexModelRoutes = collectLegacyOpenAICodexCronModelRoutes(payloadRecord);
       const hadLegacyPayloadCodexModel = legacyCodexModelRoutes.length > 0;
-      if (
-        [
-          payloadRecord.model,
-          ...(Array.isArray(payloadRecord.fallbacks) ? payloadRecord.fallbacks : []),
-        ].some((ref) => typeof ref === "string" && migrateGeminiModelRef(ref))
-      ) {
-        trackIssue("legacyPayloadGeminiModel");
-      }
       const agentId = normalizeOptionalString(raw.agentId);
       const shouldMigrateCodexModelRef = (modelRef: string, legacyModelRef: string) =>
         options.shouldMigrateCodexRuntimePolicyTarget?.({
@@ -345,8 +338,6 @@ export function normalizeStoredCronJobs(
       if (
         migrateLegacyCronPayload(payloadRecord, {
           migrateCodexModelRefs: options.migrateCodexModelRefs,
-          authProfileIdMap: options.authProfileIdMap,
-          migrateUnpinnedGemini: options.migrateUnpinnedGemini,
           shouldMigrateCodexModelRef,
         })
       ) {
@@ -524,9 +515,9 @@ export function normalizeStoredCronJobs(
       trackIssue("reconciledOwnerAccount");
     }
     if (jobName && policyMigration.status === "legacy") {
-      legacyScheduledToolPolicyJobs.push(jobName);
+      legacyScheduledToolPolicyJobs.push(authorityJob);
     } else if (jobName && policyMigration.status === "invalid") {
-      invalidScheduledToolPolicyJobs.push(jobName);
+      invalidScheduledToolPolicyJobs.push(authorityJob);
     }
     mutated ||= policyMigration.mutated;
 

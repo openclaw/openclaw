@@ -32,6 +32,7 @@ import type { SessionBoardFace } from "../../shared/session-types.js";
 import type { SavedSkillPresentation } from "../../skills/library/authoring-presentation.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { TtsAutoMode } from "../types.tts.js";
+import type { CliSessionBinding } from "./cli-session-binding.types.js";
 import type {
   PendingDeliveryNoticeState,
   PendingFinalDeliveryState,
@@ -50,6 +51,7 @@ import type { SessionSystemPromptReport } from "./session-system-prompt-report.j
 import type { SessionToolOverrides } from "./session-tool-overrides.js";
 import type { PendingSessionWorktree } from "./session-worktree-intent.js";
 
+export type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
 export type { SessionToolOverrides } from "./session-tool-overrides.js";
 export type { SessionSystemPromptReport } from "./session-system-prompt-report.js";
 
@@ -135,13 +137,6 @@ type MemoryFlushState =
 
 export type { AcpSessionRuntimeOptions, SessionAcpIdentity, SessionAcpMeta };
 
-export type CliSessionReseedReceipt = {
-  version: 1;
-  promptHash: string;
-  localSessionId: string;
-  userTurnDisposition: "persisted" | "omitted";
-};
-
 export type SessionDiffBaseline = {
   version: 1;
   sessionId: string;
@@ -149,34 +144,6 @@ export type SessionDiffBaseline = {
   files: Array<{ path: string; fingerprint: string }>;
   /** Some checkout entries could not be fingerprinted without exceeding diff safety caps. */
   truncated?: true;
-};
-
-export type CliSessionBinding = {
-  sessionId: string;
-  /** Last transcript checkpoint accepted by the backend's resume contract. */
-  resumeCheckpointId?: string;
-  /** Fork this source on resume until a distinct successor is saved. */
-  forkNextResume?: true;
-  /** Trust an explicitly attached CLI session even when auth, prompt, or MCP fingerprints drift. */
-  forceReuse?: boolean;
-  authProfileId?: string;
-  authEpoch?: string;
-  authEpochVersion?: number;
-  extraSystemPromptHash?: string;
-  messageToolPolicyHash?: string;
-  promptToolNamesHash?: string;
-  cwdHash?: string;
-  mcpConfigHash?: string;
-  mcpResumeHash?: string;
-  /** Identifies one synthetic history prompt and the trusted local handling of its user turn. */
-  reseedReceipt?: CliSessionReseedReceipt;
-  /** Last input snapshot supplied to this native session, independent of recovery authority. */
-  transcriptCursor?: {
-    localSessionId: string;
-    entryId: string | null;
-    runId: string;
-    userEntryId?: string;
-  };
 };
 
 type AcpSessionBinding = {
@@ -266,6 +233,8 @@ export type {
 
 type SessionEntryCore = SessionEntryProvenance &
   Pick<SessionRow, "permissionMode" | "sandboxMode" | "nativeRuntimeConsent" | "sessionRoot"> & {
+    /** Host-recorded explicit Full access consent; bound to one session incarnation. */
+    fullAccessConsentSessionId?: string;
     /** Collaboration mode. Missing legacy values are equivalent to "shared". */
     visibility?: NonNullable<SessionRow["visibility"]>;
     /**
@@ -443,6 +412,8 @@ type SessionEntryCore = SessionEntryProvenance &
     delegatedToolPolicy?: {
       requesterSessionKey: string;
       targetAgentId: string;
+      allow?: string[][];
+      requesterAllow?: string[];
       deny: string[];
       /** The immediate parent’s effective deny snapshot, separately from revocation fallback. */
       requesterDeny: string[];
@@ -544,6 +515,8 @@ type SessionEntryCore = SessionEntryProvenance &
     lastSubmittedModel?: { provider: string; model: string };
     /** Session-scoped agent runtime/harness override selected with the model picker. */
     agentRuntimeOverride?: string;
+    /** Present only when a runtime was explicitly selected, not inferred. */
+    agentRuntimeOverrideSource?: "user";
     /**
      * Tracks whether the persisted model selection came from an explicit user
      * action (`/model`, `sessions.patch`), a temporary runtime fallback, or an
@@ -639,6 +612,7 @@ type SessionEntryCore = SessionEntryProvenance &
       /** Successful prewarms since the last human turn. */
       pings: number;
     };
+    promptCacheExpiresAt?: number;
     cliSessionIds?: Record<string, string>;
     cliSessionBindings?: Record<string, CliSessionBinding>;
     /** Initialization fence for seeding canonical ACP metadata; cleared after creation. */
@@ -764,6 +738,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
     sourceRunId?: string;
     /** A direct chat turn in a visible spawned session, not its original delegated run. */
     directChat?: true;
+    admittedSource?: QueuedOperatorRecoverySource;
+    memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
     /** Interrupted turn requester; revalidated before the replacement turn is admitted. */
     operatorSource?: QueuedOperatorRecoverySource;
     /** Restart resume scope of the Gateway that wrote the marker; see session-restart-resume-scope. */

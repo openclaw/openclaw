@@ -1,5 +1,6 @@
 import type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import type { VerboseLevel } from "../auto-reply/thinking.shared.js";
+import type { ProjectMemoryBudget } from "../plugins/project-memory-budget.js";
 import type {
   AgentRunApprovalLeases,
   AgentRunApprovalClosureReason,
@@ -17,6 +18,7 @@ export type { AutomationResult } from "../../packages/gateway-protocol/src/schem
 
 /** Per-run metadata used to stamp events and gate Control UI visibility. */
 export type AgentRunContext = {
+  execSourceRunId?: string;
   onRestartResumeSaved?: RestartResumeNotice;
   /** Trusted refusal fact consumed only by this run's existing terminal mutation. */
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
@@ -29,6 +31,8 @@ export type AgentRunContext = {
   sessionKey?: string;
   /** Resolved agent owner, including for unscoped session keys. */
   agentId?: string;
+  /** The chat conversation this run's reply is delivered to; presentation only. */
+  replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
   /** Owning run's sessionId; stamped onto lifecycle events. */
   sessionId?: string;
   /** Gateway lifecycle generation captured when the run was registered. */
@@ -39,16 +43,13 @@ export type AgentRunContext = {
   eventState?: AgentRunEventState;
   /** Model request numbering survives provider fallback within this registered run. */
   modelCallSequence?: { value: number };
+  projectMemoryBudget?: ProjectMemoryBudget;
   /**
    * Set when a candidate handed its settled, replay-unsafe turn to model fallback.
    * Later candidates of this run continue the transcript instead of resubmitting input.
    */
-  transcriptContinuation?: { unsettledTail: boolean };
-  /** Accepted human input owns a reply even when the run began as an optional wake. */
-  acceptedUserReply?: {
-    operationalRunInstance: AgentRunDelegatedAuthority["operationalRunInstance"];
-    expectation: "required" | "result-required";
-  };
+  transcriptContinuation?: { unsettledTail: boolean; includeToolFailureInstruction?: boolean };
+  reactivelyRefreshedAccounts?: Set<string>;
   /** Active provider-owned local wait; cleared on first response or call settlement. */
   localModelWait?: { requestId: string };
   activeModel?: AgentRunModel;

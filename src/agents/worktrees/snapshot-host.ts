@@ -41,6 +41,7 @@ export async function captureManagedWorktreeSnapshot(params: {
   env: NodeJS.ProcessEnv;
   reason: string;
   provisionedPaths: readonly string[];
+  foregroundEviction?: boolean;
   exactState?: ExactStateRetirement;
   retirementName?: string;
   git: WorktreeGitPolicy;
@@ -122,6 +123,7 @@ export async function captureManagedWorktreeSnapshot(params: {
       {
         signal: params.signal,
         assertCurrent: params.assertCurrent,
+        foregroundWorktreeEviction: params.foregroundEviction,
         git: params.git.worker,
         onEffect: async (effect, { signal }) => {
           const assertCurrent = () => {

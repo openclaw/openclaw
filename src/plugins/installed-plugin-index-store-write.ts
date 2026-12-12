@@ -19,6 +19,7 @@ import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { readOpenClawStateLease } from "../state/openclaw-state-lease-store.js";
+import { runWithOpenClawStateLeaseWorker } from "../state/openclaw-state-lease-worker-operation.js";
 import type { OpenClawStateLeaseIdentity } from "../state/openclaw-state-lease.types.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
@@ -573,8 +574,6 @@ async function runInstalledPluginIndexWrite<T>(
     cohort?.assertCurrent();
   };
   assertAuthority();
-  const { runWithOpenClawStateLeaseWorker } =
-    await import("../state/openclaw-state-lease-worker-operation.js");
   const result = await runWithOpenClawStateLeaseWorker(
     lease.stateLease,
     context,

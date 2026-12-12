@@ -32,6 +32,7 @@ import {
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import { createPluginToolsMcpHandlers } from "../mcp/plugin-tools-handlers.js";
 import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
+import { projectSkillsPromptCatalog } from "../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillResourceDelivery } from "../skills/runtime/resources.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../state/openclaw-agent-db-resources.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
@@ -45,6 +46,7 @@ import { readSessionWorkerPlacementAsync } from "./worker-environments/session-p
 export type NodeClaudeSkillRuntime = {
   node: NodeSession;
   init: NodeClaudeSkillInit;
+  skillsPrompt: string;
   workshop?: AnyAgentTool;
   run: PreparedCliRunContext["params"];
   assertCurrent: SessionSourceAssertion;
@@ -231,6 +233,21 @@ export async function prepareNodeClaudeSkillRuntime(
         )
       : undefined;
     assertCurrent();
+    let skillsPrompt = "";
+    if (resources && skillsSnapshot) {
+      const listed = new Set<string>();
+      for (const skill of resources.skills) {
+        if (skill.modelVisible) {
+          listed.add(skill.name);
+          // The system prompt lists this resource. Even older nodes must not list it again.
+          skill.modelVisible = false;
+        }
+      }
+      skillsPrompt = projectSkillsPromptCatalog(
+        skillsSnapshot.prompt,
+        (skillsSnapshot.resolvedSkills ?? []).filter((skill) => listed.has(skill.name)),
+      );
+    }
     const workshop = context.nodeSkillWorkshop;
     const descriptor = workshop ? buildMcpToolSchema([workshop])[0] : undefined;
     const init: NodeClaudeSkillInit = {
@@ -246,7 +263,16 @@ export async function prepareNodeClaudeSkillRuntime(
         : {}),
     };
     encodeNodeClaudeSkillMessage(init, NODE_CLAUDE_SKILLS_MESSAGE_BYTES);
-    return { node, run, init, workshop, assertCurrent, signal: combinedSignal, close };
+    return {
+      node,
+      run,
+      init,
+      skillsPrompt,
+      workshop,
+      assertCurrent,
+      signal: combinedSignal,
+      close,
+    };
   } catch (error) {
     await close();
     throw error;
