@@ -5,7 +5,10 @@ import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { bindInProcessSessionRun } from "../../gateway/in-process-session-run.js";
+import {
+  bindInProcessSessionRun,
+  type RoomPostBeforeInput,
+} from "../../gateway/in-process-session-run.js";
 import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
@@ -67,6 +70,7 @@ export async function prepareSessionsSendCommunication(params: {
   /** Host annotation and source identity checked at the final admission boundary. */
   dispatchMessage?: string;
   inputProvenance?: InputProvenance;
+  postBeforeInput?: RoomPostBeforeInput;
   access?: {
     sandboxed?: boolean;
     requesterOwned?: boolean;
@@ -571,6 +575,7 @@ export async function prepareSessionsSendCommunication(params: {
           sessionId: endpoint.entry.sessionId,
           lifecycleRevision: endpoint.entry.lifecycleRevision ?? null,
           runId,
+          ...(params.postBeforeInput ? { postBeforeInput: params.postBeforeInput } : {}),
         });
       }
       const expectedInput = structuredClone(input);

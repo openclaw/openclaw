@@ -18,6 +18,7 @@ import {
   runMessageActionDiscoveryAsync,
 } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
+import { getLoadedChannelPluginById } from "../../channels/plugins/registry-loaded.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { isDashboardDiscordRead } from "../../channels/scheduled-discord-read.js";
 import { listRouteBindings } from "../../config/bindings.js";
@@ -538,8 +539,22 @@ function* resolveMessageToolActionSchemaActionsSteps(
   }
   const allow = new Set(allowedActions);
   const filtered = discoveredActions.filter((action) => allow.has(action));
+  const channel = normalizeMessageChannel(params.currentChannelProvider);
+  if (
+    channel &&
+    !params.isScheduledRun &&
+    allow.has("send") &&
+    allow.has("send_and_run") &&
+    (params.preparedMessageToolCatalog
+      ? params.preparedMessageToolCatalog.getChannel(channel)?.roomHandoff
+      : getLoadedChannelPluginById(channel)?.capabilities.roomHandoff)
+  ) {
+    filtered.push("send_and_run");
+  }
   return {
-    actions: sortUniqueStrings(filtered.length > 0 ? filtered : allowedActions),
+    actions: sortUniqueStrings(
+      filtered.length > 0 ? filtered : allowedActions.filter((action) => action !== "send_and_run"),
+    ),
     available: discovered.available,
   };
 }

@@ -43,6 +43,7 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
+import { getRoomPostBeforeInput } from "../in-process-session-run.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
@@ -629,6 +630,29 @@ export async function prepareAgentRunDispatch(
   }
   try {
     assertInputAdmissionCurrent?.();
+    const post = getRoomPostBeforeInput(params.request);
+    if (post || params.inputProvenance?.sourceTool === "message.send_and_run") {
+      if (!post) {
+        throw new Error("Room handoff requires a host-bound post.");
+      }
+      const assertCurrent = () => {
+        assertInputOwnerCurrent();
+        activeRunAbort.controller.signal.throwIfAborted();
+      };
+      assertCurrent();
+      await post({
+        agentId: params.activeSessionAgentId,
+        sessionKey: params.resolvedSessionKey,
+        sessionId: params.getAdmittedSessionId(),
+        channel: params.delivery.resolvedChannel,
+        accountId: params.delivery.resolvedAccountId,
+        to: params.delivery.resolvedTo,
+        threadId: resolvedThreadId,
+        deliver: params.delivery.deliver,
+        assertCurrent,
+      });
+      assertCurrent();
+    }
     userTurn = await prepareAgentRunUserTurn({
       ...params,
       senderIsOwner: capturedOperator.authority?.grant.owner === true,

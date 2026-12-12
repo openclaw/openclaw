@@ -250,9 +250,24 @@ function* createMessageToolSteps(
       );
       // Shallow-copy so we don't mutate the original event args (used for logging/dedup).
       const params = { ...(args as Record<string, unknown>) };
-      const action = readToolStringParam(params, "action", {
-        required: true,
-      }) as ChannelMessageActionName;
+      const requestedAction = readToolStringParam(params, "action", { required: true });
+      if (requestedAction === "send_and_run") {
+        const { executeRoomHandoff } = await import("./message-tool-room-handoff.js");
+        return jsonResult(
+          await executeRoomHandoff({
+            options,
+            args: params,
+            signal,
+            toolCallId,
+            getTurn: () => turnAuthority.beginInvocation(requestedAction),
+            assertCurrent: () => {
+              assertCaller();
+              turnAuthority.assertCurrent();
+            },
+          }),
+        );
+      }
+      const action = requestedAction as ChannelMessageActionName;
       const fileOutput = params.output === "file";
       if (
         params.output !== undefined &&

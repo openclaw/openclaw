@@ -209,6 +209,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
       setupWizard: nextcloudTalkSetupWizard,
       capabilities: {
         chatTypes: ["direct", "group"],
+        roomHandoff: true,
         reactions: true,
         threads: false,
         media: true,

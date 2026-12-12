@@ -9,6 +9,19 @@ export type FreshChildSession = Readonly<{
   entry: SessionEntry;
 }>;
 
+/** A host-bound prerequisite for a room turn. JSON callers cannot manufacture it. */
+export type RoomPostBeforeInput = (admission: {
+  agentId: string;
+  sessionKey?: string;
+  sessionId: string;
+  channel?: string;
+  accountId?: string;
+  to?: string;
+  threadId?: string | number;
+  deliver: boolean;
+  assertCurrent: () => void;
+}) => Promise<void>;
+
 /** The lifecycle owner supplies its captured target, never a later reread of a session key. */
 export type PreparedSessionRun = Readonly<{
   sessionKey: string;
@@ -16,6 +29,7 @@ export type PreparedSessionRun = Readonly<{
   lifecycleRevision: string | null;
   runId: string;
   freshChild?: FreshChildSession;
+  postBeforeInput?: RoomPostBeforeInput;
 }>;
 
 // Source tools and the published Gateway must recognize the same host-owned request.
@@ -51,6 +65,10 @@ export function takeInProcessFreshChildSession(params: object): FreshChildSessio
   const { freshChild, ...identity } = launch;
   runs.set(params, identity);
   return freshChild;
+}
+
+export function getRoomPostBeforeInput(request: object): RoomPostBeforeInput | undefined {
+  return getInProcessSessionRun("agent", request)?.postBeforeInput;
 }
 
 /** Wire fields cannot grant this alternative; live source and own-session checks still apply. */

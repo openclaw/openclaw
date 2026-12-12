@@ -17,6 +17,7 @@ import {
 import { runGatewayConversationList } from "../conversation-list.js";
 import { runGatewayConversationSend } from "../conversation-send.js";
 import { runGatewayConversationTurn } from "../conversation-turn.js";
+import { getRoomPostFence, type RoomPostFence } from "../in-process-room-post.js";
 import { readGatewayRequestAdmission } from "../operator-admission.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { formatForLog } from "../ws-log.js";
@@ -36,8 +37,17 @@ async function handleConversationWrite(
     client,
     respond,
   }: Pick<GatewayRequestHandlerOptions, "context" | "client" | "respond">,
-  request: ConversationSendParams & ({ method: "send" } | { method: "turn"; timeoutMs: number }),
+  request: ConversationSendParams &
+    ({ method: "send"; fence?: RoomPostFence } | { method: "turn"; timeoutMs: number }),
 ): Promise<void> {
+  if (
+    request.method === "send" &&
+    /^room-post-[0-9a-f]{64}$/.test(request.operationId) &&
+    !request.fence
+  ) {
+    respondError(respond, ErrorCodes.INVALID_REQUEST, "Room handoff requires a bound request.");
+    return;
+  }
   const readCurrentConfig = () => context.getRuntimeConfig();
   const config = readCurrentConfig();
   if (request.sourceSessionKey) {
@@ -117,7 +127,11 @@ async function handleConversationWrite(
         message: request.message,
       };
       const payload = await (request.method === "send"
-        ? runGatewayConversationSend({ ...command, operationId: request.operationId })
+        ? runGatewayConversationSend({
+            ...command,
+            operationId: request.operationId,
+            fence: request.fence,
+          })
         : runGatewayConversationTurn({
             ...command,
             turnId: request.operationId,
@@ -188,7 +202,12 @@ export const conversationHandlers: GatewayRequestHandlers = {
   "conversations.send": defineValidatedGatewayMethod(
     "conversations.send",
     validateConversationSendParams,
-    (options) => handleConversationWrite(options, { ...options.params, method: "send" }),
+    (options) =>
+      handleConversationWrite(options, {
+        ...options.params,
+        method: "send",
+        fence: getRoomPostFence(options.params),
+      }),
   ),
   "conversations.turn.cancel": defineValidatedGatewayMethod(
     "conversations.turn.cancel",
