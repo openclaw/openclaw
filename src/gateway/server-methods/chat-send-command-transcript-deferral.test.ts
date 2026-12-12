@@ -192,6 +192,49 @@ it("stores a deferred acknowledgement with the same Gateway serialization as an 
   });
 });
 
+it("keeps the live and stored acknowledgement ids equal", async () => {
+  await withActiveFixture(async (fixture, activeRun) => {
+    const before = await readMessages(fixture);
+    await finalizeCommand(
+      fixture,
+      setReplyPayloadMetadata({ text: "Device pairing code: ABC-123" }, { commandReply: true }),
+      "/pair",
+      vi.fn(persistedCommandInput),
+    );
+    const finalChatEvent = vi
+      .mocked(fixture.context.broadcast)
+      .mock.calls.findLast(
+        ([event, payload]) =>
+          event === "chat" &&
+          typeof payload === "object" &&
+          payload !== null &&
+          "state" in payload &&
+          payload.state === "final",
+      );
+    const finalPayload = finalChatEvent?.[1];
+    const terminalMessage =
+      typeof finalPayload === "object" && finalPayload !== null && "message" in finalPayload
+        ? finalPayload.message
+        : undefined;
+    const liveId = (terminalMessage as Record<string, unknown> | undefined)?.["__openclaw"];
+    expect(liveId).toMatchObject({ id: expect.any(String) });
+    await expectTranscriptUntouchedWhileActive(fixture, before);
+    activeRun.complete();
+    await vi.waitFor(
+      async () => {
+        const entries = await readVisibleSessionTranscriptMessageEntries({
+          agentId: fixture.scope.agentId,
+          storePath: fixture.scope.storePath,
+          sessionKey: fixture.scope.sessionKey,
+          sessionId: fixture.scope.sessionId,
+        });
+        expect(entries.at(-1)?.entryId).toBe((liveId as { id: string }).id);
+      },
+      { timeout: 15_000 },
+    );
+  });
+});
+
 it("keeps prepared rich content and its TTS marker on the deferred acknowledgement", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const audioPath = writeTtsAudio();

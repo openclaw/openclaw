@@ -349,10 +349,6 @@ export async function finalizeChatSendDispatchedReplies(
       if (authorizeDelivery("transcript append")) {
         const releaseDeferredPersistence = params.retainDeferredCommandPersistence?.();
         try {
-          // Keep one finalization owner: the deferred path only moves the Gateway append's
-          // commit past the running turn; the stored reply keeps the same gateway-injected
-          // serialization (api/provider/model, display content, media and TTS markers) as
-          // the idle path.
           deferGatewayTranscriptAppendAfterActiveTurn(
             {
               sessionKey: transcriptSessionKey,
@@ -376,6 +372,7 @@ export async function finalizeChatSendDispatchedReplies(
                 storePath: latestStorePath,
                 agentId: transcriptAgentId,
                 idempotencyKey: clientRunId,
+                eventId: deferredReplyEventId,
                 stopReason,
                 ttsSupplement: ttsSupplementMarker,
                 assertCurrent: params.assertDeferredCommandDestination,

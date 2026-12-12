@@ -70,6 +70,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   /** When set, used as the assistant `content` array (e.g. text + embedded audio blocks). */
   content?: Array<Record<string, unknown>>;
   idempotencyKey?: string;
+  eventId?: string;
   stopReason?: "stop" | "aborted";
   /** Metadata persisted on gateway-injected assistant messages that mark a stopped run. */
   abortMeta?: {
@@ -206,6 +207,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
       messages: [
         {
           message: messageBody,
+          ...(params.eventId ? { eventId: params.eventId } : {}),
           idempotencyLookup: "scan-assistant",
           ...(params.abortMeta
             ? {

@@ -126,19 +126,6 @@ type CommandExchangeParams = CommandExchangeOwnerParams &
     commandInputCommitted?: boolean;
   };
 
-type GatewayCommandExchangeParams = CommandExchangeParams &
-  Pick<
-    Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
-    "eventId" | "content" | "onMessageCommitted"
-  > & {
-    displayContent?: Array<Record<string, unknown>>;
-    ttsSupplement?: { textSha256: string };
-    stopReason?: "stop" | "aborted";
-    persistDeferredInput?: () => Promise<unknown>;
-    onDeferredSettled?: () => void;
-    commandReplyOnly?: boolean;
-  };
-
 /** A local effect committed; this records its outcome, not delivery of the reply. */
 export function recordCommittedCommandExchange(params: CommandExchangeParams) {
   return recordCommandExchange(params);
@@ -196,7 +183,7 @@ function shouldDeferUntilActiveTurnSettles(
   return isSessionRunActiveForKey(sessionKey);
 }
 
-async function recordDeliveredCommandExchangeNow(params: GatewayCommandExchangeParams) {
+async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) {
   try {
     return await recordCommandExchange(params);
   } catch {
@@ -244,16 +231,12 @@ async function runAfterActiveTurnSettles(
 }
 
 async function recordAfterActiveTurnSettles(
-  params: GatewayCommandExchangeParams,
+  params: CommandExchangeParams,
   target: SessionTarget | undefined,
 ) {
   return runAfterActiveTurnSettles(params, target, () => recordDeliveredCommandExchangeNow(params));
 }
 
-/**
- * Defers a Gateway-authored transcript append until the receiving session's active turn settles.
- * The caller keeps its own serializer; only the commit time moves past the running turn.
- */
 export function deferGatewayTranscriptAppendAfterActiveTurn(
   params: DeferredTranscriptRunParams,
   append: () => Promise<unknown>,
@@ -268,7 +251,7 @@ export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwner
   return shouldDeferUntilActiveTurnSettles(params, resolveExchangeTarget(params));
 }
 
-async function recordDeliveredCommandExchangeInternal(params: GatewayCommandExchangeParams) {
+async function recordDeliveredCommandExchangeInternal(params: CommandExchangeParams) {
   const target = resolveExchangeTarget(params);
   if (shouldDeferUntilActiveTurnSettles(params, target)) {
     void recordAfterActiveTurnSettles(params, target).catch(() => {
@@ -293,30 +276,10 @@ async function recordDeliveredCommandExchangeInternal(params: GatewayCommandExch
  * without cancelling the running answer.
  */
 export async function recordDeliveredCommandExchange(params: CommandExchangeParams) {
-  return recordDeliveredCommandExchangeInternal({
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-    expectedSessionId: params.expectedSessionId,
-    expectedLifecycleRevision: params.expectedLifecycleRevision,
-    expectedWriterRunId: params.expectedWriterRunId,
-    storePath: params.storePath,
-    config: params.config,
-    assertCurrent: params.assertCurrent,
-    beforeMessageWrite: params.beforeMessageWrite,
-    contextFreeCommand: params.contextFreeCommand,
-    commandText: params.commandText,
-    replyText: params.replyText,
-    commandId: params.commandId,
-    replyId: params.replyId,
-    commandInputCommitted: params.commandInputCommitted,
-  });
-}
-
-export async function recordGatewayDeliveredCommandExchange(params: GatewayCommandExchangeParams) {
   return recordDeliveredCommandExchangeInternal(params);
 }
 
-async function recordCommandExchange(params: GatewayCommandExchangeParams) {
+async function recordCommandExchange(params: CommandExchangeParams) {
   const commandText = normalizeCommandTranscriptText(params.commandText);
   if (isEphemeralCommandTranscript(commandText)) {
     return { ok: false as const, reason: "ephemeral command" };
@@ -325,9 +288,7 @@ async function recordCommandExchange(params: GatewayCommandExchangeParams) {
     ...params,
     text: redactCommandTranscriptText(commandText, params.replyText),
     ...(params.commandInputCommitted
-      ? params.commandReplyOnly
-        ? { commandReplyOnly: true }
-        : {}
+      ? {}
       : {
           command: {
             text: redactCommandTranscriptText(

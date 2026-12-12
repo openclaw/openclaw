@@ -294,7 +294,6 @@ type SessionTranscriptAssistantAppendOptions = {
   ttsSupplement?: { textSha256: string };
   /** Delivered command exchanges are replayable conversation, not delivery bookkeeping. */
   command?: { text: string; idempotencyKey: string };
-  commandReplyOnly?: boolean;
 };
 
 export async function appendAssistantMessageToSessionTranscript(
@@ -337,7 +336,7 @@ export async function appendAssistantMessageToSessionTranscript(
       ...(displayContent ? { [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent } : {}),
       api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
       provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-      model: params.command || params.commandReplyOnly ? "command" : OPENCLAW_DELIVERY_MIRROR_MODEL,
+      model: params.command ? "command" : OPENCLAW_DELIVERY_MIRROR_MODEL,
       usage: makeZeroUsageSnapshot(),
       stopReason: params.stopReason ?? ("stop" as const),
       timestamp: Date.now(),
@@ -534,7 +533,7 @@ async function appendExactAssistantMessageWithSource(
     publishWhen: params.prepareDisplayContent ? "always" : undefined,
     touchSessionEntry: true,
     messages: [
-      ...(params.command && !params.commandReplyOnly
+      ...(params.command
         ? [
             {
               message: {
