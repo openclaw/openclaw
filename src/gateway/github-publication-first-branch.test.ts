@@ -191,6 +191,10 @@ describe("first publication of a generated fallback branch", () => {
     f.github.refuseCreate = true;
     const failed = await f.publish("refused");
     expect(failed).toMatchObject({ status: "failed" });
+    await patchSessionEntryCore(
+      { agentId: "main", sessionKey: SESSION_KEY, storePath: f.session.storePath },
+      () => ({ displayName: "A later title" }),
+    );
 
     expect(await f.publish("refused")).toEqual(failed);
     expect(await f.recorded()).toEqual({ registry: FALLBACK, session: FALLBACK });
