@@ -173,6 +173,14 @@ export async function handleBrowserGatewayRequest({
   const panelSessionKey =
     operatorUi && connectionSignal ? resolveBrowserSessionKey(tabScope?.sessionKey) : undefined;
 
+  const signInStatus = (sessionKey: string) => {
+    const login = browserLoginForSession(sessionKey);
+    if (login?.closed) {
+      return login.sending ? { login: null } : { pendingCancellationId: login.id };
+    }
+    return { login: login ? { id: login.id, tab: login.tab } : null };
+  };
+
   // Apply session membership only after the execution owner has completed the route.
   const applyTabScope = async (scopeParams: {
     result: unknown;
@@ -186,6 +194,9 @@ export async function handleBrowserGatewayRequest({
     }
     const requestedProfile = resolveRequestedBrowserProfile({ query, body });
     assertRequesterCurrent();
+    if (panelSessionKey && methodRaw === "GET" && path === "/control") {
+      return { ...asNullableRecord(scopeParams.result), ...signInStatus(panelSessionKey) };
+    }
     const listTabs = methodRaw === "GET" && path === "/tabs";
     const openTab = methodRaw === "POST" && path === "/tabs/open";
     const closeTab = methodRaw === "DELETE" && /^\/tabs\/[^/]+$/.test(path);
@@ -329,12 +340,7 @@ export async function handleBrowserGatewayRequest({
   if (path === "/login") {
     if (panelSessionKey && methodRaw === "GET") {
       assertRequesterCurrent();
-      const login = browserLoginForSession(panelSessionKey);
-      if (login?.closed) {
-        respond(true, login.sending ? {} : { pendingCancellationId: login.id });
-      } else {
-        respond(true, login ? { login: { id: login.id, tab: login.tab } } : {});
-      }
+      respond(true, signInStatus(panelSessionKey));
       return;
     }
     const id = normalizeOptionalString(asNullableRecord(body)?.id);

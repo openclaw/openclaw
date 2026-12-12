@@ -1,4 +1,3 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -505,8 +504,8 @@ describe("Browser panel streaming", () => {
       tab: { target: "host", profile: "openclaw", targetId: "raw-tab-a" },
     };
     const { controller, host, calls } = setup(async (request) => {
-      if (request.path === "/login" && request.method === "GET") {
-        return { login };
+      if (request.path === "/control") {
+        return { available: true, controlled: false, byYou: false, login };
       }
       return request.path === "/login" ? handback.promise : undefined;
     });
@@ -518,11 +517,9 @@ describe("Browser panel streaming", () => {
     expect(controller.controlling).toBe(false);
     const sending = controller.finishLogin(false);
     await controller.finishLogin(false);
-    expect(
-      calls("/login")
-        .filter(([, request]) => asNullableRecord(request)?.method !== "GET")
-        .map(([, request]) => request),
-    ).toMatchObject([{ method: "POST", body: { id: login.id } }]);
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([
+      { method: "POST", body: { id: login.id } },
+    ]);
     handback.resolve({ ok: true });
     await sending;
     expect(controller.login).toBeNull();
@@ -550,8 +547,11 @@ describe("Browser panel streaming", () => {
   it("clears sign-in on refresh after another window hands back the same open tab", async () => {
     let pending = true;
     const { controller, host } = setup(async (request) =>
-      request.path === "/login" && request.method === "GET"
+      request.path === "/control"
         ? {
+            available: true,
+            controlled: false,
+            byYou: false,
             login: pending ? { id: "request", tab: otherRoute } : undefined,
           }
         : undefined,
@@ -574,8 +574,11 @@ describe("Browser panel streaming", () => {
       if (request.path === "/tabs") {
         return { running: false, tabs: [] };
       }
-      if (request.path === "/login" && request.method === "GET") {
+      if (request.path === "/control") {
         return {
+          available: true,
+          controlled: false,
+          byYou: false,
           pendingCancellationId: "closed",
         };
       }
@@ -595,11 +598,7 @@ describe("Browser panel streaming", () => {
     await controller.refreshAll();
     await flush();
     const cancel = { method: "DELETE", body: { id: "closed" } };
-    expect(
-      calls("/login")
-        .filter(([, request]) => asNullableRecord(request)?.method !== "GET")
-        .map(([, request]) => request),
-    ).toMatchObject([cancel, cancel]);
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([cancel, cancel]);
     expect(calls("/start")).toHaveLength(0);
     expect(controller.noticeText).toBeNull();
   });

@@ -178,9 +178,6 @@ describe("Browser panel", () => {
             (mode === "unlisted" && !pending) || query?.profile === "work" ? "tab-b" : "tab-a";
           return { running: true, tabs: [createBrowserPanelTestTab(id, url, "Page")] };
         }
-        if (path === "/login" && method === "GET") {
-          return { login: pending ? { id: "request", tab } : undefined };
-        }
         if (path === "/control") {
           if (method !== "GET") {
             held = method === "POST";
@@ -189,6 +186,7 @@ describe("Browser panel", () => {
             available: true,
             controlled: held,
             byYou: held,
+            login: pending ? { id: "request", tab } : undefined,
           };
         }
         if (path === "/screenshot") {
