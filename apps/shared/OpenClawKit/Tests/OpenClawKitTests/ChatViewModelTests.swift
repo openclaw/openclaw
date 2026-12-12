@@ -2743,6 +2743,32 @@ struct ChatViewModelTests {
         #expect(viewModel.subagentWait == nil)
     }
 
+    @Test @MainActor func `unchanged Swarm progress still follows parent ownership`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "global", transport: TestChatTransport(historyResponses: []), activeAgentId: "work")
+        defer { model.detachTransport() }
+        let note = OpenClawChatSessionsChangedEvent(
+            sessionKey: "global", agentId: "work", reason: "swarm-note", swarmGroupId: "swarm:global:turn",
+            kind: "log", text: "Ready")
+        model.swarmEnabled = true
+        model.sessions = [.init(key: "global", agentId: "work")]
+        model.swarmSessions = [
+            .init(key: "agent:work:a", parentSessionKey: "global", status: "running", swarmGroupId: note.swarmGroupId),
+        ]
+        #expect(model.observeSwarmEvent(note))
+        #expect(model.activeSwarmGroups.first?.narrator == "Ready")
+
+        let changed = Mutex(false)
+        withObservationTracking { _ = model.activeSwarmGroups } onChange: { changed.withLock { $0 = true } }
+        #expect(model.observeSwarmEvent(note))
+        #expect(!changed.withLock { $0 })
+
+        model.sessions = [.init(key: "global", agentId: "main")]
+        #expect(model.observeSwarmEvent(note))
+        #expect(changed.withLock { $0 })
+        #expect(model.activeSwarmGroups.isEmpty)
+    }
+
     @Test @MainActor func `global Swarm activity follows the selected agent owner`() async {
         let (_, viewModel) = await makeViewModel(
             sessionKey: "global",
