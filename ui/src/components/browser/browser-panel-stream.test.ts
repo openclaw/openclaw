@@ -596,7 +596,7 @@ describe("Browser panel streaming", () => {
     sockets.at(-1)!.receive(screencastFrame());
     await opening;
     controller.setMode("inspect");
-    controller.showLogin({ id: "request", tab: otherRoute });
+    await controller.showLogin({ id: "request", tab: otherRoute });
     expect(controller.mode).toBe("interact");
   });
 
@@ -611,7 +611,7 @@ describe("Browser panel streaming", () => {
     });
     host.sessionKey = "agent:main:chat";
     await start(controller);
-    controller.showLogin({
+    await controller.showLogin({
       id: "request",
       tab: { target: "host", profile: "openclaw", targetId: "raw-tab-a" },
     });

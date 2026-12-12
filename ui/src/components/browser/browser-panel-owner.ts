@@ -223,11 +223,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
         if (active || host.sessionKey) {
-          const loginTarget = panel.login?.tab.targetId;
-          control.probe(
-            client,
-            Boolean(loginTarget && !snapshot.tabs.some((tab) => tab.targetId === loginTarget)),
-          );
+          control.probe(client, Boolean(panel.login));
         }
         panel.setState(
           "tabs",
@@ -606,7 +602,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    showLogin(login?: BrowserLogin): void {
+    async showLogin(login?: BrowserLogin): Promise<void> {
       if (panel.login?.id === login?.id || !host.sessionKey || host.dashboardTarget) {
         return;
       }
@@ -614,10 +610,27 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (panel.mode !== "interact") {
           panel.exitCaptureModes();
         }
-        const current =
-          !operations.route && panel.controlling
-            ? panel.tabs.find((tab) => tab.targetId === login.tab.targetId)
-            : undefined;
+        const listed = () => panel.tabs.find((tab) => tab.targetId === login.tab.targetId);
+        const holdingDefault = !operations.route && panel.controlling;
+        if (holdingDefault && !listed()) {
+          const client = operations.captureClient();
+          if (!client) {
+            return;
+          }
+          const epoch = operations.epoch;
+          panel.setState("login", login);
+          const live = () => panel.login === login && operations.isLive(epoch, client);
+          const outcome = await snapshots.refreshTabs(client, live);
+          if (!live()) {
+            return;
+          }
+          if (outcome !== "accepted") {
+            panel.setState("login", null);
+            control.invalidateProbe();
+            return;
+          }
+        }
+        const current = holdingDefault ? listed() : undefined;
         void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
           focusBrowserTab: false,
         });

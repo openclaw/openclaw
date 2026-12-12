@@ -17,7 +17,7 @@ const CONTROL_CHECK_INTERVAL_MS = 30_000;
 interface BrowserPanelControlHost extends BrowserPanelStateWriter<
   "controlling" | "controlAvailable" | "noticeText"
 > {
-  showLogin(login?: BrowserLogin): void;
+  showLogin(login?: BrowserLogin): Promise<void>;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
 }
 
@@ -44,7 +44,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             return;
           }
           host.setState("controlAvailable", control.available);
-          host.showLogin(control.login);
+          await host.showLogin(control.login);
           if (!control.pendingCancellationId) {
             return;
           }
