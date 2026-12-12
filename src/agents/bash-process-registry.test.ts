@@ -566,13 +566,18 @@ it("a recovered cleanup does not clear another retained owner's failure", async 
         extinction,
       };
     });
+    const [first, second] = cleanups;
+    const [requestOwner] = owners;
+    if (!first || !second || !requestOwner) {
+      throw new Error("Expected two retained cleanups and their request owner");
+    }
     await Promise.all(cleanups.map(({ cleanup }) => cleanup.stop()));
-    cleanups[0].recover();
-    await cleanups[0].cleanup.stop();
-    expect(owners[0].cleanupUncertain).toBe(true);
-    cleanups[1].recover();
-    await cleanups[1].cleanup.stop();
-    expect(owners[0].cleanupUncertain).toBe(false);
+    first.recover();
+    await first.cleanup.stop();
+    expect(requestOwner.cleanupUncertain).toBe(true);
+    second.recover();
+    await second.cleanup.stop();
+    expect(requestOwner.cleanupUncertain).toBe(false);
     cleanups.forEach(({ extinction }) => extinction.resolve());
   });
 });
