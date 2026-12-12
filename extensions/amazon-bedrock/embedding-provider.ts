@@ -62,12 +62,8 @@ type AwsCredentialProviderLoader = () => Promise<AwsCredentialProvider | null>;
 let credentialProviderPromise: Promise<AwsCredentialProvider | null> | null = null;
 
 function loadDefaultCredentialProvider(): Promise<AwsCredentialProvider | null> {
-  // The probe shares the request path's bounded retry: a dropped IMDSv2 token exchange
-  // would otherwise report "no credentials" before memory setup reaches the wrapper.
   return (credentialProviderPromise ??= import("@aws-sdk/credential-provider-node")
     .then(({ defaultProvider }) => {
-      // A fresh wrapped provider per probe: setup must observe current credentials,
-      // not a chain memoized by an earlier successful check.
       return ((options) => () =>
         bedrockCredentialDefaultProvider({})(options)) as typeof defaultProvider;
     })
@@ -296,8 +292,6 @@ export async function hasAwsCredentials(
     return false;
   }
   try {
-    // The loader returns the request path's retrying wrapper, so a dropped IMDSv2
-    // exchange recovers here instead of reporting "no credentials".
     const credentials = await defaultProvider({ ignoreCache: true })();
     return typeof credentials.accessKeyId === "string" && credentials.accessKeyId.trim().length > 0;
   } catch {

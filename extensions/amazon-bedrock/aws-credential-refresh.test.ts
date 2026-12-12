@@ -2,6 +2,8 @@ import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import type { RequestListener } from "node:http";
 import { createServer as createHttp2Server } from "node:http2";
+import type { ServerHttp2Stream } from "node:http2";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { BedrockClient } from "@aws-sdk/client-bedrock";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
@@ -352,6 +354,45 @@ it.each([
   expect(provider).toHaveBeenCalledTimes(1);
 });
 
+it("does not retry the exhausted chain when EC2 metadata access is disabled", async () => {
+  vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+  const provider = vi.fn(async () => {
+    throw Object.assign(new Error("Could not load credentials from any providers"), {
+      name: "CredentialsProviderError",
+    });
+  });
+  await expect(
+    resolveBedrockCredentialsWithRetry(
+      provider as unknown as Parameters<typeof resolveBedrockCredentialsWithRetry>[0],
+      [],
+      [0, 0],
+    ),
+  ).rejects.toThrow("Could not load credentials");
+  expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it("retries the same exhausted chain when EC2 metadata access is available", async () => {
+  vi.stubEnv("AWS_EC2_METADATA_DISABLED", undefined);
+  let attempts = 0;
+  const provider = vi.fn(async () => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw Object.assign(new Error("Could not load credentials from any providers"), {
+        name: "CredentialsProviderError",
+      });
+    }
+    return { accessKeyId: "TEST_RECOVERED", secretAccessKey: "synthetic-secret" };
+  });
+  await expect(
+    resolveBedrockCredentialsWithRetry(
+      provider as unknown as Parameters<typeof resolveBedrockCredentialsWithRetry>[0],
+      [],
+      [0, 0],
+    ),
+  ).resolves.toMatchObject({ accessKeyId: "TEST_RECOVERED" });
+  expect(provider).toHaveBeenCalledTimes(2);
+});
+
 function withDroppedTokenImds(run: (state: { tokenRequests: number }) => Promise<void>) {
   const state = { tokenRequests: 0 };
   const imds: RequestListener = (req, res) => {
@@ -414,8 +455,10 @@ async function withHttp2Bedrock(run: (url: string, signed: SignedRequest[]) => P
             metrics: { latencyMs: 1 },
           }
         : { embedding: [0.1, 0.2, 0.3] };
-      stream.respond({ ":status": 200, "content-type": "application/json" });
-      stream.end(JSON.stringify(payload));
+      // SAFETY: a server-side session only emits ServerHttp2Stream for the "stream" event.
+      const serverStream = stream as ServerHttp2Stream;
+      serverStream.respond({ ":status": 200, "content-type": "application/json" });
+      serverStream.end(JSON.stringify(payload));
     });
   });
   server.listen(0, "127.0.0.1");
@@ -443,17 +486,21 @@ it("recovers a dropped IMDSv2 token and signs a cold chat request", async () => 
         } as unknown as Parameters<typeof createBedrockStreamClient>[0],
         {},
       );
-      const response = await client.send(
-        new ConverseCommand({
-          modelId: "amazon.nova-lite-v1:0",
-          messages: [{ role: "user", content: [{ text: "hi" }] }],
-        }),
-      );
-      expect(response.stopReason).toBe("end_turn");
-      expect(state.tokenRequests).toBeGreaterThanOrEqual(2);
-      expect(signed).toHaveLength(1);
-      expect(signed[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 /);
-      expect(signed[0]?.amzDate).toBeTruthy();
+      try {
+        const response = await client.send(
+          new ConverseCommand({
+            modelId: "amazon.nova-lite-v1:0",
+            messages: [{ role: "user", content: [{ text: "hi" }] }],
+          }),
+        );
+        expect(response.stopReason).toBe("end_turn");
+        expect(state.tokenRequests).toBeGreaterThanOrEqual(2);
+        expect(signed).toHaveLength(1);
+        expect(signed[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 /);
+        expect(signed[0]?.amzDate).toBeTruthy();
+      } finally {
+        client.destroy();
+      }
     });
   });
 });
@@ -470,6 +517,9 @@ it("sets up memory embeddings and signs a cold embedding request after a dropped
         model: "amazon.titan-embed-text-v1",
         remote: { baseUrl: url },
       } as never);
+      if (!created.provider) {
+        throw new Error("bedrock memory embedding adapter did not create a provider");
+      }
       const vector = await created.provider.embed("hello");
       expect(vector).toHaveLength(3);
       expect(vector[0]).toBeGreaterThan(0);
