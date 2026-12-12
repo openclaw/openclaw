@@ -61,6 +61,10 @@ struct ChatNarration {
         return true
     }
 
+    func mayContain(_ text: String) -> Bool {
+        self.segments.contains { $0.message.rawText == text }
+    }
+
     mutating func appendCLICommentary(_ text: String, before tool: OpenClawChatPendingToolCall, runID: String) {
         let message = OpenClawChatMessage(
             role: "assistant",

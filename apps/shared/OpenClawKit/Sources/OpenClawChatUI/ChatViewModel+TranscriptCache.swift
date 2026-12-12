@@ -139,8 +139,10 @@ extension OpenClawChatViewModel {
         guard let text = streaming else { return nil }
         let live = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !live.isEmpty else { return text }
-        let currentTranscript = transcript ?? self.transcriptMessages
-        transcript = currentTranscript
+        if transcript == nil, self.narration.mayContain(live) {
+            transcript = self.transcriptMessages
+        }
+        let currentTranscript = transcript ?? self.messages
         // Exact recorded text also covers narration and durable-before-stream delivery.
         // Only the partial-prefix case below needs a newly arrived completed reply.
         let exact = currentTranscript.reversed().prefix { $0.role.lowercased() != "user" }.contains {
