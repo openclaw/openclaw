@@ -25,8 +25,13 @@ describe("update-cli", () => {
   const inspectionWorkers = createSqliteReadOnlyWorkerScope();
   aroundEach((runTest) => inspectionWorkers.run(runTest));
   afterAll(() => inspectionWorkers.close());
-  const { createCaseDir, mockPackageInstallAtCaseDir, setTty, setupNonInteractiveDowngrade } =
-    createUpdateCliFixture();
+  const {
+    configSnapshot,
+    createCaseDir,
+    mockPackageInstallAtCaseDir,
+    setTty,
+    setupNonInteractiveDowngrade,
+  } = createUpdateCliFixture();
 
   it("disarms legacy launchd updater jobs before refusing mutating updates in Nix mode", async () => {
     await withEnvAsync({ OPENCLAW_NIX_MODE: "1" }, async () => {
@@ -39,24 +44,56 @@ describe("update-cli", () => {
     check.expectNoSideEffects(gitUpdate, cli.replaceConfigFile, mocks.updateNpmInstalledPlugins);
   });
 
-  it("delegates mutating updates when an external supervisor owns gateway lifecycle", async () => {
-    await withEnvAsync({ OPENCLAW_SUPERVISOR_MODE: "external" }, async () => {
-      await cli.invokeUpdateCli({ yes: true });
-    });
+  it.each([
+    { name: "mutating update", opts: { yes: true }, json: false },
+    { name: "dry-run preview", opts: { dryRun: true, restart: false }, json: false },
+    {
+      name: "dry-run JSON preview",
+      opts: { dryRun: true, json: true, restart: false },
+      json: true,
+    },
+  ] as const)(
+    "delegates $name when an external supervisor owns gateway lifecycle",
+    async ({ opts, json }) => {
+      await mockPackageInstallAtCaseDir();
+      vi.mocked(cli.readConfigFileSnapshot).mockResolvedValue(
+        configSnapshot({ update: { channel: "dev" } }),
+      );
+      const expectedError =
+        "Use the external supervisor's update workflow so it can stop the gateway";
+      const previousArgv = process.argv;
+      await withEnvAsync({ OPENCLAW_SUPERVISOR_MODE: "external" }, async () => {
+        if (json) {
+          process.argv = ["node", "openclaw", "update", "--dry-run", "--json", "--no-restart"];
+          try {
+            await expect(
+              withConsoleLogsRoutedToStderrForJson(process.argv, () => cli.invokeUpdateCli(opts)),
+            ).rejects.toThrow(expectedError);
+          } finally {
+            process.argv = previousArgv;
+          }
+          return;
+        }
+        await cli.invokeUpdateCli(opts);
+      });
 
-    expect(runtime.exit).toHaveBeenCalledWith(1);
-    expect(mocks.runtimeCapture.error).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "Use the external supervisor's update workflow so it can stop the gateway",
-      ),
-    );
-    check.expectNoSideEffects(
-      gitUpdate,
-      cli.readConfigFileSnapshot,
-      cli.replaceConfigFile,
-      mocks.updateNpmInstalledPlugins,
-    );
-  });
+      if (json) {
+        check.expectNoSideEffects(runtime.exit, runtime.error, runtime.writeJson);
+      } else {
+        expect(runtime.exit).toHaveBeenCalledWith(1);
+        expect(mocks.runtimeCapture.error).toHaveBeenCalledWith(
+          expect.stringContaining(expectedError),
+        );
+        expect(runtime.writeJson).not.toHaveBeenCalled();
+      }
+      check.expectNoSideEffects(
+        gitUpdate,
+        cli.readConfigFileSnapshot,
+        cli.replaceConfigFile,
+        mocks.updateNpmInstalledPlugins,
+      );
+    },
+  );
 
   it("logs friendly hint with manual refresh command when completion cache write times out", async () => {
     const root = createCaseDir("openclaw-completion-timeout-msg");

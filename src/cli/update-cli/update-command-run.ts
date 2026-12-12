@@ -573,7 +573,7 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   if (opts.sha !== undefined && installKind !== "git") {
     throw new Error("--sha requires a Git checkout or an adopted immutable installation.");
   }
-  if (!postCoreUpdateResume && opts.dryRun !== true && isGatewayExternallySupervised()) {
+  if (!postCoreUpdateResume && isGatewayExternallySupervised()) {
     throw new Error(formatExternalSupervisorUpdateRequired());
   }
   if (opts.sourceUpdate && installKind !== "git") {
