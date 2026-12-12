@@ -31,6 +31,11 @@ defineDiscordVoiceTests(
     expectUserMessageIncludes,
     expectUserMessageNotIncludes,
   }) => {
+    const ownerConfig = {
+      plugins: { enabled: false },
+      commands: { ownerAllowFrom: ["user:u-owner"] },
+    };
+
     it("uses agent-proxy realtime voice by default", async () => {
       agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "agent proxy answer" }] });
       const cfg = {
@@ -143,11 +148,11 @@ defineDiscordVoiceTests(
         suppress: false,
       });
       const { bridgeParams, entry } = await createJoinedAgentProxyFixture({
-        cfg: { commands: { ownerAllowFrom: ["user:u-owner"] } },
+        cfg: ownerConfig,
       });
       beginSpeakerTurn(entry, { realAdmission: true });
 
-      void bridgeParams?.onToolCall?.(
+      await bridgeParams.onToolCall?.(
         {
           itemId: "item-control",
           callId: "call-control",
@@ -157,15 +162,13 @@ defineDiscordVoiceTests(
         realtimeSessionMock,
       );
 
-      await vi.waitFor(() =>
-        expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledWith({
-          assertCurrent: expect.any(Function),
-          getToolAuthorityOverlayAsync: expect.any(Function),
-          sessionKey: "discord:g1:c1",
-          text: "revísalo en WebUI",
-          mode: "steer",
-        }),
-      );
+      expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledWith({
+        assertCurrent: expect.any(Function),
+        getToolAuthorityOverlayAsync: expect.any(Function),
+        sessionKey: "discord:g1:c1",
+        text: "revísalo en WebUI",
+        mode: "steer",
+      });
       expect(
         await controlRealtimeVoiceAgentRunMock.mock.calls[0]?.[0].getToolAuthorityOverlayAsync?.(),
       ).toMatchObject({
@@ -175,11 +178,9 @@ defineDiscordVoiceTests(
         senderIsOwner: true,
         traceAuthorized: false,
       });
-      await vi.waitFor(() =>
-        expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledWith(
-          "call-control",
-          expect.objectContaining({ mode: "steer", queued: true }),
-        ),
+      expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledWith(
+        "call-control",
+        expect.objectContaining({ mode: "steer", queued: true }),
       );
     });
 
@@ -210,7 +211,7 @@ defineDiscordVoiceTests(
       "revokes a pending provider control's effect after %s",
       async (transition) => {
         const { bridgeParams, entry, manager } = await createJoinedAgentProxyFixture({
-          cfg: { commands: { ownerAllowFrom: ["user:u-owner"] } },
+          cfg: ownerConfig,
         });
         const resume = createDeferred<void>();
         const effect = vi.fn();
