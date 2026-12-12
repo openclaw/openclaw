@@ -44,7 +44,8 @@ export function readDatabaseFileIdentity(value: unknown): DatabaseFileIdentity {
     Array.isArray(value) ||
     !("key" in value) ||
     typeof value.key !== "string" ||
-    !/^file:(?:0|[1-9]\d{0,19}):(?:0|[1-9]\d{0,19})$/.test(value.key) ||
+    // Node exposes high-bit POSIX device/inode values (NFS, EFS) as signed bigints.
+    !/^file:(?:0|-?[1-9]\d{0,19}):(?:0|-?[1-9]\d{0,19})$/.test(value.key) ||
     ("birthtime" in value &&
       value.birthtime !== undefined &&
       (typeof value.birthtime !== "string" || !/^-?(?:0|[1-9]\d{0,29})$/.test(value.birthtime)))
