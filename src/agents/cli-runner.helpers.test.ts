@@ -104,16 +104,20 @@ describe("prepareCliPromptImagePayload prompt references", () => {
 
       expect(prepared.imagePaths).toHaveLength(1);
       await expect(fs.readFile(prepared.imagePaths?.[0] ?? "")).resolves.toEqual(image);
-      await expect(
-        prepareCliPromptImagePayload({
-          backend: { command: "claude", input: "stdin" },
-          prompt: "describe the attachment",
-          workspaceDir,
-          config,
-          agentId: "arthur",
-          media: [{ path: siblingImagePath, contentType: "image/png" }],
-        }),
-      ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+      const degraded = await prepareCliPromptImagePayload({
+        backend: { command: "claude", input: "stdin" },
+        prompt: "describe the attachment",
+        workspaceDir,
+        config,
+        agentId: "arthur",
+        media: [{ path: siblingImagePath, contentType: "image/png" }],
+      });
+      expect(degraded.imagePaths).toBeUndefined();
+      expect(degraded.prompt).toBe(
+        `describe the attachment
+
+${promptImageUtils.buildPromptImageFailureNotice(1)}`,
+      );
     } finally {
       envSnapshot.restore();
     }
@@ -148,28 +152,27 @@ describe("prepareCliPromptImagePayload prompt references", () => {
     await expect(fs.readFile(prepared.imagePaths?.[0] ?? "")).resolves.toEqual(image);
   });
 
-  it("surfaces inline sanitization failure when a preceding image fact is suppressed", async () => {
-    await expect(
-      prepareCliPromptImagePayload({
-        backend: { command: "codex" },
-        prompt: "already described",
-        workspaceDir: "/tmp",
-        images: [pngImage("%%%")],
-        imageOrder: ["inline"],
-        media: [
-          {
-            path: "/tmp/described-missing.png",
-            contentType: "image/png",
-            hydrationSuppressed: true,
-          },
-          { path: "/tmp/inline.png", contentType: "image/png" },
-        ],
-      }),
-    ).rejects.toThrow(
-      new Error(
-        "failed to hydrate 1 structured image attachment(s) for CLI input (invalid image payload)",
-      ),
-    );
+  it("degrades to a failure notice when inline sanitization fails after a suppressed image fact", async () => {
+    const result = await prepareCliPromptImagePayload({
+      backend: { command: "codex" },
+      prompt: "already described",
+      workspaceDir: "/tmp",
+      images: [pngImage("%%%")],
+      imageOrder: ["inline"],
+      media: [
+        {
+          path: "/tmp/described-missing.png",
+          contentType: "image/png",
+          hydrationSuppressed: true,
+        },
+        { path: "/tmp/inline.png", contentType: "image/png" },
+      ],
+    });
+
+    expect(result.imagePaths).toBeUndefined();
+    expect(result.prompt).toBe(`already described
+
+${promptImageUtils.buildPromptImageFailureNotice(1)}`);
   });
 });
 

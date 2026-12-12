@@ -199,7 +199,7 @@ describe("automation results after an ambiguous transport failure", () => {
     const repeated = await withoutWaiting(send(true, fence)).catch(() => undefined);
     expect(repeated?.status).not.toBe("sent");
     expect(channel.attempts()).toBe(1);
-    expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+    expect(channel.visible).toEqual(["[job-1]\nBackups finished: 3 of 3 hosts, 41 GB."]);
     expect(onDeliveryReceipt).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ messageId: "sent-1" }),
     );
@@ -213,7 +213,7 @@ describe("automation results after an ambiguous transport failure", () => {
     const result = await withoutWaiting(send(true));
     expect(result.status).toBe("sent");
     expect(channel.attempts()).toBe(4);
-    expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+    expect(channel.visible).toEqual(["[job-1]\nBackups finished: 3 of 3 hosts, 41 GB."]);
     expect(onDeliveryReceipt).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ messageId: "sent-4" }),
     );
@@ -374,7 +374,7 @@ describe("automation results after an ambiguous transport failure", () => {
         expect(await loadCronStore(storePath)).toEqual(foreignBefore);
         vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
       }
-      expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+      expect(channel.visible).toEqual(["[job-1]\nBackups finished: 3 of 3 hosts, 41 GB."]);
       expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
       expect((await recover()).recovered).toBe(0);
       expect(channel.attempts()).toBe(5);
@@ -432,12 +432,12 @@ describe("automation results after an ambiguous transport failure", () => {
       if (!live) {
         vi.setSystemTime(Date.now() + 600_001);
         expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
-        expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+        expect(channel.visible).toEqual(["[job-1]\nBackups finished: 3 of 3 hosts, 41 GB."]);
         expect(await withoutWaiting(send(true, receiptFenceForTest(handle)))).toMatchObject({
           status: "sent",
         });
       }
-      expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+      expect(channel.visible).toEqual(["[job-1]\nBackups finished: 3 of 3 hosts, 41 GB."]);
       expect((await cron.readJob(job.id))?.state.runningReceiptId).toBe(handle.receiptId);
       if (ordering === "retargeted-adopted-startup") {
         await recordCronRun({
@@ -660,7 +660,7 @@ describe("automation results after an ambiguous transport failure", () => {
         await expect(result).rejects.toThrow("controlled recipient refusal");
         expect(states).not.toContain("delivered");
       }
-      expect(accepted).toEqual(["Original 1"]);
+      expect(accepted).toEqual(["[job-1]\nOriginal 1"]);
     },
   );
   it.each(["automatic", "retargeted", "operator-disabled"] as const)(
@@ -763,7 +763,7 @@ describe("automation results after an ambiguous transport failure", () => {
         });
         vi.setSystemTime(Date.now() + 600_001);
         expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
-        expect(channel.visible).toEqual(["Once-trigger result"]);
+        expect(channel.visible).toEqual(["[job-1]\nOnce-trigger result"]);
         const after = await cron.readJob(job.id);
         expect(after?.enabled).toBe(false);
         expect(after?.delivery).toEqual(before?.delivery);
