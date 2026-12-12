@@ -59,3 +59,58 @@ it.each([
     expect(reasoning).toEqual([expected]);
   },
 );
+
+it.each([true, false, undefined])(
+  "applies signed thinking retention %s on session restore and compaction",
+  async (preserveSignedThinkingBeforeCompaction) => {
+    const sessionManager = SessionManager.inMemory();
+    await sessionManager.appendMessageAsync({
+      role: "user",
+      content: "Summarize this.",
+      timestamp: 1,
+    });
+    await sessionManager.appendMessageAsync({
+      ...createAssistant(testModel, "Old answer"),
+      timestamp: 2,
+    });
+    const retained = await sessionManager.appendMessageAsync({
+      role: "user",
+      content: "Keep this turn.",
+      timestamp: 3,
+    });
+    if (!retained) {
+      throw new Error("Expected retained turn");
+    }
+    const answer = createAssistant(testModel, "Retained answer");
+    const signed = { type: "thinking", thinking: "", thinkingSignature: "AQ+/Ag==" } as const;
+    await sessionManager.appendMessageAsync({
+      ...answer,
+      content: [signed, { type: "thinking", thinking: "unsigned" }, ...answer.content],
+      timestamp: 4,
+    });
+    streamMocks.streamSimple.mockImplementation((model) =>
+      textStream(model, checkpointText(), "stop", 30),
+    );
+    const settingsManager = SettingsManager.inMemory({
+      compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 1 },
+      retry: { enabled: false },
+    });
+    const { session } = await createTestSession({
+      sessionManager,
+      settingsManager,
+      preserveSignedThinkingBeforeCompaction,
+    });
+    const outcome = await session[agentSessionAutomaticCompaction]();
+    expect(outcome.status).toBe("completed");
+    const expected = preserveSignedThinkingBeforeCompaction
+      ? [signed, ...answer.content]
+      : answer.content;
+    expect(session.messages.at(-1)).toMatchObject({ role: "assistant", content: expected });
+    const { session: restored } = await createTestSession({
+      sessionManager,
+      settingsManager,
+      preserveSignedThinkingBeforeCompaction,
+    });
+    expect(restored.messages.at(-1)).toMatchObject({ role: "assistant", content: expected });
+  },
+);

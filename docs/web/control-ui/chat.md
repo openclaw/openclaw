@@ -553,8 +553,7 @@ Saving keeps your existing draft and does not send a message.
 **Ask in side chat** asks about the passage in Side chat. While the Home agent
 sidebar is open alongside another chat, that action becomes **Add to Home
 agent**. Choosing it attaches the passage to Home's work context and focuses
-the Home composer. Closing the sidebar or switching to **Ask OpenClaw**
-restores **Ask in side chat**. **New session**
+the Home composer. Closing the sidebar restores **Ask in side chat**. **New session**
 opens the new-session launcher with the passage attached as a
 comment; starting the session sends it as a quote ahead of your prompt,
 followed by a link to the session it came from. The launcher's comment preview can delete the passage but not edit it, and your
@@ -1089,6 +1088,8 @@ Filesystem paths and credential-shaped values remain readable in tool activity a
 
 Retries stay in the working claw row: **Retrying…**, **Retrying in …s** when the runtime supplies a deadline, or **Trying fallback model…**. Attempt failures stay out of the conversation while automatic recovery continues. A terminal failure leaves one icon-backed notice in the thread, preserving any partial output. The latest failed run offers **Try again** (a continuation that checks completed work rather than replaying the original prompt) and **Change model**. Your unsent draft stays intact. If you reload or reconnect during a run, its terminal error refreshes the conversation automatically so the failure notice and recovery actions become available. **Details** explains recognized failures and offers recovery guidance when available, including after reload. Unrecognized failures show a generic notice instead of raw provider diagnostics. Opening **Details** does not start another request.
 
+If the provider gives a future reset time, select **Try at [time]** to retry once. Keep the chat open. The notice shows the time, then counts down in the last minute. **Cancel**, **Stop**, or `/stop` in the pane where you set the retry cancels the wait. Editing the draft, changing models, leaving the chat, disconnecting, or receiving newer input also cancels it. Returning to the chat or reconnecting does not restart the timer. When the time arrives, the chat sends the same continuation as **Try again**. After that, you can stop the reply from any client with permission to stop the session.
+
 Failed and timed-out turns also show the available failure reason in the sidebar's compact summary and run-error tooltip, including while a session refresh is still catching up. A run-error banner remains available when its durable thread notice has not loaded; once that notice is present, the duplicate banner is hidden.
 
 Other chat error banners, including cloud runner startup failures, show short messages in full. Use **Copy error** beside **Details** in the header to copy the complete diagnostic received by the UI, even while collapsed. **Details** appears only when the complete diagnostic adds information beyond the preview, such as additional lines or text shortened for the preview; repeated lines and whitespace-only differences do not add details. Open it to read and select the complete diagnostic. The disclosure works with Enter or Space; the expanded text wraps long lines and can be scrolled with the keyboard. Copying does not open or close the details, and neither copying nor expanding an error retries the failed operation. Retry and other recovery actions remain separate from the disclosure.
@@ -1526,14 +1527,22 @@ the diagram. Diagram source cannot run scripts or click handlers, load external
 images, or add custom CSS to the Control UI.
 
 Renderer loading or timeout errors instead suggest reloading the dashboard and
-checking proxy authentication. The renderer runs in an isolated frame, so its
-`assets/pele.min-*.js` and `assets/frame-*.js` requests do not send `SameSite=Lax`
-or `SameSite=Strict` cookies. Behind a cookie-authenticated reverse proxy, those
-static asset URLs must be reachable without those cookies, including under any
-configured `gateway.controlUi.basePath`. Check the browser Network panel for
-blocked requests or redirects to a login page. Keep authentication on the
+checking proxy authentication. The dashboard page fetches the renderer's
+`assets/pele.min-*.js` and `assets/frame-*.js` itself, with the same cookies and
+transport as its other assets, including over OpenClaw ID remote access. It then
+runs them inside an isolated frame that makes no network requests. The Gateway's
+Content-Security-Policy allows exactly these two scripts by hash. Check the
+browser Network panel for those two requests being blocked or redirected to a
+login page, including under any configured `gateway.controlUi.basePath`, and
+reload after correcting the access rules.
+
+A custom `gateway.controlUi.root` or development server whose `index.html` does
+not declare the renderer script hashes loads these scripts from the isolated
+frame instead. Those requests do not send `SameSite=Lax` or `SameSite=Strict`
+cookies, so behind a cookie-authenticated reverse proxy the two static asset
+URLs must be reachable without those cookies. Keep authentication on the
 dashboard and Gateway APIs; any proxy exception should cover only these static
-renderer assets. Reload after correcting the asset access rules.
+renderer assets.
 
 ## Hosted embeds
 

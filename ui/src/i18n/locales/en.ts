@@ -284,14 +284,9 @@ type EnglishCatalog = TranslationMap & {
       | "all"
       | "snoozed"
       | "statusLive"
-      | "statusIdle"
-      | "statusUnknown"
       | "statusQueued"
       | "statusRunning"
-      | "statusDone"
       | "statusFailed"
-      | "statusInterrupted"
-      | "statusKilled"
       | "statusTimeout"
       | "waitingForAnswer"
       | "waitingForApproval"
@@ -303,7 +298,6 @@ type EnglishCatalog = TranslationMap & {
       | "runErrorUnknown"
       | "attentionRequired"
       | "openSession"
-      | "provider"
       | "lastActive"
       | "activeRun"
       | "subagentsWorking"
@@ -420,7 +414,6 @@ const startupEnglish = {
     remove: "Remove",
     dismiss: "Dismiss",
     dismissAndDontShowAgain: "Dismiss and don't show again",
-    unselect: "Unselect",
     enabled: "Enabled",
     disabled: "Disabled",
     failed: "Failed",
@@ -713,14 +706,9 @@ const startupEnglish = {
     all: "All",
     snoozed: "Snoozed",
     statusLive: "Live",
-    statusIdle: "Idle",
-    statusUnknown: "Unknown",
     statusQueued: "Queued",
     statusRunning: "Running",
-    statusDone: "Done",
     statusFailed: "Failed",
-    statusInterrupted: "Interrupted",
-    statusKilled: "Killed",
     statusTimeout: "Timed out",
     waitingForAnswer: "Waiting for your answer",
     waitingForApproval: "Waiting for approval",
@@ -732,7 +720,6 @@ const startupEnglish = {
     runErrorUnknown: "Unknown error",
     attentionRequired: "Session needs attention",
     openSession: "Open session",
-    provider: "Provider",
     lastActive: "Last active {time}",
     activeRun: "Active run",
     waitingForBackgroundProcess: "Waiting for a background command",
@@ -1008,7 +995,7 @@ const startupEnglish = {
     cron: "Automations",
     skills: "Skills",
     plugins: "Plugins",
-    clawhub: "ClawHub",
+    customize: "Customize",
     skillWorkshop: "Skill workshop",
     devices: "Devices",
     templates: "Templates",
@@ -1095,7 +1082,7 @@ const startupEnglish = {
     title: "Assistant sidebar",
     home: "Home",
     toggle: "Talk to your Home agent",
-    openHome: "Open Home full page",
+    openSessionChat: "Open {title} chat",
     close: "Close assistant sidebar",
     resize: "Resize assistant sidebar",
     dockBottom: "Dock assistant sidebar at bottom",
@@ -1509,8 +1496,6 @@ const startupEnglish = {
       startNewSession: "Start a new session",
       harnessUpdatePrompt:
         "My last message in another session failed with this error:\n\n{summary}\n\nDo the update it asks for on this machine, confirm the installed version, and tell me if I still need to restart the OpenClaw Gateway.",
-      continuePrompt:
-        "Continue from where you stopped. Check which actions already completed before retrying anything.",
     },
     errorStartSummary: "Session setup needs attention.",
     checkStatus: "Check status",

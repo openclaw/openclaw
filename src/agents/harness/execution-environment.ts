@@ -31,12 +31,16 @@ import {
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
+  expandToolGroups,
   mergeAlsoAllowPolicy,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
-import { resolveWebSearchToolPolicy } from "../web-search-tool-policy.js";
+import {
+  resolveWebSearchToolPolicy,
+  type WebSearchToolPolicyParams,
+} from "../web-search-tool-policy.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   collectHarnessSafeDeniedToolNames,
@@ -408,6 +412,7 @@ type PluginHarnessToolPolicyContext = Pick<
 
 export type ResolvedPluginHarnessToolPolicies = {
   webSearchPolicy?: EmbeddedRunAttemptParams["preparedWebSearchPolicy"];
+  requesterPolicy?: WebSearchToolPolicyParams["preparedRequesterPolicy"];
   senderPolicy?: PluginHarnessToolPolicy;
   senderScopedGroupPolicy?: PluginHarnessToolPolicy;
   groupPolicy?: PluginHarnessToolPolicy;
@@ -416,6 +421,7 @@ export type ResolvedPluginHarnessToolPolicies = {
   requiresLiveToolAuthority: boolean;
   toolPolicyScope: "conversation" | "turn";
   toolPolicyRestricted: boolean;
+  requesterIsSubagent: boolean;
 };
 
 export function resolvePluginHarnessPolicyToolsAllow(
@@ -428,18 +434,38 @@ export function resolvePluginHarnessPolicyToolsAllow(
     : undefined;
 }
 
-export async function prepareAgentHarnessNativeToolPolicyRestricted(
+export async function prepareAgentHarnessNativeToolPolicies(
   params: PluginHarnessToolPolicyContext,
   harness: AgentHarnessExecutionMetadata,
-): Promise<boolean> {
-  const policies = await preparePluginHarnessToolPolicies(
+): Promise<ResolvedPluginHarnessToolPolicies> {
+  return preparePluginHarnessToolPolicies(
     params,
     harness.conversationToolPolicySupport === "exact"
       ? harness.conversationToolPolicySafeDenyTools
       : undefined,
     harness.conversationToolPolicyNativeTools,
   );
-  return policies.toolPolicyRestricted;
+}
+
+export function describeAgentHarnessToolPolicyBlock(
+  policies: Pick<
+    ResolvedPluginHarnessToolPolicies,
+    "senderPolicy" | "groupPolicy" | "runtimePolicies" | "requesterIsSubagent"
+  >,
+  harness: Pick<AgentHarness, "conversationToolPolicyNativeTools">,
+): { tool?: string; subagent: boolean } {
+  const applied = [policies.senderPolicy, policies.groupPolicy, ...policies.runtimePolicies];
+  return {
+    tool:
+      harness.conversationToolPolicyNativeTools?.find(
+        (toolName) => !isToolAllowedByPolicies(toolName, applied),
+      ) ??
+      applied
+        .flatMap((policy) => expandToolGroups(policy?.deny ?? []))
+        .map(normalizeToolPolicyName)
+        .find((toolName) => toolName !== "*"),
+    subagent: policies.requesterIsSubagent,
+  };
 }
 
 export async function preparePluginHarnessToolPolicies(
@@ -464,6 +490,7 @@ export async function preparePluginHarnessToolPolicies(
               ...params,
               modelProvider: webSearchModel.provider,
               modelId: webSearchModel.model,
+              preparedRequesterPolicy: policies.requesterPolicy,
               // An independent policy session can belong to another agent than the execution.
               agentId: sandbox.classificationAgentId,
               sessionKey: sandbox.classificationSessionKey || params.sessionId,
@@ -611,7 +638,6 @@ export function resolvePluginHarnessToolPolicies(
     sessionKey: params.scheduledToolPolicy?.ownerSessionKey ?? params.sessionKey,
     spawnedBy: params.spawnedBy,
     messageProvider: callerContext.local ? messageProvider : (callerContext.channel ?? undefined),
-    groupId: params.groupId,
     groupChannel: params.groupChannel,
     groupSpace: params.groupSpace,
     accountId: params.scheduledToolPolicy?.ownerAccountId ?? params.agentAccountId,
@@ -679,6 +705,7 @@ export function resolvePluginHarnessToolPolicies(
     senderPolicy: policy.senderPolicy,
     senderScopedGroupPolicy,
     groupPolicy: policy.groupPolicy,
+    requesterPolicy: policy,
     runtimePolicies: [
       ...profilePolicies,
       policy.globalPolicy,
@@ -703,6 +730,7 @@ export function resolvePluginHarnessToolPolicies(
       explicitPolicies.some((explicitPolicy) =>
         toolPolicyRestrictsHarnessNativeTools(explicitPolicy, safeDenyToolNameSet),
       ),
+    requesterIsSubagent: policy.subagentPolicy !== undefined,
   };
 }
 

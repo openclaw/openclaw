@@ -17,7 +17,7 @@ import { createMcpAppConfirm } from "./mcp-app-confirm.ts";
 import {
   buildMcpAppFrameHostContext,
   loadMcpAppSandbox,
-  waitForMcpAppHandlerRegistration,
+  waitForMcpAppPaint,
   waitForMcpAppInitialization,
 } from "./mcp-app-frame.ts";
 import {
@@ -477,6 +477,8 @@ export function createMcpAppView(
       }
 
       let appReady = false;
+      let resultSent = false;
+      let pendingHeight: number | undefined;
       let modes = negotiateMcpAppDisplayModes(payload.displayModes);
       const initialDisplayMode = () =>
         payload.displayMode && modes.available.includes(payload.displayMode)
@@ -653,7 +655,7 @@ export function createMcpAppView(
         }
         return Promise.resolve(navigateMcpAppLink(context, url) ? {} : { isError: true });
       };
-      bridge.onsizechange = ({ height }) => {
+      const resize = (height: number | undefined) => {
         if (
           height !== undefined &&
           Number.isFinite(height) &&
@@ -662,6 +664,11 @@ export function createMcpAppView(
           host.displayMode !== "fullscreen"
         ) {
           const measured = Math.min(1200, Math.max(160, Math.round(height)));
+          if (!resultSent && measured < createdResources.frameHeight) {
+            pendingHeight = measured;
+            return;
+          }
+          pendingHeight = undefined;
           const nextHeight = host.onHeightChange?.(measured, appReady) ?? measured;
           createdResources.frameHeight = nextHeight;
           iframe.style.height = `${nextHeight}px`;
@@ -669,6 +676,7 @@ export function createMcpAppView(
           bridge.setHostContext(buildHostContext());
         }
       };
+      bridge.onsizechange = ({ height }) => resize(height);
       const initialized = new Promise<void>((resolve) => {
         bridge.oninitialized = () => {
           appReady = true;
@@ -706,13 +714,18 @@ export function createMcpAppView(
       if (typeof ResizeObserver !== "undefined") {
         addResourceCleanup(createdResources, observeResize([mount], updateHostContext));
       }
-      await waitForMcpAppHandlerRegistration();
+      await waitForMcpAppPaint();
       signal.throwIfAborted();
       await bridge.sendToolInput({
         arguments: asOptionalRecord(payload.toolInput) ?? {},
       });
       await bridge.sendToolResult(payload.toolResult);
       signal.throwIfAborted();
+      resultSent = true;
+      if (pendingHeight !== undefined) {
+        await waitForMcpAppPaint();
+        resize(pendingHeight);
+      }
     } catch (error) {
       await teardownResources(resources);
       throw error;
