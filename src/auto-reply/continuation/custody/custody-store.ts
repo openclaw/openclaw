@@ -39,6 +39,10 @@ import type {
   ContinuationPostCompactionReleaseInput,
   ContinuationPostCompactionReleaseResult,
   ContinuationPruneResult,
+  ContinuationQuarantineInput,
+  ContinuationQuarantineReconcileInput,
+  ContinuationQuarantineReconcileResult,
+  ContinuationQuarantineResult,
   ContinuationRecord,
   ContinuationRecordPatch,
   ContinuationRecordQuery,
@@ -466,6 +470,24 @@ export function settleContinuationNotice(
   options?: ContinuationCustodyStoreOptions,
 ): Promise<ContinuationNoticeSettlementResult> {
   return execute(capture(options), "continuationCustody.settleNotice", input, [
+    input.ownerSessionKey,
+  ]);
+}
+
+export function quarantineContinuationRecord(
+  input: ContinuationQuarantineInput,
+  options?: ContinuationCustodyStoreOptions,
+): Promise<ContinuationQuarantineResult> {
+  return execute(capture(options), "continuationCustody.quarantine", input, [
+    input.record.ownerSessionKey,
+  ]);
+}
+
+export function reconcileContinuationQuarantine(
+  input: ContinuationQuarantineReconcileInput,
+  options?: ContinuationCustodyStoreOptions,
+): Promise<ContinuationQuarantineReconcileResult> {
+  return execute(capture(options), "continuationCustody.reconcileQuarantine", input, [
     input.ownerSessionKey,
   ]);
 }

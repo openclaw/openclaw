@@ -243,6 +243,46 @@ export type ContinuationPostCompactionReleaseInput = {
   now: number;
 };
 
+export type ContinuationQuarantineInput = {
+  record: Pick<
+    NewContinuationRecord,
+    "recordId" | "ownerSessionKey" | "createdAt" | "stateJson"
+  > & {
+    kind: "delegate" | "post_compaction";
+    phase: string;
+    failureReason: string;
+  };
+  receipt: ContinuationBoundQueueEntry;
+};
+
+export type ContinuationQuarantineResult =
+  | ({
+      outcome: "created";
+      record: ContinuationRecord;
+      entryId: string;
+      entryStatus: ContinuationQueueEntryStatus;
+    } & ContinuationCommitFacts)
+  | { outcome: "exists"; recordId: string };
+
+export type ContinuationQuarantineReconcileInput = {
+  recordId: string;
+  ownerSessionKey: string;
+  expectedRevision: number;
+  phase: string;
+  receipt: ContinuationBoundQueueEntry;
+  now: number;
+};
+
+export type ContinuationQuarantineReconcileResult =
+  | ({
+      outcome: "reconciled";
+      record: ContinuationRecord;
+      entryId: string;
+      entryStatus: ContinuationQueueEntryStatus;
+    } & ContinuationCommitFacts)
+  | ContinuationCasFailure
+  | { outcome: "not_held"; recordId: string };
+
 export type ContinuationPostCompactionReleaseResult =
   | ({
       outcome: "released";

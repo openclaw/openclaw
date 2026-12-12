@@ -10,6 +10,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { readContinuationLiveWork } from "./custody/custody-projection.js";
 import {
   claimContinuationSpawnAttempt,
+  newContinuationRecordId,
   recordContinuationSpawnAttemptFailure,
   resolveContinuationCustodyDatabasePath,
 } from "./custody/custody-store.js";
@@ -184,6 +185,12 @@ export function checkPendingDelegateClaimInProjection(
   return { allowed: false, reason, summary: fenceSummary(reason) };
 }
 
+const BRACKET_DELEGATE_RECORD_PREFIX = "continuation-bracket-";
+const TOOL_DELEGATE_RECORD_SUFFIX = "-continuation-tool";
+export const BRACKET_ELECTION_QUARANTINED_PHASE = "Bracket election quarantined";
+export const BRACKET_ELECTION_RECONCILED_PHASE =
+  "Bracket election reconciled: cancelled without dispatch";
+
 export function continuationBracketDelegateRecordId(
   ownerSessionKey: string,
   originRunId: string,
@@ -193,30 +200,56 @@ export function continuationBracketDelegateRecordId(
     .update(`${ownerSessionKey}\0${originRunId}`)
     .digest("hex")
     .slice(0, 32);
-  return `continuation-bracket-${digest}`;
+  return `${BRACKET_DELEGATE_RECORD_PREFIX}${digest}`;
 }
 
-/** The bracket delegate a run already elected, so a replayed terminal token does not elect twice. */
+export function continuationToolDelegateRecordId(): string {
+  return `${newContinuationRecordId()}${TOOL_DELEGATE_RECORD_SUFFIX}`;
+}
+
+export function isBracketElectionQuarantine(record: DelegateCustodyRecord): boolean {
+  return (
+    record.phase === BRACKET_ELECTION_QUARANTINED_PHASE ||
+    record.phase === BRACKET_ELECTION_RECONCILED_PHASE
+  );
+}
+
+export type ContinuationBracketElection =
+  | { kind: "elected"; record: DelegateCustodyRecord }
+  | { kind: "quarantined"; record?: DelegateCustodyRecord; ambiguous: DelegateCustodyRecord[] }
+  | { kind: "none" };
+
 export async function findContinuationBracketDelegateFlow(
   ownerSessionKey: string,
   bracket: { originRunId: string; task: string; runEndedAt?: number },
-): Promise<DelegateCustodyRecord | undefined> {
+): Promise<ContinuationBracketElection> {
   const recordId = continuationBracketDelegateRecordId(ownerSessionKey, bracket.originRunId);
-  const { runEndedAt } = bracket;
   const records = await listDelegateRecords({ ownerSessionKey });
-  return (
-    records.find((record) => record.recordId === recordId) ??
-    (runEndedAt === undefined
-      ? undefined
-      : records.find((record) => {
-          const state = decodeDelegateState(record);
+  const record = records.find((candidate) => candidate.recordId === recordId);
+  if (record && !isBracketElectionQuarantine(record)) {
+    return { kind: "elected", record };
+  }
+  const { runEndedAt } = bracket;
+  const ambiguous =
+    runEndedAt === undefined
+      ? []
+      : records.filter((candidate) => {
+          if (
+            candidate.recordId.startsWith(BRACKET_DELEGATE_RECORD_PREFIX) ||
+            candidate.recordId.endsWith(TOOL_DELEGATE_RECORD_SUFFIX)
+          ) {
+            return false;
+          }
+          const state = decodeDelegateState(candidate);
           return (
-            record.createdAt > runEndedAt &&
+            candidate.createdAt > runEndedAt &&
             state?.originRunId === bracket.originRunId &&
             state.task === bracket.task
           );
-        }))
-  );
+        });
+  return record || ambiguous.length > 0
+    ? { kind: "quarantined", ...(record ? { record } : {}), ambiguous }
+    : { kind: "none" };
 }
 
 /** Whether a failed spawn provably never reached the Gateway (RFC §5.4.4). */

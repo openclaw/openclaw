@@ -6,13 +6,27 @@ import { upsertBoundDeliveryQueueEntryInDatabase } from "../../../infra/delivery
 import { getDeliveryQueueEntryOwnersInDatabase } from "../../../infra/delivery-queue-sqlite.kernel.js";
 import { SESSION_DELIVERY_QUEUE_NAME } from "../../../infra/session-delivery-queue.records.js";
 import type { OpenClawStateDatabase } from "../../../state/openclaw-state-db-contract.js";
-import { casCheck, planPatch, readRecord, writePlanned } from "./custody-store.kernel.js";
+import { isHeldContinuationQuarantine } from "./custody-record-codec.js";
+import {
+  casCheck,
+  commitFacts,
+  insertRecord,
+  planPatch,
+  readRecord,
+  validateNewRecord,
+  writePlanned,
+} from "./custody-store.kernel.js";
 import type {
   ContinuationNoticeSettlementInput,
   ContinuationNoticeSettlementResult,
   ContinuationPostCompactionReleaseInput,
   ContinuationPostCompactionReleaseResult,
+  ContinuationQuarantineInput,
+  ContinuationQuarantineReconcileInput,
+  ContinuationQuarantineReconcileResult,
+  ContinuationQuarantineResult,
   ContinuationQueueEntryStatus,
+  ContinuationRecord,
 } from "./custody-store.types.js";
 
 function readQueueEntryStatus(
@@ -50,7 +64,8 @@ export function settleContinuationNoticeInDatabase(
   }
   if (
     current.ownerSessionKey !== input.ownerSessionKey ||
-    current.terminalNoticePending === undefined
+    current.terminalNoticePending === undefined ||
+    isHeldContinuationQuarantine(current)
   ) {
     return { outcome: "not_owed", recordId: input.recordId };
   }
@@ -63,6 +78,72 @@ export function settleContinuationNoticeInDatabase(
   const facts = writePlanned(database.db, [plan]);
   return {
     outcome: "settled",
+    record: plan.next,
+    entryId,
+    entryStatus: readQueueEntryStatus(database, entryId),
+    ...facts,
+  };
+}
+
+export function quarantineContinuationRecordInDatabase(
+  database: OpenClawStateDatabase,
+  input: ContinuationQuarantineInput,
+): ContinuationQuarantineResult {
+  assertSessionQueueEntry(input.receipt);
+  const invalid = validateNewRecord(input.record);
+  if (invalid) {
+    throw new Error(`invalid continuation record ${input.record.recordId}: ${invalid}`);
+  }
+  if (readRecord(database.db, input.record.recordId)) {
+    return { outcome: "exists", recordId: input.record.recordId };
+  }
+  const record: ContinuationRecord = {
+    ...input.record,
+    revision: 0,
+    status: "failed",
+    updatedAt: input.record.createdAt,
+    endedAt: input.record.createdAt,
+    spawnAttempts: [],
+    terminalNoticePending: "retry-exhausted",
+  };
+  insertRecord(database.db, record);
+  upsertBoundDeliveryQueueEntryInDatabase(input.receipt, database);
+  const entryId = input.receipt.row.id;
+  return {
+    outcome: "created",
+    record,
+    entryId,
+    entryStatus: readQueueEntryStatus(database, entryId),
+    ...commitFacts(database.db, [record.ownerSessionKey], []),
+  };
+}
+
+export function reconcileContinuationQuarantineInDatabase(
+  database: OpenClawStateDatabase,
+  input: ContinuationQuarantineReconcileInput,
+): ContinuationQuarantineReconcileResult {
+  assertSessionQueueEntry(input.receipt);
+  const current = readRecord(database.db, input.recordId);
+  const failure = casCheck(current, input.recordId, input.expectedRevision);
+  if (failure || !current) {
+    return failure ?? { outcome: "not_found", recordId: input.recordId };
+  }
+  if (current.ownerSessionKey !== input.ownerSessionKey || !isHeldContinuationQuarantine(current)) {
+    return { outcome: "not_held", recordId: input.recordId };
+  }
+  const plan = planPatch(
+    current,
+    { status: "cancelled", phase: input.phase, terminalNoticePending: null },
+    input.now,
+  );
+  if ("invalid" in plan) {
+    return { outcome: "not_held", recordId: input.recordId };
+  }
+  upsertBoundDeliveryQueueEntryInDatabase(input.receipt, database);
+  const entryId = input.receipt.row.id;
+  const facts = writePlanned(database.db, [plan]);
+  return {
+    outcome: "reconciled",
     record: plan.next,
     entryId,
     entryStatus: readQueueEntryStatus(database, entryId),

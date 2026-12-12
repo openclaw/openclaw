@@ -11,6 +11,10 @@ import type {
   ContinuationPostCompactionReleaseInput,
   ContinuationPostCompactionReleaseResult,
   ContinuationPruneResult,
+  ContinuationQuarantineInput,
+  ContinuationQuarantineReconcileInput,
+  ContinuationQuarantineReconcileResult,
+  ContinuationQuarantineResult,
   ContinuationRecord,
   ContinuationRecordQuery,
   ContinuationRecordUpdate,
@@ -51,6 +55,14 @@ export type ContinuationCustodyWorkerOperations = {
   "continuationCustody.settleNotice": {
     input: ContinuationNoticeSettlementInput;
     output: ContinuationNoticeSettlementResult;
+  };
+  "continuationCustody.quarantine": {
+    input: ContinuationQuarantineInput;
+    output: ContinuationQuarantineResult;
+  };
+  "continuationCustody.reconcileQuarantine": {
+    input: ContinuationQuarantineReconcileInput;
+    output: ContinuationQuarantineReconcileResult;
   };
   "continuationCustody.releasePostCompaction": {
     input: ContinuationPostCompactionReleaseInput;
