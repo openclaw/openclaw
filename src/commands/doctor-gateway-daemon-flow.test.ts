@@ -99,12 +99,6 @@ vi.mock("../config/paths.js", async (original) => ({
   isDefaultInstallIdentity,
 }));
 
-vi.mock("../daemon/constants.js", async (original) => ({
-  ...(await original<typeof import("../daemon/constants.js")>()),
-  resolveGatewayLaunchAgentLabel: vi.fn(() => "ai.openclaw.gateway"),
-  resolveNodeLaunchAgentLabel: vi.fn(() => "ai.openclaw.node"),
-}));
-
 // mock-isolation: Error-log diagnostics come from the fixture, not the host service.
 vi.mock("../daemon/diagnostics.js", () => ({ readLastGatewayErrorLine }));
 
@@ -134,8 +128,6 @@ vi.mock("../daemon/systemd-hints.js", () => ({ renderSystemdUnavailableHints }))
 vi.mock("../gateway/net.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../gateway/net.js")>()),
   resolveGatewayBindHost,
-  resolveGatewayRequiredListenHosts: (bindHost: string) =>
-    bindHost === "100.64.0.40" ? [bindHost, "127.0.0.1"] : [bindHost],
 }));
 
 vi.mock("../infra/ports-inspect.js", () => ({
@@ -193,45 +185,27 @@ vi.mock("./health.js", () => ({
 describe("maybeRepairGatewayDaemon", () => {
   let maybeRepairGatewayDaemon: typeof import("./doctor-gateway-daemon-flow.js").maybeRepairGatewayDaemon;
   const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
-  const originalUpdateInProgress = process.env.OPENCLAW_UPDATE_IN_PROGRESS;
 
   beforeAll(async () => {
     ({ maybeRepairGatewayDaemon } = await import("./doctor-gateway-daemon-flow.js"));
   });
 
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     setPlatform("linux");
     task.mockReturnValue({ status: "missing" });
     mockDoctorRuntimeFacts(runExec);
-    readPin.mockReset().mockReturnValue({ revision: "empty", stored: false });
-    formatGatewayClosedDiagnostic.mockReset().mockReturnValue(undefined);
-    findInstalledSystemdGatewayScope.mockReset().mockResolvedValue(null);
+    readPin.mockReturnValue({ revision: "empty", stored: false });
     service.unsupportedReason = undefined;
     service.isLoaded.mockResolvedValue(true);
     service.readRuntime.mockResolvedValue({ status: "running" });
     service.readCommand.mockResolvedValue(null);
     service.restart.mockResolvedValue({ outcome: "completed" });
-    isDefaultInstallIdentity.mockReturnValue(true);
-    isContainerEnvironment.mockReturnValue(false);
-    readGatewayRestartHandoffSync.mockReturnValue(null);
-    findSystemGatewayServices.mockResolvedValue([]);
-    resolveGatewayBindHost.mockResolvedValue("127.0.0.1");
     inspectPortUsage.mockResolvedValue(portUsage());
     inspectPortConnections.mockResolvedValue({
       port: 18789,
       connections: [],
     });
-    isExpectedGatewayListeners.mockReturnValue(false);
-    vi.mocked(launchd.isLaunchAgentLoaded).mockResolvedValue(false);
-    vi.mocked(launchd.launchAgentPlistExists).mockResolvedValue(false);
-    vi.mocked(launchd.repairLaunchAgentBootstrap).mockResolvedValue({
-      ok: true,
-      status: "repaired",
-    });
-    buildGatewayRuntimeHints.mockReturnValue([]);
-    formatRuntimeStatus.mockReturnValue(null);
-    renderSystemdUnavailableHints.mockReset().mockReturnValue([]);
   });
 
   afterEach(() => {
@@ -239,11 +213,6 @@ describe("maybeRepairGatewayDaemon", () => {
     vi.restoreAllMocks();
     if (originalPlatformDescriptor) {
       Object.defineProperty(process, "platform", originalPlatformDescriptor);
-    }
-    if (originalUpdateInProgress === undefined) {
-      delete process.env.OPENCLAW_UPDATE_IN_PROGRESS;
-    } else {
-      process.env.OPENCLAW_UPDATE_IN_PROGRESS = originalUpdateInProgress;
     }
   });
 
@@ -329,8 +298,7 @@ describe("maybeRepairGatewayDaemon", () => {
     setPlatform("darwin");
     service.isLoaded.mockResolvedValue(false);
     service.readRuntime.mockResolvedValue({ status: "stopped" });
-    vi.mocked(launchd.isLaunchAgentLoaded).mockResolvedValue(false);
-    vi.mocked(launchd.launchAgentPlistExists).mockResolvedValueOnce(true).mockResolvedValue(false);
+    vi.mocked(launchd.launchAgentPlistExists).mockResolvedValueOnce(true);
   }
 
   it.each(["running", "stopped"])(
@@ -353,16 +321,8 @@ describe("maybeRepairGatewayDaemon", () => {
   );
 
   it("skips every service-manager seam for a non-default install identity", async () => {
-    await withEnvAsync(
-      {
-        OPENCLAW_STATE_DIR: "/tmp/openclaw-copied-state",
-        OPENCLAW_CONFIG_PATH: "/tmp/openclaw-copied-state/openclaw.json",
-      },
-      async () => {
-        isDefaultInstallIdentity.mockReturnValue(false);
-        await runNonInteractiveRepair();
-      },
-    );
+    isDefaultInstallIdentity.mockReturnValue(false);
+    await runNonInteractiveRepair();
 
     expectNoServiceCalls();
     expect(launchd.repairLaunchAgentBootstrap).not.toHaveBeenCalled();
@@ -696,10 +656,10 @@ describe("maybeRepairGatewayDaemon", () => {
   it.each([false, true])(
     "does not restart a running service non-interactively (update=%s)",
     async (updating) => {
-      if (updating) {
-        process.env.OPENCLAW_UPDATE_IN_PROGRESS = "1";
-      }
-      await runNonInteractiveRepair();
+      await withEnvAsync(
+        { OPENCLAW_UPDATE_IN_PROGRESS: updating ? "1" : undefined },
+        runNonInteractiveRepair,
+      );
       if (!updating) {
         expect(service.isLoaded).toHaveBeenCalledOnce();
         expect(service.readRuntime).toHaveBeenCalledOnce();
@@ -793,7 +753,7 @@ describe("maybeRepairGatewayDaemon", () => {
     service.readRuntime
       .mockResolvedValueOnce({ status: "stopped" })
       .mockResolvedValue({ status: "running" });
-    vi.mocked(launchd.launchAgentPlistExists).mockResolvedValueOnce(true).mockResolvedValue(false);
+    vi.mocked(launchd.launchAgentPlistExists).mockResolvedValueOnce(true);
     vi.mocked(launchd.isLaunchAgentLoaded).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 
     await runNonInteractiveRepair();
@@ -899,7 +859,6 @@ describe("maybeRepairGatewayDaemon", () => {
   describe("restart health", () => {
     beforeEach(() => {
       vi.useFakeTimers();
-      healthCommand.mockReset().mockResolvedValue(undefined);
     });
 
     it.each([false, true])(

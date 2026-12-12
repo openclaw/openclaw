@@ -1,12 +1,14 @@
 /** Tests ACP runtime backend registration, health selection, and required lookup errors. */
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { withPluginRuntimePluginScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { AcpRuntimeError } from "./errors.js";
 import {
   testing,
   getAcpRuntimeBackend,
   registerAcpRuntimeBackend,
   requireAcpRuntimeBackend,
+  resolveAcpRuntimeBackendOwner,
   unregisterAcpRuntimeBackend,
 } from "./registry.js";
 
@@ -94,5 +96,24 @@ describe("acp runtime registry", () => {
 
     const backend = getAcpRuntimeBackend("acpx");
     expect(backend?.runtime).toBe(runtime);
+  });
+
+  it("records the plugin that registered each exact backend runtime", () => {
+    const owned = createRuntimeStub();
+    withPluginRuntimePluginScope({ pluginId: "acpx" }, () =>
+      registerAcpRuntimeBackend({ id: "acpx", runtime: owned }),
+    );
+    registerAcpRuntimeBackend({ id: "unscoped", runtime: createRuntimeStub() });
+    registerAcpRuntimeBackend({ id: "acpx", runtime: owned, healthy: () => true });
+
+    expect(resolveAcpRuntimeBackendOwner({ id: "acpx", runtime: owned })).toBe("acpx");
+    expect(
+      resolveAcpRuntimeBackendOwner({ id: "acpx", runtime: createRuntimeStub() }),
+    ).toBeUndefined();
+    expect(resolveAcpRuntimeBackendOwner(requireAcpRuntimeBackend("unscoped"))).toBeUndefined();
+
+    const replacement = createRuntimeStub();
+    registerAcpRuntimeBackend({ id: "acpx", runtime: replacement });
+    expect(resolveAcpRuntimeBackendOwner({ id: "acpx", runtime: replacement })).toBeUndefined();
   });
 });
