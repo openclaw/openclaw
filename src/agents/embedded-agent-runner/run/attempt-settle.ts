@@ -8,6 +8,10 @@ import {
   withSessionTranscriptWriteAssertion,
 } from "../../../config/sessions/transcript-write-context.js";
 import { waitForAbortSignal } from "../../../infra/abort-signal.js";
+import {
+  cancelExecRequestOwners,
+  captureExecRequestOwners,
+} from "../../../infra/exec-request-context.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
@@ -64,6 +68,7 @@ export async function runEmbeddedAttemptSettledPhase(
     return runSettledPhase(input);
   }
   const execution: OneShotExecution = { work: new AsyncWorkScope(), signal };
+  const requestOwners = captureExecRequestOwners(input.attempt);
   const retainWork = captureAsyncWorkTracker();
   const recordExecTimeout = () => {
     if (
@@ -77,6 +82,10 @@ export async function runEmbeddedAttemptSettledPhase(
         source: "observation",
       });
       execution.timeoutOutcome = { replayInvalid: true };
+      execution.work.beginClose(signal.reason);
+      if (requestOwners) {
+        cancelExecRequestOwners(requestOwners, signal.reason);
+      }
     }
   };
   signal.addEventListener("abort", recordExecTimeout, { once: true });

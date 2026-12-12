@@ -14,6 +14,10 @@ import { sessionTranscriptIndexNeedsReconcile } from "../../../config/sessions/s
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import { resolveSessionTranscriptActiveLeafEntryId } from "../../../config/sessions/transcript-tree.js";
 import { selectVisibleTranscriptEvents } from "../../../config/sessions/transcript-visible-events.js";
+import {
+  captureExecRequestOwners,
+  withExecRequestTurn,
+} from "../../../infra/exec-request-context.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import * as workerAdmission from "../../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as workerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -328,9 +332,15 @@ describe("runEmbeddedAttemptSettledPhase", () => {
     });
     input.preparedStreamRuntime.timeout = timeout;
     const parentWork = new AsyncWorkScope();
+    let execRequestSignal: AbortSignal | undefined;
     let completed = false;
     const outcome = parentWork
-      .run(() => settle(input))
+      .run(() =>
+        withExecRequestTurn({ identity: attempt }, () => {
+          execRequestSignal = captureExecRequestOwners(attempt)?.[0]?.signal;
+          return settle(input);
+        }),
+      )
       .then((result) => {
         completed = true;
         return result;
@@ -366,6 +376,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         expect(completed).toBe(false);
         await vi.advanceTimersByTimeAsync(1_000);
       }
+      expect(execRequestSignal?.aborted).toBe(execTimeout);
       if (delayedSettlement) {
         expect(completed).toBe(false);
         expect(mocks.agentEnd).not.toHaveBeenCalled();
