@@ -450,9 +450,7 @@ export function createChatSendMessageInjectionStarter(params: {
           debounceMs !== undefined
             ? { debounceMs }
             : {}),
-          // A prepared continuation keeps the incumbent's negotiated tool
-          // surface, so this connection's capability must not retarget it.
-          ...(preparedJoin
+          ...(preparedJoin || supportsTaskSuggestions === undefined
             ? {}
             : { taskSuggestionDeliveryMode: supportsTaskSuggestions ? "gateway" : undefined }),
           userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,

@@ -1546,7 +1546,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     }
   });
 
-  it("acknowledges captured-operation input before injection and does not dispatch after owner clear", async () => {
+  it("acknowledges CLI steering into a gateway-suggestion turn before injection and does not redispatch", async () => {
     const { context, respond, send } = await createSqliteChatRequest(
       "openclaw-chat-send-steer-before-ack-",
     );
@@ -1560,11 +1560,18 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     const operation = beginMessageInjectionOperation({
       originatingLeafEntryId: null,
       runId: "active-run",
+      taskSuggestionDeliveryMode: "gateway",
       queueMessage,
     });
 
     const pendingSend = send({
       idempotencyKey: "idem-steer-before-ack",
+      client: {
+        connect: {
+          client: { id: "cli", mode: "cli", platform: "node", version: "dev" },
+          scopes: ["operator.admin"],
+        },
+      },
       requestParams: { queueMode: "steer" },
       waitFor: "none",
     });
