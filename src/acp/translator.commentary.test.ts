@@ -1,4 +1,6 @@
 import { beforeEach, expect, it } from "vitest";
+import { prepareChatHistoryRecoveryMessages } from "../gateway/chat-display-projection.core.js";
+import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
 async function createHarness() {
@@ -139,6 +141,39 @@ it("delivers missed tool calls and results once before ending a reconnected prom
   );
 });
 
+it("restores a running tool from history when its events have left the live snapshot", async () => {
+  await h.tool("read", "start");
+  const content = [{ type: "text", text: "File contents" }];
+  const metadata = { runId: h.runId };
+  const later = {
+    ...metadata,
+    sessionKey: h.sessionKey,
+    stream: "tool",
+    data: { phase: "start", toolCallId: "later", name: "read" },
+  };
+  h.request.mockImplementation(async (method, params) => {
+    if (method !== "chat.history") {
+      return {};
+    }
+    return params?.limit === 1
+      ? { inFlightRun: { ...metadata, text: "", events: [later] } }
+      : {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "toolCall", id: "read", name: "read" }],
+              __openclaw: metadata,
+            },
+            { role: "toolResult", toolCallId: "read", content, __openclaw: metadata },
+          ],
+        };
+  });
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await expect.poll(h.updates).toContain("read:completed");
+  await h.finish();
+});
+
 it.each([false, true])(
   "recovers the post-tool answer from saved history (cumulative=%s)",
   async (cumulative) => {
@@ -171,16 +206,18 @@ it.each([false, true])(
   },
 );
 
-it.each(["complete", "error", "partial", "omitted"])(
+it.each(["complete", "error", "partial", "omitted", "nested", "nested-offline"])(
   "finishes a tool from committed history after its turn ended offline (%s)",
   async (outcome) => {
     const isError = outcome === "error";
     const partial = outcome === "partial";
     const omitted = outcome === "omitted";
-    await h.tool("read", "start");
+    if (outcome !== "nested-offline") {
+      await h.tool("read", "start");
+    }
     const content = [{ type: "text", text: isError ? "File not found" : "File contents" }];
     const metadata = { runId: h.runId };
-    const savedResult = isError
+    let savedResult: unknown = isError
       ? { role: "toolResult", toolCallId: "read", isError, content, __openclaw: metadata }
       : {
           role: partial || omitted ? "user" : "assistant",
@@ -195,6 +232,24 @@ it.each(["complete", "error", "partial", "omitted"])(
           ],
           __openclaw: partial ? { ...metadata, id: "result", truncated: true } : metadata,
         };
+    if (outcome.startsWith("nested")) {
+      [savedResult] = prepareChatHistoryRecoveryMessages([
+        createNestedToolActivity({
+          runId: h.runId,
+          scopeId: "cell",
+          afterEntryId: null,
+          startOrder: 0,
+          parentToolCallId: "exec",
+          toolCallId: "read",
+          toolName: "read",
+          input: { path: "colors.txt" },
+          result: { content },
+          isError,
+          startedAt: 1,
+          timestamp: 2,
+        }),
+      ]);
+    }
     h.request.mockImplementation(async (method) => {
       if (method === "agent.wait") {
         return { status: "ok", terminalReply: { disposition: isError ? "silent" : "visible" } };

@@ -4,7 +4,7 @@ export function hasEscapedLineContinuation(text: string): boolean {
   return /\\(?:\r\n|[\r\n])/.test(text);
 }
 
-export function hasUnescapedDynamicPattern(text: string): boolean {
+function hasUnescapedDynamicPattern(text: string): boolean {
   for (let index = 0; index < text.length; index += 1) {
     const ch = text[index];
     if (ch === "\\") {

@@ -12,6 +12,7 @@ import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import type { CronServiceContract } from "../service-contract.js";
 import type { CronJob } from "../types.js";
+import type { DeferredHookAction } from "../wake-contract.js";
 import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
@@ -27,6 +28,7 @@ import {
 } from "./notification-intents.js";
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
+import { preparesCronSessionEvents } from "./timer-session-route.js";
 
 export function resolveDeferredReceiverRunAt(
   job: CronJob,
@@ -124,6 +126,7 @@ export async function enqueueCronNotification(
 export async function wake(
   state: CronServiceState,
   opts: Parameters<CronServiceContract["wake"]>[0] & {
+    hookAction?: DeferredHookAction;
     coalescing?: { onOutcome: (outcome: "queued" | "coalesced") => void };
   },
 ): ReturnType<CronServiceContract["wake"]> {
@@ -208,13 +211,15 @@ export async function wake(
   const closedRepeating: Receiver[] = [];
   let uncertainAtMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
+    if (opts.hookAction === "wake" && candidate.trigger) {
+      continue;
+    }
     const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
     if (
       !target?.agentId ||
       !target.sessionKey ||
-      (candidate.payload.kind !== "agentTurn" &&
-        !(candidate.sessionTarget === "main" && candidate.payload.kind === "systemEvent")) ||
-      !(candidate.sessionTarget === "main" || candidate.sessionTarget.startsWith("session:")) ||
+      !preparesCronSessionEvents(candidate) ||
+      (candidate.payload.kind === "systemEvent" && candidate.sessionTarget !== "main") ||
       runAtMs === undefined
     ) {
       continue;

@@ -611,6 +611,13 @@ export function createConfigWriteCoordinator({
         "save",
         () => canDispatchConfigMutation("config.set") && (options.canDispatch?.() ?? true),
       ),
+    get retryBlockedByGateway() {
+      return (
+        reconciliation.draftWriteTargetsDifferentGateway &&
+        !externalSaves.hasRetry &&
+        !patches.hasRetry
+      );
+    },
     retry: () =>
       externalSaves.retry() ??
       patches.retry(() =>

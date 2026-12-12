@@ -286,6 +286,20 @@ describe("Talk device and voice wake settings", () => {
     expect(section.querySelector("select, button")).toBeNull();
   });
 
+  it("describes unavailable trigger words after a clean disconnect", async () => {
+    const request = vi.fn(async () => ({ triggers: ["paper comet"] }));
+    const { page, setGatewayConnection } = createTalkMutationHarness({ voiceWakeRequest: request });
+    await waitForSolid(() => expect(triggerInput(page)?.value).toBe("paper comet"));
+
+    setGatewayConnection(false);
+    await waitForSolid(() => {
+      const row = page.querySelector('[id="talkPage.triggerWords"]');
+      expect(row?.textContent).toContain("Trigger words aren’t available with this connection.");
+      expect(row?.querySelector("textarea")).toBeNull();
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("voicewake.get", {});
+  });
+
   it.each(["retry", "replacement"])("isolates trigger reads on %s", async (mode) => {
     const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
     const pending = createDeferred<{ triggers: string[] }>();
@@ -317,6 +331,78 @@ describe("Talk device and voice wake settings", () => {
     expect(request.mock.calls.every(([method]) => method === "voicewake.get")).toBe(true);
     expect(notify).not.toHaveBeenCalled();
     expect(triggerAlert(page)).toBeNull();
+  });
+
+  it("coalesces a pending trigger read retry and allows another after failure", async () => {
+    const retryRead = createDeferred<TriggerReply>();
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("initial read failed"))
+      .mockReturnValueOnce(retryRead.promise)
+      .mockResolvedValue({ triggers: ["paper comet"] });
+    const { page } = createTalkMutationHarness({ voiceWakeRequest: request });
+    const retryButton = () => triggerAlert(page)?.querySelector<HTMLButtonElement>("button");
+    const retry = await waitForSolid(() => {
+      const button = retryButton();
+      expect(button).toBeInstanceOf(HTMLButtonElement);
+      return button!;
+    });
+    retry.focus();
+    retry.click();
+    retry.click();
+    expect(request.mock.calls).toEqual([
+      ["voicewake.get", {}],
+      ["voicewake.get", {}],
+    ]);
+    await waitForSolid(() => {
+      expect(retryButton()).toBe(retry);
+      expect(retry.textContent).toBe(t("common.retry"));
+      expect(retry.getAttribute("aria-busy")).toBe("true");
+      expect(retry.getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(retry);
+    });
+    retryRead.reject(new GatewayRequestError({ code: "UNAVAILABLE", message: "Try later" }));
+    await waitForSolid(() => {
+      expect(triggerAlert(page)?.textContent).toContain("Try later");
+      expect(retryButton()?.hasAttribute("aria-busy")).toBe(false);
+    });
+    retryTrigger(page);
+    await waitForSolid(() => expect(triggerInput(page)?.value).toBe("paper comet"));
+    expect(triggerAlert(page)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith("voicewake.get", {});
+  });
+
+  it.each(["success", "failure"])("ignores a retired Gateway's read retry %s", async (outcome) => {
+    const retired = createDeferred<TriggerReply>();
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("initial read failed"))
+      .mockReturnValueOnce(retired.promise)
+      .mockResolvedValueOnce({ triggers: ["replacement gateway phrase"] });
+    const { page, setGatewayConnection } = createTalkMutationHarness({ voiceWakeRequest: request });
+    await waitForSolid(() => expect(triggerAlert(page)?.querySelector("button")).toBeTruthy());
+    retryTrigger(page);
+    await waitForSolid(() =>
+      expect(triggerAlert(page)?.querySelector("button")?.getAttribute("aria-busy")).toBe("true"),
+    );
+
+    setGatewayConnection(true, "wss://replacement-gateway.example.test");
+    await waitForSolid(() => expect(triggerInput(page)?.value).toBe("replacement gateway phrase"));
+    if (outcome === "failure") {
+      retired.reject(new Error("retired Gateway read failed"));
+    } else {
+      retired.resolve({ triggers: ["retired gateway phrase"] });
+    }
+    vi.useFakeTimers();
+    await tick();
+    expect(triggerInput(page)?.value).toBe("replacement gateway phrase");
+    expect(triggerAlert(page)).toBeNull();
+    expect(request.mock.calls).toEqual([
+      ["voicewake.get", {}],
+      ["voicewake.get", {}],
+      ["voicewake.get", {}],
+    ]);
   });
 
   it("redacts the Gateway's reason when trigger words fail to load", async () => {
@@ -680,6 +766,7 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     });
     setTalkRealtimeConfig(page, { provider: "openai", speakerVoice: "custom-voice" });
     await waitForSolid(() => expectVoiceState(page, ACTIVE_VOICES, true));
+    expect(page.textContent).toContain("Provider default will be used.");
 
     setTalkRealtimeConfig(page, {
       provider: "openai",

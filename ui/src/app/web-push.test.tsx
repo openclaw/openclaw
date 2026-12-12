@@ -21,6 +21,10 @@ import { promptOnForegroundSend } from "./notifications-auto-prompt.test-support
 import { createWebPushCapability } from "./web-push.ts";
 
 const webProps = { connected: true, presentationRetired: () => new Promise<void>(() => {}) };
+const manageDeniedMessage =
+  "You need Gateway write access to manage browser notifications. Ask an admin for access.";
+const vapidMismatchMessage =
+  "This browser’s notification subscription doesn’t match this Gateway. Use this Gateway’s own Control UI address, or ask whoever runs the mutually trusted Gateways to use matching notification keys.";
 
 const originalServiceWorkerDescriptor = Object.getOwnPropertyDescriptor(
   Navigator.prototype,
@@ -202,13 +206,16 @@ describe("web push Gateway reconciliation", () => {
         webPush: capability,
       });
       expect(requestPermission).not.toHaveBeenCalled();
-      await expect(capability.run({ kind: "enable" })).rejects.toThrow("Gateway access");
+      await expect(capability.run({ kind: "enable" })).rejects.toThrow(manageDeniedMessage);
       expect(requestPermission).not.toHaveBeenCalled();
       expect(request).not.toHaveBeenCalled();
       const { container } = mountSolid(() => (
         <NotificationsSection {...webProps} webPush={capability.snapshot} />
       ));
       expect(container.textContent).toContain("Unavailable");
+      expect(container.textContent).toContain(
+        "You need write access to this Gateway to manage browser notifications.",
+      );
       expect(container.textContent).not.toContain("Enable notifications");
       expect(container.textContent).not.toContain("Test all browsers");
     } finally {
@@ -376,8 +383,8 @@ describe("web push Gateway reconciliation", () => {
           scope: "device",
           preferences: { enabled: false, label: "" },
         }),
-      ).rejects.toThrow("Gateway access");
-      await expect(capability.run({ kind: "test" })).rejects.toThrow("Gateway access");
+      ).rejects.toThrow(manageDeniedMessage);
+      await expect(capability.run({ kind: "test" })).rejects.toThrow(manageDeniedMessage);
       expect(request).not.toHaveBeenCalled();
       harness.disconnect();
       expect(capability.snapshot).toMatchObject({
@@ -464,21 +471,26 @@ describe("web push Gateway reconciliation", () => {
     capability.dispose();
   });
 
-  it("makes actions unavailable when the lazy runtime fails to load", async () => {
+  it("makes actions unavailable when the lazy runtime fails to load", async ({ signal }) => {
     // mock-isolation: Reject the lazy import before any real Web Push runtime can execute.
     vi.doMock("./web-push.runtime.ts", () => {
       throw new Error("Web Push runtime unavailable");
     });
 
     const capability = createWebPushCapability(gatewayHarness().gateway);
+    const unavailable = createDeferred();
+    const stop = capability.subscribe(() => {
+      if (capability.snapshot.read) {
+        unavailable.resolve();
+      }
+    });
     try {
-      await vi.waitFor(() =>
-        expect(capability.snapshot).toMatchObject({
-          supported: false,
-          permission: "unsupported",
-          subscription: "unknown",
-        }),
-      );
+      await withinTest(unavailable.promise, signal).finally(stop);
+      expect(capability.snapshot).toMatchObject({
+        supported: false,
+        permission: "unsupported",
+        subscription: "unknown",
+      });
       await expect(capability.snapshot.read).rejects.toMatchObject({
         cause: { message: "Web Push runtime unavailable" },
       });
@@ -935,13 +947,13 @@ describe("web push Gateway reconciliation", () => {
 
     secondKey.resolve(encodedVapidKey([4, 9, 8, 7]));
     await withinTest(Promise.resolve(secondRead), signal);
-    expect(capability.snapshot.error).toContain("another Gateway");
+    expect(capability.snapshot.error).toBe(vapidMismatchMessage);
     expect(capability.snapshot.subscription).toBe("vapid-mismatch");
 
     firstKey.resolve(encodedVapidKey([4, 1, 2, 3]));
     await firstReconciliation;
     expect(first.request).not.toHaveBeenCalledWith("push.web.subscribe", expect.anything());
-    expect(capability.snapshot.error).toContain("another Gateway");
+    expect(capability.snapshot.error).toBe(vapidMismatchMessage);
     expect(capability.snapshot.subscription).toBe("vapid-mismatch");
     capability.dispose();
     coordinator.reset();
@@ -1043,12 +1055,12 @@ describe("web push Gateway reconciliation", () => {
     const queuedAction = capability.run({ kind: "set", scope: "user", preferences });
     await Promise.resolve();
     harness.connect(second.client);
-    await vi.waitFor(() => expect(capability.snapshot.error).toContain("another Gateway"));
+    await vi.waitFor(() => expect(capability.snapshot.error).toBe(vapidMismatchMessage));
 
     firstSave.resolve();
     await Promise.all([firstAction, queuedAction]);
 
-    expect(capability.snapshot.error).toContain("another Gateway");
+    expect(capability.snapshot.error).toBe(vapidMismatchMessage);
     expect(capability.snapshot.subscription).toBe("vapid-mismatch");
     capability.dispose();
   });
@@ -1128,7 +1140,7 @@ describe("web push Gateway reconciliation", () => {
           currentSubscription = mismatchedSubscription;
           button("Enable notifications")?.click();
         }
-        await vi.waitFor(() => expect(container.textContent).toContain("another Gateway"));
+        await vi.waitFor(() => expect(container.textContent).toContain(vapidMismatchMessage));
         expect(request).toHaveBeenCalledWith("push.web.unsubscribe", {
           endpoint: mismatchedSubscription.endpoint,
         });
@@ -1151,7 +1163,7 @@ describe("web push Gateway reconciliation", () => {
           endpoint: "https://push.example.test/subscription",
           keys: { p256dh: "p256dh", auth: "auth" },
         });
-        expect(container.textContent).not.toContain("another Gateway");
+        expect(container.textContent).not.toContain(vapidMismatchMessage);
       } finally {
         stop();
         capability.dispose();

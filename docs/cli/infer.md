@@ -246,7 +246,7 @@ openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --jso
 If transcription skips a file, the error reports the reason when available,
 such as a missing file or the minimum or maximum size limit.
 
-For a local WebM recording, the CLI uses `ffprobe` (included with FFmpeg) to
+For a local WebM or MP4 recording, the CLI uses `ffprobe` (included with FFmpeg) to
 check for an audio track and no video track. Without `ffprobe`, use a WAV copy.
 
 An accepted interrupt cancels the pending transcription request and suppresses
@@ -310,7 +310,7 @@ Notes:
 - `--duration` is a number of seconds that must round to 1–9007199254740991 seconds. Zero, negative, nonnumeric, and smaller values that round to zero fail before provider dispatch. Valid fractions such as `2.5` retain normal provider-supported rounding; omitting the flag keeps the provider default.
 - Provider-hosted video downloads reject empty, text, and JSON responses instead of reporting an unusable file as successful output.
 - With `--output`, URL-backed video streams to a sibling temporary file and replaces the destination only after the complete non-empty download succeeds; a failed stream leaves an existing destination unchanged.
-- `--model` must be `<provider/model>` for `video describe`.
+- `--model` must be `<provider/model>` for `video describe`. A matching media entry keeps its auth `profile` and request settings. This also applies when the entry omits `model` and the pin names the provider’s default video model.
 - If `video describe` skips a file, it reports the reason when available, such as a missing file or a file over `tools.media.video.maxBytes`.
 
 ## Web

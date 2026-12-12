@@ -34,8 +34,6 @@ function readDeepgramTranscript(payload: Record<string, unknown>): string | unde
     }
     transcripts.push(alternative.transcript.trim());
   }
-  // Multichannel results contain independent tracks, not alternative hypotheses.
-  // Retain the best transcript per track in provider order, including repeats.
   return transcripts.length ? transcripts.filter(Boolean).join("\n\n") : undefined;
 }
 

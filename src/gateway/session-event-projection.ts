@@ -20,12 +20,15 @@ import {
 } from "./session-ancestor-references.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { receivesLegacySessionPins } from "./session-pin-compatibility.js";
-import { createSessionRowDeltaDiffer } from "./session-row-delta-fields.js";
+import {
+  createSessionRowDeltaDiffer,
+  prepareSessionRowDeltaFields,
+  type SessionRowDeltaFields,
+} from "./session-row-delta-fields.js";
 import { sessionRowId } from "./session-row-identity.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { serializeSessionRow } from "./session-row-serialization.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
 type PublicationEnvelope = {
@@ -60,13 +63,14 @@ function serializeDeliveredRow(
   row: SessionRow,
   rows: PublicationDelivery["plan"]["rows"],
   index: number,
+  serializeRow: (row: SessionRow) => string,
 ): string {
   const wire = rows?.wire[index];
   return (
     rows?.encoded[index] ??
     (wire
-      ? `${JSON.stringify({ key: wire.key, agentId: wire.agentId, version: wire.version }).slice(0, -1)},"full":${serializeSessionRow(row)}${"retain" in wire ? ',"retain":false' : ""}}`
-      : serializeSessionRow(row))
+      ? `${JSON.stringify({ key: wire.key, agentId: wire.agentId, version: wire.version }).slice(0, -1)},"full":${serializeRow(row)}${"retain" in wire ? ',"retain":false' : ""}}`
+      : serializeRow(row))
   );
 }
 
@@ -76,6 +80,7 @@ function prepareEnvelopeSerialization(
   separateMessage: boolean,
   fields: [string, unknown][],
   hasAncestors: boolean,
+  serializeRow: (row: SessionRow) => string,
 ) {
   const segments: Array<{ prefix: Buffer; field: "ancestorSessions" | "ancestorSessionRefs" }> = [];
   const entries: [string, unknown][] = [];
@@ -121,7 +126,8 @@ function prepareEnvelopeSerialization(
         const rows = plan.ancestor.ancestorSessions;
         for (let index = 0; index < rows.length; index++) {
           ancestors +=
-            (index ? "," : "") + serializeDeliveredRow(rows[index]!, plan.rows, index + 1);
+            (index ? "," : "") +
+            serializeDeliveredRow(rows[index]!, plan.rows, index + 1, serializeRow);
         }
         ancestors += "],";
       }
@@ -255,6 +261,24 @@ export function prepareSessionEventProjection(
     >();
     const audiences: Array<typeof contentAudiences | undefined> = [];
     const diff = createSessionRowDeltaDiffer();
+    const rowMemo = new WeakMap<SessionRow, { fields?: SessionRowDeltaFields; json?: string }>();
+    const memoForRow = (row: SessionRow) => {
+      let memo = rowMemo.get(row);
+      if (!memo) {
+        memo = {};
+        rowMemo.set(row, memo);
+      }
+      return memo;
+    };
+    const serializeRow = (row: SessionRow) => (memoForRow(row).json ??= JSON.stringify(row));
+    const publicationRows = {
+      fields: (row: SessionRow, primary: boolean) =>
+        (memoForRow(row).fields ??= prepareSessionRowDeltaFields(
+          row,
+          primary ? record.materialized.publicationIdentity : undefined,
+        )),
+      serialize: serializeRow,
+    };
     const envelopeFields: [string, unknown][] = [];
     let revision = projection.state.revision;
     let accessRevision = readGatewayAccessRevision();
@@ -348,7 +372,7 @@ export function prepareSessionEventProjection(
           rowDeltas ? diff : undefined,
           // Rosters skip recaps, so a full recap row cannot certify a later reference.
           event !== "sessions.changed" || source.reason !== "activity-summary",
-          record.materialized.publicationIdentity,
+          publicationRows,
         );
         const envelope: PublicationEnvelope = audience.envelope ?? {
           variants: [],
@@ -391,7 +415,7 @@ export function prepareSessionEventProjection(
           plan,
           serializeSession: () => {
             if (!sessionBytes) {
-              const sessionJSON = serializeDeliveredRow(row, plan.rows, 0);
+              const sessionJSON = serializeDeliveredRow(row, plan.rows, 0, serializeRow);
               // Different roster histories can deliver identical bytes in this audience.
               sessionBytes = audience.sessionEncodings.get(sessionJSON);
               if (!sessionBytes) {
@@ -419,10 +443,8 @@ export function prepareSessionEventProjection(
           let refs = fieldRefs ? envelope.fieldRefs : undefined;
           if (fieldRefs && !refs) {
             // Names index the immutable full row; values need no per-audience entry tuples.
-            const fields = (audience.rowFields ??= Object.keys(row)
-              .filter((field) => Reflect.get(row, field) !== undefined)
-              // oxlint-disable-next-line unicorn/no-array-sort -- The filtered array is private to this audience.
-              .sort());
+            // oxlint-disable-next-line unicorn/no-array-sort -- Object.keys creates a private array.
+            const fields = (audience.rowFields ??= Object.keys(row).sort());
             if (!audience.rowFieldIndices) {
               audience.rowFieldIndices = new Map();
               for (let index = 0; index < fields.length; index++) {
@@ -482,6 +504,7 @@ export function prepareSessionEventProjection(
                     Boolean(message),
                     envelopeFields,
                     Boolean(audience.ancestors?.length),
+                    serializeRow,
                   ))(delivery.plan, serializeSession, message),
               }
             : { payload: template.payload }),
