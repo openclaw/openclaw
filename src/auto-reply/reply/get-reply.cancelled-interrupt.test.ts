@@ -87,17 +87,19 @@ function sdkMessage(body = "/usage cost") {
 
 it("keeps known totals with a warning when a selected archive disappears", async () => {
   const { cfg, state } = await setupReply("followup");
-  const entry = createUsageTranscriptEntry(10, { cost: 1, timestamp: new Date().toISOString() });
-  const write = (name: string) =>
-    state.writeText(`agents/main/sessions/${name}.jsonl`, JSON.stringify(entry) + "\n");
-  await write("kept");
+  const write = (name: string, cost: number) => {
+    const entry = createUsageTranscriptEntry(10, { cost, timestamp: new Date().toISOString() });
+    return state.writeText(`agents/main/sessions/${name}.jsonl`, JSON.stringify(entry) + "\n");
+  };
+  await write("kept", 1);
   const report = async () => {
     const reply = await getSdkReply(sdkMessage(), undefined, cfg);
     return (Array.isArray(reply) ? reply[0] : reply)?.text;
   };
   expect(await report()).toContain("Last 30d $1.00");
   await using lock = await acquireUsageLock("main");
-  const archive = await write("removed");
+  const archive = await write("removed", 2);
+  await write("survivor", 4);
   const refresh = usage.refreshCostUsageCacheForAgent;
   let removed = false;
   using _ = vi.spyOn(usage, "refreshCostUsageCacheForAgent").mockImplementation(async (params) => {
@@ -111,7 +113,7 @@ it("keeps known totals with a warning when a selected archive disappears", async
   });
   const text = await report();
   expect(removed).toBe(true);
-  expect(text).toContain("Last 30d $1.00");
+  expect(text).toContain("Last 30d $5.00");
   expect(text).toContain("Usage totals may be incomplete");
 });
 

@@ -136,6 +136,7 @@ async function flushPendingUsageCostRefresh(
   prepared: PreparedUsageCostWorker,
   sessionFiles?: string[],
   maxPublicationWaitMs = Infinity,
+  onPublicationError?: (error: unknown) => void,
 ): Promise<void> {
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   signal?.throwIfAborted();
@@ -164,7 +165,9 @@ async function flushPendingUsageCostRefresh(
       if (state.runningSessionFiles === "all" || !state.runningSessionFiles.has(file)) {
         state.pendingSessionFiles.set(file, null);
       }
-      pending.push(completion.promise);
+      pending.push(
+        onPublicationError ? completion.promise.catch(onPublicationError) : completion.promise,
+      );
     }
     state.resume?.();
   }
@@ -330,40 +333,40 @@ export async function runUsageReportAfterRefresh<
     });
   };
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
-  const flush = async (files?: string[]) => {
-    try {
-      await flushPendingUsageCostRefresh(prepared, files, remaining());
-      return true;
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (!(error instanceof MissingUsageTranscriptsError)) {
-        throw error;
-      }
-      return false;
+  let missing = false;
+  const handleMissing = (error: unknown) => {
+    if (!(error instanceof MissingUsageTranscriptsError)) {
+      throw error;
     }
+    missing = true;
   };
-  const published = await flush();
-  const first = await run();
-  signal?.throwIfAborted();
-  if (!published && first.kind === "summary" && first.summary.cacheStatus) {
-    first.summary.cacheStatus.status = "partial";
-    return first;
-  }
+  const read = async () => {
+    const result = await run();
+    signal?.throwIfAborted();
+    if (missing && result.kind === "summary" && result.summary.cacheStatus) {
+      result.summary.cacheStatus.status = "partial";
+    }
+    return result;
+  };
+  await flushPendingUsageCostRefresh(prepared, undefined, remaining(), handleMissing);
+  const first = await read();
   const refresh = request(first);
   if (!refresh) {
     return first;
   }
   if (first.staleSessionFiles.length) {
-    if (!(await flush(first.staleSessionFiles))) {
-      return first;
-    }
+    await flushPendingUsageCostRefresh(
+      prepared,
+      first.staleSessionFiles,
+      remaining(),
+      handleMissing,
+    );
   } else if (params.publicationDeadline !== undefined && refresh.completion) {
     await waitForUsageCostPublication(refresh.completion, remaining(), signal);
   } else {
     return first;
   }
-  const second = await run();
-  signal?.throwIfAborted();
+  const second = await read();
   request(second);
   return second;
 }
