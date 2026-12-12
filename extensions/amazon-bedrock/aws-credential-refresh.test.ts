@@ -1168,3 +1168,29 @@ it("keeps shared embedding credential recovery alive for another concurrent call
     });
   });
 });
+
+it("keeps a transient STS failure on the SDK's own retry budget", async () => {
+  const { credentialsFile, configFile } = await awsFiles(
+    "bedrock-credential-sts-",
+    "[source]\naws_access_key_id = TEST_SOURCE\naws_secret_access_key = synthetic-secret\n",
+  );
+  await writeFile(
+    configFile,
+    "[profile role]\nrole_arn = arn:aws:iam::123456789012:role/proof\nsource_profile = source\n",
+  );
+  useAwsFiles(credentialsFile, configFile);
+  vi.stubEnv("AWS_REGION", "us-east-1");
+  vi.stubEnv("AWS_PROFILE", "role");
+  let stsRequests = 0;
+  const sts: RequestListener = (req) => {
+    stsRequests += 1;
+    req.socket.destroy();
+  };
+  await withServer(sts, async (url) => {
+    vi.stubEnv("AWS_ENDPOINT_URL_STS", url);
+    const provider = bedrockCredentialDefaultProvider({});
+    await expect(provider({})).rejects.toThrow();
+    // Only the STS client's own attempts (3); the IMDS wrapper must not rerun the chain.
+    expect(stsRequests).toBe(3);
+  });
+});

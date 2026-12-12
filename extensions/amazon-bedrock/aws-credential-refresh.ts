@@ -329,6 +329,8 @@ export type CredentialRetryPolicy = {
   signal?: AbortSignal;
   beginAttempt?: () => void;
   shouldRetryExhaustedChain?: () => boolean;
+  /** Confines transient-error retries to attempts that actually reached EC2 metadata. */
+  shouldRetryTransient?: () => boolean;
 };
 
 function shouldRetryCredentialError(error: unknown, policy: CredentialRetryPolicy): boolean {
@@ -336,7 +338,10 @@ function shouldRetryCredentialError(error: unknown, policy: CredentialRetryPolic
   if (EXHAUSTED_CREDENTIAL_CHAIN.test(message)) {
     return policy.shouldRetryExhaustedChain?.() ?? false;
   }
-  return isTransientCredentialError(error);
+  if (!isTransientCredentialError(error)) {
+    return false;
+  }
+  return policy.shouldRetryTransient?.() ?? true;
 }
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -461,6 +466,8 @@ export function createSharedBedrockCredentialProvider(
             shouldRetryExhaustedChain: () =>
               !attemptObservation.earlierProviderFailed &&
               hasRetryableImdsFailure(attemptObservation.outcomes),
+            shouldRetryTransient: () =>
+              attemptObservation.inInstanceMetadata || attemptObservation.outcomes.length > 0,
           },
         );
       })();
