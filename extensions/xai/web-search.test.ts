@@ -539,6 +539,44 @@ describe("xai x_search tool", () => {
     await expect(runXSearch(name, undefined, args)).rejects.toThrow(error);
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  describe.each(["allowed_x_handles", "excluded_x_handles"] as const)("%s", (field) => {
+    const other = field === "allowed_x_handles" ? "excluded_x_handles" : "allowed_x_handles";
+    const empty = `${field} cannot contain an empty handle`;
+    it.each([
+      ["a lone prefix", { [field]: ["@"] }, empty],
+      ["a prefix after a valid handle", { [field]: ["grok", "@"] }, empty],
+      ["a prefix followed by whitespace", { [field]: ["grok", "@  "] }, empty],
+      [
+        "combined filters",
+        { [field]: ["@"], [other]: ["grok"] },
+        "allowed_x_handles and excluded_x_handles cannot be used together",
+      ],
+      [
+        "more than 20 handles",
+        { [field]: [...Array.from({ length: 20 }, (_, i) => `user${i}`), "@"] },
+        `${field} cannot contain more than 20 handles`,
+      ],
+    ] as const)("rejects %s before calling xAI", async (name, args, message) => {
+      const mockFetch = installXaiWebSearchFetch();
+      await expect(runXSearch(name, undefined, args)).rejects.toMatchObject({
+        name: "ToolInputError",
+        message,
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it("sends bare handles and reuses the result for equivalent filters", async () => {
+      const mockFetch = installXaiWebSearchFetch();
+      const query = `normalize ${field}`;
+      const bare = ["openclaw", "grok"];
+      await runXSearch(query, undefined, { [field]: ["@openclaw", "grok"] });
+      expect(firstFetchBody(mockFetch).tools).toEqual([{ type: "x_search", [field]: bare }]);
+      const repeated = await runXSearch(query, undefined, { [field]: bare });
+      expect(repeated.details).toMatchObject({ cached: true });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 describe("xai code_execution tool", () => {

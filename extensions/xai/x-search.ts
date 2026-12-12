@@ -69,6 +69,17 @@ function normalizeOptionalIsoDate(value: string | undefined, label: string): str
   return trimmed;
 }
 
+// xAI matches handles written without "@" and silently ignores prefixed ones.
+function normalizeXHandles(handles: string[] | undefined, label: string): string[] | undefined {
+  return handles?.map((handle) => {
+    const normalized = handle.replace(/^@+/u, "");
+    if (!normalized.trim()) {
+      throw new PluginToolInputError(`${label} cannot contain an empty handle`);
+    }
+    return normalized;
+  });
+}
+
 export function createXSearchTool(options?: {
   config?: unknown;
   runtimeConfig?: Record<string, unknown> | null;
@@ -133,8 +144,8 @@ export function createXSearchTool(options?: {
 
     const xSearchOptions: XaiXSearchOptions = {
       query,
-      allowedXHandles,
-      excludedXHandles,
+      allowedXHandles: normalizeXHandles(allowedXHandles, "allowed_x_handles"),
+      excludedXHandles: normalizeXHandles(excludedXHandles, "excluded_x_handles"),
       fromDate,
       toDate,
       enableImageUnderstanding: args.enable_image_understanding === true,
