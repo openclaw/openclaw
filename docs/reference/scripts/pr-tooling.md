@@ -256,6 +256,8 @@ rejects shallow donors, and `--dissociate` copies borrowed objects, so neither i
 the default replacement for a shared worktree. Never move an active or uncertain
 operation to another clone: first reconcile it through the native recovery owner
 in the original repository. A new clone has a different lock/outcome namespace.
+Keep one such checkout and land later PRs from it; per-PR locks keep them separate.
+A clone made for each PR has no source template, so it writes the full tree again.
 
 ## Reuse the base and fetch only needed history
 
@@ -266,7 +268,13 @@ base is already shallow, use `openclaw doctor --fix`; keep `blob:none`.
 
 Start in the assigned managed/task worktree. `scripts/pr review-init <PR>`
 provisions `.worktrees/pr-<PR>` through the worktree owner; it shares the canonical
-object store. Do not manually create that PR directory or clone into scratch to
+object store. On APFS, Btrfs, and XFS it snapshots a clean, detached template
+under `.worktrees/.templates`, updating only the files that changed on main. Each PR
+still gets its own checkout, verified at the exact seed commit. Provisioning writes a
+full Git checkout instead when hooks, a filesystem monitor, conditional includes, or
+the main checkout’s own `config.worktree` could change the result, or when
+`.worktrees` is a symlink. The `PR source checkout:` line reports which path ran.
+Do not manually create that PR directory or clone into scratch to
 obtain main. For ordinary task isolation outside the managed lifecycle, native
 `git -C <base> worktree add -b <task-branch> <allowed-task-path> <start-commit>`
 also shares objects. A linked worktree still requires access to its canonical
