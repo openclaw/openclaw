@@ -57,6 +57,7 @@ export function projectLegacyAgentRosterEntries(list: unknown[]) {
   const entries: { sourceIndex: number; id: string; config: Record<string, unknown> }[] = [];
   const diagnostics: string[] = [];
   const ids = new Set<string>();
+  const nextSuffix = new Map<string, number>();
   for (const [sourceIndex, value] of list.entries()) {
     if (!isRecord(value)) {
       diagnostics.push(`Removed malformed agents.list[${sourceIndex}] entry.`);
@@ -68,11 +69,12 @@ export function projectLegacyAgentRosterEntries(list: unknown[]) {
       diagnostics.push(`Normalized agents.list id "${rawId}" → agents.entries.${requestedId}.`);
     }
     let id = requestedId;
-    let suffix = 2;
+    let suffix = nextSuffix.get(requestedId) ?? 2;
     while (ids.has(id)) {
       id = `${requestedId}-${suffix}`;
       suffix += 1;
     }
+    nextSuffix.set(requestedId, suffix);
     const { id: _id, ...config } = value;
     entries.push({ sourceIndex, id, config });
     ids.add(id);

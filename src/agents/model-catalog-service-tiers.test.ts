@@ -8,7 +8,9 @@ import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.
 import { evaluate, platformRoute } from "./model-auth-availability.test-support.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { providerConfig, snapshot as makeSnapshot } from "./model-catalog-fixtures.test-support.js";
+import { applyAccountModelServiceTiers } from "./model-catalog-service-tiers.js";
 import { createPreparedAccountCatalogAccess } from "./prepared-model-runtime.catalog-auth.js";
+import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const entry = { provider: "fixture", id: "opaque-model" };
 const route = {
@@ -228,4 +230,61 @@ it("projects only the selected account/model/runtime/route and clears unknown ob
   ]) {
     expect(resolve(overrides)).toBeUndefined();
   }
+});
+
+it("limits a prepared model to its selected API account without discovering or mutating other routes", async () => {
+  const model = makeProviderModelFixture<"openai-responses">({
+    id: "tier-fixture",
+    provider: "openai",
+    api: platformRoute.api,
+    baseUrl: platformRoute.baseUrl,
+    compat: { supportedServiceTiers: ["priority", "ultrafast"] },
+  });
+  const profileId = "openai:tier-fixture";
+  const credential = { type: "api_key" as const, provider: "openai", key: "synthetic-key" };
+  const accountCatalog = createPreparedAccountCatalogAccess(() => true);
+  const runtime = { isCurrent: () => true, accountCatalog, modelCatalog: snapshot([]) };
+  let loads = 0;
+  await accountCatalog.acquire({
+    profileId,
+    credential,
+    allowDiscovery: true,
+    load: async () => {
+      loads++;
+      return [
+        {
+          provider: "openai",
+          profileId,
+          status: "ready",
+          modelServiceTiers: [
+            {
+              modelId: model.id,
+              api: model.api,
+              baseUrl: model.baseUrl,
+              runtimeId: "openclaw",
+              serviceTiers: [],
+            },
+          ],
+        },
+      ];
+    },
+  });
+  const input = { model, runtime, profileId, credential, route: platformRoute };
+  for (const shared of [{}, { pendingProviders: ["openai"] }, { refreshFailed: true }]) {
+    expect(
+      await applyAccountModelServiceTiers({
+        ...input,
+        runtime: { ...runtime, modelCatalog: { ...runtime.modelCatalog, ...shared } },
+      }),
+    ).toMatchObject({ compat: { supportedServiceTiers: [] } });
+  }
+  expect(await applyAccountModelServiceTiers({ ...input, profileId: "openai:other" })).toBe(model);
+  expect(
+    await applyAccountModelServiceTiers({
+      ...input,
+      route: { ...platformRoute, baseUrl: "https://example.test/v1" },
+    }),
+  ).toBe(model);
+  expect(model.compat?.supportedServiceTiers).toEqual(["priority", "ultrafast"]);
+  expect(loads).toBe(1);
 });

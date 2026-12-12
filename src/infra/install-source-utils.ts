@@ -25,6 +25,7 @@ import {
   isExactSemverVersion,
   parseRegistryNpmSpec,
   resolveNpmJsonEntries,
+  type NpmSpecResolution,
 } from "./npm-registry-spec.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 
@@ -46,37 +47,7 @@ export function formatNpmCommandFailureOutput(result: SpawnResult): string {
   return `termination ${result.termination} (no output from npm)`;
 }
 
-export type NpmSpecResolution = {
-  name?: string;
-  version?: string;
-  resolvedSpec?: string;
-  integrity?: string;
-  shasum?: string;
-  resolvedAt?: string;
-  packageOpenClaw?: Record<string, unknown>;
-};
-
 type InstallSourceResult<T> = ({ ok: true } & T) | { ok: false; error: string };
-
-type NpmResolutionFields = {
-  resolvedName?: string;
-  resolvedVersion?: string;
-  resolvedSpec?: string;
-  integrity?: string;
-  shasum?: string;
-  resolvedAt?: string;
-};
-
-export function buildNpmResolutionFields(resolution?: NpmSpecResolution): NpmResolutionFields {
-  return {
-    resolvedName: resolution?.name,
-    resolvedVersion: resolution?.version,
-    resolvedSpec: resolution?.resolvedSpec,
-    integrity: resolution?.integrity,
-    shasum: resolution?.shasum,
-    resolvedAt: resolution?.resolvedAt,
-  };
-}
 
 /** Creates a script-free npm environment for metadata and pack commands. */
 function createNpmMetadataEnv(
@@ -90,6 +61,22 @@ function createNpmMetadataEnv(
   return resolveRuntimeScriptEnv(env);
 }
 
+/** Keeps unrelated caller-project npm configuration out of metadata reads. */
+async function runNpmMetadataCommand(
+  args: readonly string[],
+  options: { timeoutMs: number; signal?: AbortSignal; killProcessTree?: boolean },
+): Promise<SpawnResult> {
+  return await withInstallWorkspace("openclaw-npm-metadata-", async (cwd) => {
+    // Give npm an owned project root instead of inheriting one from the caller.
+    await fs.writeFile(path.join(cwd, "package.json"), "{}\n", "utf-8");
+    return await runCommandWithTimeout(resolveNpmCommand(args), {
+      ...options,
+      cwd,
+      env: createNpmMetadataEnv({ npmConfigCwd: cwd }),
+    });
+  });
+}
+
 export async function loadNpmPackageVersions({
   packageName,
   timeoutMs,
@@ -100,14 +87,10 @@ export async function loadNpmPackageVersions({
   signal?: AbortSignal;
   killProcessTree?: boolean;
 }): Promise<string[] | null> {
-  const versions = await runCommandWithTimeout(
-    resolveNpmCommand(["view", packageName, "versions", "--json"]),
-    {
-      ...commandOptions,
-      timeoutMs: Math.max(timeoutMs ?? 0, 60_000),
-      env: createNpmMetadataEnv(),
-    },
-  );
+  const versions = await runNpmMetadataCommand(["view", packageName, "versions", "--json"], {
+    ...commandOptions,
+    timeoutMs: Math.max(timeoutMs ?? 0, 60_000),
+  });
   if (versions.code !== 0) {
     return null;
   }
@@ -194,22 +177,12 @@ export async function resolveNpmSpecMetadata(params: {
       category?: "metadata-env";
     }
 > {
-  const res = await runCommandWithTimeout(
-    resolveNpmCommand([
-      "view",
-      params.spec,
-      "name",
-      "version",
-      "dist.integrity",
-      "dist.shasum",
-      "openclaw",
-      "--json",
-    ]),
+  const res = await runNpmMetadataCommand(
+    ["view", params.spec, "name", "version", "dist.integrity", "dist.shasum", "openclaw", "--json"],
     {
       timeoutMs: Math.max(params.timeoutMs ?? 60_000, 60_000),
       signal: params.signal,
       killProcessTree: true,
-      env: createNpmMetadataEnv(),
     },
   );
   if (res.code !== 0) {
@@ -420,13 +393,12 @@ export async function resolveNpmPackArchiveMetadata(params: {
   const archiveStat = await fs.stat(archivePath).catch(() => null);
   const archiveMetadataTimeoutMs =
     archiveStat && archiveStat.size > 100 * 1024 * 1024 ? 300_000 : 60_000;
-  const res = await runCommandWithTimeout(
-    resolveNpmCommand(["pack", archivePath, "--ignore-scripts", "--dry-run", "--json"]),
+  const res = await runNpmMetadataCommand(
+    ["pack", archivePath, "--ignore-scripts", "--dry-run", "--json"],
     {
       timeoutMs: Math.max(params.timeoutMs ?? archiveMetadataTimeoutMs, archiveMetadataTimeoutMs),
       signal: params.signal,
       killProcessTree: true,
-      env: createNpmMetadataEnv(),
     },
   );
   if (res.code !== 0) {

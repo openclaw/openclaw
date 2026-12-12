@@ -11,13 +11,15 @@ import {
   resolveControlUiPluginTabPathname,
 } from "../../../../src/gateway/control-ui-plugin-frame-contract.js";
 import type { GatewayBrowserClient, GatewayControlUiPluginTab } from "../../api/gateway.ts";
+import { pluginTabKey } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { uiDevGatewayResourceUrl } from "../../dev-gateway.ts";
+import { resolveEmbedSandbox } from "../../lib/chat/canvas-embed-policy.ts";
+import { isLoaderUncarriedFrame } from "../../lib/chat/loader-frame.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { openPreferredApplicationSession } from "../../lib/sessions/route-navigation.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../../lib/widget-theme.ts";
-import { pluginTabKey } from "./route.tsx";
 
 /**
  * One-way navigation request from an advertised, authenticated same-origin plugin
@@ -246,6 +248,13 @@ export class PluginPageOwner {
     openPreferredApplicationSession(context, sessionKey, agentId);
   };
 
+  loaderUncarriedFrame(info: GatewayControlUiPluginTab | undefined): boolean {
+    return isLoaderUncarriedFrame(
+      info?.path,
+      resolveEmbedSandbox(this.context.config.current.embedSandboxMode),
+    );
+  }
+
   externalTabAuthKey(
     info: GatewayControlUiPluginTab | undefined,
     hasBundledDescriptor: boolean,
@@ -255,6 +264,7 @@ export class PluginPageOwner {
     return info?.path &&
       info.requiresGatewayAuth === true &&
       !hasBundledDescriptor &&
+      !this.loaderUncarriedFrame(info) &&
       window.isSecureContext
       ? `${this.tabKey()}\n${info.path}`
       : null;

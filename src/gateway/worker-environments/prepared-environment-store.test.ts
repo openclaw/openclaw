@@ -3,6 +3,7 @@ import * as operationAdmission from "../../infra/sqlite-worker-operation-admissi
 import type { WorkerRetentionPolicy } from "../../plugins/worker-retention.types.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import type { PreparedEnvironmentSelection } from "./environment-record.js";
+import { isNodeWorkspaceTransferOwnerCurrent } from "./node-workspace-transfer-owner.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { usePreparedPoolFixture } from "./prepared-pool.test-support.js";
 
@@ -125,6 +126,73 @@ describe("prepared environment ownership", () => {
     await expect(environments.refreshPreparedProject(input)).rejects.toThrow(
       "changed during project refresh",
     );
+  });
+
+  it("durably removes an unclaimed reserve from claims until refresh completion", async () => {
+    const current = await ready();
+    const before = fixture.profile(PROJECT_KEY);
+    const input = {
+      ...reservation,
+      ownerEpoch: current.ownerEpoch,
+      profileSnapshot: { ...before, project: { ...before.project, baseCommit: "e".repeat(40) } },
+    };
+    const request = await selection();
+    expect(
+      await environments.refreshIdlePreparedProject({ ...input, phase: "begin" }),
+    ).toMatchObject({
+      state: "idle",
+      preparation: { consumedAtMs: null },
+    });
+    expect(
+      isNodeWorkspaceTransferOwnerCurrent(
+        {
+          ownerEpoch: current.ownerEpoch,
+          sessionId: null,
+          provisionOperationId: current.provisionOperationId,
+        },
+        environments.getTransferOwner(current.environmentId),
+      ),
+    ).toBe(true);
+    expect(await placements.bindPreparedEnvironment(request)).toBeUndefined();
+    await reopenStores();
+    expect(environments.get(current.environmentId)?.state).toBe("idle");
+    expect(await placements.bindPreparedEnvironment(request)).toBeUndefined();
+    expect(
+      await environments.refreshIdlePreparedProject({ ...input, phase: "complete" }),
+    ).toMatchObject({
+      state: "ready",
+      profileSnapshot: input.profileSnapshot,
+    });
+    expect(await placements.bindPreparedEnvironment(request)).toMatchObject({
+      state: "provisioning",
+    });
+    expect(
+      isNodeWorkspaceTransferOwnerCurrent(
+        {
+          ownerEpoch: current.ownerEpoch,
+          sessionId: null,
+          provisionOperationId: current.provisionOperationId,
+        },
+        environments.getTransferOwner(current.environmentId),
+      ),
+    ).toBe(false);
+    expect(
+      await environments.refreshIdlePreparedProject({ ...input, phase: "begin" }),
+    ).toBeUndefined();
+  });
+
+  it("keeps explicit builds pinned during idle refresh admission", async () => {
+    const current = await fixture.ready((await reserve("pinned-build", "build"))!);
+    expect(
+      await environments.refreshIdlePreparedProject({
+        environmentId: current.environmentId,
+        ownerEpoch: current.ownerEpoch,
+        preparationKey: PREPARATION_KEY,
+        profileSnapshot: current.profileSnapshot,
+        phase: "begin",
+      }),
+    ).toBeUndefined();
+    expect(environments.get(current.environmentId)).toEqual(current);
   });
 
   it("rejects changed project, recipe, runtime and authority without publishing a refresh", async () => {

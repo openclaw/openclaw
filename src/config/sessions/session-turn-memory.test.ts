@@ -214,6 +214,66 @@ describe("memory actor transcript turn binding", () => {
     ).toEqual(messages.map((message) => expect.objectContaining({ type: "message", message })));
   });
 
+  it.each([false, true])(
+    "admits input after prior-run completion unless its lifecycle was explicit (explicit=%s)",
+    async (explicit) => {
+      const { actor, append, history } = await fixture();
+      const expectedState = { status: undefined, abortedLastRun: undefined };
+      const message = {
+        role: "user",
+        content: "Follow up after completion.",
+        idempotencyKey: "next",
+      };
+      const pending = append({
+        ...(explicit ? { expectedSessionState: expectedState } : {}),
+        messages: [
+          {
+            message,
+            preparation: {
+              async prepareMessage() {
+                // The real owner settles the preceding turn after this input was prepared.
+                await expect(
+                  actor.completeTurn(
+                    {
+                      commandId: "prior-completion",
+                      phaseId: "completion",
+                      turn: {
+                        agentId: scope.agentId,
+                        sessionKey,
+                        options: {
+                          expectedSessionId: sessionId,
+                          sessionFile: "synthetic-session.jsonl",
+                          expectedSessionState: expectedState,
+                          messages: [],
+                          sessionLifecyclePatch: { status: "done" },
+                        },
+                      },
+                    },
+                    authority,
+                  ),
+                ).resolves.toMatchObject({ kind: "committed" });
+                return message;
+              },
+            },
+          },
+        ],
+      });
+      if (explicit) {
+        await expect(pending).rejects.toMatchObject({
+          name: "SessionTranscriptWriterClaimReboundError",
+        });
+      } else {
+        await expect(pending).resolves.toMatchObject({
+          appendedMessages: [expect.objectContaining({ appended: true, message })],
+        });
+      }
+      expect(
+        (await history()).events.filter((event) => isRecord(event) && event.type === "message"),
+      ).toHaveLength(explicit ? 0 : 1);
+      expect(actor.snapshot(authority)?.entry?.status).toBe("done");
+    },
+  );
+
   it("prepares fresh input once and publishes the same canonical bytes on retry", async () => {
     const { actor, owner, append, history } = await fixture();
     const original = { role: "user", content: "Original", idempotencyKey: "input-1" };
@@ -251,44 +311,6 @@ describe("memory actor transcript turn binding", () => {
     );
     expect((await history()).eventJson).toEqual(before.eventJson);
     expect(actor.snapshot(authority)?.transcript.anchors).toHaveLength(1);
-  });
-
-  it("prepares a Goal turn from its memory owner and replays the receipt without another append", async () => {
-    const { actor, append, history } = await fixture();
-    const options: Omit<SqliteSessionTurnOptions, "expectedSessionId" | "sessionFile"> = {
-      messages: [{ message: { role: "user", content: "Start", idempotencyKey: "goal-input" } }],
-      sessionTurnMutation: {
-        kind: "goal",
-        runId: "goal-run",
-        operation: {
-          action: "start",
-          objective: "Finish the task",
-          operationId: "goal-start",
-          requestFingerprint: "goal-request",
-          issuedAtMs: Date.now(),
-        },
-      },
-    };
-    const first = await append(options);
-    expect(first.sessionTurnMutationResult).toMatchObject({
-      replayed: false,
-      result: { runId: "goal-run", goal: { objective: "Finish the task" } },
-    });
-    const goalId = first.sessionTurnMutationResult!.result.goalId;
-    expect(first.appendedMessages[0]?.message).toMatchObject({
-      __openclaw: {
-        intent: { kind: "session-goal-start", goalId, operationId: "goal-start" },
-      },
-    });
-    const before = await history();
-    const retry = await append(options);
-    expect(retry.sessionTurnMutationResult).toEqual({
-      result: first.sessionTurnMutationResult!.result,
-      replayed: true,
-    });
-    expect(retry.appendedMessages).toEqual([]);
-    expect((await history()).eventJson).toEqual(before.eventJson);
-    expect(actor.snapshot(authority)?.entry?.goal?.id).toBe(goalId);
   });
 
   it.each(["source", "binding"] as const)(

@@ -3,9 +3,10 @@ import { createOneTimeTicketStore } from "openclaw/plugin-sdk/websocket-runtime"
 
 export type BrowserScreencastTokenParams = {
   profileName: string;
+  observePasskeys?: boolean;
   targetId: string;
   cdpUrl: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   maxWidth: number;
   maxHeight: number;
   quality: number;

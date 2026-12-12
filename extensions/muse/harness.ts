@@ -40,6 +40,7 @@ import {
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { consumeTurn } from "./src/events.js";
 import { MusePool, openMuseSession } from "./src/runtime.js";
+import { museTurnUsage } from "./src/usage.js";
 import { MuseCatalogReader } from "./src/verify-setup.js";
 
 type MuseInputPart = Parameters<Session["sendUserTurn"]>[0]["input"][number];
@@ -106,9 +107,9 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           "Muse cannot enforce this OpenClaw sandbox or workspace-only policy. Select the openclaw runtime for this session.",
         );
       }
-      if (params.thinkLevel === "adaptive") {
+      if (params.thinkLevel === "adaptive" || params.thinkLevel === "persistent") {
         throw museRefusal(
-          "Muse does not support adaptive reasoning; choose a fixed thinking level.",
+          `Muse does not support ${params.thinkLevel} reasoning; choose a fixed thinking level.`,
         );
       }
       const target = params.sessionTarget;
@@ -214,6 +215,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
       let failure: unknown;
       let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
       const messages: AgentMessage[] = [];
+      const tokenUsage: unknown[] = [];
       let text = "";
       let lastToolError: AgentHarnessAttemptResult["lastToolError"];
       let assistantTranscriptOwned = false;
@@ -319,13 +321,14 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
             options.logger?.warn(`${message}; started a new Muse session.`);
           },
         });
+        runtime.usageObservers.set(session.sessionId, (usage) => tokenUsage.push(usage));
         assertDispatchActive();
         let sessionContext = "";
         if (freshSession) {
           try {
             // MSP has no history import or system field; transfer the retained branch once as context.
             const contextAgentId = target.agentId ?? sessionAgentId;
-            const limits = resolveAgentHarnessHistoryLimits(params.model.contextWindow);
+            const limits = resolveAgentHarnessHistoryLimits();
             const retained = await SessionManager.openModelContextAsync(
               { ...transcriptTarget, agentId: contextAgentId },
               {
@@ -470,7 +473,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         active.set(params.sessionId, abort);
         params.onExecutionStarted?.({ backend: "muse" });
         const nativeSessionId = session.sessionId;
-        const result = await consumeTurn(turn, params, async (itemId, group) => {
+        const recordNativeGroup: Parameters<typeof consumeTurn>[2] = async (itemId, group) => {
           const entries = group.map((message, index) => {
             const idempotencyKey = `muse:${nativeSessionId}:${itemId}:${index}`;
             if (message.role === "assistant" && message.stopReason !== "toolUse") {
@@ -507,7 +510,8 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           }
           messages.push(...group);
           assistantTranscriptOwned = finalKey !== undefined;
-        });
+        };
+        const result = await consumeTurn(turn, params, recordNativeGroup, session.fold.items);
         text = result.visibleText;
         lastToolError = result.lastToolError;
         if (result.outcome.kind !== "completed") {
@@ -565,6 +569,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           undefined,
           activeAttachment,
         );
+        runtime.usageObservers.delete(session?.sessionId ?? "");
         bound?.release();
         lease.release();
       }
@@ -603,6 +608,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         assistantTranscriptIdempotencyKey: finalKey,
         toolMetas,
         lastToolError,
+        attemptUsage: museTurnUsage(tokenUsage, turn?.turnId),
         cloudCodeAssistFormatError: false,
         didSendViaMessagingTool: false,
         itemLifecycle: {

@@ -1,5 +1,5 @@
 /**
- * Claude CLI provider discovery descriptor. It exposes subscription-backed
+ * Claude CLI provider discovery descriptor. It exposes native-login
  * synthetic auth for catalog/runtime discovery without full Anthropic registration.
  */
 import type {
@@ -20,7 +20,7 @@ type NativeAvailability = {
   expiresAt: number;
   pending: ReturnType<typeof probeClaudeCliAuthStatus>;
 };
-const availability = new WeakMap<object, WeakMap<object, WeakMap<object, NativeAvailability>>>();
+const availability = new WeakMap<object, Map<string, NativeAvailability>>();
 
 async function prepareClaudeCliAuth({
   config,
@@ -32,30 +32,40 @@ async function prepareClaudeCliAuth({
   if (!config || normalizeLowercaseStringOrEmpty(provider) !== CLAUDE_CLI_BACKEND_ID) {
     return undefined;
   }
-  const environments =
-    availability.get(config) ?? new WeakMap<object, WeakMap<object, NativeAvailability>>();
-  availability.set(config, environments);
-  const captures = environments.get(env) ?? new WeakMap<object, NativeAvailability>();
-  environments.set(env, captures);
-  // Native login is independent of workspace; fresh captures and cancellation own their probes.
-  const owner = signal ?? config;
+  const captures = availability.get(config) ?? new Map<string, NativeAvailability>();
+  availability.set(config, captures);
+  const key = JSON.stringify(
+    Object.entries(env).toSorted(([left], [right]) => left.localeCompare(right)),
+  );
   const now = Date.now();
-  let capture = captures.get(owner);
+  let capture = captures.get(key);
   if (!capture || capture.expiresAt <= now) {
-    capture = {
-      expiresAt: now + 60_000,
-      pending: probeClaudeCliAuthStatus({ env, signal }),
-    };
-    captures.set(owner, capture);
+    capture = { expiresAt: now + 60_000, pending: probeClaudeCliAuthStatus({ env }) };
+    captures.set(key, capture);
   }
   const result = await capture.pending;
   signal?.throwIfAborted();
+  const kind =
+    result.status === "available" && result.authMethod === "claude.ai"
+      ? ("subscription" as const)
+      : result.status === "available" &&
+          ["api_key", "api_key_helper", "third_party"].includes(result.authMethod ?? "")
+        ? ("api" as const)
+        : ("native" as const);
+  const plan = result.status === "available" ? result.subscriptionType : undefined;
   return result.status !== "missing" && result.status !== "not-installed"
     ? {
         apiKey: CLAUDE_CLI_NATIVE_AUTH_MARKER,
         source: "Claude CLI native auth",
         mode: "oauth" as const,
-        nativeAuth: { runtime: CLAUDE_CLI_BACKEND_ID, mode: "oauth" as const },
+        nativeAuth: {
+          runtime: CLAUDE_CLI_BACKEND_ID,
+          mode: "oauth" as const,
+          display: {
+            kind,
+            ...(plan ? { plan: plan[0]!.toUpperCase() + plan.slice(1) } : {}),
+          },
+        },
       }
     : undefined;
 }

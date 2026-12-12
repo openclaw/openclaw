@@ -1,13 +1,18 @@
 import path from "node:path";
-import { resolveNodeRuntimeExecutable } from "../infra/node-runtime-executable.js";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
+import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
+import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsExecutablePath,
   resolveWindowsSpawnProgram,
 } from "../plugin-sdk/windows-spawn.js";
 import { signalPtySessionTree } from "./kill-tree.js";
+import { prepareAgentCoreDumpLimit } from "./linux-core-dump.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
+import { recordUnobservedProcessExecution } from "./process-execution-witness.js";
 import { resolvePtyTerminalName, setPtyTerminalName } from "./pty-terminal-name.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import { prepareChildProcessSpawnRecorder } from "./spawn-diagnostics.js";
@@ -69,11 +74,23 @@ function bunTerminalHasFlowControl(): boolean {
   return typeof bun?.Terminal?.prototype?.pause === "function";
 }
 
+/** A standalone image runs its own helper; other installs need Node for node-pty. */
+export async function resolveTerminalPtyHelper(): Promise<
+  { executable: string; worker: URL } | undefined
+> {
+  const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.terminalPty);
+  const executable = isEmbeddedStandaloneModule(worker.href)
+    ? process.execPath
+    : await resolveNodeRuntimeExecutableAsync();
+  return executable ? { executable, worker } : undefined;
+}
+
 export async function spawnTerminalPty(
   params: TerminalPtySpawnParams,
   lifecycle?: {
     abortSignal?: AbortSignal;
     assertCurrent?: () => void;
+    prepareCurrent?: () => Promise<void>;
     initiateSpawn?: SpawnInitiation;
   },
 ): Promise<TerminalPtyHandle> {
@@ -90,7 +107,7 @@ export async function spawnTerminalPty(
     params.executionIntent === "agent-tool"
       ? getAgentExecCgroup(params.executionScopeKey)
       : undefined;
-  const canIsolate = execCgroup && (needsNodeFlowControl || resolveNodeRuntimeExecutable());
+  const canIsolate = execCgroup && (needsNodeFlowControl || (await resolveTerminalPtyHelper()));
   if (execCgroup && !canIsolate) {
     process.emitWarning(
       "Agent exec isolation is partial: Node is unavailable for the terminal helper; native PTY commands remain in the Gateway cgroup. Add node to PATH to isolate them.",
@@ -101,13 +118,20 @@ export async function spawnTerminalPty(
     // The broker launches the existing helper, which owns PTY I/O and exec cgroup placement.
     const { spawnNodeTerminalPty } = await import("./terminal-pty-node.js");
     assertCurrent();
-    const pty = await spawnNodeTerminalPty(params, assertCurrent, lifecycle?.initiateSpawn);
+    recordUnobservedProcessExecution();
+    const pty = await spawnNodeTerminalPty(
+      params,
+      assertCurrent,
+      lifecycle?.initiateSpawn,
+      lifecycle?.prepareCurrent,
+    );
     if (pty.pid > 0) {
       recordSpawn?.();
     }
     return pty;
   }
   const launch = await prepareTerminalPty(params);
+  await lifecycle?.prepareCurrent?.();
   assertCurrent();
   return lifecycle?.initiateSpawn ? lifecycle.initiateSpawn(launch) : launch();
 }
@@ -117,6 +141,7 @@ export async function prepareTerminalPty(
   params: TerminalPtySpawnParams,
 ): Promise<() => TerminalPtyHandle> {
   const recordSpawn = prepareChildProcessSpawnRecorder(params.file, params.args);
+  const limited = prepareAgentCoreDumpLimit(params.file, params.args, params.executionIntent);
   const env = params.env ? { ...params.env } : undefined;
   // Ambient TERM=dumb describes the gateway/node host, not this real PTY.
   // Passing it through makes interactive CLIs refuse to start in the web terminal.
@@ -133,7 +158,14 @@ export async function prepareTerminalPty(
     // node-pty always exports the child's working directory as PWD.
     bunEnv.PWD = params.cwd ?? process.cwd();
     return () => {
-      const pty = spawnBunTerminalPty({ ...params, env: bunEnv, name: terminalName });
+      recordUnobservedProcessExecution();
+      const pty = spawnBunTerminalPty({
+        ...params,
+        file: limited.command,
+        args: limited.args,
+        env: bunEnv,
+        name: terminalName,
+      });
       if (pty.pid > 0) {
         recordSpawn?.();
       }
@@ -141,7 +173,7 @@ export async function prepareTerminalPty(
     };
   }
   const { spawn } = await import("@lydell/node-pty");
-  const { file, args } = params;
+  const { command: file, args } = limited;
   const invocationEnv = env ?? process.env;
   const invocation = ((): { file: string; args: string[] | string } => {
     if (!isWindowsBatchCommand(file)) {
@@ -171,6 +203,7 @@ export async function prepareTerminalPty(
     };
   })();
   return () => {
+    recordUnobservedProcessExecution();
     const pty = spawn(invocation.file, invocation.args, {
       name: terminalName,
       cols: params.cols,

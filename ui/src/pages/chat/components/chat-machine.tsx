@@ -1,13 +1,16 @@
 import { For, Show } from "solid-js";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerSessionMachineDetailsEnglish } from "../../../i18n/locales/en-session-machine-details.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import {
   ChatMachineFacts,
   createChatMachinePresentation,
   type ChatPanePlacementProps,
 } from "./chat-pane-placement.tsx";
 import "./chat-machine.css";
+
+registerEnglishCatalog(registerSessionMachineDetailsEnglish);
 
 /** Mobile body only. Its native host owns Back, expansion, navigation and effects. */
 export function ChatMachine(props: ChatPanePlacementProps) {

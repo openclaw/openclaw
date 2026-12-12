@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -36,6 +37,7 @@ import {
   prepareWebPushApprovalDeliveries,
   readPersistedVapidKeyPair,
   setWebPushSubscriptionPreferences,
+  upsertWebPushSubscription,
 } from "./push-web-store.js";
 import { WEB_PUSH_VAPID_STATE_KEY } from "./push-web-store.records.js";
 import {
@@ -219,7 +221,7 @@ vi.mock("../config/paths.js", async (importOriginal) => {
 vi.mock("web-push", () => ({
   default: {
     generateVAPIDKeys: vi.fn(() => generatedVapidKeys),
-    setVapidDetails: vi.fn(),
+    getVapidHeaders: vi.fn(() => ({ Authorization: "vapid synthetic" })),
     sendNotification: vi.fn().mockResolvedValue({ statusCode: 201 }),
   },
 }));
@@ -594,6 +596,25 @@ describe("subscription CRUD", () => {
     ).rejects.toThrow("invalid push subscription keys");
   });
 
+  it.each([
+    "https://127.0.0.1/push",
+    "https://10.0.0.5:8443/push",
+    "https://[::1]/push",
+    "https://169.254.169.254/push",
+    "https://localhost/push",
+  ])("refuses the non-public endpoint %s at registration", async (privateEndpoint) => {
+    await expect(registerSubscription(privateEndpoint)).rejects.toMatchObject({
+      name: "SsrFBlockedError",
+    });
+    expect(await listSubscriptions()).toEqual([]);
+  });
+
+  it("keeps fake-IP proxy endpoints in 198.18.0.0/15", async () => {
+    await expect(registerSubscription("https://198.18.0.10/push")).resolves.toMatchObject({
+      endpoint: "https://198.18.0.10/push",
+    });
+  });
+
   it("blocks an empty broadcast while retired subscriptions await Doctor", async () => {
     await writeLegacy("web-push-subscriptions.json");
 
@@ -715,7 +736,7 @@ describe("approval delivery target persistence", () => {
 });
 
 describe("sending", () => {
-  it("configures VAPID once and broadcasts to registered subscriptions", async () => {
+  it("broadcasts to registered subscriptions", async () => {
     for (const suffix of ["a", "b"]) {
       const endpoint = pushUrl(suffix);
       const binding = deviceBinding(suffix);
@@ -744,12 +765,11 @@ describe("sending", () => {
       expect(await broadcastTitle("Broadcast")).toEqual(
         subscriptions.map(({ subscriptionId }) => ({ ok: true, subscriptionId, statusCode: 201 })),
       );
-      expect(vi.mocked(webPush.setVapidDetails)).toHaveBeenCalledTimes(1);
       expect(sendNotification.mock.calls).toEqual(
         subscriptions.map(({ endpoint, keys: subscriptionKeys }) => [
           { endpoint, keys: subscriptionKeys },
           JSON.stringify({ title: "Broadcast" }),
-          undefined,
+          { headers: { Authorization: "vapid synthetic" }, agent: expect.any(https.Agent) },
         ]),
       );
       expect(reads.counts.subscriptions).toBe(0);
@@ -772,8 +792,68 @@ describe("sending", () => {
     expect(sendNotification).toHaveBeenCalledWith(
       { endpoint: selected.endpoint, keys: selected.keys },
       JSON.stringify(payload),
-      deliveryOptions,
+      {
+        ...deliveryOptions,
+        headers: { Authorization: "vapid synthetic" },
+        agent: expect.any(https.Agent),
+      },
     );
+  });
+
+  it("keeps proxied delivery on the global agent the proxy routes", async () => {
+    for (const key of ["HTTPS_PROXY", "https_proxy"]) {
+      vi.stubEnv(key, "http://127.0.0.1:3128");
+    }
+    for (const key of ["NO_PROXY", "no_proxy"]) {
+      vi.stubEnv(key, "");
+    }
+    const selected = await registerSubscription("https://push.example.com/proxied");
+
+    await (
+      await prepareWebPushNotificationSender(tmpDir)
+    )({
+      subscriptions: [selected],
+      payload: { title: "Proxied" },
+    });
+
+    expect(sendNotification).toHaveBeenCalledWith(
+      { endpoint: selected.endpoint, keys: selected.keys },
+      JSON.stringify({ title: "Proxied" }),
+      { headers: { Authorization: "vapid synthetic" } },
+    );
+  });
+
+  it("refuses a stored private endpoint at delivery and still sends to the others", async () => {
+    const privateEndpoint = "https://10.0.0.5:8443/push";
+    const stored = await upsertWebPushSubscription({
+      endpoint: privateEndpoint,
+      endpointHash: hashWebPushEndpoint(privateEndpoint),
+      keys: defaultSubscriptionKeys,
+      candidateSubscriptionId: "stored-private-endpoint",
+      nowMs: 1_000,
+      stateDir: tmpDir,
+    });
+    const delivered = await registerSubscription(pushUrl("public"));
+
+    const results = await broadcastTitle("Stored");
+    expect(results).toEqual(
+      expect.arrayContaining([
+        {
+          ok: false,
+          subscriptionId: stored.subscriptionId,
+          error: expect.stringContaining("private/internal/special-use"),
+        },
+        { ok: true, subscriptionId: delivered.subscriptionId, statusCode: 201 },
+      ]),
+    );
+    expect(sendNotification.mock.calls.map(([subscription]) => subscription.endpoint)).toEqual([
+      delivered.endpoint,
+    ]);
+    expect(webPushWarn).toHaveBeenCalledWith(
+      "Web Push delivery failed",
+      expect.objectContaining({ endpointHost: "10.0.0.5:8443", errorName: "SsrFBlockedError" }),
+    );
+    expect(await listSubscriptions()).toEqual(expect.arrayContaining([stored, delivered]));
   });
 
   it.each([false, true])(
@@ -834,7 +914,6 @@ describe("sending", () => {
         endpointHost: "push.example.com",
         errorName: "Error",
         errorCode: "SYNTHETIC_FAILURE",
-        responseBody: "synthetic push-service reason",
         retry: false,
         subscriptionAction: statusCode === 404 || statusCode === 410 ? "prune" : "retain",
       });

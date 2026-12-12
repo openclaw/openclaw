@@ -1,9 +1,9 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
 import { createGitHubPublicationWorkerScope } from "../state/github-publication-worker.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { createGitHubPublicationRecoveryBackoff } from "./github-publication-recovery.js";
 import {
   listRepositoryGitHubPublicationsAsync,
   listSharedGitHubPublicationsAsync,
@@ -25,10 +25,6 @@ export function createGitHubPublicationRuntime(params: {
 }) {
   const context = captureOpenClawStateWorkerContext();
   const scope = createGitHubPublicationWorkerScope(context);
-  const recovery = {
-    shared: createGitHubPublicationRecoveryBackoff(),
-    repository: createGitHubPublicationRecoveryBackoff(),
-  };
   const pendingRequests = new Set<string>();
   let pendingKnown = false;
   let reconcileNeeded = true;
@@ -76,10 +72,12 @@ export function createGitHubPublicationRuntime(params: {
     loadingUpdates = updates;
     pendingKnown = true;
     try {
-      const [shared, repository] = await Promise.all([
-        listSharedGitHubPublicationsAsync({ pending: true }),
-        listRepositoryGitHubPublicationsAsync({ ownerProfileId: null, pending: true }),
-      ]);
+      // Read serially so startup can reuse the same state-reader worker.
+      const shared = await listSharedGitHubPublicationsAsync({ pending: true });
+      const repository = await listRepositoryGitHubPublicationsAsync({
+        ownerProfileId: null,
+        pending: true,
+      });
       pendingRequests.clear();
       for (const row of shared) {
         pendingRequests.add(JSON.stringify(["shared", row.request_id]));
@@ -103,7 +101,6 @@ export function createGitHubPublicationRuntime(params: {
   };
   const coordinator = createGitHubPublicationCoordinator({
     ...params,
-    recovery,
     assertCurrent: scope.assertCurrent,
     signal: scope.signal,
   });
@@ -143,40 +140,39 @@ export function createGitHubPublicationRuntime(params: {
     reconcileNeeded = true;
   };
   const reconcilePublications = async (isStopping?: () => boolean) => {
-    if (isStopping?.()) {
+    const isPaused = () => isStopping?.() || isMemoryPressureHigh();
+    if (isPaused()) {
       return;
     }
     await ready;
-    if (isStopping?.()) {
+    if (isPaused()) {
       return;
     }
     try {
       const isPendingEmpty = !pendingKnown ? await loadPendingRequests() : undefined;
-      if (isStopping?.()) {
+      if (isPaused()) {
         return;
       }
       if (!reconcileNeeded && pendingRequests.size === 0) {
-        recovery.shared.clear();
-        recovery.repository.clear();
         return;
       }
       reconcileNeeded = false;
       try {
         await coordinator.deferOrphanedRequestsAsync(isPendingEmpty);
-        if (!isStopping?.()) {
-          await coordinator.resumeSessionRequests(isStopping, isPendingEmpty);
+        if (!isPaused()) {
+          await coordinator.resumeSessionRequests(isPaused, isPendingEmpty);
         }
       } catch (error) {
         reconcileNeeded = true;
         params.warn(`GitHub publication recovery deferred: ${formatErrorMessage(error)}`);
       }
-      if (isStopping?.()) {
+      if (isPaused()) {
         reconcileNeeded = true;
         return;
       }
       try {
         for (const publication of await coordinator.listUnreportedResultsAsync()) {
-          if (isStopping?.()) {
+          if (isPaused()) {
             reconcileNeeded = true;
             break;
           }
@@ -196,8 +192,6 @@ export function createGitHubPublicationRuntime(params: {
     ready,
     close: () => {
       stopFacts();
-      recovery.shared.clear();
-      recovery.repository.clear();
       return scope.close();
     },
     coordinator,

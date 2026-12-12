@@ -58,24 +58,21 @@ suite.define(() =>
       await page.goto(`${suite.server.baseUrl}sessions`);
       const row = (label: string) =>
         page
-          .locator(".session-data-row")
-          .filter({ has: page.locator(`.session-label-chip[title="${label}"]`) });
+          .locator(".session-row")
+          .filter({ has: page.getByRole("link", { name: label, exact: true }) });
       const mainRow = row(main.label);
       const researchRow = row(research.label);
       await mainRow.waitFor({ state: "visible", timeout: 10_000 });
       await researchRow.waitFor({ state: "visible", timeout: 10_000 });
 
-      await ui.button(page, "Filters").click();
-      const filters = page.locator(".sessions-filter-popover:popover-open");
-      await filters.locator(".header-search__toggle").click();
-      const rosterFilter = filters.getByRole("searchbox");
+      const rosterFilter = page.getByRole("searchbox", { name: "Search sessions…" });
       await rosterFilter.fill("Research");
       await gateway.waitForRequest("sessions.list", { match: { search: "Research" } });
       await expect
         .poll(() =>
-          page.locator(".session-data-row").evaluateAll((rows) =>
+          page.locator(".session-row").evaluateAll((rows) =>
             rows.map((element) => ({
-              label: element.querySelector(".session-label-chip")?.getAttribute("title"),
+              label: element.querySelector(".session-row__title")?.textContent,
               visible: element.checkVisibility({ visibilityProperty: true }),
             })),
           ),
@@ -85,12 +82,11 @@ suite.define(() =>
       await rosterFilter.fill("");
       await mainRow.waitFor({ state: "visible" });
       await page.keyboard.press("Escape");
-      await page.keyboard.press("Escape");
 
-      const transcriptSearch = page.getByRole("search", { name: "Search transcripts" });
-      await ui.button(transcriptSearch, "Search transcripts", false).click();
+      const transcriptSearch = page.getByRole("search", { name: "Search chats" });
+      await ui.button(transcriptSearch, "Search chats", false).click();
       const transcriptInput = transcriptSearch.getByRole("searchbox", {
-        name: "Search session transcripts",
+        name: "Search chats",
       });
       await transcriptInput.fill("deployment history");
       await transcriptInput.press("Enter");

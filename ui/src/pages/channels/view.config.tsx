@@ -4,7 +4,10 @@ import { ConfigNode } from "../../components/config-form.node.tsx";
 import { ConfigTierGroups } from "../../components/config-form.render.tsx";
 import { schemaType, type JsonSchema } from "../../components/config-form.shared.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsLoadingSkeleton,
+  SettingsUnavailable,
+} from "../../components/solid/settings-ui.tsx";
 import { formatChannelExtraValue, resolveChannelConfigValue } from "../../lib/channels/index.ts";
 import { humanize, localizedHintForPath } from "../../lib/config-form-utils.ts";
 import { storedSecretSource } from "../../lib/config/stored-secret-source.ts";
@@ -158,7 +161,7 @@ export function ChannelConfigActions(params: { channelId: string; props: Channel
           class="btn btn--sm primary"
           type="submit"
           form={channelConfigFormId(params.channelId)}
-          disabled={!params.props.channels.connected || saving()}
+          disabled={!params.props.canAdmin || !params.props.channels.connected || saving()}
         >
           {saving() ? t("common.saving") : t("common.save")}
         </button>
@@ -189,81 +192,87 @@ export function ChannelConfig(params: { channelId: string; props: ChannelsProps 
     params.props.mutationBusy?.config ||
     params.props.config.configSaving;
   const disabled = createMemo(() => saving() || params.props.config.configSchemaLoading);
+  // config.get sends channel config only to operator.admin; a form here would show defaults.
   return (
     <Show
-      when={!params.props.config.configSchemaLoading}
-      fallback={<SettingsLoadingSkeleton label={t("channels.config.loadingSchema")} rows={2} />}
+      when={params.props.canAdmin}
+      fallback={<SettingsUnavailable message={t("configView.readRestricted")} />}
     >
-      <form
-        id={channelConfigFormId(params.channelId)}
-        class="channels-detail__form"
-        novalidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (event.currentTarget.reportValidity()) {
-            params.props.onConfigSave(params.channelId);
-          }
-        }}
+      <Show
+        when={!params.props.config.configSchemaLoading}
+        fallback={<SettingsLoadingSkeleton label={t("channels.config.loadingSchema")} rows={2} />}
       >
-        <Show
-          when={node()}
-          fallback={
-            <div class="settings-row__desc">
-              {t(
-                analysis().schema
-                  ? "channels.config.channelSchemaUnavailable"
-                  : "channels.config.schemaUnavailable",
-              )}
-            </div>
-          }
+        <form
+          id={channelConfigFormId(params.channelId)}
+          class="channels-detail__form"
+          novalidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (event.currentTarget.reportValidity()) {
+              params.props.onConfigSave(params.channelId);
+            }
+          }}
         >
-          {(schema) => (
-            <>
-              <div class="config-form">
-                <ConfigTierGroups
-                  schema={schema()}
-                  path={["channels", params.channelId]}
-                  hints={params.props.config.configUiHints}
-                  revealAdvanced={params.props.showAdvancedSettings}
-                  onShowAdvanced={() => params.props.onShowAdvancedSettings(true)}
-                  onHideAdvanced={() => params.props.onShowAdvancedSettings(false)}
-                  renderTier={(tier) => (
-                    <ConfigNode
-                      params={{
-                        schema: tier(),
-                        value: value(),
-                        path: ["channels", params.channelId],
-                        hints: params.props.config.configUiHints,
-                        unsupported: unsupported(),
-                        disabled: disabled(),
-                        showLabel: false,
-                        maskSensitive: true,
-                        replaceStoredSecrets: {
-                          source: (path) =>
-                            storedSecretSource(params.props.config.configSnapshot, path),
-                        },
-                        onPatch: (path, next) =>
-                          params.props.onConfigPatch(params.channelId, path, next),
-                      }}
-                    />
-                  )}
-                />
+          <Show
+            when={node()}
+            fallback={
+              <div class="settings-row__desc">
+                {t(
+                  analysis().schema
+                    ? "channels.config.channelSchemaUnavailable"
+                    : "channels.config.schemaUnavailable",
+                )}
               </div>
-              <Show when={extraFields().length > 0}>
-                <div>
-                  <For each={extraFields()}>
-                    {(field) => (
-                      <div class="settings-row__desc">
-                        {field}: {formatChannelExtraValue(value()[field])}
-                      </div>
+            }
+          >
+            {(schema) => (
+              <>
+                <div class="config-form">
+                  <ConfigTierGroups
+                    schema={schema()}
+                    path={["channels", params.channelId]}
+                    hints={params.props.config.configUiHints}
+                    revealAdvanced={params.props.showAdvancedSettings}
+                    onShowAdvanced={() => params.props.onShowAdvancedSettings(true)}
+                    onHideAdvanced={() => params.props.onShowAdvancedSettings(false)}
+                    renderTier={(tier) => (
+                      <ConfigNode
+                        params={{
+                          schema: tier(),
+                          value: value(),
+                          path: ["channels", params.channelId],
+                          hints: params.props.config.configUiHints,
+                          unsupported: unsupported(),
+                          disabled: disabled(),
+                          showLabel: false,
+                          maskSensitive: true,
+                          replaceStoredSecrets: {
+                            source: (path) =>
+                              storedSecretSource(params.props.config.configSnapshot, path),
+                          },
+                          onPatch: (path, next) =>
+                            params.props.onConfigPatch(params.channelId, path, next),
+                        }}
+                      />
                     )}
-                  </For>
+                  />
                 </div>
-              </Show>
-            </>
-          )}
-        </Show>
-      </form>
+                <Show when={extraFields().length > 0}>
+                  <div>
+                    <For each={extraFields()}>
+                      {(field) => (
+                        <div class="settings-row__desc">
+                          {field}: {formatChannelExtraValue(value()[field])}
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </>
+            )}
+          </Show>
+        </form>
+      </Show>
     </Show>
   );
 }

@@ -54,7 +54,7 @@ async function fixture(options = {}) {
       ctx,
     );
   const titles = async (ctx: FeatureInvocationContext) =>
-    (await service.records({}, ctx)).records.map((r) => r.title).toSorted(defaultOrder);
+    (await service.records_detail({}, ctx)).records.map((r) => r.title).toSorted(defaultOrder);
   const grant = async (sessionKey: string, access: GrantChangeInput["access"], context = admin) => {
     const input = {
       expectedRevision: (await service.stores_snapshot({}, admin)).grants.revision,
@@ -87,6 +87,9 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   const group = f.chat(GROUP),
     thread = f.chat(GROUP + ":thread:42"),
     other = f.chat("agent:main:discord:channel:1234");
+  group.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  const checkSources = () => f.service.memory_import_progress({ operation: "check" }, group);
+  await expect(checkSources()).rejects.toThrow(/permission to save.*private Knowledge/);
   await f.save(f.owner, "Owner plan");
   // Ungranted: the group keeps its own conversation partition.
   await f.save(group, "Group note");
@@ -94,6 +97,7 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   expect(await f.titles(f.owner)).toStrictEqual(["Owner plan"]);
 
   expect((await f.grant(GROUP, "read")).outcome).toBe("applied");
+  await expect(checkSources()).rejects.toThrow(/read-only/);
   expect(await f.titles(group)).toStrictEqual(["Owner plan"]);
   // Threads inherit their conversation's grant; a key that merely shares a prefix does not.
   expect(await f.titles(thread)).toStrictEqual(["Owner plan"]);
@@ -109,6 +113,14 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   expect(prompt("agent:main:main")).toContain("knowledge_remember");
 
   expect((await f.grant(GROUP, "read-write")).outcome).toBe("applied");
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({ lookupMany: async () => [] }),
+  });
+  await expect(
+    f.service.memory_import_progress({ operation: "check", files: [] }, group),
+  ).resolves.toMatchObject({
+    completed: [],
+  });
   await f.save(group, "Group decision");
   expect(await f.titles(f.owner)).toStrictEqual(["Group decision", "Owner plan"]);
 
@@ -120,6 +132,13 @@ it("an owner grant lets a group read, save, or both in the agent's private knowl
   expect(await f.titles(group)).toStrictEqual(["Group note"]);
   expect(await f.titles(other)).toStrictEqual([]);
   expect(f.host.config.plugins.entries.knowledge.config).not.toHaveProperty("conversationGrants");
+});
+
+it("refuses the first Memory import check when Knowledge writes are disabled", async () => {
+  const f = await fixture({ policy: { writesEnabled: false } });
+  await expect(
+    f.service.memory_import_progress({ operation: "check", files: [] }, f.owner),
+  ).rejects.toThrow("Knowledge writes are disabled");
 });
 
 it("revoking or narrowing a grant fences work already resolved against it", async () => {
@@ -212,9 +231,9 @@ it("grant changes need operator admin and the current revision, and persist in t
   expect(f.host.config.plugins.entries.knowledge.config).not.toHaveProperty("conversationGrants");
   await Promise.all(f.services.map((s: any) => s.stop()));
   const restarted = createKnowledgeService(f.api);
-  expect((await restarted.records({}, f.chat(GROUP))).records.map((r) => r.title)).toStrictEqual([
-    "Owner plan",
-  ]);
+  expect(
+    (await restarted.records_detail({}, f.chat(GROUP))).records.map((r) => r.title),
+  ).toStrictEqual(["Owner plan"]);
 });
 
 it("a memory-provider lease opened first after a restart sees the persisted grant", async () => {
@@ -248,7 +267,7 @@ it("conversations granted saves can approve automatic recall; read-only and ungr
   const f = await fixture();
   const saved = await f.save(f.owner, "Standing preference");
   const recall = async (ctx: FeatureInvocationContext) => {
-    const record = (await f.service.record({ id: saved.id }, f.owner)).record!;
+    const record = (await f.service.record_detail({ id: saved.id }, f.owner)).record!;
     return f.service.recall(
       {
         requestId: randomUUID(),
@@ -265,7 +284,7 @@ it("conversations granted saves can approve automatic recall; read-only and ungr
   await expect(recall(f.chat(GROUP))).rejects.toThrow(/read-only/);
   await f.grant(GROUP, "read-write");
   // Approval is the first call after a restart; the persisted grant still applies.
-  const record = (await f.service.record({ id: saved.id }, f.owner)).record!;
+  const record = (await f.service.record_detail({ id: saved.id }, f.owner)).record!;
   await Promise.all(f.services.map((s: any) => s.stop()));
   const restarted = createKnowledgeService(f.api);
   const approved = await restarted.recall(
@@ -279,7 +298,7 @@ it("conversations granted saves can approve automatic recall; read-only and ungr
     f.chat(GROUP + ":thread:3"),
   );
   expect(approved.state).toBe("published");
-  const raw = (await restarted.record({ id: saved.id, view: "raw" }, f.owner)).record!.raw!;
+  const raw = (await restarted.record_detail({ id: saved.id, view: "raw" }, f.owner)).record!.raw!;
   expect(raw).toContain("Prefers short answers.");
   expect(raw).toContain("approved_by: owner-private");
 });

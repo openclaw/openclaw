@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { createConfigIO } from "./io.factory.js";
 
@@ -24,7 +25,11 @@ it("a fresh config write records the split without repair, and later post-split 
     logger: { warn: vi.fn(), error: vi.fn() },
   });
   const saved = async () => JSON.parse(await fs.readFile(configPath, "utf8"));
-  const doctor = (raw: unknown) => migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+  const doctor = (raw: unknown) =>
+    migrateLegacyConfig(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
 
   await io.writeConfigFile({ tools: { allow: ["read", "skill_workshop"] } });
   const fresh = await saved();

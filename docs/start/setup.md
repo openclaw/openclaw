@@ -131,7 +131,7 @@ What `gateway:watch` does:
   `openclaw doctor --fix --non-interactive` once and retries. Set
   `OPENCLAW_GATEWAY_WATCH_AUTO_DOCTOR=0` to disable that dev-only repair pass.
 
-`pnpm openclaw ...` is a source-development launcher and needs a writable checkout when build artifacts require preparation. For queries against an installed release, use its installed `openclaw` command instead, or run `node openclaw.mjs ...` from that built release.
+The source runner (`pnpm openclaw ...`) needs a writable checkout when it prepares build artifacts. To query an installed release, use its installed `openclaw` command or run `node openclaw.mjs ...` from the root of that built release.
 
 `pnpm openclaw ...` reuses the existing `dist` when its recorded build-input bytes still match, even if Git marks those inputs dirty, so a second source command in the same checkout does not replace the build a running source Gateway executes. Changed inputs still rebuild, and a foreground Gateway from that checkout then exits on installation replacement.
 
@@ -171,7 +171,7 @@ openclaw health
   - Model auth profiles: SQLite auth stores (shared: `~/.openclaw/state/openclaw.sqlite`; agent-local: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`)
   - Sessions and transcripts: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
   - Legacy/archive session artifacts: `~/.openclaw/agents/<agentId>/sessions/`
-  - Logs: `/tmp/openclaw/`
+  - Logs: `logs/` under the selected state directory (see [log locations](/logging#where-logs-live))
 
 ## Credential storage map
 

@@ -13,8 +13,8 @@ export function configuredPlugin(id: string): OpenClawConfig {
   return { plugins: { entries: { [id]: { enabled: true } } } };
 }
 
-export function setupPluginInstallTestState() {
-  const testHome = withIsolatedTestHome({ mode: "hermetic" });
+export async function setupPluginInstallTestState() {
+  const testHome = await withIsolatedTestHome({ mode: "hermetic" });
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterAll(async () => {
       // Reuse lease storage between cases and drain it before removing its files.

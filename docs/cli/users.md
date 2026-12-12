@@ -31,12 +31,13 @@ openclaw users list --json
 Requires `operator.read`. Human output lists each profile's ID, display name, and
 email aliases. Use the durable IDs when linking or merging profiles.
 
-For installed releases, use the installed `openclaw` command as shown above, or
-run `node openclaw.mjs users list --json` from that built release.
-`pnpm openclaw ...` is the source-development runner: even a read-only query can
-require writes to prepare build artifacts before contacting the Gateway. An
-`EACCES` or `EROFS` failure on `.artifacts/run-node-build.lock` is a local
-artifact-preparation failure, not evidence that a Gateway user lacks permissions.
+With `--json`, Ctrl-C or SIGTERM stops a pending list without printing a late
+result; the CLI exits with status 130 or 143. Without `--json`, Ctrl-C cancels the
+progress spinner and the CLI exits with status 0.
+
+If the source runner reports `EACCES` or `EROFS` while preparing
+`.artifacts/run-node-build.lock`, the query did not reach the Gateway. For an
+installed release, use its installed `openclaw users list --json` command.
 
 ## Link an email alias
 

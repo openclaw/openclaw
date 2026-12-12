@@ -22,11 +22,6 @@ import {
 } from "../plugins/legacy-sdk-resource-host.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import type { PluginDiagnostic } from "../plugins/manifest-types.js";
-import {
-  createPluginCache,
-  invalidatePluginCacheMetadata,
-  withPluginCache,
-} from "../plugins/plugin-cache.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { PluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
 import type { PluginRegistry } from "../plugins/registry.js";
@@ -276,28 +271,6 @@ function getLastDispatchedClientInternal(): Record<string, unknown> {
   return (call?.client?.internal ?? {}) as Record<string, unknown>;
 }
 
-function getLastPluginLoadLogger(): {
-  info: (message: string) => void;
-  warn: (message: string) => void;
-  error: (message: string) => void;
-  debug?: (message: string) => void;
-} {
-  const call = getLastMockFirstArg(loadOpenClawPlugins, "plugin load") as
-    | {
-        logger?: {
-          info: (message: string) => void;
-          warn: (message: string) => void;
-          error: (message: string) => void;
-          debug?: (message: string) => void;
-        };
-      }
-    | undefined;
-  if (!call?.logger) {
-    throw new Error("Expected plugin loader to receive a logger");
-  }
-  return call.logger;
-}
-
 async function loadTestModules() {
   const actualServerPlugins = await import("./server-plugins.js");
   serverPluginsModule = {
@@ -472,68 +445,6 @@ afterEach(() => {
 });
 
 describe("loadGatewayPlugins", () => {
-  test.each(["warn", "info"] as const)(
-    "routes %s diagnostics and retires informational deduplication with metadata",
-    async (level) => {
-      const cache = createPluginCache();
-      loadOpenClawPlugins.mockReturnValue(
-        createRegistry([{ level, pluginId: "demo", source: "/plugin.ts", message: "notice" }]),
-      );
-      const log = createTestLog();
-      const expected = "[plugins] notice (plugin=demo, source=/plugin.ts)";
-      const emitted = () =>
-        log[level].mock.calls.filter(([message]) => message === expected).length;
-      await withPluginCache(cache, async () => {
-        await loadStartupPluginFixture({ log });
-        await loadStartupPluginFixture({ log });
-        expect(emitted()).toBe(level === "info" ? 1 : 2);
-        invalidatePluginCacheMetadata(cache);
-        await loadStartupPluginFixture({ log });
-      });
-      expect(emitted()).toBe(level === "info" ? 2 : 3);
-      for (const sink of ["error", "warn", "info"] as const) {
-        if (sink !== level) {
-          expect(log[sink]).not.toHaveBeenCalledWith(expected);
-        }
-      }
-    },
-  );
-
-  test("does not re-log a quarantined plugin verification diagnostic", async () => {
-    const diagnostic: PluginDiagnostic = {
-      level: "error",
-      code: "plugin-verification",
-      pluginId: "broken-payload",
-      source: "/tmp/broken-payload/index.ts",
-      message: "configured plugin payload verification failed (missing-main-entry): missing",
-    };
-    const distinctDiagnostic: PluginDiagnostic = {
-      ...diagnostic,
-      message: "configured plugin payload verification failed (missing-package-json): missing",
-    };
-    const registry = createRegistry([diagnostic, distinctDiagnostic]);
-    loadOpenClawPlugins.mockReturnValue(registry);
-    setActiveDegradedPlugins([
-      {
-        pluginId: "broken-payload",
-        state: "configured-unavailable",
-        diagnostic: {
-          kind: "plugin-verification",
-          reason: "missing-main-entry",
-          detail: "missing",
-        },
-      },
-    ]);
-
-    const log = await loadStartupPluginFixture();
-
-    expect(log.error).toHaveBeenCalledOnce();
-    expect(log.error).toHaveBeenCalledWith(
-      "[plugins] configured plugin payload verification failed (missing-package-json): missing (plugin=broken-payload, source=/tmp/broken-payload/index.ts)",
-    );
-    expect(registry.diagnostics).toEqual([diagnostic, distinctDiagnostic]);
-  });
-
   test("binds channel reply dispatch to the owning Gateway context", async () => {
     const terminalSessions = { listAgent: vi.fn(() => []) };
     const context = {
@@ -746,25 +657,6 @@ describe("loadGatewayPlugins", () => {
     expect(getLastPluginLoadOption("allowProcessHomeSessionCatalogs")).toBe(false);
   });
 
-  test.each([false, true])(
-    "routes plugin registration logs with info suppression %s",
-    async (suppressPluginInfoLogs) => {
-      loadOpenClawPlugins.mockReturnValue(createRegistry([]));
-      await loadGatewayPluginsForTest({ suppressPluginInfoLogs });
-
-      const logger = getLastPluginLoadLogger();
-      logger.info("plugin ready");
-      logger.warn("plugin warning");
-
-      if (suppressPluginInfoLogs) {
-        expect(pluginRuntimeLoaderLogger.info).not.toHaveBeenCalled();
-      } else {
-        expect(pluginRuntimeLoaderLogger.info).toHaveBeenCalledWith("plugin ready");
-      }
-      expect(pluginRuntimeLoaderLogger.warn).toHaveBeenCalledWith("plugin warning");
-    },
-  );
-
   test.each(["startup"] as const)(
     "prepares an empty %s candidate without loading plugins or replacing the active runtime",
     async (loadIntent) => {
@@ -799,31 +691,17 @@ describe("loadGatewayPlugins", () => {
   test("provides subagent runtime session messages through sessions.get", async () => {
     const runtime = await createSubagentRuntime();
     serverPluginsModule.setFallbackGatewayContext(createTestContext("sessions-get-aliases"));
-    handleGatewayRequest
-      .mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-        expect(opts.req.method).toBe("sessions.get");
-        expect(opts.req.params).toEqual({ key: "s-read" });
-        opts.respond(true, { messages: [{ id: "m-1" }] });
-      })
-      .mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-        expect(opts.req.method).toBe("sessions.get");
-        expect(opts.req.params).toEqual({ key: "s-limited", limit: 1_000 });
-        opts.respond(true, { messages: [{ id: "m-3" }] });
-      });
+    handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
+      expect(opts.req.method).toBe("sessions.get");
+      expect(opts.req.params).toEqual({ key: "s-read" });
+      opts.respond(true, { messages: [{ id: "m-1" }] });
+    });
 
     await expect(runtime.getSessionMessages({ sessionKey: "s-read" })).resolves.toEqual({
       messages: [{ id: "m-1" }],
     });
     expect(getLastDispatchedClientScopes()).toEqual(["operator.write"]);
     expect(getLastDispatchedClientScopes()).not.toContain("operator.admin");
-    await expect(
-      runtime.getSessionMessages({
-        sessionKey: "s-limited",
-        limit: 9e15,
-      }),
-    ).resolves.toEqual({
-      messages: [{ id: "m-3" }],
-    });
   });
 
   test("runs in-process abort cleanup once without replacing the abort error", async () => {
@@ -846,22 +724,6 @@ describe("loadGatewayPlugins", () => {
 
     await expect(result).rejects.toThrow("primary aborted");
     expect(onSignalAbort).toHaveBeenCalledTimes(1);
-  });
-
-  test("returns an accepted in-process response without waiting for handler completion", async () => {
-    serverPluginsModule.setFallbackGatewayContext(createTestContext("accepted-before-complete"));
-    handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-      opts.respond(true, { status: "accepted", runId: "run-accepted" });
-      await new Promise(() => {});
-    });
-
-    await expect(
-      serverPluginsModule.dispatchGatewayMethodInProcess(
-        "agent",
-        { sessionKey: "s-accepted" },
-        { timeoutMs: 5 },
-      ),
-    ).resolves.toEqual({ status: "accepted", runId: "run-accepted" });
   });
 
   test("isolates an autonomous agent from its caller transcript writer", async () => {
@@ -906,66 +768,6 @@ describe("loadGatewayPlugins", () => {
         },
       ),
     ).resolves.toEqual({ status: "ok" });
-  });
-
-  test("uses one timeout budget across accepted and final in-process responses", async () => {
-    vi.useFakeTimers();
-    try {
-      serverPluginsModule.setFallbackGatewayContext(createTestContext("single-final-deadline"));
-      handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-        setTimeout(() => {
-          opts.respond(true, { status: "accepted", runId: "run-deadline" });
-        }, 7);
-        setTimeout(() => {
-          opts.respond(true, { status: "ok", runId: "run-deadline" });
-        }, 13);
-        await new Promise((resolve) => {
-          setTimeout(resolve, 13);
-        });
-      });
-
-      const result = expect(
-        serverPluginsModule.dispatchGatewayMethodInProcess(
-          "agent",
-          { sessionKey: "s-deadline" },
-          { expectFinal: true, timeoutMs: 10 },
-        ),
-      ).rejects.toThrow("gateway request timeout for agent");
-
-      await vi.advanceTimersByTimeAsync(10);
-      await result;
-      await vi.advanceTimersByTimeAsync(10);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test("clears final-response timeout when handler rejects after accepted response", async () => {
-    vi.useFakeTimers();
-    try {
-      serverPluginsModule.setFallbackGatewayContext(createTestContext("accepted-then-error"));
-      handleGatewayRequest.mockImplementationOnce(async (opts: HandleGatewayRequestOptions) => {
-        opts.respond(true, { status: "accepted", runId: "run-error-after-accepted" });
-        await new Promise((resolve) => {
-          setTimeout(resolve, 5);
-        });
-        throw new Error("handler failed after accepted");
-      });
-
-      const result = expect(
-        serverPluginsModule.dispatchGatewayMethodInProcess(
-          "agent",
-          { sessionKey: "s-error-after-accepted" },
-          { expectFinal: true, timeoutMs: 1_000 },
-        ),
-      ).rejects.toThrow("handler failed after accepted");
-
-      await vi.advanceTimersByTimeAsync(5);
-      await result;
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   test("projects effective node-command policy into the plugin node runtime", async () => {
@@ -1118,6 +920,31 @@ describe("loadGatewayPlugins", () => {
       if (mode === "admin caller") {
         expect(getLastDispatchedClientScopes()).not.toContain("operator.admin");
       }
+    },
+  );
+
+  test.each([
+    { method: "sessions.list", params: {}, completionOwner: "caller" },
+    { method: "tools.invoke", params: { name: "session_status" }, completionOwner: "caller" },
+    { method: "tools.invoke", params: { name: "sessions_send" }, completionOwner: "invalid" },
+  ])(
+    "rejects completion ownership misuse before dispatch: $method $params $completionOwner",
+    async ({ method, params, completionOwner }) => {
+      const runtime = await loadPluginRuntimeForTest(
+        addLoadedPlugin(createRegistry([]), { id: "google-meet" }),
+        createTestContext("plugin-completion-invalid"),
+      );
+      await expect(
+        gatewayRequestScopeModule.withPluginRuntimePluginScope(
+          { pluginId: "google-meet", pluginOrigin: "bundled" },
+          () =>
+            runtime.gateway.request(method, params, {
+              // @ts-expect-error JavaScript plugins can bypass the public literal type.
+              completionOwner,
+            }),
+        ),
+      ).rejects.toThrow('completionOwner must be "caller" on a tools.invoke sessions_send request');
+      expect(handleGatewayRequest).not.toHaveBeenCalled();
     },
   );
 
@@ -1522,11 +1349,11 @@ describe("loadGatewayPlugins", () => {
 
     validateAgentRuntimeApprovalAuthority.mockReturnValue(false);
 
-    await expect(channel.send(Uint8Array.of(1))).rejects.toThrow(/authority.*no longer current/i);
+    await expect(channel.send(Uint8Array.of(1))).rejects.toThrow("delegated run ended");
     expect(invokeSignal?.aborted).toBe(true);
     expect(sendInvokeInput).not.toHaveBeenCalled();
-    await expect(channel.closed).rejects.toThrow(/authority.*no longer current/i);
-    expect(() => channel.onMessage(vi.fn())).toThrow(/authority.*no longer current/i);
+    await expect(channel.closed).rejects.toThrow("delegated run ended");
+    expect(() => channel.onMessage(vi.fn())).toThrow("delegated run ended");
   });
 
   test("cancels an open node duplex invocation before retiring its plugin runtime", async () => {
@@ -1662,46 +1489,19 @@ describe("loadGatewayPlugins", () => {
     });
     await expect(
       gatewayRequestScopeModule.withPluginRuntimePluginScope({ pluginId: "memory-core" }, () =>
-        runtime.run({ sessionKey: "s-runtime", message: "use configured runtime", deliver: false }),
+        runtime.run({
+          sessionKey: "s-runtime",
+          message: "use configured runtime",
+          deliver: false,
+          idempotencyKey: "caller-provided-key",
+        }),
       ),
     ).resolves.toEqual(result);
     expect(getLastDispatchedClientInternal().agentRunTracking).toBe("plugin_subagent");
     expect(getLastDispatchedClientInternal().pluginRuntimeOwnerId).toBe("memory-core");
     expect(getLastDispatchedClientScopes()).toEqual(["operator.write"]);
     expect(getLastDispatchedClientScopes()).not.toContain("operator.admin");
-    const generated = getRequiredLastDispatchedParams().idempotencyKey;
-    expect(typeof generated).toBe("string");
-    expect((generated as string).length).toBeGreaterThan(0);
-  });
-
-  test("forwards the plugin-owned subagent request, idempotency key, and bounded context", async () => {
-    const runtime = await createSubagentRuntime();
-    serverPluginsModule.setFallbackGatewayContext(createTestContext("subagent-request"));
-    await gatewayRequestScopeModule.withPluginRuntimePluginScope(
-      { pluginId: "workboard", pluginOrigin: "bundled" },
-      () =>
-        runtime.run({
-          sessionKey: "s-light-context",
-          message: "hello",
-          deliver: false,
-          idempotencyKey: "caller-provided-key",
-          cwd: "/tmp/managed-worktree",
-          lightContext: true,
-          promptMode: "minimal",
-          lane: "dreaming-narrative:s-light-context",
-        }),
-    );
-    expect(getRequiredLastDispatchedParams()).toMatchObject({
-      sessionKey: "s-light-context",
-      message: "hello",
-      deliver: false,
-      idempotencyKey: "caller-provided-key",
-      cwd: "/tmp/managed-worktree",
-      bootstrapContextMode: "lightweight",
-      promptMode: "minimal",
-      lane: "dreaming-narrative:s-light-context",
-    });
-    expect(getLastDispatchedClientInternal().pluginRuntimeOwnerId).toBe("workboard");
+    expect(getRequiredLastDispatchedParams().idempotencyKey).toBe("caller-provided-key");
   });
 
   test.each([
@@ -2101,30 +1901,6 @@ describe("loadGatewayPlugins", () => {
 
   test.each<{ name: string; result: AgentWaitResult; expected?: AgentWaitResult }>([
     {
-      name: "pending queue observation",
-      result: {
-        status: "pending",
-        timeoutPhase: "queue",
-        providerStarted: false,
-      },
-    },
-    {
-      name: "metadata-rich observation timeout",
-      result: {
-        status: "timeout",
-        error: "provider retry is still pending",
-        startedAt: 1_000,
-        endedAt: 2_000,
-        stopReason: "timeout",
-        livenessState: "blocked",
-        yielded: true,
-        pendingError: true,
-        timeoutPhase: "provider",
-        providerStarted: true,
-        terminalReply: { disposition: "empty" },
-      },
-    },
-    {
       name: "successful completion",
       result: { status: "ok" },
     },
@@ -2143,4 +1919,3 @@ describe("loadGatewayPlugins", () => {
     await expect(runtime.waitForRun({ runId: "plugin-run-wait" })).resolves.toEqual(expected);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

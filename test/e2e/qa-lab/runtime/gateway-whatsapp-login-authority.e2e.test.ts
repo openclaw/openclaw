@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 it(
-  "hides credential relinking from non-owners and preserves the owner wait flow",
+  "refuses credential relinking for non-owners and preserves the owner wait flow",
   { timeout: 120_000 },
   async () => {
     instance = await createOpenClawTestInstance({
@@ -68,7 +68,11 @@ it(
       expect(denied).toEqual({
         ok: false,
         toolName: "whatsapp_login",
-        error: { code: "not_found", message: "Tool not available: whatsapp_login" },
+        error: {
+          code: "internal_error",
+          message:
+            "I did not run whatsapp_login. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry whatsapp_login.",
+        },
       });
       await expect(fs.readFile(credsPath, "utf8")).resolves.toBe(sentinel);
 

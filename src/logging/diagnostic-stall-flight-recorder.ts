@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { versions } from "node:process";
+import { getCallSites } from "node:util";
 import * as v8 from "node:v8";
 import { isMainThread } from "node:worker_threads";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
@@ -12,11 +13,12 @@ import {
   SAMPLE_MS,
   type StallProfileWindow,
   type StallProfileSnapshot,
+  type StallStackSample,
 } from "./diagnostic-stall-profile.js";
 
 const WINDOW_MS = 5_000;
 
-/** Two short native profiles retain recent stacks without a listener or on-demand heap scan. */
+/** Retain bounded native profiles or interrupted stacks without a debugger listener. */
 export function createStallFlightRecorder(warn: (message: string) => void) {
   const packageRoot = isMainThread
     ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
@@ -24,8 +26,10 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
   const kernel = createStallKernelRecorder(warn, packageRoot);
   let active: v8.SyncCPUProfileHandle | undefined;
   let previous: StallProfileWindow | undefined;
+  const interruptSamples: StallStackSample[] = [];
   let startedAt = 0;
-  let disabled = !isMainThread || Boolean(versions.bun) || Number(versions.node.split(".")[0]) < 26;
+  const native = Number(versions.node.split(".")[0]) >= 26;
+  let disabled = !isMainThread || Boolean(versions.bun);
   const captureSymbol = Symbol.for("openclaw.stallFlightRecorder.capture");
   const stopProfile = () => {
     if (Object.getOwnPropertyDescriptor(globalThis, captureSymbol)?.value === capture) {
@@ -33,6 +37,7 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
     }
     disabled = true;
     previous = undefined;
+    interruptSamples.length = 0;
     const handle = active;
     active = undefined;
     try {
@@ -42,11 +47,54 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
     }
   };
   const start = () => v8.startCpuProfile({ sampleInterval: SAMPLE_MS, maxBufferSize: MAX_SAMPLES });
-  const capture = (): StallProfileSnapshot | undefined => {
-    if (disabled || !active) {
+  const capture = (requestedAt?: number, beat?: number): StallProfileSnapshot | undefined => {
+    if (disabled) {
       return undefined;
     }
     const captureStartedAt = performance.now();
+    if (!native) {
+      // Node 24's native profiler ignores interval/buffer options. Interrupt only
+      // to snapshot the executing stack, without enabling a profiler or debugger.
+      if (
+        (requestedAt !== undefined &&
+          (captureStartedAt - requestedAt > 100 || !kernel?.isCurrentBeat(beat))) ||
+        hasProfilerConflict() ||
+        process.getBuiltinModule("inspector")?.url() ||
+        process.getBuiltinModule("trace_events")?.getEnabledCategories()
+      ) {
+        return undefined;
+      }
+      const frames = getCallSites(18, { sourceMap: false })
+        .slice(2)
+        .map((frame) => ({
+          functionName: frame.functionName.length <= 256 ? frame.functionName : "[redacted]",
+          scriptId: frame.scriptId,
+          url: frame.scriptName.length <= 2_048 ? frame.scriptName : "",
+          lineNumber: frame.lineNumber - 1,
+          columnNumber: frame.columnNumber - 1,
+        }));
+      const sample = { at: captureStartedAt, frames };
+      if (requestedAt !== undefined) {
+        if (interruptSamples.length === 3) {
+          interruptSamples.splice(1, 1);
+        }
+        interruptSamples.push(sample);
+        return {
+          windows: [],
+          endedAt: captureStartedAt,
+          captureMs: performance.now() - captureStartedAt,
+        };
+      }
+      return {
+        windows: [],
+        stacks: [sample],
+        endedAt: captureStartedAt,
+        captureMs: performance.now() - captureStartedAt,
+      };
+    }
+    if (!active) {
+      return undefined;
+    }
     const old = active;
     // Keep the native code map and sampler alive; restarting the last profile scans the heap.
     active = start();
@@ -67,9 +115,11 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
         Boolean(process.getBuiltinModule("trace_events")?.getEnabledCategories());
     }
     if (!disabled) {
-      active = start();
-      startedAt = performance.now();
-      // Inspector interrupts can obtain the bounded native snapshot while ordinary JS is stuck.
+      if (native) {
+        active = start();
+        startedAt = performance.now();
+      }
+      // Inspector interrupts capture bounded evidence while ordinary JS is stuck.
       // Parsing and output stay in the observer; no inspector listener is opened.
       Object.defineProperty(globalThis, captureSymbol, { configurable: true, value: capture });
     }
@@ -80,20 +130,26 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
   return {
     sample(stall?: { startedAt: number; endedAt: number; task?: string }): string | undefined {
       const kernelSummary = kernel?.take(stall) ?? "";
-      if (disabled || !active || (!stall && performance.now() - startedAt < WINDOW_MS)) {
+      const stacks =
+        stall && interruptSamples.length
+          ? interruptSamples.filter(({ at }) => at >= stall.startedAt && at <= stall.endedAt)
+          : [];
+      interruptSamples.length = 0;
+      if (!stall && performance.now() - startedAt < WINDOW_MS) {
         return undefined;
       }
       try {
-        const snapshot = capture();
-        if (!stall || !snapshot) {
-          return undefined;
+        const snapshot = active ? capture() : undefined;
+        if (stall && snapshot) {
+          return formatStallProfile(snapshot.windows, stall, packageRoot, kernelSummary);
         }
-        return formatStallProfile(snapshot.windows, stall, packageRoot, kernelSummary);
       } catch {
         stopProfile();
         warn("stall flight recorder unavailable: profiler-capture-failed");
-        return undefined;
       }
+      return stall && (kernelSummary || stacks.length)
+        ? formatStallProfile([], stall, packageRoot, kernelSummary, stacks)
+        : undefined;
     },
     stop() {
       kernel?.stop();

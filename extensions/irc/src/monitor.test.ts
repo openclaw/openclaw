@@ -12,6 +12,7 @@ import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { ircPlugin } from "./channel.js";
 import { onIrcTestLine, startIrcTestServer } from "./irc-server.test-support.js";
 import { monitorIrcProvider } from "./monitor.js";
 import { getIrcRuntime, setIrcRuntime } from "./runtime.js";
@@ -533,6 +534,37 @@ describe("irc monitor reconnect", () => {
 });
 
 describe("irc monitor inbound target", () => {
+  it.for(["allowlist", "open"] as const)(
+    "honors an empty channel sender list over wildcard and account senders with %s group policy",
+    async (groupPolicy, { signal }) => {
+      await withIngressQueue(async (ingressQueue, resources) => {
+        const core = installMonitorRuntime();
+        const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+        const server = await resources.server(startMonitorServer());
+        await resources.monitor({
+          config: monitorConfig(server.port, "bot", {
+            groupPolicy,
+            groupAllowFrom: ["*"],
+            groups: {
+              "*": { allowFrom: ["*"], requireMention: false },
+              "#ops": { allowFrom: [], requireMention: false },
+            },
+          }),
+        });
+
+        const denied = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#ops");
+        await withinTest(denied, signal);
+        expect(dispatch).not.toHaveBeenCalled();
+
+        const allowed = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#other");
+        await withinTest(allowed, signal);
+        expect(dispatch).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
   it("maps a channel with a colonless body through the monitor boundary", async () => {
     await withIngressQueue(async (ingressQueue, resources) => {
       const debug = vi.fn();
@@ -564,6 +596,51 @@ describe("irc monitor inbound target", () => {
       const diagnostics = JSON.stringify(debug.mock.calls);
       expect(diagnostics).not.toContain("hello");
       expect(diagnostics).not.toContain(noticeText);
+    });
+  });
+
+  it("applies per-sender tool limits to turns that arrive through the monitor", async ({
+    signal,
+  }) => {
+    await withIngressQueue(async (ingressQueue, resources) => {
+      const core = installMonitorRuntime();
+      const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+      const server = await resources.server(startMonitorServer());
+      const config = monitorConfig(server.port, "bot", {
+        ...openInboundConfig,
+        groups: {
+          "#openclaw": {
+            requireMention: false,
+            tools: { deny: ["browser"] },
+            toolsBySender: {
+              "*": { deny: ["canary__*"] },
+              "id:owner!ident@example.org": { deny: ["gateway"] },
+            },
+          },
+        },
+      });
+      await resources.monitor({ config });
+
+      const policies: Record<string, unknown> = {};
+      for (const nick of ["member", "owner"]) {
+        const completed = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#openclaw", false, nick);
+        await withinTest(completed, signal);
+        const ctx = dispatch.mock.calls.at(-1)?.[0].ctx;
+        expect(ctx).toMatchObject({ SenderName: nick, SenderId: `${nick}!ident@example.org` });
+        // Resolve through the plugin hook core consults, using the sender facts the monitor produced.
+        policies[nick] = ircPlugin.groups?.resolveToolPolicy?.({
+          cfg: config as never,
+          groupId: ctx?.GroupSubject,
+          senderId: ctx?.SenderId,
+          senderName: ctx?.SenderName,
+        });
+      }
+
+      expect(policies).toEqual({
+        member: { deny: ["canary__*"] },
+        owner: { deny: ["gateway"] },
+      });
     });
   });
 

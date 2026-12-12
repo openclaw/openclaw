@@ -38,7 +38,6 @@ import { PANEL_HOSTED_TABS_CHANGE_EVENT } from "./panel-hosted-tabs.ts";
 
 registerLinkReaderEnglish();
 
-const HISTORY_LIMIT = 30;
 export const LINK_READER_TAB_LIMIT = 10;
 
 /** Browser-style, memory-only tabs and connection-scoped document authority. */
@@ -62,10 +61,12 @@ export function createLinkReaderPanel(
     activeId: null,
   };
   let refreshRequested = false;
+  let retryTrigger: HTMLButtonElement | undefined;
   let nextTabId = 0;
   let requestAbort: AbortController | null = null;
   let recoveryScope: string | undefined;
   let returnFocus: HTMLElement | null = null;
+  let entryTrigger: HTMLElement | undefined;
   let scrollContent = false;
   let focusAddress = false;
   const dockLayout = createDockLayout({
@@ -128,6 +129,9 @@ export function createLinkReaderPanel(
     }
     if (props.embedded && !props.presented) {
       abortRequest();
+      if (props.mobile) {
+        returnFocus = null;
+      }
     }
     const previousReaders = changed.get("readers");
     const readersChanged =
@@ -159,17 +163,12 @@ export function createLinkReaderPanel(
         if (!current) {
           return props.readers.length > 0 ? [tab] : [];
         }
-        if (!resolveLinkReaderTarget(current.href, props.readers)) {
+        tab.target = resolveLinkReaderTarget(current.href, props.readers);
+        if (tab.target?.reader !== current.reader) {
           setTabView(tab, { status: "idle" });
-          return [];
         }
-        tab.history = tab.history.flatMap((entry) => {
-          const resolved = resolveLinkReaderTarget(entry.href, props.readers);
-          return resolved ? [resolved] : [];
-        });
-        tab.index = tab.history.findIndex((entry) => entry.href === current.href);
-        if (tabTarget(tab)?.reader !== current.reader) {
-          setTabView(tab, { status: "idle" });
+        if (!tab.target) {
+          return [];
         }
         tab.reloadPending = true;
         return [tab];
@@ -259,6 +258,13 @@ export function createLinkReaderPanel(
     if (!panelPresented()) {
       return;
     }
+    if (entryTrigger && content) {
+      const trigger = entryTrigger;
+      entryTrigger = undefined;
+      if (trigger === host.ownerDocument.activeElement) {
+        content.focus({ preventScroll: true });
+      }
+    }
     if (focusAddress) {
       focusAddress = false;
       address?.focus();
@@ -282,6 +288,11 @@ export function createLinkReaderPanel(
     }
     requestAbort?.abort();
     requestAbort = null;
+    entryTrigger = undefined;
+    retryTrigger = undefined;
+    if (active?.view.status === "error") {
+      delete active.view.retrying;
+    }
     if (active?.view.status === "loading") {
       active.view = { status: "idle" };
     }
@@ -329,8 +340,7 @@ export function createLinkReaderPanel(
     abortRequest();
     const tab: ReaderTab = {
       id: "link-reader-tab-" + ++nextTabId,
-      history: target ? [target] : [],
-      index: target ? 0 : -1,
+      target: target ?? null,
       view: { status: "idle" },
       reloadPending: false,
     };
@@ -382,8 +392,7 @@ export function createLinkReaderPanel(
     const previous = tabTarget(tab);
     if (previous?.href !== target.href) {
       abortRequest();
-      tab.history = [...tab.history.slice(0, tab.index + 1), target].slice(-HISTORY_LIMIT);
-      tab.index = tab.history.length - 1;
+      tab.target = target;
       if (!previous || targetKey(previous) !== targetKey(target)) {
         setTabView(tab, { status: "idle" });
       }
@@ -430,20 +439,24 @@ export function createLinkReaderPanel(
       return;
     }
     if (target) {
-      const existing =
-        detail?.newTab !== false
-          ? state.tabs.find((tab) => {
-              const current = tabTarget(tab);
-              return current && targetKey(current) === targetKey(target);
-            })
-          : undefined;
+      const existing = state.tabs.find((tab) => {
+        const current = tabTarget(tab);
+        return current && targetKey(current) === targetKey(target);
+      });
       if (existing) {
         selectHostedTab(existing.id);
         navigate(target);
-      } else if (detail?.newTab === false || (activeTab() && !currentTarget())) {
+      } else if (activeTab() && !currentTarget()) {
         navigate(target);
       } else {
         createTab(target);
+      }
+      if (
+        props.embedded &&
+        (detail?.activation === "touch" || (props.mobile && detail?.activation === "keyboard")) &&
+        detail.trigger instanceof HTMLElement
+      ) {
+        entryTrigger = detail.trigger;
       }
     } else if (!activeTab()) {
       createTab();
@@ -469,22 +482,14 @@ export function createLinkReaderPanel(
     }
     returnFocus = null;
   }
-  function refreshDocument(): void {
-    abortRequest();
-    refreshRequested = true;
-    publish();
-  }
-  function goHistory(offset: number): void {
-    const tab = activeTab();
-    if (!tab || tab.index + offset < 0 || tab.index + offset >= tab.history.length) {
+  function refreshDocument(trigger?: HTMLButtonElement): void {
+    const view = activeTab()?.view;
+    if (refreshRequested || (view?.status === "error" && view.retrying)) {
       return;
     }
     abortRequest();
-    tab.index += offset;
-    setTabView(tab, { status: "idle" });
-    state.urlDraft = currentTarget()?.href ?? "";
-    state.invalidUrl = false;
-    scrollContent = true;
+    retryTrigger = trigger;
+    refreshRequested = true;
     publish();
   }
   function commitUrl(event: Event): void {
@@ -532,6 +537,8 @@ export function createLinkReaderPanel(
     const generation = client.connectionGeneration;
     const requestRecoveryScope = client.recoveryScope;
     const previous = tab.view.status === "ready" ? tab.view : undefined;
+    const focusedRetry = retryTrigger;
+    retryTrigger = undefined;
     if (section && (!previous || previous.refreshing || previous.sections[section] !== "idle")) {
       return;
     }
@@ -544,6 +551,8 @@ export function createLinkReaderPanel(
       if (previous) {
         previous.refreshing = true;
         previous.message = undefined;
+      } else if (tab.view.status === "error") {
+        tab.view.retrying = true;
       } else {
         tab.view = { status: "loading" };
       }
@@ -650,6 +659,9 @@ export function createLinkReaderPanel(
                 tab.view === next,
             )
           : undefined;
+        if (focusedRetry === host.ownerDocument.activeElement) {
+          elements(tab.id).content?.focus({ preventScroll: true });
+        }
         setTabView(tab, next);
         if (next.sections.files && previous?.detail.files) {
           void loadDetail("files");
@@ -704,7 +716,6 @@ export function createLinkReaderPanel(
     handleToggleRequest,
     closePanel,
     refresh: refreshDocument,
-    goHistory,
     commitUrl,
     requestSection,
     editUrl(value: string) {

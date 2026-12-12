@@ -9,7 +9,6 @@ import SwiftUI
 final class GatewayConnectionController {
     struct AutoConnectSuppressionLease {
         fileprivate let generation: UInt64
-        fileprivate let previousAutoReconnectEnabled: Bool
         fileprivate let restoresAutoReconnect: Bool
         fileprivate let suspendedConfig: GatewayConnectConfig?
     }
@@ -33,8 +32,14 @@ final class GatewayConnectionController {
     }
 
     private(set) var gateways: [GatewayDiscoveryModel.DiscoveredGateway] = []
-    private(set) var discoveryStatusText: String = "Idle"
-    private(set) var discoveryDebugLog: [GatewayDiscoveryModel.DebugLogEntry] = []
+    var discoveryStatusText: String {
+        self.discovery.statusText
+    }
+
+    var discoveryDebugLog: [GatewayDiscoveryModel.DebugLogEntry] {
+        self.discovery.debugLog
+    }
+
     private(set) var pendingTrustPrompt: TrustPrompt?
     let operatorFleet = GatewayOperatorFleet()
     @ObservationIgnored lazy var ingress = GatewayIngressController { [weak self] origin in
@@ -49,13 +54,13 @@ final class GatewayConnectionController {
     private var localNetworkAccessRequested: Bool
     private(set) var currentScenePhase: ScenePhase = .inactive
     private var didAutoConnect = false
-    private var pendingServiceResolvers: [String: BonjourServiceResolver<(host: String, port: Int)>] = [:]
+    private var pendingServiceResolvers: [UUID: BonjourServiceResolver<(host: String, port: Int)>] = [:]
     private var pendingTrustConnect: GatewayPendingTrustConnect?
     private var preconnectRetryContext: PreconnectRetryContext?
     private var trustProbeGeneration: UInt64 = 0
     private var connectAttemptGeneration: UInt64 = 0
     private var autoConnectSuppression: AutoConnectSuppressionLease?
-    @ObservationIgnored private var pendingAutoConnectTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var pendingAutoConnectTask: Task<Void, Never>?
     @ObservationIgnored var operatorFleetReconcileTask: Task<Void, Never>?
     private var pendingAutoConnectGeneration: UInt64?
     @ObservationIgnored private var pendingAutoConnectSuppressionGeneration: UInt64?
@@ -107,13 +112,13 @@ final class GatewayConnectionController {
             self.ingress = ingress
         }
 
-        GatewaySettingsStore.bootstrapPersistence()
         Self.migrateLegacyDeviceAuth()
         let defaults = UserDefaults.standard
         self.discovery.setDebugLoggingEnabled(defaults.bool(forKey: "gateway.discovery.debugLogs"))
 
         self.updateFromDiscovery()
         self.observeDiscovery()
+        self.observeGatewayRegistration()
 
         if self.discoveryEnabled, self.localNetworkAccessRequested {
             self.discovery.start()
@@ -151,7 +156,7 @@ final class GatewayConnectionController {
                 endpoint.port,
                 GatewaySetupRouteProbeBudget.tcpConnectTimeoutSeconds,
                 "ai.openclaw.gateway.setup-route-\(index)")
-            if reachable {
+            if reachable == .reachable {
                 return link.selectingEndpoint(endpoint)
             }
         }
@@ -340,7 +345,7 @@ final class GatewayConnectionController {
         defer { self.finishConnectAttempt(connectAttempt.suppressionLease) }
         self.requestLocalNetworkAccess(reason: "connect_manual", allowAutoReconnect: false)
         guard let resolvedPort, let stableID
-        else { return .failed(String(localized: "This paired gateway has an invalid saved endpoint.")) }
+        else { return .failed(GatewayFailureText.checkAddress) }
         self.preconnectRetryContext = PreconnectRetryContext(
             target: .manual(
                 host: host,
@@ -428,9 +433,9 @@ final class GatewayConnectionController {
                 pendingConnect: pendingTrustConnect,
                 isSetupCodeOrigin: isSetupCodeOrigin)
             { return trustResult }
+            expectedFingerprint = GatewayTLSStore.loadFingerprint(stableID: stableID)
         }
 
-        expectedFingerprint = setupFingerprint ?? GatewayTLSStore.loadFingerprint(stableID: stableID)
         let tlsParams = resolvedUseTLS
             ? GatewayTLSParams(
                 required: true,
@@ -594,12 +599,12 @@ extension GatewayConnectionController {
     @discardableResult
     func switchToGateway(stableID: String) async -> ConnectionAttemptResult {
         guard let stableID = GatewayStableIdentifier.exact(stableID) else {
-            return .failed(String(localized: "This paired gateway is no longer available."))
+            return .failed(GatewayFailureText.hostUnavailable)
         }
         guard let entry = GatewaySettingsStore.loadGatewayRegistry().entries.first(where: {
             GatewayStableIdentifier.matches($0.stableID, stableID)
         }) else {
-            return .failed(String(localized: "This paired gateway is no longer available."))
+            return .failed(GatewayFailureText.hostUnavailable)
         }
         return await self.connectRegisteredGateway(entry, allowManualFallback: false, activate: true)
     }
@@ -621,10 +626,10 @@ extension GatewayConnectionController {
         switch entry.kind {
         case .manual:
             guard let host = entry.host, let port = entry.port else {
-                return .failed(String(localized: "This paired gateway has an invalid saved endpoint."))
+                return .failed(GatewayFailureText.checkAddress)
             }
             if activate, !GatewaySettingsStore.setActiveGateway(stableID: entry.stableID) {
-                return .failed(String(localized: "Could not save the active gateway selection."))
+                return .failed(GatewayFailureText.couldntSwitch)
             }
             return await self.connectManual(
                 host: host,
@@ -644,12 +649,10 @@ extension GatewayConnectionController {
                         activate: true,
                         admissionCheckpoint: admissionCheckpoint)
                 }
-                return .failed(String(
-                    format: String(localized: "%@ is not currently discoverable on this network."),
-                    entry.name))
+                return .failed(GatewayFailureText.notFound(entry.name))
             }
             if activate, !GatewaySettingsStore.setActiveGateway(stableID: entry.stableID) {
-                return .failed(String(localized: "Could not save the active gateway selection."))
+                return .failed(GatewayFailureText.couldntSwitch)
             }
             return await self.connectDiscoveredGateway(
                 gateway,
@@ -681,8 +684,14 @@ extension GatewayConnectionController {
     }
 
     private func performForgetGateway(stableID: String) async -> Bool {
-        cancelOperatorFleetReconcile()
-        do { try await self.ingress.forget(stableID: stableID) } catch { return false }
+        guard let appModel, await appModel.stageChatOfflineDataRemoval(gatewayID: stableID) else { return false }
+        self.cancelOperatorFleetReconcile()
+        do {
+            try await self.ingress.forget(stableID: stableID)
+        } catch {
+            appModel.cancelChatOfflineDataRemoval(gatewayID: stableID)
+            return false
+        }
         self.operatorFleet.stop(stableID: stableID)
         if GatewayStableIdentifier.matches(self.pendingConnectionStableID, stableID) ||
             GatewayStableIdentifier.matches(self.preconnectRetryContext?.stableID, stableID)
@@ -701,15 +710,8 @@ extension GatewayConnectionController {
                 preservingPendingConnectAttempt: hasDifferentPendingTarget)
             self.appModel?.focusChatSession(nil)
         }
-        if shouldDisconnect, let appModel = self.appModel {
+        if shouldDisconnect {
             await appModel.waitForGatewaySessionResetIfNeeded()
-        }
-        // Stage before touching pairing metadata. A crash is reconciled from
-        // the registry: still registered cancels, absent commits the erasure.
-        guard let appModel,
-              await appModel.stageChatOfflineDataRemoval(gatewayID: stableID)
-        else {
-            return false
         }
         guard GatewaySettingsStore.removeGatewayRegistryEntry(stableID: stableID) else {
             appModel.cancelChatOfflineDataRemoval(gatewayID: stableID)
@@ -737,6 +739,7 @@ extension GatewayConnectionController {
             ShareGatewayRelaySettings.clearConfig()
         }
 
+        IOSShareSuggestion.forget(gateway: stableID)
         Self.clearDeviceAuthTokens(gatewayID: stableID)
         _ = appModel.commitChatOfflineDataRemoval(gatewayID: stableID)
         return true
@@ -789,11 +792,12 @@ extension GatewayConnectionController {
     private func beginAutoConnectSuppression(restoresAutoReconnect: Bool) -> AutoConnectSuppressionLease {
         let lease = AutoConnectSuppressionLease(
             generation: self.connectAttemptGeneration &+ 1,
-            previousAutoReconnectEnabled: self.autoConnectSuppression?.previousAutoReconnectEnabled ??
-                self.appModel?.gatewayAutoReconnectEnabled ?? false,
             restoresAutoReconnect: self.autoConnectSuppression?.restoresAutoReconnect == true || restoresAutoReconnect,
+            // Teardown resets the phases, so a node-paused route records nothing to restore. A
+            // user-disconnected route has no config. An operator-only pause (scope approval) restores.
             suspendedConfig: self.autoConnectSuppression?.suspendedConfig ??
-                (restoresAutoReconnect ? self.appModel?.activeGatewayConnectConfig : nil))
+                (restoresAutoReconnect && self.appModel?.connection.node.pausedProblem == nil
+                    ? self.appModel?.activeGatewayConnectConfig : nil))
         self.connectAttemptGeneration &+= 1
         self.preconnectRetryContext = nil
         self.autoConnectSuppression = lease
@@ -805,16 +809,11 @@ extension GatewayConnectionController {
         // A dismissed older target must not release suppression owned by its replacement.
         guard self.autoConnectSuppression?.generation == lease.generation else { return }
         self.clearAutoConnectSuppression(generation: lease.generation)
-        if lease.restoresAutoReconnect {
-            let currentPreference = UserDefaults.standard.bool(forKey: "gateway.autoconnect")
-            if lease.previousAutoReconnectEnabled,
-               currentPreference,
-               let suspendedConfig = lease.suspendedConfig
-            {
-                self.appModel?.resumeGatewayAfterTargetReview(suspendedConfig)
-                return
-            }
-            self.appModel?.gatewayAutoReconnectEnabled = lease.previousAutoReconnectEnabled && currentPreference
+        // Restore only by reapplying the suspended route. Otherwise reconnectAllowed stays as target
+        // review or a later user Disconnect left it.
+        if UserDefaults.standard.bool(forKey: "gateway.autoconnect"), let suspendedConfig = lease.suspendedConfig {
+            self.appModel?.resumeGatewayAfterTargetReview(suspendedConfig)
+            return
         }
         self.attemptAutoReconnectIfNeeded()
     }
@@ -929,7 +928,7 @@ extension GatewayConnectionController {
             return
         }
         let lease = self.cancelPendingConnectionAttempts()
-        self.appModel?.gatewayStatusText = "Offline"
+        self.appModel?.setGatewayConnectionProgress(nil)
         if lease.restoresAutoReconnect {
             self.resumeAutoConnect(after: lease)
         } else {
@@ -959,7 +958,7 @@ extension GatewayConnectionController {
         GatewayDiagnostics.log(
             "gateway tls pin replaced stableID=\(stableID) "
                 + "old=\(problem.tlsExpectedFingerprint ?? "unknown") new=\(fingerprint)")
-        appModel?.gatewayStatusText = "Gateway certificate updated. Reconnecting…"
+        appModel?.gatewayStatusText = "Gateway certificate updated."
         if let retry = self.currentPreconnectRetry,
            GatewayStableIdentifier.matches(retry.stableID, stableID)
         {
@@ -1006,8 +1005,6 @@ extension GatewayConnectionController {
     private func updateFromDiscovery(allowAutoConnect: Bool = true) {
         let newGateways = self.discovery.gateways
         self.gateways = newGateways
-        self.discoveryStatusText = self.discovery.statusText
-        self.discoveryDebugLog = self.discovery.debugLog
         self.updateLastDiscoveredGateway(from: newGateways)
         self.scheduleOperatorFleetReconcile()
         if allowAutoConnect {
@@ -1018,8 +1015,6 @@ extension GatewayConnectionController {
     private func observeDiscovery() {
         withObservationTracking {
             _ = self.discovery.gateways
-            _ = self.discovery.statusText
-            _ = self.discovery.debugLog
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -1034,6 +1029,8 @@ extension GatewayConnectionController {
         guard !self.didAutoConnect else { return }
         guard let appModel else { return }
         guard appModel.gatewayServerName == nil else { return }
+        // Reapplying the active config restarts a paused route; only the user leaves a pause.
+        guard !appModel.connection.isPaused else { return }
 
         let defaults = UserDefaults.standard
         guard defaults.bool(forKey: "gateway.autoconnect") else { return }
@@ -1161,7 +1158,7 @@ extension GatewayConnectionController {
 
     private func attemptAutoReconnectIfNeeded() {
         guard let appModel else { return }
-        guard appModel.gatewayAutoReconnectEnabled else { return }
+        guard appModel.canAutoReconnect else { return }
         guard self.autoConnectSuppression == nil else { return }
         // Avoid starting duplicate connect loops while a prior config is active.
         guard appModel.activeGatewayConnectConfig == nil else { return }
@@ -1228,7 +1225,7 @@ extension GatewayConnectionController {
         // An explicit target owns suppression until its queued handoff exits. Otherwise a
         // foreground reconnect can replace it while reset or permission work is suspended.
         self.pendingAutoConnectSuppressionGeneration = suppressionGeneration
-        appModel.setGatewayConnectionProgress(reconnecting: false)
+        appModel.setGatewayConnectionProgress(.connecting)
         let task = Task { [weak self, weak appModel] in
             guard let self, let appModel else { return }
             @MainActor func isCurrent() -> Bool {
@@ -1238,7 +1235,7 @@ extension GatewayConnectionController {
             @MainActor func canRetryAutomatically() -> Bool {
                 guard !userInitiated, isCurrent(),
                       appModel.activeGatewayConnectConfig == nil,
-                      appModel.gatewayAutoReconnectEnabled,
+                      appModel.canAutoReconnect,
                       UserDefaults.standard.bool(forKey: "gateway.autoconnect"),
                       UserDefaults.standard.string(forKey: "node.instanceId") == instanceID,
                       let automaticGateway, let active = GatewaySettingsStore.activeGatewayEntry(),
@@ -1292,13 +1289,6 @@ extension GatewayConnectionController {
                 let nodeOptions = await self.makeConnectOptions(
                     deviceAuthGatewayID: GatewaySettingsStore.authenticationOwnerID(routeStableID: gatewayStableID),
                     allowStoredDeviceAuth: allowStoredDeviceAuth)
-                // Permission reads above can suspend long enough for a model-owned reconnect reset
-                // to start, so close the reset barrier again immediately before the synchronous apply.
-                await appModel.waitForGatewaySessionResetIfNeeded()
-                guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
-                guard self.admitSetupLifetime(authOverride, stableID: gatewayStableID, generation: generation)
-                else { return }
-                guard ingressAuthorization?.isCurrent() != false else { throw GatewayExternalAuthorizationError() }
                 let cfg = GatewayConnectConfig(
                     url: url,
                     stableID: gatewayStableID,
@@ -1307,7 +1297,17 @@ extension GatewayConnectionController {
                     bootstrapToken: bootstrapToken,
                     password: password,
                     nodeOptions: nodeOptions,
-                    ingressAuthorization: ingressAuthorization)
+                    ingressAuthorization: ingressAuthorization,
+                    personalTailscaleAuthentication: GatewaySettingsStore.usesPersonalTailscaleAuthentication(
+                        stableID: gatewayStableID))
+                let sidebar = await appModel.loadConfirmedSidebar(switchingTo: cfg)
+                // Permission reads above can suspend long enough for a model-owned reconnect reset
+                // to start, so close the reset barrier again immediately before the synchronous apply.
+                await appModel.waitForGatewaySessionResetIfNeeded()
+                guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
+                guard self.admitSetupLifetime(authOverride, stableID: gatewayStableID, generation: generation)
+                else { return }
+                guard ingressAuthorization?.isCurrent() != false else { throw GatewayExternalAuthorizationError() }
                 // Only the actual Gateway handoff consumes this receipt. Browser and TLS
                 // waits must retain it so retries cannot outlive the original setup code.
                 authOverride?.markHandedOff()
@@ -1317,6 +1317,7 @@ extension GatewayConnectionController {
                     cfg,
                     forceReconnect: forceReconnect,
                     expectedGeneration: generation)
+                appModel.confirmedSidebarDrawer?.restoreConfirmedSidebar(sidebar, appModel: appModel)
                 self.scheduleOperatorFleetReconcile()
             } catch {
                 guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
@@ -1338,14 +1339,16 @@ extension GatewayConnectionController {
         let generation = self.trustProbeGeneration
         self.pendingTrustConnect = nil
         self.pendingTrustPrompt = nil
-        let reachable = await self.tcpReachabilityProbe(
+        let tcp = await self.tcpReachabilityProbe(
             host,
             port,
             GatewayTLSFingerprintProbeBudget.tcpConnectTimeoutSeconds,
             queueLabel)
         guard !Task.isCancelled, self.trustProbeGeneration == generation else { return nil }
-        guard reachable else {
-            return .failure(.endpointUnreachable)
+        switch tcp {
+        case .reachable: break
+        case .refused: return .failure(.endpointRefused)
+        case .unreachable: return .failure(.endpointUnreachable)
         }
         let result = await self.tlsFingerprintProbe(url)
         guard !Task.isCancelled, self.trustProbeGeneration == generation else { return nil }
@@ -1360,9 +1363,7 @@ extension GatewayConnectionController {
         isSetupCodeOrigin: Bool = false) async
         -> ConnectionAttemptResult?
     {
-        self.appModel?.beginGatewayPreconnectVerification(
-            stableID: pendingConnect.stableID,
-            statusText: "Verifying gateway TLS fingerprint…")
+        self.appModel?.beginGatewayPreconnectVerification(stableID: pendingConnect.stableID)
         guard let probeResult = await self.probeTLSFingerprint(
             host: host,
             port: port,
@@ -1388,7 +1389,7 @@ extension GatewayConnectionController {
                 fingerprintSha256: fp,
                 isManual: pendingConnect.isManual,
                 attemptGeneration: pendingConnect.suppressionLease.generation)
-            self.appModel?.awaitGatewayTrustDecision()
+            self.appModel?.setGatewayConnectionProgress(.awaitingTrust)
             return .accepted
         case let .failure(failure):
             let problem = self.tlsProbeFailureProblem(failure, host: host, port: port)
@@ -1424,9 +1425,7 @@ extension GatewayConnectionController {
                 activeConfig?.hasSameConnectionInputs(as: $0.config) == true
         } == true
         let generation = appModel.beginGatewayConnectAttempt()
-        let shouldRestoreActiveConfig = appModel.gatewayAutoReconnectEnabled &&
-            !appModel.gatewayPairingPaused &&
-            appModel.lastGatewayProblem?.pauseReconnect != true &&
+        let shouldRestoreActiveConfig = appModel.canAutoReconnect &&
             (inheritedRestoration || appModel.hasGatewaySessionResetInFlight)
         self.pendingGatewayRestoration = if shouldRestoreActiveConfig, let activeConfig {
             GatewayRestoration(config: activeConfig, generation: generation, replacementStableID: targetStableID)
@@ -1461,10 +1460,7 @@ extension GatewayConnectionController {
             {
                 return
             }
-            guard appModel.gatewayAutoReconnectEnabled,
-                  !appModel.gatewayPairingPaused,
-                  appModel.lastGatewayProblem?.pauseReconnect != true
-            else { return }
+            guard appModel.canAutoReconnect else { return }
             self.pendingGatewayRestoration = nil
             appModel.applyGatewayConnectConfig(restoration.config, expectedGeneration: generation)
         }
@@ -1489,7 +1485,9 @@ extension GatewayConnectionController {
             return await serviceEndpointResolver(endpoint)
         }
         guard case let .service(name, type, domain, _) = endpoint else { return nil }
-        let key = "\(domain)|\(type)|\(name)"
+        // One resolver per call: callers resolving the same service at once (Settings connect and
+        // the background fleet) each keep their resolver alive until it finishes.
+        let key = UUID()
         return await withCheckedContinuation { continuation in
             let resolver = BonjourServiceResolver(
                 name: name,
@@ -1529,9 +1527,7 @@ extension GatewayConnectionController {
             useTLS: true,
             contextPath: contextPath)
         else { return .failed(String(localized: "Failed to build the gateway URL.")) }
-        self.appModel?.beginGatewayPreconnectVerification(
-            stableID: stableID,
-            statusText: "Verifying gateway TLS fingerprint…")
+        self.appModel?.beginGatewayPreconnectVerification(stableID: stableID)
         guard let probeResult = await self.probeTLSFingerprint(
             host: host,
             port: port,

@@ -20,6 +20,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  formatUnsupportedVideoReferenceInputError,
   normalizeVideoGenerationDuration,
   type GeneratedVideoAsset,
   type VideoGenerationProvider,
@@ -31,6 +32,14 @@ import { resolveFalHttpRequestConfig } from "./http-config.js";
 const DEFAULT_FAL_QUEUE_BASE_URL = "https://queue.fal.run";
 const DEFAULT_FAL_VIDEO_MODEL = "fal-ai/minimax/video-01-live";
 const HEYGEN_VIDEO_AGENT_MODEL = "fal-ai/heygen/v2/video-agent";
+const HEYGEN_VIDEO_AGENT_LABEL = "HeyGen Video Agent";
+const PROMPT_ONLY_VIDEO_MODELS = [DEFAULT_FAL_VIDEO_MODEL, HEYGEN_VIDEO_AGENT_MODEL];
+const PROMPT_ONLY_CONTROLS = {
+  supportsAspectRatio: false,
+  supportsResolution: false,
+  supportsSize: false,
+  supportsAudio: false,
+};
 const SEEDANCE_2_TEXT_IMAGE_VIDEO_MODELS = [
   "bytedance/seedance-2.0/fast/text-to-video",
   "bytedance/seedance-2.0/fast/image-to-video",
@@ -149,22 +158,21 @@ function isFalSeedance2Model(model: string): boolean {
 }
 
 function isFalPromptOnlyVideoModel(model: string): boolean {
-  const normalizedModel = normalizeLowercaseStringOrEmpty(model);
-  return (
-    normalizedModel === DEFAULT_FAL_VIDEO_MODEL || normalizedModel === HEYGEN_VIDEO_AGENT_MODEL
-  );
+  return PROMPT_ONLY_VIDEO_MODELS.includes(normalizeLowercaseStringOrEmpty(model));
 }
 
 function resolveFalVideoModelCapabilities(
   model: string,
 ): VideoGenerationProviderCapabilities | undefined {
+  if (normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL) {
+    return {
+      generate: PROMPT_ONLY_CONTROLS,
+      imageToVideo: { enabled: false },
+      videoToVideo: { enabled: false },
+    };
+  }
   const unsupported = isFalPromptOnlyVideoModel(model)
-    ? {
-        supportsAspectRatio: false,
-        supportsResolution: false,
-        supportsSize: false,
-        supportsAudio: false,
-      }
+    ? PROMPT_ONLY_CONTROLS
     : isFalSeedance2Model(model)
       ? undefined
       : { supportsAudio: false };
@@ -257,9 +265,6 @@ function buildFalVideoRequestBody(
         ? toImageDataUrl({ buffer: input.buffer, mimeType: input.mimeType })
         : undefined);
   }
-  // MiniMax Live on fal currently documents prompt + optional image_url only.
-  // Keep the default model conservative so queue requests do not hang behind
-  // unsupported knobs such as duration/resolution/aspect-ratio overrides.
   if (isFalPromptOnlyVideoModel(model)) {
     return requestBody;
   }
@@ -271,6 +276,16 @@ function validateFalVideoReferenceInputs(req: VideoGenerationRequest, model: str
   const imageCount = req.inputImages?.length ?? 0;
   const videoCount = req.inputVideos?.length ?? 0;
   const audioCount = req.inputAudios?.length ?? 0;
+  if (normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL) {
+    const error = formatUnsupportedVideoReferenceInputError({
+      label: HEYGEN_VIDEO_AGENT_LABEL,
+      inputImageCount: imageCount,
+      inputVideoCount: videoCount,
+    });
+    if (error) {
+      throw new Error(error);
+    }
+  }
   if (isFalSeedance2ReferenceModel(model)) {
     for (const [count, max, label] of [
       [imageCount, SEEDANCE_REFERENCE_MAX_IMAGES, "reference images"],
@@ -330,13 +345,15 @@ function buildFalVideoModeCapabilities(models: readonly string[]) {
 }
 
 export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
+  const promptOnlyCatalogEntry = {
+    capabilities: { generate: { maxVideos: 1, ...PROMPT_ONLY_CONTROLS } },
+  };
   return {
     id: "fal",
     label: "fal",
     defaultModel: DEFAULT_FAL_VIDEO_MODEL,
     models: [
-      DEFAULT_FAL_VIDEO_MODEL,
-      HEYGEN_VIDEO_AGENT_MODEL,
+      ...PROMPT_ONLY_VIDEO_MODELS,
       ...SEEDANCE_2_VIDEO_MODELS,
       "fal-ai/kling-video/v2.1/master/text-to-video",
       "fal-ai/wan/v2.2-a14b/text-to-video",
@@ -344,6 +361,10 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
     ],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
     resolveModelCapabilities: ({ model }) => resolveFalVideoModelCapabilities(model),
+    catalogByModel: {
+      [DEFAULT_FAL_VIDEO_MODEL]: promptOnlyCatalogEntry,
+      [HEYGEN_VIDEO_AGENT_MODEL]: { ...promptOnlyCatalogEntry, label: HEYGEN_VIDEO_AGENT_LABEL },
+    },
     capabilities: {
       generate: buildFalVideoModeCapabilities(SEEDANCE_2_VIDEO_MODELS),
       imageToVideo: {

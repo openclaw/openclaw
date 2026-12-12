@@ -286,6 +286,29 @@ export function resolveHint(data: Snapshot, hint: string, withdrawn: Set<string>
   return found.size > 1 ? { id: null, reason: "ambiguous" } : inferSubject(data, hint, withdrawn);
 }
 
+/** The exact ID tokens and name lookups that can affect inference for this text. */
+function subjectMentions(text: string) {
+  return {
+    ids: [...new Set(text.match(ID_TOKEN_RE) ?? [])],
+    names: nameCandidates(text).map((c) => Object.assign(c, { query: shedOpener(c.query) })),
+  };
+}
+
+/** Compare the exact IDs and name lookups available to the original inference. */
+export function historicalInferenceKey(text: string) {
+  const { ids, names } = subjectMentions(text);
+  if (!ids.length && !names.length) {
+    return null;
+  }
+  return [
+    ids,
+    names.map(({ query, sentenceStart }) => [
+      ids.includes(query) ? query : query.toLowerCase().replace(/\s+/gu, " "),
+      sentenceStart,
+    ]),
+  ];
+}
+
 /**
  * Name the page a claim is about from its own text: exactly one current
  * entity page must be named (by ID, title or alias) and no other real name may
@@ -295,11 +318,12 @@ export function resolveHint(data: Snapshot, hint: string, withdrawn: Set<string>
  */
 export function inferSubject(data: Snapshot, text: string, withdrawn: Set<string>): InferResult {
   const pageIds = new Set(data.records.filter((r) => r.kind === "page").map((r) => r.id));
+  const mentions = subjectMentions(text);
   const candidates = [
-    ...[...new Set(text.match(ID_TOKEN_RE) ?? [])]
+    ...mentions.ids
       .filter((token) => pageIds.has(token))
       .map((query) => ({ query, sentenceStart: undefined })),
-    ...nameCandidates(text).map((c) => Object.assign(c, { query: shedOpener(c.query) })),
+    ...mentions.names,
   ];
   const resolved = new Set<string>(),
     misses: StrictMiss[] = [];

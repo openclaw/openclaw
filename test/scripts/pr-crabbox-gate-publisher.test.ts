@@ -595,6 +595,8 @@ describe("Crabbox gate publisher boundary", () => {
       });
       const proof = runPhase(values, "proof", { runCrabbox });
       await stopStarted.promise;
+      const runArgs = runCrabbox.mock.calls.find(([input]) => input.args[0] === "run")![0].args;
+      expect(runArgs[runArgs.indexOf("--min-memory-mib") + 1]).toBe("16384");
       const homes = runCrabbox.mock.calls.map(([input]) => input.env.HOME);
       expect(new Set(homes).size).toBe(1);
       expect(existsSync(homes[0]!)).toBe(true);
