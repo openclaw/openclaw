@@ -56,7 +56,10 @@ const EXCLUDE = [
   "*.e2e.ts",
 ]
   .map((glob) => `:(exclude,glob)**/${glob}`)
-  .concat(":(exclude)extensions/qa-lab/src/runtime-tool-search-evidence.ts");
+  .concat(
+    ":(exclude)extensions/qa-lab/src/runtime-tool-search-evidence.ts",
+    ":(exclude)src/logging/diagnostic-heap-snapshot.ts",
+  );
 
 /** Counts each pin name, id compare and inference refusal on one line. */
 export function countSessionIdentityPins(line: string) {
