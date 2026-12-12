@@ -859,7 +859,9 @@ extension OpenClawChatViewModel {
         switch evt.stream {
         case "assistant":
             if let text = evt.data["text"]?.value as? String {
-                self.liveRunStateByRunID[evt.runId, default: ChatLiveRunState()].hasAgentAssistantText = true
+                if self.liveRunStateByRunID[evt.runId]?.hasAgentAssistantText != true {
+                    self.liveRunStateByRunID[evt.runId, default: ChatLiveRunState()].hasAgentAssistantText = true
+                }
                 self.updateActiveSessionRunWithoutChatSnapshot(false)
                 if evt.data["itemId"]?.value as? String == "cli-assistant:\(evt.runId)" {
                     self.updateCLIAssistantText(text, runID: evt.runId)
