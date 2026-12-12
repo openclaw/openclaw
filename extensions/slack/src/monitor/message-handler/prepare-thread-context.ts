@@ -19,7 +19,7 @@ import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
 import type { SlackMediaResult } from "../media-types.js";
 import { resolveSlackThreadHistory, type SlackThreadStarter } from "../thread.js";
-import { formatSlackUnavailableMedia } from "./prepare-content.js";
+import { formatSlackUnavailableMedia, resolveSlackUserMentions } from "./prepare-content.js";
 import { createSlackHistoryMediaResolver } from "./prepare-room-history.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
@@ -347,10 +347,16 @@ export async function resolveSlackThreadContextData(params: {
                 });
               },
             });
+      const historyBody = (entry: SlackThreadStarter) =>
+        entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text;
       let remainingMessageIds: Set<string | undefined> | undefined;
       if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
         const { filterAnsweredChannelHistory } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
+        const { render } = await resolveSlackUserMentions(
+          visibleThreadHistory.map(historyBody),
+          (id) => params.ctx.resolveUserName(id, params.eventScope),
+        );
         const remaining = await filterAnsweredChannelHistory({
           agentId: params.agentId,
           sessionKey: params.sessionKey,
@@ -359,8 +365,7 @@ export async function resolveSlackThreadContextData(params: {
             sender: entry.userId ?? entry.botId ?? "",
             messageId: entry.ts,
             timestamp: resolveSlackTimestampMs(entry.ts),
-            body:
-              entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text,
+            body: render(historyBody(entry)),
           })),
         });
         remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
@@ -394,14 +399,10 @@ export async function resolveSlackThreadContextData(params: {
         const msgSenderName = isCurrentBot
           ? "Bot (this assistant)"
           : (msgUser?.name ?? (historyMsg.botId ? `Bot (${historyMsg.botId})` : "Unknown"));
-        const historyBody =
-          historyMsg.ts === currentBotRootTs && threadStarterBody
-            ? threadStarterBody
-            : historyMsg.text;
         if (resolveHistoryMedia && historyMsg.ts !== currentBotRootTs) {
           threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
         }
-        const msgWithId = `${historyBody}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
+        const msgWithId = `${historyBody(historyMsg)}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
         const formatted = formatInboundEnvelope({
           channel: "Slack",
           from: `${msgSenderName} (${role})`,

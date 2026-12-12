@@ -1365,7 +1365,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             },
       );
       const rootText = mpim ? "starter from mpim" : "starter topic";
-      const followUpText = mpim ? "mpim follow-up" : "user follow-up";
+      const followUpText = historyKind === "answered-window" ? "ask <@U2>" : "user follow-up";
       if (!mpim && historyKind !== "unchanged-window") {
         const target = {
           agentId: "main",
@@ -1377,7 +1377,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           ...target,
           message: {
             role: "user",
-            content: followUpText,
+            content: historyKind === "answered-window" ? "ask <@U2> (Alice)" : followUpText,
             timestamp: now,
             __openclaw: { transport: { channel: "slack", messageId: `${threadNumber}.800` } },
           },
