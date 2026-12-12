@@ -29,11 +29,13 @@ import { CompilerInputSnapshot } from "../../scripts/lib/compiler-input-snapshot
 import * as liveGatewayDistFence from "../../scripts/lib/live-gateway-dist-fence.mts";
 import { createManagedCommandInvocation } from "../../scripts/lib/managed-child-process.mts";
 import { TSDOWN_UNIFIED_DTS_CONFIG_GROUPS } from "../../scripts/lib/tsdown-config-groups.mts";
+import { shouldBuildWorkerDeployBundle } from "../../scripts/lib/worker-deploy-build-plugin.mts";
 import { cleanTsdownOutputRoots } from "../../scripts/tsdown-build.mts";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
 } from "../../src/infra/runtime-worker-url.js";
+import { resolveGitUpdateCommandEnv } from "../../src/infra/update-runner-git-commands.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { runNodeMain } from "./run-node-boundary.test-support.js";
@@ -328,6 +330,24 @@ describe("resolveBuildAllSteps", () => {
       workerFlag("full", { ...optOut, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" }),
     ).toBeUndefined();
     expect(workerFlag("runtime", optOut)).toBeUndefined();
+  });
+
+  it("keeps the worker deploy bundle for managed Git updates that inherit a local opt-out", () => {
+    // The managed Git updater starts its candidate build from the shared update environment
+    // owner, which defaults the declaration skip on. That alone would let `pnpm build` treat
+    // the build as runtime-only and honor an inherited OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE=0,
+    // silently dropping files the release needs. The owner must pin the bundle on.
+    const managedEnv = resolveGitUpdateCommandEnv({
+      ...process.env,
+      OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "0",
+    });
+    const tsdownStep = resolveBuildAllSteps("full", managedEnv).find(
+      ({ label }) => label === "tsdown",
+    );
+    const effectiveEnv = { ...managedEnv, ...tsdownStep?.env };
+    expect(shouldBuildWorkerDeployBundle(effectiveEnv)).toBe(true);
+    // The declaration-skip default is preserved, so only the bundle is pinned.
+    expect(effectiveEnv.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD).toBe("1");
   });
 
   it("rebuilds UI after runtime cleanup without reusing stale build metadata", () => {

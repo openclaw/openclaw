@@ -167,7 +167,15 @@ export function resolveGitUpdateCommandEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   // Ordinary updates need runnable artifacts; immutable releases own their build policy.
-  return { ...env, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD ?? "1" };
+  // A managed release must also ship the sealed worker deploy bundle: `pnpm build` treats a
+  // runtime-only build (declaration skip on) as allowed to omit it, so an inherited local
+  // opt-out (`OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE=0`) would otherwise strip it. Pin it on
+  // here so the updater's environment cannot drop files the release needs at run time.
+  return {
+    ...env,
+    OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD ?? "1",
+    OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "1",
+  };
 }
 
 export function resolveBuildEnv(env: NodeJS.ProcessEnv, buildCacheRoot: string): NodeJS.ProcessEnv {
