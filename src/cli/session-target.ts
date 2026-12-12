@@ -20,7 +20,7 @@ import {
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.js";
 import { normalizeAgentIdStrict, parseAgentSessionKey } from "../routing/session-key.js";
-import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
+import { expectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { parseSessionTargetInput, SessionTargetParseError } from "./session-ref.js";
 
 export type SessionTargetGateway = Pick<
@@ -93,12 +93,10 @@ function shapeTargetError(
     error.message.includes("invalid sessions.resolve params:") &&
     error.message.includes("unexpected property 'shortId'")
   ) {
-    const msg = `This gateway predates short-link resolution; pass the full session key. ${sessionsListHint(gatewayUrl)}`;
-    return new ExpectedCliError({ message: msg, humanOutput: msg, machineOutput: msg });
+    return expectedCliError(`This gateway predates short-link resolution; pass the full session key. ${sessionsListHint(gatewayUrl)}`);
   }
   if (error instanceof GatewayStoredDeviceAuthUnavailableError && gatewayUrl) {
-    const msg = `No stored device auth for ${gatewayUrl}. Pass --token or --password once, approve the pairing request in that gateway's Control UI (Settings > Devices), then retry.`;
-    return new ExpectedCliError({ message: msg, humanOutput: msg, machineOutput: msg });
+    return expectedCliError(`No stored device auth for ${gatewayUrl}. Pass --token or --password once, approve the pairing request in that gateway's Control UI (Settings > Devices), then retry.`);
   }
   if (!(error instanceof Error)) {
     return new Error(String(error));
@@ -112,8 +110,7 @@ function shapeTargetError(
     error.gatewayCode === "INVALID_REQUEST" &&
     error.message.includes("No session found")
   ) {
-    const msg = `${error.message}\n${sessionsListHint(gatewayUrl)}`;
-    return new ExpectedCliError({ message: msg, humanOutput: msg, machineOutput: msg });
+    return expectedCliError(`${error.message}\n${sessionsListHint(gatewayUrl)}`);
   }
   const failure = classifyGatewayConnectFailure({
     ...(error instanceof GatewayClientRequestError ? { details: error.details } : {}),
@@ -121,8 +118,7 @@ function shapeTargetError(
     message: error.message,
   });
   if (failure.kind === "identity-proxy") {
-    const msg = `${failure.userMessage}\n${failure.remediation}`;
-    return new ExpectedCliError({ message: msg, humanOutput: msg, machineOutput: msg });
+    return expectedCliError(`${failure.userMessage}\n${failure.remediation}`);
   }
   if (failure.kind === "unreachable") {
     const effectiveGatewayUrl =
@@ -136,8 +132,7 @@ function shapeTargetError(
     const tailscaleHint = hostname.endsWith(".ts.net")
       ? " For this .ts.net host, check that Tailscale is connected and the gateway is reachable on your tailnet."
       : "";
-    const msg = `${error.message}\nCould not reach gateway ${displayGatewayUrl}. Check whether the gateway is down and whether its tailnet or SSH tunnel is reachable.${tailscaleHint}`;
-    return new ExpectedCliError({ message: msg, humanOutput: msg, machineOutput: msg });
+    return expectedCliError(`${error.message}\nCould not reach gateway ${displayGatewayUrl}. Check whether the gateway is down and whether its tailnet or SSH tunnel is reachable.${tailscaleHint}`);
   }
   return failure.remediation ? new Error(`${failure.userMessage}\n${failure.remediation}`) : error;
 }
