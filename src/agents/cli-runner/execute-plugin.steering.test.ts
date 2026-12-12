@@ -12,6 +12,7 @@ import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import type { ReplyOperationRunState } from "../../auto-reply/reply/reply-operation-run-state.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
 import { resolveFollowupRunToolAuthorityFingerprintAsync } from "../../auto-reply/reply/reply-tool-authority.test-support.js";
+import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
 import { createMockTypingController } from "../../auto-reply/reply/test-helpers.js";
 import { createTypingSignaler } from "../../auto-reply/reply/typing-mode.js";
 import {
@@ -31,6 +32,8 @@ import {
   beginReplyMessageInjectionTarget,
   captureCurrentReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.message-injection.js";
+import * as joinObservation from "../../sessions/session-controller.message-join-observation.js";
+import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { steerSessionControllerOperation } from "../../sessions/session-controller.steer.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -38,6 +41,7 @@ import {
   createTestUserTurnTranscriptTarget,
   readTranscriptMessages,
 } from "../../sessions/user-turn-transcript.test-support.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -411,6 +415,7 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
     const root = state.workspaceDir;
     const requesterKey = "agent:main:dashboard:coordinator";
     const childKey = "agent:main:subagent:claude-child";
+    openOpenClawAgentDatabase({ agentId: "main" });
     const config: OpenClawConfig = { tools: { exec: { security: "full", ask: "off" } } };
     const { context } = await createExecution({ config, timeoutMs: 30_000 });
     const { params } = context;
@@ -448,17 +453,21 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
       sessionKey: childKey,
       spawnedBy: requesterKey,
       requesterOrigin,
+      messageProvider: "webchat",
+      messageChannel: "webchat",
       workspaceDir: root,
       cwd: root,
       replyOperation: operation,
     });
     context.workspaceDir = root;
     context.cwd = root;
+    const observe = vi.spyOn(joinObservation, "captureReplyMessageJoinObservation");
     // Same binding CLI preparation gives a direct child turn.
     using callerAuthority = captureCliRunToolAuthority(params, {
       agentId: "main",
       workspaceDir: root,
       cwd: root,
+      agentDir: root,
     });
     const { fingerprint } = await callerAuthority.bindQuestions(
       { provider: params.provider, model: context.modelId },
@@ -529,11 +538,85 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
       });
     try {
       await ready.promise;
+      const continueAs = async (operatorProfileId: string) => {
+        const delivery = prepareSteeringDelivery({ agentId: "main", assertCurrent() {} });
+        try {
+          const join = await prepareReplyMessageContinuation({
+            target: expectDefined(captureCurrentReplyMessageInjectionTarget(childKey), "target"),
+            delivery,
+            assertCurrent() {},
+            input: {
+              kind: "continuation",
+              caller: {
+                sessionKey: childKey,
+                operatorAuthority: createTestOperatorAuthority({
+                  ...operatorAuthority,
+                  profileId: operatorProfileId,
+                }),
+                messageProvider: "webchat",
+                originatingChannel: "webchat",
+                spawnedBy: requesterKey,
+                senderIsOwner: false,
+                disableTools: false,
+                inputProvenance: { kind: "external_user" },
+              },
+              config,
+              executionSelection: observe.mock.results[0]?.value.executionSelection,
+              selectedRoute: { provider: params.provider, model: context.modelId },
+              fallbackAvailability: { kind: "none_configured", source: "inherited" },
+            },
+          });
+          if (join.kind === "prepared") {
+            join.release();
+          }
+          return join;
+        } finally {
+          delivery.release();
+        }
+      };
+      expect((await continueAs("owner")).kind).toBe("prepared");
+      expect((await continueAs("guest")).kind).toBe("unsupported");
       await expect(steer("guidance")).resolves.toMatchObject({ status: "accepted" });
       expect(await readInputs()).toEqual(["initial", "guidance"]);
       await expect(
         steer("other human", { ...requesterOrigin, operatorProfileId: "guest" }),
       ).resolves.toMatchObject({ status: "rejected", reason: "requester_origin_mismatch" });
+      const participant = (allowCollaborativeSteering: boolean) =>
+        steerSessionControllerOperation({
+          operation,
+          text: "participant",
+          abortOnUnconfirmedTranscript: false,
+          options: {
+            isInboundUserMessage: true,
+            allowCollaborativeSteering,
+            steeringMode: "all",
+            debounceMs: 0,
+            waitForTranscriptCommit: true,
+            toolAuthorityOverlay: {
+              sessionKey: childKey,
+              messageProvider: "webchat",
+              originatingChannel: "webchat",
+              operatorAuthority: createTestOperatorAuthority({
+                ...operatorAuthority,
+                profileId: "guest",
+              }),
+              senderId: "guest",
+              senderIsOwner: false,
+              disableTools: false,
+              traceAuthorized: false,
+              inputProvenance: { kind: "external_user" },
+            },
+            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+              input: {
+                text: "participant",
+                idempotencyKey: `participant-${allowCollaborativeSteering}`,
+              },
+              target: createTestUserTurnTranscriptTarget({ sessionKey: childKey, sessionId }),
+            }),
+          },
+        });
+      const refused = { status: "rejected", reason: "tool_authority_mismatch" };
+      expect([await participant(true), await participant(false)]).toMatchObject([refused, refused]);
       await expect(
         steer("other policy", requesterOrigin, {
           ...config,

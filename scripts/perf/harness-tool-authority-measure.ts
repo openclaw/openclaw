@@ -191,6 +191,7 @@ async function workload(
           agentId: "main",
           workspaceDir: input.run.workspaceDir,
           cwd: input.run.workspaceDir,
+          agentDir: "/synthetic/agent",
         });
         const bound = await owner.bindQuestions(route, () => authority);
         fingerprint ??= bound.fingerprint;

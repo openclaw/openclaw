@@ -87,6 +87,7 @@ export type RunCliAgentParams = Pick<
   sessionEntry?: SessionEntry;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
+  authProfileIdSource?: "auto" | "user";
   /** Start a fresh CLI process so per-turn MCP authority is reloaded from this run. */
   disableCliLiveSession?: boolean;
   /**

@@ -86,6 +86,7 @@ type ReplyMessageInjectionOwner = {
   readonly backendIdentity: object;
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
+  readonly continuationRequesterPrincipalKey?: string;
   /** One concrete attachment lifetime; reusing a backend handle cannot revive its receipts. */
   readonly admissionIdentity: object;
   acceptParticipant?(participant: ReplyTurnParticipantInput): void;

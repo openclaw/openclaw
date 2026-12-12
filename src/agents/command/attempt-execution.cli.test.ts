@@ -1409,6 +1409,7 @@ describe("CLI attempt execution", () => {
     profiles: () => Parameters<typeof saveTestAuthProfiles>[1];
     order?: NonNullable<OpenClawConfig["auth"]>["order"];
     expectedProfile?: string;
+    expectedSource?: "auto" | "user";
     error?: RegExp;
   }>([
     {
@@ -1422,6 +1423,7 @@ describe("CLI attempt execution", () => {
       }),
       order: { "google-gemini-cli": ["google-gemini-cli:user@example.test"] },
       expectedProfile: "google-gemini-cli:user@example.test",
+      expectedSource: "auto",
     },
     {
       name: "forwards pinned canonical Google API-key profiles to Google models routed through Gemini CLI",
@@ -1430,6 +1432,7 @@ describe("CLI attempt execution", () => {
         "google:api-key": createApiKeyCredential("google", "gemini-api-key"),
       }),
       expectedProfile: "google:api-key",
+      expectedSource: "user",
     },
     {
       name: "rejects incompatible pinned profiles before selecting another CLI identity",
@@ -1454,8 +1457,9 @@ describe("CLI attempt execution", () => {
       }),
       order: { google: ["google:api-key"] },
       expectedProfile: "google:api-key",
+      expectedSource: "auto",
     },
-  ])("$name", async ({ entry, profiles, order, expectedProfile, error }) => {
+  ])("$name", async ({ entry, profiles, order, expectedProfile, expectedSource, error }) => {
     const sessionKey = "agent:main:direct:gemini-cli-auth";
     const sessionEntry = makeSessionEntry("openclaw-session-gemini", entry);
     const sessionStore = error
@@ -1487,6 +1491,7 @@ describe("CLI attempt execution", () => {
       expect(firstRunCliAgentArg()).toMatchObject({
         provider: "google-gemini-cli",
         authProfileId: expectedProfile,
+        authProfileIdSource: expectedSource,
       });
     }
   });
