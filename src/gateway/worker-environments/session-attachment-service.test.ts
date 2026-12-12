@@ -1,9 +1,14 @@
+import { once } from "node:events";
+import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { WebSocket, WebSocketServer } from "ws";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { listenLoopback } from "../../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement as awaitBlocked } from "../../../test/helpers/promise.js";
 import { createEnteredGate as barrier } from "../../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -15,16 +20,26 @@ import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabases } from "../../state/openclaw-agent-db-lifecycle.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import {
+  createCoreGatewayMethodDescriptors,
+  createGatewayMethodRegistry,
+} from "../methods/registry.js";
 import { createGatewayPortalService } from "../portals/portal-service.js";
+import { requestText } from "../portals/portal.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { handleGatewayRequest } from "../server-methods.js";
 import {
   environmentsSessionHandlers,
   resolveSessionEnvironmentCaller,
 } from "../server-methods/environments.session.js";
 import { portalHandlers } from "../server-methods/portals.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
+import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { makeGatewayClient } from "../server-request-context.test-support.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { createSessionRowProjection } from "../session-row-projection.js";
 import { createWorkerNodePortalCarrier } from "./portal-node-carrier.js";
 import {
   fakePortalBroker,
@@ -147,9 +162,49 @@ it("admits the actual plugin RPC through ambient run authority", async () => {
   });
 });
 
-it("opens a portal through ambient plugin authority", async () => {
-  const { attachment } = await create();
+it("binds an admitted plugin preview to its configured conversation and dedicated attachment", async () => {
+  const previewIdentity = {
+    ...identity,
+    sessionKey: "agent:main:portal-preview",
+    sessionId: "portal-preview",
+  };
+  const creator = ensureProfileForEmail("preview-owner@example.test");
+  const outsider = ensureProfileForEmail("preview-outsider@example.test");
+  state.config.gateway = {
+    roles: {
+      default: "preview",
+      definitions: {
+        preview: { sessions: { others: "none" }, agents: "*", scopes: ["operator.write"] },
+      },
+    },
+  };
+  replaceSessionEntrySync(
+    { ...scope(), sessionKey: previewIdentity.sessionKey },
+    {
+      sessionId: previewIdentity.sessionId,
+      updatedAt: 1,
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: creator.id },
+    },
+  );
+  await service.stop();
+  makeService(
+    {
+      supportedExecutionModes: ["worker-turn", "remote-exec"],
+      provision: async () => ({
+        leaseId: "portal-lease",
+        node: { deviceId: "portal-node" },
+        sharedHost: false,
+      }),
+    },
+    { ensureNodeWorkerBundle: async () => structuredClone(support.BOOTSTRAP_RECEIPT) },
+  );
+  const { attachment } = await create(previewIdentity);
   const { environmentId, ownerEpoch } = attachment;
+  const target = http.createServer((_req, res) => res.end("attached application"));
+  const websocket = new WebSocketServer({ server: target });
+  websocket.on("connection", (socket) => socket.on("message", (data) => socket.send(data)));
+  const port = Number(new URL(await listenLoopback(target)).port);
   const portalService = createGatewayPortalService({
     httpBindHosts: ["127.0.0.1"],
     httpServers: [],
@@ -157,26 +212,112 @@ it("opens a portal through ambient plugin authority", async () => {
   const closeConnection = vi.fn(async () => {});
   const openNodePortal = vi
     .spyOn(service, "openNodePortal")
-    .mockImplementation(async () => ({ connect: vi.fn(), close: closeConnection }));
+    .mockImplementation(async (portalRequest) => ({
+      connect: async (assertCurrent, touch) => {
+        assertCurrent?.();
+        await touch?.();
+        const socket = net.connect({ host: "127.0.0.1", port: portalRequest.remotePort });
+        await once(socket, "connect");
+        return socket;
+      },
+      close: closeConnection,
+    }));
   const { context } = createRpc({}, { portalService, broadcast: vi.fn() });
-  const open = async (target: string, port: number) => {
-    const rpc = createRpc({ environmentId: target, port }, {}, "portal.open", context);
-    await rpc.invoke();
-    return rpc.respond.mock.calls[0]?.[0];
+  const projection = await createSessionRowProjection({
+    cfg: state.config,
+    getConfig: () => state.config,
+    modelCatalog: [],
+  });
+  bindSessionRowProjection(context, () => projection);
+  await projection.ensureMaterialized();
+  const registry = createGatewayMethodRegistry(createCoreGatewayMethodDescriptors(portalHandlers));
+  const open = async (selected: string) => {
+    const rpc = createRpc({ environmentId: selected, port }, {}, "portal.open", context);
+    await handleGatewayRequest({
+      ...rpc.options,
+      req: { ...rpc.options.req, params: rpc.options.params },
+      methodRegistry: registry,
+    });
+    return rpc.respond.mock.calls[0];
+  };
+  const operatorOpen = async (profileId: string, selected = environmentId) => {
+    const respond = vi.fn();
+    await handleGatewayRequest({
+      req: {
+        type: "req",
+        id: "profile-preview",
+        method: "portal.session.open",
+        params: { sessionKey: previewIdentity.sessionKey, environmentId: selected, port },
+      },
+      context,
+      client: createOperatorClient({ profileId, scopes: ["operator.write"] }),
+      isWebchatConnect: () => false,
+      respond,
+      methodRegistry: registry,
+    });
+    return respond.mock.calls[0];
   };
   try {
     await runAsCaller(
       async () => {
-        expect(await open(environmentId, 3000)).toBe(true);
+        expect((await open("worker:another-conversation"))?.[0]).toBe(false);
+        state.config.tools = { deny: ["portal"] };
+        expect((await open(environmentId))?.[0]).toBe(false);
+        state.config.tools = { profile: "messaging", alsoAllow: ["portal"] };
+        expect(openNodePortal).not.toHaveBeenCalled();
+        const response = await open(environmentId);
+        expect(response?.[0], JSON.stringify(response?.[2])).toBe(true);
         expect(portalService.listWorkerPortals(environmentId, ownerEpoch)).toHaveLength(1);
-        expect(await open("worker:another-conversation", 3000)).toBe(false);
+        const opened = portalService.list()[0]!;
+        expect(await requestText(opened.publicUrl)).toMatchObject({ status: 401 });
+        expect(await requestText(opened.url!)).toMatchObject({
+          status: 200,
+          body: "attached application",
+        });
+        const socket = new WebSocket(opened.url!.replace(/^http/, "ws"));
+        await once(socket, "open");
+        socket.send("preview echo");
+        expect((await once(socket, "message"))[0].toString()).toBe("preview echo");
+        socket.close();
+        await once(socket, "close");
         expect(openNodePortal).toHaveBeenCalledTimes(1);
         expect(closeConnection).not.toHaveBeenCalled();
       },
-      { gatewayContextResolver: () => context },
+      { ...previewIdentity, gatewayContextResolver: () => context, assertToolAllowed: () => {} },
     );
+    await runAsCaller(async () => expect((await open(environmentId))?.[0]).toBe(false), {
+      ...previewIdentity,
+      gatewayContextResolver: () => context,
+      assertToolAllowed: () => {
+        throw new Error("Captured policy denies portal");
+      },
+    });
+    expect(openNodePortal).toHaveBeenCalledTimes(1);
+    expect((await operatorOpen(outsider.id))?.[0]).toBe(false);
+    expect((await operatorOpen(creator.id, "worker:another-conversation"))?.[0]).toBe(false);
+    state.config.tools = { deny: ["portal"] };
+    expect((await operatorOpen(creator.id))?.[0]).toBe(false);
+    state.config.tools = { profile: "messaging", alsoAllow: ["portal"] };
+    const owned = await operatorOpen(creator.id);
+    expect(owned?.[0], JSON.stringify(owned?.[2])).toBe(true);
+    expect(await requestText(owned?.[1].url)).toMatchObject({
+      status: 200,
+      body: "attached application",
+    });
+    expect(openNodePortal).toHaveBeenCalledTimes(2);
   } finally {
     await portalService.closeAll();
+    projection.dispose();
+    for (const socket of websocket.clients) {
+      socket.terminate();
+    }
+    await new Promise<void>((resolve) => {
+      websocket.close(() => resolve());
+    });
+    target.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      target.close(() => resolve());
+    });
   }
 });
 

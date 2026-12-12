@@ -11,6 +11,13 @@ read_when:
 
 Portals expose a development server running on the Gateway host or a node-backed cloud worker to the operator's browser. They proxy HTTP and WebSockets for live reload and appear in **Control UI → Portals**.
 
+Opening an arbitrary Gateway-host port requires admin authority and a configured
+tool policy that allows `portal`. A conversation preview uses that conversation's
+access, tool policy, and attached worker. An `environmentId` alone doesn't grant
+access. API callers use `portal.session.open` with the conversation's `sessionKey`
+and `environmentId`; a refused worker target never falls back to the Gateway host.
+Explicit permanent portals still open from Gateway configuration.
+
 ## Quick start
 
 Ask the agent to open a portal:

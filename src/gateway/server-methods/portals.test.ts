@@ -3,6 +3,7 @@ import type {
   PortalOpenResult,
   PortalSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCoreOperatorGatewayMethodScope } from "../methods/core-method-policy.js";
 import type { GatewayPortalService } from "../portals/portal-service.js";
 import { requestText, usePortalHarness } from "../portals/portal.test-support.js";
@@ -38,7 +39,11 @@ function createService(overrides: Partial<GatewayPortalService>): GatewayPortalS
   };
 }
 
-function harness(service?: GatewayPortalService, scopes = ["operator.write"]) {
+function harness(
+  service?: GatewayPortalService,
+  scopes = ["operator.admin"],
+  config: OpenClawConfig = { tools: { profile: "full" } },
+) {
   const broadcast = vi.fn();
   const invoke = async (method: keyof typeof portalHandlers, params: Record<string, unknown>) => {
     const respond = vi.fn();
@@ -46,7 +51,7 @@ function harness(service?: GatewayPortalService, scopes = ["operator.write"]) {
       params,
       respond,
       client: { connect: { scopes } } as never,
-      context: { portalService: service, broadcast } as never,
+      context: { portalService: service, broadcast, getRuntimeConfig: () => config } as never,
     } as never);
     return respond;
   };
@@ -63,6 +68,50 @@ function expectFailure(response: ReturnType<typeof vi.fn>, error: Record<string,
 
 describe("portal gateway methods", () => {
   const { target, makeService } = usePortalHarness();
+
+  it("admits Gateway-host opens through owner authority and configured portal policy", async () => {
+    const { service } = makeService();
+    for (const [scopes, tools] of [
+      [["operator.write"], { profile: "full" }],
+      [["operator.admin"], { profile: "messaging" }],
+      [["operator.admin"], { profile: "full", deny: ["portal"] }],
+      [["operator.admin"], { profile: "full", deny: ["group:ui"] }],
+      [["operator.admin"], { allow: ["exec"] }],
+      [["operator.admin"], { gatewayPolicy: { allow: ["portal"], actions: { portal: ["list"] } } }],
+    ] satisfies Array<[string[], NonNullable<OpenClawConfig["tools"]>]>) {
+      const response = await harness(service, scopes, { tools }).invoke("portal.open", {
+        port: target.port,
+      });
+      expect(response.mock.calls[0]?.[0]).toBe(false);
+      expect(service.list()).toEqual([]);
+    }
+    const owner = harness(service, ["operator.admin"], {
+      tools: { profile: "messaging", alsoAllow: ["portal"] },
+    });
+    const response = await owner.invoke("portal.open", { port: target.port });
+    expect(response.mock.calls[0]?.[0]).toBe(true);
+    const opened = service.list()[0]!;
+    expect(await requestText(opened.publicUrl)).toMatchObject({ status: 401 });
+    expect(await requestText(opened.url!)).toMatchObject({ status: 200, body: "target" });
+    await harness(service, ["operator.write"], { tools: { deny: ["portal"] } }).expectSuccess(
+      "portal.close",
+      { id: opened.id },
+      { closed: true },
+    );
+  });
+
+  it("refuses an environment ID without conversation authority and never opens the host", async () => {
+    const { service } = makeService();
+    const response = await harness(service).invoke("portal.open", {
+      port: target.port,
+      environmentId: "someone-elses-worker",
+    });
+    expectFailure(response, {
+      code: "FORBIDDEN",
+      message: expect.stringContaining("portal.session.open"),
+    });
+    expect(service.list()).toEqual([]);
+  });
 
   it.each(["%s", " %s ", "%s\n"])("closes a live portal with id %j", async (pattern) => {
     const { service, httpServers } = makeService();

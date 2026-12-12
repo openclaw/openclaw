@@ -27,6 +27,8 @@ const SENTENCES = {
     "I did not start this request. This automation runs on the computer running OpenClaw, but your role requires a sandbox. Create an agent-turn automation in a sandboxed session.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
+  "portal-session-required":
+    "I did not start this request. An environment ID does not grant access to its conversation. Open the preview from its conversation, or call portal.session.open with that conversation's sessionKey and environmentId.",
   "channel-access-ended":
     "I did not start this request. The sender no longer has access to this channel. Review the channel access settings, then ask the sender to send it again.",
   "owner-removed":

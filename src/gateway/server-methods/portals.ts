@@ -6,14 +6,24 @@ import {
   validatePortalListParams,
   validatePortalOpenParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../../agents/conversation-tool-policy-pipeline.js";
+import { assertGatewayToolActionAllowed } from "../../agents/gateway-tool-policy.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
+import { admitGatewayPortalOpen, readGatewayRequestAdmission } from "../operator-admission.js";
+import { OperatorRefusalError } from "../operator-refusal.js";
 import { ADMIN_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
 import {
   createPortalOperations,
   redactPortalSummary,
   type GatewayPortalService,
 } from "../portals/portal-service.js";
+import { captureSessionPortalTarget } from "../worker-environments/session-portal-target.js";
+import { captureSessionEnvironmentToolPolicy } from "./environments.session-tool-policy.js";
 import { resolveSessionEnvironmentCaller } from "./environments.session.js";
 import { broadcastPortalChange, sessionPortalHandlers } from "./portals.session.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
@@ -32,23 +42,73 @@ async function portalOperations(
   options: GatewayRequestHandlerOptions,
   service: GatewayPortalService,
   environmentId?: string,
+  opening = false,
 ) {
+  const runtime = options.client?.internal?.agentRuntimeIdentity;
+  const ambient = options.client?.internal?.syntheticClient
+    ? getGatewayToolCallerIdentity()
+    : undefined;
+  const toolCaller =
+    options.client?.internal?.agentToolCaller ??
+    runtime ??
+    (ambient?.operationalRunInstance ? ambient : undefined);
   if (!environmentId) {
+    if (opening) {
+      const admission = readGatewayRequestAdmission(options.client);
+      admitGatewayPortalOpen(admission, {
+        kind: "gateway-host",
+        isToolAllowed: () => {
+          if (toolCaller) {
+            captureSessionEnvironmentToolPolicy(
+              options,
+              {
+                identity: toolCaller,
+                assertCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
+              },
+              "portal",
+            ).assertAllowed();
+            return true;
+          }
+          return isConversationToolAllowed(
+            resolveConversationCapabilityProfile({
+              config: options.context.getRuntimeConfig(),
+              senderIsOwner: admission.grant.owner,
+              operatorAuthority: null,
+              pluginMetadataSnapshot: getGatewayPluginMetadataSnapshot(),
+            }),
+            "portal",
+          );
+        },
+      });
+    }
     return { operations: createPortalOperations(service), release() {} };
   }
   const { context } = options;
+  if (opening) {
+    admitGatewayPortalOpen(readGatewayRequestAdmission(options.client), {
+      kind: "attached-environment",
+      hasSessionToolCaller: Boolean(toolCaller),
+    });
+  }
   const environments = context.workerEnvironmentService;
   if (!environments) {
     throw new Error("Conversation environments are unavailable");
   }
   const caller = await resolveSessionEnvironmentCaller(options);
   try {
-    const binding = environments.findSessionAttachment(caller.identity);
+    const target = opening
+      ? captureSessionPortalTarget(environments, caller.identity, environmentId)
+      : undefined;
+    if (opening) {
+      captureSessionEnvironmentToolPolicy(options, caller, "portal").assertAllowed();
+    }
+    const binding = target?.binding ?? environments.findSessionAttachment(caller.identity);
     if (!binding || binding.environmentId !== environmentId) {
       throw new Error("Portal environment is not attached to this conversation");
     }
     const assertCurrent = () => {
       caller.assertCurrent();
+      target?.assertCurrent();
       environments.assertSessionAttachment(binding);
     };
     assertCurrent();
@@ -68,10 +128,11 @@ async function portalOperations(
           });
           return {
             ...connection,
+            ...(target ? { ownerSignal: target.signal } : {}),
             connect: () =>
               connection.connect(
-                () => environments.assertSessionAttachment(binding),
-                () => environments.touchSessionAttachment(binding),
+                target?.assertCurrent ?? (() => environments.assertSessionAttachment(binding)),
+                target?.touch ?? (() => environments.touchSessionAttachment(binding)),
               ),
           };
         },
@@ -87,6 +148,7 @@ async function mutatePortal(
   options: GatewayRequestHandlerOptions,
   environmentId: string | undefined,
   mutate: (portals: ReturnType<typeof createPortalOperations>) => Promise<unknown>,
+  opening = false,
 ) {
   const service = requirePortalService(options.context, options.respond);
   if (!service) {
@@ -94,7 +156,10 @@ async function mutatePortal(
   }
   let scope: Awaited<ReturnType<typeof portalOperations>> | undefined;
   try {
-    scope = await portalOperations(options, service, environmentId);
+    if (opening) {
+      assertGatewayToolActionAllowed("portal", "open", options.context.getRuntimeConfig());
+    }
+    scope = await portalOperations(options, service, environmentId, opening);
     const result = await mutate(scope.operations);
     broadcastPortalChange(options.context, service);
     options.respond(true, result, undefined);
@@ -102,7 +167,10 @@ async function mutatePortal(
     options.respond(
       false,
       undefined,
-      errorShape(ErrorCodes.UNAVAILABLE, error instanceof Error ? error.message : String(error)),
+      errorShape(
+        error instanceof OperatorRefusalError ? ErrorCodes.FORBIDDEN : ErrorCodes.UNAVAILABLE,
+        error instanceof Error ? error.message : String(error),
+      ),
     );
   } finally {
     scope?.release();
@@ -149,7 +217,12 @@ export const portalHandlers: GatewayRequestHandlers = {
     },
   ),
   "portal.open": defineValidatedGatewayMethod("portal.open", validatePortalOpenParams, (options) =>
-    mutatePortal(options, options.params.environmentId, (portals) => portals.open(options.params)),
+    mutatePortal(
+      options,
+      options.params.environmentId,
+      (portals) => portals.open(options.params),
+      true,
+    ),
   ),
   "portal.close": defineValidatedGatewayMethod(
     "portal.close",
