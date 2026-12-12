@@ -272,7 +272,9 @@ it.each(
       { state: "cached", enabled: false },
       { state: "campaign", enabled: true },
     ] as const
-  ).flatMap((scenario) => (["git", "unknown"] as const).map((kind) => ({ ...scenario, kind }))),
+  ).flatMap((scenario) =>
+    (["git", "unknown"] as const).map((kind) => Object.assign({}, scenario, { kind })),
+  ),
 )("retains unavailable configless $kind observation ($state)", async ({ state, enabled, kind }) => {
   const failed = createDevGitStatus({ branch: null, upstream: null, fetchOk: null });
   const observed: UpdateCheckResult = {
