@@ -94,18 +94,30 @@ describe("resolveMediaToolLocalRoots", () => {
 
   it.each([
     { name: "host reads allowed", fsPolicy: { workspaceOnly: false }, allowed: true },
+    {
+      name: "admitted read denied",
+      fsPolicy: { workspaceOnly: false },
+      mediaHostReadAllowed: false,
+      allowed: false,
+    },
     { name: "workspace only", fsPolicy: { workspaceOnly: true }, allowed: false },
     { name: "no policy", fsPolicy: undefined, allowed: false },
-  ])("admits host files read may open ($name)", async ({ fsPolicy, allowed }) => {
-    const hostDir = tempDirs.make("openclaw-host-image-");
-    const imagePath = path.join(hostDir, "screenshot.png");
-    await fs.writeFile(imagePath, "png");
-    const { resolvedPath, localRoots } = await resolveReference(imagePath, { fsPolicy });
-    const access = assertLocalMediaAllowed(expectDefined(resolvedPath, "path"), localRoots);
-    await (allowed
-      ? expect(access).resolves.toBeUndefined()
-      : expect(access).rejects.toThrow(/not under an allowed directory/));
-  });
+  ])(
+    "admits host files read may open ($name)",
+    async ({ fsPolicy, allowed, mediaHostReadAllowed }) => {
+      const hostDir = tempDirs.make("openclaw-host-image-");
+      const imagePath = path.join(hostDir, "screenshot.png");
+      await fs.writeFile(imagePath, "png");
+      const { resolvedPath, localRoots } = await resolveReference(imagePath, {
+        fsPolicy,
+        mediaHostReadAllowed,
+      });
+      const access = assertLocalMediaAllowed(expectDefined(resolvedPath, "path"), localRoots);
+      await (allowed
+        ? expect(access).resolves.toBeUndefined()
+        : expect(access).rejects.toThrow(/not under an allowed directory/));
+    },
+  );
 
   it("admits only the declared attachment mount in workspace-only sandboxes", async () => {
     const root = workspaceDir;

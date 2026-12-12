@@ -148,9 +148,17 @@ suite.define(() => {
     await gateway.rejectDeferred("connect", mismatch);
     const failure = page.locator('.login-gate__failure[data-kind="protocol-mismatch"]');
     await failure.waitFor();
-    expect((await failure.textContent())?.toLowerCase()).toContain(
-      "this page and the gateway use different versions",
+    expect(await failure.locator(".login-gate__failure-title").textContent()).toBe(
+      "Incompatible versions",
     );
+    expect(await failure.locator(".login-gate__failure-summary").textContent()).toBe(
+      "Couldn’t connect because this page and the Gateway use incompatible versions. Choose Refresh page or reopen OpenClaw.",
+    );
+    expect(await failure.locator(".login-gate__failure-steps li").allTextContents()).toEqual([
+      "If you manage this Gateway, run openclaw dashboard on the computer running OpenClaw to reopen its Control UI.",
+      "If you use pnpm ui:dev, restart it from a checkout that matches the Gateway’s version, then reload the page.",
+      "If you manage the Gateway and haven’t restarted it since updating OpenClaw, restart it now.",
+    ]);
     const refresh = failure.locator(".login-gate__failure-refresh");
     expect(await refresh.isVisible()).toBe(true);
     await page.clock.runFor(120_000);

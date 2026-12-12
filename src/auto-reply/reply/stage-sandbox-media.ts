@@ -12,6 +12,7 @@ import {
   prepareSandboxWorkspaceForSession,
   resolveSandboxContext,
 } from "../../agents/sandbox/context.js";
+import type { SandboxFsBridge } from "../../agents/sandbox/fs-bridge.types.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -63,6 +64,7 @@ type StageSandboxMediaParams = {
   skillsSnapshot?: SkillSnapshot;
   /** Borrowed from the caller, which retains and disposes its live workspace ownership. */
   preparedWorkspace?: NonNullable<Awaited<ReturnType<typeof prepareSandboxWorkspaceForSession>>>;
+  preparedBridge?: SandboxFsBridge;
   remoteMediaMode?: "sandbox-or-cache" | "cache";
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -148,6 +150,7 @@ async function stageSandboxMediaIntoWorkspace(
     assertCurrent: assertInputCurrent,
   };
   const sshSandbox =
+    !params.preparedBridge &&
     !forceRemoteCache &&
     resolveSandboxConfigForAgent(
       cfg,
@@ -168,7 +171,7 @@ async function stageSandboxMediaIntoWorkspace(
     preparedWorkspace?.assertCurrent();
   };
   assertCurrent();
-  const remoteBridge = sshSandbox?.fsBridge;
+  const remoteBridge = params.preparedBridge ?? sshSandbox?.fsBridge;
   if (sshSandbox && !remoteBridge) {
     throw new Error("SSH sandbox has no filesystem bridge for inbound media staging");
   }

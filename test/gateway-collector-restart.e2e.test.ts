@@ -35,6 +35,7 @@ it.skipIf(process.platform === "win32")(
     let sequence = 0;
     let waiting = false;
     let restarted = false;
+    let submitted = false;
     const children = new Set<string>();
     let ids: string[] = [];
     const reservation = await reserveTestPortListener({
@@ -80,16 +81,18 @@ it.skipIf(process.platform === "win32")(
                   : [],
               );
               ids = receipts.map((receipt) => receipt!.runId);
-              if (
-                findSubagentRecords(
-                  input,
-                  (record) =>
-                    Array.isArray(record.pending) &&
-                    record.pending.length === 0 &&
-                    Array.isArray(record.completed) &&
-                    record.completed.length === 3,
-                ).length > 0
-              ) {
+              const [wait] = findSubagentRecords(
+                input,
+                (record) =>
+                  Array.isArray(record.pending) &&
+                  record.pending.length === 0 &&
+                  Array.isArray(record.completed) &&
+                  record.completed.length === 3,
+              );
+              if (wait) {
+                expect(wait.completed).toContainEqual(
+                  expect.objectContaining({ runId: ids[1], status: "done", structured: 42 }),
+                );
                 reply("ALL_RESTART_RESULTS_COLLECTED");
                 return;
               }
@@ -98,6 +101,7 @@ it.skipIf(process.platform === "win32")(
                   task: `COLLECTOR_CHILD_${ids.length}`,
                   context: "isolated",
                   collect: true,
+                  outputSchema: ids.length === 1 ? { type: "integer" } : undefined,
                 });
                 return;
               }
@@ -108,9 +112,15 @@ it.skipIf(process.platform === "win32")(
             const child = text.match(/COLLECTOR_CHILD_[0-2]/)?.[0];
             assert(child, "Unexpected provider input");
             children.add(child);
-            assert(!restarted, "Interrupted child execution must not restart");
             if (child === "COLLECTOR_CHILD_0") {
+              assert(!restarted, "Completed child execution must not restart");
               reply("CAPTURED_COLLECTOR_RESULT");
+            } else if (restarted && child === "COLLECTOR_CHILD_1" && !submitted) {
+              expect(tools).toContain("structured_output");
+              submitted = true;
+              call("structured_output", { result: 42 });
+            } else if (restarted) {
+              reply(`RESUMED_${child}_RESULT`);
             }
           },
           { ignoreAborted: true },
@@ -134,7 +144,9 @@ it.skipIf(process.platform === "win32")(
       });
       try {
         const row = db
-          .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+          .prepare(
+            "SELECT payload_json FROM subagent_runs WHERE json_extract(payload_json, '$.swarmRunId') = ?",
+          )
           .get(runId);
         assert(typeof row?.payload_json === "string");
         return JSON.parse(row.payload_json);
@@ -174,6 +186,7 @@ it.skipIf(process.platform === "win32")(
         client = await connectRestartClient(instance, {}, signal);
         await vi.waitFor(
           async () => {
+            await Promise.race([failed.promise, Promise.resolve()]);
             const history = await client!.request<{ messages: unknown[] }>("chat.history", {
               sessionKey: rootKey,
             });
@@ -182,9 +195,10 @@ it.skipIf(process.platform === "win32")(
               collectorCompletion: { status: "done" },
               completion: { resultText: "CAPTURED_COLLECTOR_RESULT" },
             });
-            for (const id of ids.slice(1)) {
+            for (const [index, id] of ids.slice(1).entries()) {
               expect(readRun(id)).toMatchObject({
-                collectorCompletion: { status: expect.stringMatching(/failed|killed/) },
+                collectorCompletion: { status: "done" },
+                completion: { resultText: `RESUMED_COLLECTOR_CHILD_${index + 1}_RESULT` },
               });
             }
           },

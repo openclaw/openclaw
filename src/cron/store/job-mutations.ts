@@ -83,6 +83,7 @@ export function planCronJobMutation(
   previous: CronStoreFile,
   mutation: CronJobMutation,
   snapshot: CronJobMutationContext,
+  prepareDelivery?: (previousJob: CronStoredJob, nextJob: CronStoredJob) => void,
 ): CronJobMutationPlan {
   const next: CronStoreFile = { version: 1, jobs: [...previous.jobs] };
   const plan: CronJobMutationPlan = { previous, next, notifications: [], logs: [] };
@@ -317,6 +318,9 @@ export function planCronJobMutation(
         patch = otherEdits;
       }
       applyJobPatch(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
+      if (options.sourceConversation) {
+        nextJob.sourceConversation = options.sourceConversation;
+      }
       if (
         nextJob.ownerProfileId !== previousJob.ownerProfileId &&
         !canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob)
@@ -328,6 +332,7 @@ export function planCronJobMutation(
         nextJob.sourceConversation = { ...options.bindSourceConversation };
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
+      prepareDelivery?.(previousJob, nextJob);
       // Fresh source consent names the requested definition. Cadence anchors are produced below
       // by this owner; the source seal records the final committed definition afterward.
       if (options.operatorSource) {

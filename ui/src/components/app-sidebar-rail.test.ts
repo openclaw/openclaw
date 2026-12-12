@@ -9,7 +9,10 @@ import { isRouteId, locationForRoute, routePageSpec, type RouteId } from "../app
 import { selectShellRouteState } from "../app/app-host-route-state.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
-import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import * as toast from "../lib/toast.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
 import {
@@ -189,7 +192,10 @@ describe("personal navigation rail", () => {
     const { sidebar, sessions, result, dom } = await fixture();
     const key = "agent:main:main";
     const childKey = "agent:main:subagent:worker";
-    const childWindow = { ...childSessionListQuery(key), source: "sidebar" as const };
+    const childWindow = {
+      ...childSessionListQuery(key, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      source: "sidebar" as const,
+    };
     const firstRead = createDeferred<typeof result>();
     let children = { ...result, count: 0, sessions: [] as GatewaySessionRow[] };
     sessions.list.mockImplementation(async (query) => {

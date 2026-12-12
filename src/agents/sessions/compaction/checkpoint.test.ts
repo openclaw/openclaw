@@ -274,6 +274,20 @@ describe("checkpoint compaction", () => {
     expect(second.summary).not.toContain("more messages not quoted");
   });
 
+  it("asks for the checkpoint in the language of the user's messages", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText()));
+
+    await run({ warm });
+
+    const instruction = warm.mock.calls[0]![0];
+    expect(instruction).toContain(
+      "- Language: Write the summary in the language of the user's own messages, not the language of tool output, retrieved content, or other sources.",
+    );
+    expect(instruction).toContain(
+      "Keep required headings, identifiers, code, and quoted text exactly as they are.",
+    );
+  });
+
   it("asks to update the previous checkpoint in place and keeps its references citable", async () => {
     const previous = checkpointText({ Constraints: "- no prod [m:1]" });
     const first = await run({ warm: async () => reply(previous) });
@@ -463,6 +477,24 @@ describe("checkpoint compaction", () => {
     expect(cold).toHaveBeenCalledTimes(2);
     expect(cold.mock.calls[1]?.[0]).toBe(cold.mock.calls[0]?.[0]);
     expect(result.summary).toContain("## Goal\nRename the flag.");
+  });
+
+  it("gives up after the warm attempt when there is no cold variant", async () => {
+    const warm = vi
+      .fn<CheckpointRequest>()
+      .mockResolvedValueOnce(reply("## Goal\nShip the flag rename."))
+      .mockResolvedValueOnce(reply("still no sections"));
+    const failure = runCheckpointCompaction({
+      preparation,
+      source: { messages: region },
+      toolNames: new Set(),
+      warm,
+      signal: new AbortController().signal,
+    });
+
+    // One regenerate on the structural failure, then nothing: no cold request exists to try.
+    await expect(failure).rejects.toThrow(CheckpointSummaryError);
+    expect(warm).toHaveBeenCalledTimes(2);
   });
 
   it("commits nothing when both cold attempts fail", async () => {

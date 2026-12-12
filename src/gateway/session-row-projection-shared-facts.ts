@@ -101,22 +101,17 @@ export function prepareSessionRowSharedFacts({
     async accept(
       reply: Extract<OpenClawStateReadResult, { type: "sessionRows.sharedFacts" }> | undefined,
     ) {
-      for (const [index, { row, prepared }] of sharedRows.entries()) {
+      for (const [index, { prepared }] of sharedRows.entries()) {
         const sharedFacts = reply?.rows[index];
         if (prepared.worktree === undefined) {
-          prepared.worktree = await reconcileSessionWorktreeAvailability(
-            sharedFacts?.worktree ?? undefined,
-            env,
-            shared.admission.assertCurrent,
-            prepared.entry?.worktree
-              ? {
-                  sessionKey: row.key,
-                  binding: prepared.entry.worktree,
-                  createdAt: prepared.entry.createdAt,
-                  updatedAt: prepared.entry.updatedAt,
-                }
-              : undefined,
-          );
+          // A missing registry record needs Git inspection. The selected conversation owns that read.
+          prepared.worktree = sharedFacts?.worktree
+            ? await reconcileSessionWorktreeAvailability(
+                sharedFacts.worktree,
+                env,
+                shared.admission.assertCurrent,
+              )
+            : null;
         }
         if (prepared.acpMeta === undefined) {
           prepared.acpMeta = sharedFacts?.acp ? rowToAcpSessionMeta(sharedFacts.acp) : null;

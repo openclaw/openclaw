@@ -39,6 +39,8 @@ If the origin cannot supply the selected local commit, OpenClaw discards the inc
 
 If the Gateway restarts during provisioning, the pending first message waits for recovery and continues automatically when its worker is ready. Temporary startup or suspension errors do not cancel setup. The first message stays before later recovery notices in the chat, including after reconnecting.
 
+If the Gateway cannot find the new session, the Control UI keeps your unsent prompt and shows **Retry**. A session lookup that overlaps setup waits for the existing dispatch to finish before reporting a missing session.
+
 If startup recovery times out, the notice distinguishes setup still in progress from a Gateway that could not confirm completion, and confirms that the first message has not been sent. **Retry** checks the existing worker first. It checks delivery of an already submitted prompt using the same message identity. A prompt not yet submitted enters the Gateway queue once its destination is recorded. A replacement is requested only when the placement permits a new dispatch; a failed worker that still needs cleanup must be stopped first. Reconnecting alone never requests a replacement.
 
 Choosing **Stop cloud device…** while the new session is still provisioning pauses its initial message before requesting teardown. A late dispatch response cannot send that message. The draft stays visible for **Retry** and is not resubmitted automatically. Regular session drafts survive reconnects and page reloads; incognito drafts remain only in the current page. If the first message was already sent, uncertain delivery remains **Check delivery** rather than starting another turn.

@@ -170,12 +170,16 @@ export function convertMessages(
 
       const assistantTexts: string[] = [];
       const nonEmptyThinkingBlocks: ThinkingContent[] = [];
+      let replaySignature: string | undefined;
       const toolCalls: ToolCall[] = [];
       msg.content.forEach((block) => {
         if (block.type === "text" && block.text.trim().length > 0) {
           assistantTexts.push(sanitizeSurrogates(block.text));
-        } else if (block.type === "thinking" && block.thinking.trim().length > 0) {
-          nonEmptyThinkingBlocks.push(block);
+        } else if (block.type === "thinking") {
+          replaySignature ??= block.thinkingSignature;
+          if (block.thinking.trim().length > 0) {
+            nonEmptyThinkingBlocks.push(block);
+          }
         } else if (block.type === "toolCall") {
           const native =
             !options.declaredToolNames ||
@@ -210,8 +214,12 @@ export function convertMessages(
         if (assistantText.length > 0) {
           assistantMsg.content = assistantText;
         }
+        const opaque = readReasoningOpaqueSignature(replaySignature);
+        if (opaque) {
+          Object.assign(assistantMsg, { reasoning_opaque: opaque.reasoning_opaque });
+        }
         if (nonEmptyThinkingBlocks.length > 0) {
-          let signature = nonEmptyThinkingBlocks.at(0)?.thinkingSignature;
+          let signature = opaque ? opaque.field : nonEmptyThinkingBlocks.at(0)?.thinkingSignature;
           if (model.provider === "opencode-go" && signature === "reasoning") {
             signature = "reasoning_content";
           }
@@ -386,4 +394,23 @@ export function convertMessages(
   }
 
   return params;
+}
+
+function readReasoningOpaqueSignature(
+  signature: string | undefined,
+): { reasoning_opaque: string; field?: string } | undefined {
+  if (!signature?.startsWith('{"reasoning_opaque":')) {
+    return undefined;
+  }
+  try {
+    const parsed = asOptionalObjectRecord(JSON.parse(signature));
+    return typeof parsed?.reasoning_opaque === "string" && parsed.reasoning_opaque
+      ? {
+          reasoning_opaque: parsed.reasoning_opaque,
+          ...(typeof parsed.field === "string" ? { field: parsed.field } : {}),
+        }
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }

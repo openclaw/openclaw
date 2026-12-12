@@ -6,14 +6,19 @@ import type { McpCodexToolApprovalMode } from "../config/types.mcp.js";
 import type { PluginToolMetadataRegistration } from "./host-hooks.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 
+/** Local discovery provenance; never serialized into plugin or worker metadata. */
+export const MCP_LISTED_INPUT_SCHEMA = Symbol("mcpListedInputSchema");
+
 /** MCP bridge metadata attached to plugin tools surfaced through agent tool lists. */
 export type PluginToolMcpMeta = {
+  [MCP_LISTED_INPUT_SCHEMA]?: AnyAgentTool["parameters"] | null;
   serverName: string;
   safeServerName: string;
   toolName: string;
   operation: "tool" | "resources_list" | "resources_read" | "prompts_list" | "prompts_get";
   excludedFromOpenClawCatalog?: true;
   deniedBySession?: true;
+  closedWorld?: true;
   /** Server-level instructions advertised by this tool's MCP server, if any. */
   instructions?: string;
   /** Trusted requester OAuth sign-in bootstrap; exempt from per-call MCP approval. */

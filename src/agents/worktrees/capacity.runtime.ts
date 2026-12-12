@@ -1,10 +1,6 @@
-import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
-import path from "node:path";
-import { isMissingPathError } from "../../infra/errors.js";
 import { createGitCommandError } from "../../infra/git-exec.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
-import { rawPathStat } from "./git-path-inventory.js";
 import type { GitWorktreeOperations } from "./git-worktree-operations.js";
 import { requireGit, requireGitBuffer, runGitBuffered } from "./git.js";
 import {
@@ -319,30 +315,4 @@ async function advanceCheckoutSize(
       requiresFullCheckout: checkoutAttributesChanged,
     },
   };
-}
-
-/** Measure without following links; unreadable trees must never be counted as empty. */
-export async function measureDirectoryTreeBytes(root: string): Promise<number> {
-  let entries: Dirent[];
-  try {
-    entries = await fs.readdir(root, { withFileTypes: true });
-  } catch (error) {
-    if (isMissingPathError(error)) {
-      return 0;
-    }
-    throw error;
-  }
-  let total = 0;
-  for (const entry of entries) {
-    if (entry.name === ".git") {
-      continue;
-    }
-    const child = path.join(root, entry.name);
-    if (entry.isDirectory()) {
-      total += await measureDirectoryTreeBytes(child);
-    } else {
-      total += (await rawPathStat(child))?.size ?? 0;
-    }
-  }
-  return total;
 }

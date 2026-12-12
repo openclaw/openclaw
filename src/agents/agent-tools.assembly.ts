@@ -64,6 +64,12 @@ import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { buildHarnessHostRequester } from "./harness/host-requester.js";
+import {
+  bindMemoryImportWorkspace,
+  isWorkspaceReadTool,
+  wrapReadSourceCapture,
+} from "./knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
@@ -170,7 +176,7 @@ export function* assembleOpenClawCodingTools(
     ...(runtimeToolAllowlistIncludesMessage ? ["message"] : []),
     ...toolSearchControlAllowlist,
   ];
-  const sandboxWorkspaceMediaReadAllowed = isConversationToolAllowed(capabilityProfile, "read");
+  const mediaReadAllowed = isConversationToolAllowed(capabilityProfile, "read");
   // Borrowed tool restrictions do not transfer ownership of the policy session's processes.
   const scopeKey = resolveProcessToolScopeKey({
     scopeKey: options?.exec?.scopeKey,
@@ -247,6 +253,8 @@ export function* assembleOpenClawCodingTools(
   if (browserLoopback) {
     yield { prepareBrowserLoopback: browserLoopback };
   }
+  const observe = options?.toolBindings?.knowledge_memory_import_progress;
+  const scribe = options?.toolBindings?.knowledge_scribe;
   const coreTools =
     preparedTools === undefined && !skipOrdinaryToolConstruction
       ? yield {
@@ -387,6 +395,7 @@ export function* assembleOpenClawCodingTools(
   let messageToolAvailable = true;
   const pluginToolOptions = {
     ...options,
+    toolBindings: bindMemoryImportWorkspace(options?.toolBindings, sandbox),
     listingClientCaps,
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available: boolean) => {
@@ -399,6 +408,7 @@ export function* assembleOpenClawCodingTools(
     agentThreadId: options?.messageThreadId,
     workspaceDir: workspaceRoot,
     fsPolicy,
+    mediaHostReadAllowed: mediaReadAllowed,
     requesterSenderId: options?.senderId,
     memoryFlush,
     sandboxBrowserBridgeUrl: sandbox?.browser?.bridgeUrl,
@@ -431,13 +441,31 @@ export function* assembleOpenClawCodingTools(
           executeTool: options?.toolSearchCatalogExecutor,
         })
       : [];
-  const scheduledCoreTools = scheduledExecTarget
-    ? coreTools.map((tool) =>
-        tool.name === "exec"
-          ? copyAgentToolMetadata(tool, pinExecToolTarget(tool, scheduledExecTarget))
-          : tool,
-      )
-    : coreTools;
+  const scheduledCoreTools =
+    scheduledExecTarget || typeof observe === "function"
+      ? coreTools.map((tool) => {
+          if (typeof observe === "function" && isWorkspaceReadTool(tool)) {
+            return copyAgentToolMetadata(
+              tool,
+              wrapReadSourceCapture(
+                tool,
+                codingRoot,
+                (readPage) => observe({ completed: [], readPage }),
+                {
+                  bridge: sandboxFsBridge,
+                  workspaceDir: sandbox
+                    ? (sandbox.workspaceCwd ?? ".")
+                    : (fsPolicy.root ?? workspaceRoot),
+                  sources: isMemoryScribeSelection(scribe) ? scribe.sources : undefined,
+                },
+              ),
+            );
+          }
+          return scheduledExecTarget && tool.name === "exec"
+            ? copyAgentToolMetadata(tool, pinExecToolTarget(tool, scheduledExecTarget))
+            : tool;
+        })
+      : coreTools;
   const channelTools =
     !skipOrdinaryToolConstruction && includeChannelTools
       ? yield { channelTools: { cfg: options?.config } }
@@ -522,7 +550,7 @@ export function* assembleOpenClawCodingTools(
             sandboxContainerWorkdir: sandbox?.containerWorkdir,
             sandboxFsBridge,
             sandboxReadOnlyResourceMounts: sandbox?.readOnlyResourceMounts,
-            sandboxWorkspaceMediaReadAllowed,
+            sandboxWorkspaceMediaReadAllowed: mediaReadAllowed,
             spawnWorkspaceDir: capabilityProfile.workspace.spawnWorkspaceRoot,
             // Sandboxes execute against copied roots, but accepted suggestions create host
             // worktrees. Unsandboxed task-repo sessions must stay on their runtime cwd.
@@ -677,14 +705,19 @@ export function* assembleOpenClawCodingTools(
   authorizedTools.forEach(bindAssembledAgentToolActionDescriptor);
 
   // Any turn can create children, including a turn that is itself a child.
-  captureChildToolAllowlist({
+  const refreshChildTools = captureChildToolAllowlist({
     options,
     capabilityProfile,
     tools: exportedTools,
     inheritedToolAllowlist,
+    delegatedToolDenyFloor,
+    inheritedToolDenylist,
     includeOpenClawTools,
     isMemoryFlushRun,
   });
+  if (options?.childToolPolicyCapture) {
+    options.childToolPolicyCapture.refresh = refreshChildTools;
+  }
 
   // Scheduled runs separately retain the creator's callable tools and plugin metadata.
   replaceWithEffectiveCronCreatorToolAllowlist(cronCreatorToolAllowlist, callableTools, (tool) =>

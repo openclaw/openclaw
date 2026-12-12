@@ -28,28 +28,75 @@ const trialRecord = z.object({
   outcome: z.object({ status: z.string() }).optional(),
 });
 
+export async function readQaGatewayUpdateTrial(stateDir: string) {
+  try {
+    return trialRecord.parse(
+      JSON.parse(
+        await fs.readFile(path.join(stateDir, "git-install", "releases", ".trial"), "utf8"),
+      ),
+    );
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT")) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function readDuringQaRestart<T>(read: () => Promise<T>, deadlineMs: number, label: string) {
+  const observed = await waitForQaTransportCondition(
+    async () => {
+      try {
+        return { value: await read() };
+      } catch (error) {
+        const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+        if (
+          cause instanceof Error &&
+          (/^gateway (?:closed \((?:1000|1001|1006|1012)\):|not connected$)/u.test(cause.message) ||
+            (isGatewayClientRequestError(cause) &&
+              cause.gatewayCode === "UNAVAILABLE" &&
+              cause.retryable))
+        ) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    deadlineMs - Date.now(),
+    250,
+    () => `Gateway unavailable during ${label}`,
+  );
+  return observed.value;
+}
+
 export async function observeQaGatewayUpdate(
   gateway: Pick<
     QaSuiteRuntimeEnv["gateway"],
-    "runtimeEnv" | "call" | "evidenceIdentity" | "acceptedUpdateRunIds"
+    "runtimeEnv" | "call" | "evidenceIdentity" | "acceptedUpdateRunIds" | "readUpdateTrial"
   >,
 ) {
   const stateDir = gateway.runtimeEnv.OPENCLAW_STATE_DIR;
   assert(stateDir, "No isolated Gateway state directory for update verification");
-  const trialFile = path.join(stateDir, "git-install", "releases", ".trial");
-  const readTrial = async () => {
-    try {
-      // This is the release transaction recorded by the launcher, not a chat or agent-run identity.
-      const { runId: updateId, ...trial } = trialRecord.parse(
-        JSON.parse(await fs.readFile(trialFile, "utf8")),
-      );
-      return { ...trial, updateId };
-    } catch (error) {
-      if (hasNodeErrorCode(error, "ENOENT")) {
-        return null;
-      }
-      throw error;
+  const readTrial = async (deadlineMs?: number) => {
+    const readRemote = gateway.readUpdateTrial;
+    const record = readRemote
+      ? trialRecord
+          .nullable()
+          .parse(
+            deadlineMs === undefined
+              ? await readRemote()
+              : await readDuringQaRestart(
+                  () => readRemote({ deadlineMs }),
+                  deadlineMs,
+                  "release trial",
+                ),
+          )
+      : await readQaGatewayUpdateTrial(stateDir);
+    if (!record) {
+      return null;
     }
+    const { runId: updateId, ...trial } = record;
+    return { ...trial, updateId };
   };
   const before = await readTrial();
   const previous = gateway.evidenceIdentity;
@@ -59,7 +106,7 @@ export async function observeQaGatewayUpdate(
     expected?: "activation" | "rollback" | "preparation";
   }) => {
     const readFreshTrial = async () => {
-      const trial = await readTrial();
+      const trial = await readTrial(options.deadlineMs);
       return trial?.updateId === before?.updateId && trial?.phase === before?.phase ? null : trial;
     };
     const first = await readFreshTrial();
@@ -73,34 +120,11 @@ export async function observeQaGatewayUpdate(
       method: "health" | "update.runs.get",
       params: Record<string, unknown>,
     ) => {
-      const observed = await waitForQaTransportCondition(
-        async () => {
-          try {
-            return {
-              value: await gateway.call(method, params, { deadlineMs: options.deadlineMs }),
-            };
-          } catch (error) {
-            const cause =
-              error instanceof Error && error.cause instanceof Error ? error.cause : error;
-            if (
-              cause instanceof Error &&
-              (/^gateway (?:closed \((?:1000|1001|1006|1012)\):|not connected$)/u.test(
-                cause.message,
-              ) ||
-                (isGatewayClientRequestError(cause) &&
-                  cause.gatewayCode === "UNAVAILABLE" &&
-                  cause.retryable))
-            ) {
-              return null;
-            }
-            throw error;
-          }
-        },
-        options.deadlineMs - Date.now(),
-        250,
-        () => `Gateway unavailable during ${method}`,
+      return readDuringQaRestart(
+        () => gateway.call(method, params, { deadlineMs: options.deadlineMs }),
+        options.deadlineMs,
+        method,
       );
-      return observed.value;
     };
     const { trial } = await waitForQaTransportCondition(
       async () => {

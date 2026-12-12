@@ -286,7 +286,6 @@ export function registerSessionsSendActiveSteeringTests({
         text: expect.stringContaining("deps are ready"),
         abortOnUnconfirmedTranscript: false,
         options: {
-          requesterToolAuthority: { requesterOrigin: { senderId: "sessions-requester" } },
           waitForTranscriptCommit: false,
         },
       });
@@ -395,7 +394,7 @@ export function registerSessionsSendActiveSteeringTests({
       "independent-result",
       { sessionKey: creatorKey, message: "synthetic result for the creator" },
     );
-    expect(result.details).toMatchObject({ status: "ok", reply: "creator reply" });
+    expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
     expect(gatewayCalls("agent")).toEqual([
       [expect.objectContaining({ params: expect.objectContaining({ sessionKey: creatorKey }) })],
     ]);
@@ -455,27 +454,34 @@ export function registerSessionsSendActiveSteeringTests({
         mode,
         timeoutSeconds,
       });
+      // Zero-wait mail (the default) to a busy session joins its running turn instead of starting another.
+      const waits = (timeoutSeconds ?? 0) > 0;
+      const joins = busy && mode === undefined && !waits;
       expect(result.details).toMatchObject(
-        timeoutSeconds === 0
-          ? { status: "accepted", targetDisposition: "queued" }
-          : { status: "ok", reply: "synthetic idle reply" },
+        joins
+          ? { status: "accepted", targetDisposition: "steered" }
+          : !waits
+            ? { status: "accepted", targetDisposition: "queued" }
+            : { status: "ok", reply: "synthetic idle reply" },
       );
       expect(
         gatewayCalls("agent").filter(([request]) => request.params?.sessionKey === key),
-      ).toHaveLength(1);
-      expect(gatewayCalls("agent")[0]?.[0].params?.inputProvenance).toMatchObject({
-        kind: "inter_session",
-        sourceSessionKey: "agent:main:dashboard:mailbox-sender",
-        sourceTool: "sessions_send",
-      });
+      ).toHaveLength(joins ? 0 : 1);
+      if (!joins) {
+        expect(gatewayCalls("agent")[0]?.[0].params?.inputProvenance).toMatchObject({
+          kind: "inter_session",
+          sourceSessionKey: "agent:main:dashboard:mailbox-sender",
+          sourceTool: "sessions_send",
+        });
+      }
       if (busy) {
-        expect(queueMessage).not.toHaveBeenCalled();
+        expect(queueMessage).toHaveBeenCalledTimes(joins ? 1 : 0);
         // Only an inline wait observes the reply; a zero-wait send leaves no detached waiter.
-        expect(gatewayCalls("agent.wait")).toHaveLength(timeoutSeconds === 0 ? 0 : 1);
+        expect(gatewayCalls("agent.wait")).toHaveLength(waits ? 1 : 0);
       }
       await settleContinuations();
       if (busy) {
-        expect(gatewayCalls("agent")).toHaveLength(1);
+        expect(gatewayCalls("agent")).toHaveLength(joins ? 0 : 1);
       }
     },
   );

@@ -24,6 +24,17 @@ session's owner or another participant cannot replace it. A revoked or unavailab
 source fails recovery rather than falling back to another person. Older markers
 without a captured source record a visible refusal and require a new message.
 
+During startup, the Gateway logs an outcome for each recovery candidate under
+`restart-resume`. The summary counts resumed, skipped, and parked sessions after
+the Gateway has processed their restart markers. A resumed outcome means the
+continuation input was accepted. A parked outcome identifies a surviving yield
+wake. Queued inputs from before the restart can still be replaying when the
+summary appears.
+
+If the session store read fails during startup recovery, the Gateway retries
+with a short backoff. If it still cannot read the store, it logs the failure
+and keeps the saved resume markers for the next restart.
+
 Scheduled automation retains its cron owner, even when it runs in an ordinary
 conversation. Shutdown does not turn an interrupted occurrence into an operator
 resume request or an operator-authority failure notice. The cron scheduler owns
@@ -88,10 +99,9 @@ update times and arbitrary freshness timeouts do not authorize recovery. A succe
 completed shutdown adds no crash interval; its own work uses shutdown markers. A forced
 stop or incomplete shutdown also recovers unfinished runs from that predecessor, even
 when other stores have markers.
-Older orphaned runs are recorded as stopped for restart and are
-not resumed. Missing boot history also prevents unmarked recovery. Files, external
-actions, and tool effects may already have changed, so the agent checks them
-before repeating work.
+Older orphaned root runs and orphaned roots with missing boot history receive an
+interruption notice in their chat. Files, external actions, and tool effects may
+already have changed, so the agent checks them before repeating work.
 
 When an accepted queued input moves into the transcript for execution, the same
 transaction records its nonterminal run identity. A crash between that append and
@@ -99,9 +109,23 @@ source adoption therefore uses root-session recovery, not queued-input replay.
 Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
-Unmarked crash recovery has no requester source captured by graceful shutdown.
-Without an exact recorded source, it records a visible refusal. It does not
-reconstruct authority from the session owner or queued-input provenance.
+When you start Import from Memory in the dashboard, the Gateway records your
+sign-in and the Memory sources you selected. After a crash, it checks your
+current access before continuing the import in the same chat.
+A running sub-agent uses the requester its run record saved at spawn. Other
+unmarked root runs have no saved requester. If the original sign-in is missing
+or access has ended, the conversation shows a refusal.
+After saving the refusal in the conversation, the Gateway ends any remaining run
+and clears its recovery marker. Later startups leave the saved notice in place.
+If writing the refusal fails, the Gateway keeps the marker and tries again at the
+next startup. A marker that names a successfully completed run is cleared without
+starting a turn or adding a notice.
+
+The restart-loop breaker (three unclean boots within five minutes) is the crash
+resume budget. While it is tripped, interrupted roots receive a chat notice and
+crashed sub-agents wake their parents once with an interrupted outcome. Graceful
+shutdown markers still resume. A run that crashes the Gateway at longer intervals
+uses ordinary crash recovery.
 
 On upgrade from the retired restart-recovery subsystem (through 2026.10.9),
 startup and `openclaw doctor --fix` also repair tombstoned root sessions, with or
@@ -203,8 +227,8 @@ heartbeat observer works independently of the optional V8 flight recorder.
 | Running root session at graceful shutdown                         | Receives one resume input at the next startup                                                          |
 | Root session left unfinished in a pending crash-recovery interval | Receives the same single resume input at the next startup                                              |
 | Accepted user input still queued when the process stops           | Runs after root resume admission, in FIFO order, with its original source limits and current authority |
-| Running sub-agent at graceful shutdown                            | Resumes itself; its parent is woken once when the resumed run ends                                     |
-| Running sub-agent after a crash, or whose resume is refused       | Stops; its parent is woken once with an interrupted outcome                                            |
+| Running sub-agent at graceful shutdown or after a crash           | Resumes itself; its parent is woken once when the resumed run ends                                     |
+| Running sub-agent whose resume is refused or over budget          | Stops; its parent is woken once with an interrupted outcome                                            |
 | Session parked in `sessions_yield` with a surviving wake source   | Keeps its recorded wait, including dashboard roots; no startup model request                           |
 | Yielded requester whose descendants were stopped                  | Receives the root resume input to reconcile their work                                                 |
 | Yielded sub-agent whose external continuation source is gone      | Closes with a recorded, visible failure; its requester receives the child settlement                   |
@@ -306,8 +330,10 @@ in the Control UI back off from 500 milliseconds to eight seconds.
 ## Graceful shutdown
 
 Once a stop or restart is committed, the Gateway fences new admission, snapshots
-running sessions, writes their markers across independent stores in parallel, and aborts active runs. Marker persistence and subagent settlement each receive at most ten seconds within
-the existing shutdown deadline. Root cancellation does not wait for subagent settlement.
+running sessions, writes their markers across independent stores in parallel, and
+aborts active runs. Marker persistence uses the remaining shutdown budget minus
+the cleanup reserve. Subagent settlement has a ten-second cap and starts after
+marker persistence alongside root cancellation.
 If marker persistence times out, each eligible root's restart cancellation records
 resume intent in its existing terminal write. Runs that never finish that write remain
 eligible through the predecessor's persisted nonterminal identity. It joins accepted
@@ -706,10 +732,15 @@ is unchanged; Stop, cancellation, archive, and reset keep their normal meanings.
 
 Graceful shutdown marks each running child, then cancels it through the ordinary
 abort path. Its run record stays open. At startup the child resumes under its saved
-requester's current authority, and the resumed run takes over the record, so its parent
-receives one completion. A refused resume (for example, no saved requester source) or a
+requester's current authority. The record stays open while the accepted resume waits
+or starts, so the resumed run can take it over and its parent receives one completion.
+A refused resume (for example, no saved requester source) or a
 failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
-child has no marker and is not resumed: it settles once as interrupted.
+child whose open record still names its orphaned run resumes the same way, under the
+requester source saved at spawn. A child with a pending stop request is not resumed.
+A child waiting in `sessions_yield` on a durable background command that survives the
+restart stays parked, and so does its requester: the command's exit resumes the child's
+paused task once, without a restart resume input.
 If a graceful restart interrupts a user’s request, the Gateway resumes it automatically.
 
 Collector children retain their captured results. If shutdown recorded a terminal

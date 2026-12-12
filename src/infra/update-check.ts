@@ -6,6 +6,7 @@ import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
+import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { readPackageName } from "./package-json.js";
 import { canAccess } from "./path-existence.js";
 import {
@@ -186,7 +187,7 @@ export async function resolveExtendedStablePackage(params: {
     ...registryTarget,
   });
   params.signal?.throwIfAborted();
-  if (!selector.version) {
+  if (!selector.version || !isExactRegistryVersion(selector.version)) {
     return {
       status: "failed",
       reason: selector.error === "HTTP 404" ? "selector_missing" : "selector_query_failed",

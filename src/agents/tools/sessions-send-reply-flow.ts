@@ -18,7 +18,7 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
 import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent-announce-delivery-retry.js";
-import type { FollowupCompletionOwner } from "../subagents/completion/session-followup-completion.types.js";
+import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import {
   getGatewayToolCallerIdentity,
   readRetainedRequesterToolCaller,
@@ -39,7 +39,7 @@ const log = createSubsystemLogger("agents/sessions-send");
 export function startSessionsSendReplyFlow(
   params: Parameters<typeof runSessionsSendA2AFlow>[0] & {
     skip: boolean;
-    completion?: FollowupCompletionOwner;
+    completion?: FollowupRequest["completion"];
   },
 ) {
   if (params.skip) {
@@ -299,10 +299,9 @@ export function prepareSessionsSendReplyContext(params: {
 /** Resolve one accepted send inline or transfer its existing result custody before returning. */
 export async function finishSessionsSendReply(params: {
   start: SessionsSendStart;
-  completion?: FollowupCompletionOwner;
+  completion?: FollowupRequest["completion"];
   registryCompletion: boolean;
   requesterTurnRunId?: string;
-  watchField: { watched?: boolean };
   replyContext: SessionsSendReplyContext;
   targetSession: GatewaySessionStoreTargetWithStore;
   cfg: OpenClawConfig;
@@ -318,7 +317,6 @@ export async function finishSessionsSendReply(params: {
     start,
     completion,
     registryCompletion,
-    watchField,
     replyContext,
     targetSession,
     cfg,
@@ -379,7 +377,6 @@ export async function finishSessionsSendReply(params: {
       sessionKey: replyContext.displayKey,
       targetDisposition: start.targetDisposition,
       delivery: delayedDelivery,
-      ...watchField,
     });
   const startReplyFlow = (
     notifyRequesterOnWaitFailure: boolean,
@@ -435,7 +432,6 @@ export async function finishSessionsSendReply(params: {
         sentBeforeError: true,
         sessionKey: replyContext.displayKey,
         delivery: delayedDelivery,
-        ...watchField,
       });
     }
     if (!isTerminalAgentWaitTimeout(result)) {
@@ -477,7 +473,6 @@ export async function finishSessionsSendReply(params: {
           reason:
             "The message was delivered, but this session cannot wait for the target's reply. Do not send it again; read the reply later with sessions_history for this sessionKey.",
         },
-        ...watchField,
       }),
     );
   }
@@ -490,7 +485,6 @@ export async function finishSessionsSendReply(params: {
           result.error ?? (result.status === "timeout" ? "agent run timed out" : "agent error"),
         sentBeforeError: true,
         sessionKey: replyContext.displayKey,
-        ...watchField,
       }),
     );
   }
@@ -501,10 +495,7 @@ export async function finishSessionsSendReply(params: {
     callGateway: replyContext.callGateway,
   });
   return finishInline(
-    sendReplyResult(
-      { runId, sessionKey: replyContext.displayKey, ...watchField },
-      { ...result, ...reply },
-    ),
+    sendReplyResult({ runId, sessionKey: replyContext.displayKey }, { ...result, ...reply }),
     { ...result, ...reply },
   );
 }

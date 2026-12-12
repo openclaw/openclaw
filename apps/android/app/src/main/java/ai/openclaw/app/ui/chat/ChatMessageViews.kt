@@ -372,7 +372,7 @@ fun ChatOutboxBubble(
   val statusLabel =
     when (item.status) {
       ChatOutboxStatus.Queued -> {
-        nativeString("Queued — sends when reconnected")
+        nativeString("Queued")
       }
 
       ChatOutboxStatus.Sending -> {
@@ -459,7 +459,7 @@ fun ChatOutboxBubble(
         color = statusColor,
         modifier = Modifier.weight(1f),
       )
-      if (item.status == ChatOutboxStatus.Failed && retryEnabled) {
+      if (item.canRetry && retryEnabled) {
         ChatOutboxAction(label = nativeString("Retry"), borderColor = ClawTheme.colors.accent, onClick = onRetry)
       }
       // Sending rows are mid-dispatch and accepted rows may already be delivered; both stay

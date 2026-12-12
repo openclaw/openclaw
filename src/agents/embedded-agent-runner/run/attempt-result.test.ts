@@ -278,6 +278,39 @@ describe("attempt result projection", () => {
   });
 
   it.each([
+    [
+      "malformed JSON",
+      '<tool_call>\n{"name": "read", "arguments": {"path": "/app/notes" }, "limit": 0}}\n</tool_call>',
+      true,
+    ],
+    [
+      "an explanatory example",
+      'Here is an example:\n<tool_call>{"name": "read", "arguments": {"path": "a.go"}}</tool_call>',
+      false,
+    ],
+    [
+      "a wrapped tool definition",
+      '<tool_call>{"name": "read", "parameters": {"type": "object"}}</tool_call>',
+      false,
+    ],
+    [
+      "several calls",
+      '<tool_call>\n{"name": "read", "arguments": {"path": "a"}}\n</tool_call>\n<tool_call>\n{"name": "read", "arguments": {"path": "b"}}\n</tool_call>',
+      true,
+    ],
+    ["a reply cut off inside the call", '<tool_call>\n{"name": "read", "arguments": {"path', true],
+    ["prose after the call", '<tool_call>{"name": "read"}</tool_call> is how calls look.', false],
+    ["an unknown tool", '<tool_call>{"name": "ls /app", "arguments": {}}</tool_call>', false],
+  ] as const)("flags a reply that ends in a tagged JSON call: %s", (_name, text, expected) => {
+    expect(
+      completeResult({
+        currentAttemptCompletedAssistant: textAssistant(text),
+        allowedToolNames: ["read"],
+      }).textToolCallName,
+    ).toBe(expected ? "read" : undefined);
+  });
+
+  it.each([
     { name: "read", paired: false, offered: ["read"], correctable: true },
     { name: "read", paired: true, offered: ["read"], correctable: true },
     { name: "fs.read", paired: true, offered: ["read"], correctable: false },

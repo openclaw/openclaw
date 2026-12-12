@@ -73,7 +73,7 @@ export function createLazyExecTool(
     {
       name: "exec",
       label: "exec",
-      interruptible: (args) => canInterruptExec(args, defaults),
+      interruptible: (args) => canInterruptExec(args, { ...defaults, processToolAvailabilityRef }),
       displaySummary: presentation?.displaySummary ?? EXEC_TOOL_DISPLAY_SUMMARY,
       getExecutionTimeoutMs: createExecToolExecutionTimeoutResolver(defaults),
       get description() {

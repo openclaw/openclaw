@@ -13,6 +13,7 @@ import {
   isAutomaticMemoryEntryEligible,
   type MemorySearchResult,
 } from "../memory-host-sdk/host/types.js";
+import { resolveCanonicalRootMemoryPath } from "../memory/root-memory-files.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import type {
   MemorySearchHit,
@@ -20,8 +21,29 @@ import type {
 } from "../plugins/memory-provider-runtime-types.js";
 import type { MemoryCallerContext } from "../plugins/memory-provider-types.js";
 import { getMemoryRuntime, resolveLoadedMemoryProviderKind } from "../plugins/memory-state.js";
+import { PROJECT_MEMORY_BUDGET_MS, ProjectMemoryBudget } from "../plugins/project-memory-budget.js";
 import type { MemoryPluginRuntime } from "../plugins/registry-contribution-types.js";
 import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.js";
+import type { WorkspaceBootstrapFile } from "./workspace-bootstrap-policy.js";
+
+/** Select the source note from the admitted bootstrap layer, before prompt paths are remapped. */
+export function admittedWorkspaceMemoryPath(
+  bootstrapWorkspaceDir: string,
+  files: readonly WorkspaceBootstrapFile[],
+  injected: readonly EmbeddedContextFile[],
+  activeProjectKeys?: readonly string[],
+): string | undefined {
+  const path = resolveCanonicalRootMemoryPath(bootstrapWorkspaceDir);
+  const note = files.find((file) => file.path === path && !file.missing);
+  if (!note?.content || !injected.some((file) => file.path === path && file.content.trim())) {
+    return undefined;
+  }
+  const [scoped] = filterProjectScopedCuratedContextFiles({
+    contextFiles: [{ path, content: note.content }],
+    activeProjectKeys,
+  });
+  return scoped?.content === note.content ? path : undefined;
+}
 
 const PROJECT_MEMORY_BOOTSTRAP_MAX_CHARS = 2_000;
 const PROJECT_MEMORY_ENTRY_MAX_CHARS = 600;
@@ -208,6 +230,7 @@ type ProjectMemoryBootstrapParams = {
   /** Context files of the same prompt; entries they already carry are not repeated. */
   contextFiles?: readonly EmbeddedContextFile[];
   context?: MemoryCallerContext;
+  budget?: ProjectMemoryBudget;
 };
 
 export async function prepareProjectMemoryBootstrap(
@@ -218,10 +241,8 @@ export async function prepareProjectMemoryBootstrap(
   }
   // Bound prompt waiting; the read keeps the turn's authority and owns its late cleanup.
   const startedAt = Date.now();
-  return await raceWithTimeout(
-    () => loadProjectMemoryBootstrap(params),
-    1_000,
-    () => {
+  return await (params.budget ?? new ProjectMemoryBudget()).run((remainingMs) => {
+    const skip = () => {
       const endedAt = Date.now();
       emitTrustedDiagnosticEvent({
         type: "diagnostic.phase.completed",
@@ -229,15 +250,24 @@ export async function prepareProjectMemoryBootstrap(
         startedAt,
         endedAt,
         durationMs: endedAt - startedAt,
-        details: { outcome: "skipped", reason: "budget_exceeded", budgetMs: 1_000 },
+        details: {
+          outcome: "skipped",
+          reason: "budget_exceeded",
+          budgetMs: PROJECT_MEMORY_BUDGET_MS,
+        },
       });
       log.warn(
         "project memory recall skipped: 1000ms budget exceeded; continuing without project candidates",
       );
       return [];
-    },
-    { signal: params.context?.signal, onAbort: () => [] },
-  );
+    };
+    return remainingMs
+      ? raceWithTimeout(() => loadProjectMemoryBootstrap(params), remainingMs, skip, {
+          signal: params.context?.signal,
+          onAbort: () => [],
+        })
+      : Promise.resolve(skip());
+  });
 }
 
 async function loadProjectMemoryBootstrap(params: ProjectMemoryBootstrapParams): Promise<string[]> {

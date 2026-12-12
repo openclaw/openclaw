@@ -51,7 +51,7 @@ const intentFor = (project: WorkerProjectSnapshot, preparation = identityFor(pro
   profileSnapshot: { ...profile, project: { ...project, preparation } },
 });
 
-async function refreshFixture(failRefresh = false) {
+async function refreshFixture(failRefresh = false, inspect?: WorkerProvider["inspect"]) {
   const directory = path.join(support.testState.root, "project");
   await fs.mkdir(directory);
   const source = await createProjectPreparationFixture(directory);
@@ -89,6 +89,7 @@ async function refreshFixture(failRefresh = false) {
     resolvePreparationTarget: () => target,
     provision,
     refreshPreparedProject: refresh,
+    ...(inspect ? { inspect } : {}),
   });
   const fixture = await preparedHarness({
     project: source.project,
@@ -149,6 +150,63 @@ async function refreshFixture(failRefresh = false) {
 
 describe("ready reserve refresh during dispatch", () => {
   support.setupWorkerEnvironmentServiceSuite();
+
+  it.each([1, 2, 3, 4, 5])(
+    "yields READY reserve inspection to exact dispatch (sample %s)",
+    async () => {
+      const entered = createDeferred();
+      const release = createDeferred();
+      let inspectionSignal: AbortSignal | undefined;
+      let providerElapsedMs = 0;
+      let adoptionWaitMs: number | undefined;
+      const inspect = vi.fn<WorkerProvider["inspect"]>(async (lease) => {
+        if (inspect.mock.calls.length === 2) {
+          inspectionSignal = lease.signal;
+          entered.resolve();
+          await release.promise;
+          // Replay the recorded reserveExact stall without a timer or live provider.
+          providerElapsedMs += 3_724;
+        }
+        return { status: "active", sharedHost: false };
+      });
+      const f = await preparedHarness({
+        provider: support.createProvider({
+          requiresNodeEnrollment: true,
+          supportedExecutionModes: ["worker-turn"],
+          inspect,
+        }),
+      });
+      onTestFinished(() => release.resolve());
+      await f.workerService.reconcileEnvironment(f.ready.environmentId);
+      const maintenance = f.workerService.reconcileEnvironment(f.ready.environmentId);
+      await entered.promise;
+      let yielded = false;
+      f.harness.environments.refreshPreparedEnvironment = (request) => {
+        const startedAtMs = providerElapsedMs;
+        const adoption = f.workerService.refreshPreparedEnvironment(request).then((record) => {
+          adoptionWaitMs = providerElapsedMs - startedAtMs;
+          return record;
+        });
+        yielded = inspectionSignal?.aborted === true;
+        if (!yielded) {
+          release.resolve();
+        }
+        return adoption;
+      };
+
+      const active = await f.harness.service.dispatch(f.request);
+      await maintenance;
+      release.resolve();
+      console.info("reserve inspection replay", { providerBudgetMs: 3_724, adoptionWaitMs });
+
+      expect(active).toMatchObject({ state: "active", environmentId: f.ready.environmentId });
+      expect(f.harness.environments.createWithRequest).not.toHaveBeenCalled();
+      expect(inspect).toHaveBeenCalledTimes(2);
+      expect(yielded).toBe(true);
+      expect(adoptionWaitMs).toBe(0);
+      expect(f.store.get(f.ready.environmentId)?.preparation?.consumedAtMs).not.toBeNull();
+    },
+  );
 
   it("confirms custody again when a ready reserve's provider instance changes", async () => {
     const observed = vi.fn(async () => ({ status: "active" as const, sharedHost: false }));
@@ -231,8 +289,28 @@ describe("ready reserve refresh during dispatch", () => {
     });
   });
 
-  it("refreshes an idle reserve before dispatch so adoption is exact", async () => {
-    const f = await refreshFixture();
+  it("adopts a presence-refreshed reserve without repeating its confirmed inspection", async () => {
+    const entered = createDeferred();
+    const release = createDeferred();
+    let inspectionSignal: AbortSignal | undefined;
+    let providerElapsedMs = 0;
+    let adoptionWaitMs: number | undefined;
+    const inspect = vi.fn<WorkerProvider["inspect"]>(async ({ signal }) => {
+      if (inspect.mock.calls.length === 2) {
+        inspectionSignal = signal;
+        entered.resolve();
+        await release.promise;
+        // S4's background inspection ended 49 ms after dispatch began.
+        providerElapsedMs += 49;
+        throw new Error("Recorded provider inspection cancelled");
+      } else if (inspect.mock.calls.length > 2) {
+        // Recorded foreground inspection 7ae2fac8d86a occupied 2,633 ms.
+        providerElapsedMs += 2_633;
+      }
+      return { status: "active", sharedHost: false };
+    });
+    const f = await refreshFixture(false, inspect);
+    onTestFinished(() => release.resolve());
     const obsolete = path.join(
       preparedRepositoryArtifactPath(f.ready.environmentId),
       "obsolete.git",
@@ -253,8 +331,27 @@ describe("ready reserve refresh during dispatch", () => {
       preparation: { consumedAtMs: null },
       profileSnapshot: { project: { baseCommit: f.projectB.baseCommit } },
     });
+    const maintenance = f.workerService.reconcileEnvironment(f.ready.environmentId);
+    await entered.promise;
+    f.harness.environments.refreshPreparedEnvironment = (request) => {
+      const startedAtMs = providerElapsedMs;
+      const adoption = f.workerService.refreshPreparedEnvironment(request).then((record) => {
+        adoptionWaitMs = providerElapsedMs - startedAtMs;
+        return record;
+      });
+      if (!inspectionSignal?.aborted) {
+        release.resolve();
+      }
+      return adoption;
+    };
     const info = vi.spyOn(sessionLog, "info").mockImplementation(() => {});
-    await f.harness.service.dispatch(f.request);
+    const active = await f.harness.service.dispatch(f.request);
+    await maintenance;
+    release.resolve();
+    console.info("presence inspection replay", { foregroundProviderMs: 2_633, adoptionWaitMs });
+    expect(active).toMatchObject({ state: "active", environmentId: f.ready.environmentId });
+    expect(adoptionWaitMs).toBe(0);
+    expect(inspect).toHaveBeenCalledTimes(2);
     expect(f.refresh).toHaveBeenCalledOnce();
     expect(f.provision).not.toHaveBeenCalled();
     expect(info).toHaveBeenCalledWith("Prepared worker adopted", {

@@ -23,6 +23,7 @@ export type OpenClawAgentDatabaseAsyncResource = {
   path: string;
   revoke: () => void;
   close: () => Promise<void>;
+  retireBeforeIdleWriter?: true;
   /** A native executor retains its database lease until dependent readers and publications settle. */
   retireAfterResources?: true;
 };
@@ -58,10 +59,13 @@ const resources = resolveGlobalSingleton<{
 /** Query existing close custody without admitting or revoking another resource. */
 export function hasOpenClawAgentDatabaseAsyncResources(
   selection?: AgentDatabaseCloseSelection,
+  options?: { beforeIdleWriter: true },
 ): boolean {
   return selection
-    ? [...resources.active, ...resources.closing.keys()].some((resource) =>
-        matchesAgentDatabaseClose(selection, resource),
+    ? [...resources.active, ...resources.closing.keys()].some(
+        (resource) =>
+          (!options?.beforeIdleWriter || resource.retireBeforeIdleWriter) &&
+          matchesAgentDatabaseClose(selection, resource),
       )
     : resources.active.size > 0 || resources.closing.size > 0;
 }
@@ -81,6 +85,45 @@ export function isAgentDatabaseClosing(
   return [...resources.selections.keys()].some((selection) =>
     matchesAgentDatabaseClose(selection, owned),
   );
+}
+
+/** Snapshot active database close fences so background maintenance skips closing agents. */
+export function listClosingAgentDatabaseTargets(): {
+  hasGlobalFence: boolean;
+  agentIds: ReadonlySet<string>;
+  paths: ReadonlySet<string>;
+  pathOnlyPaths: ReadonlySet<string>;
+  rootPaths: ReadonlySet<string>;
+} {
+  let hasGlobalFence = false;
+  const agentIds = new Set<string>();
+  const paths = new Set<string>();
+  const pathOnlyPaths = new Set<string>();
+  const rootPaths = new Set<string>();
+  for (const selection of resources.selections.keys()) {
+    if (
+      selection.agentId === undefined &&
+      selection.path === undefined &&
+      selection.rootPath === undefined
+    ) {
+      hasGlobalFence = true;
+      continue;
+    }
+    if (selection.agentId !== undefined) {
+      agentIds.add(normalizeAgentId(selection.agentId));
+    }
+    if (selection.path !== undefined) {
+      const resolvedPath = path.resolve(selection.path);
+      paths.add(resolvedPath);
+      if (selection.agentId === undefined) {
+        pathOnlyPaths.add(resolvedPath);
+      }
+    }
+    if (selection.rootPath !== undefined) {
+      rootPaths.add(path.resolve(selection.rootPath));
+    }
+  }
+  return { hasGlobalFence, agentIds, paths, pathOnlyPaths, rootPaths };
 }
 
 export { matchesAgentDatabaseReadCandidatePath };

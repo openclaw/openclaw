@@ -56,7 +56,7 @@ suite.define(() => {
         );
         const row =
           surface === "list"
-            ? page.locator(".session-data-row").filter({ hasText: target.label })
+            ? page.locator(".session-row").filter({ hasText: target.label })
             : page.locator('.sidebar-recent-session[data-session-key="' + target.key + '"]');
         const openDelete = async () => {
           await ui.visible(row);

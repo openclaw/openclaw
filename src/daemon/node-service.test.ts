@@ -40,6 +40,7 @@ async function withNodeHome(platform: "linux" | "darwin", run: (home: string) =>
   const env = createPathResolutionEnv(home, {
     OPENCLAW_STATE_DIR: path.join(home, "state"),
     OPENCLAW_PROFILE: undefined,
+    XDG_CONFIG_HOME: undefined,
   });
   await withEnvAsync(env, async () => {
     // Create private stores on the real host before selecting the native adapter.

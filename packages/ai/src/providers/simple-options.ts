@@ -8,6 +8,7 @@ import {
   PROVIDER_DEFERRED_TOOL_NAMES,
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
   type ProviderStreamOptions,
 } from "../provider-types.js";
 import { modelRequestBodyState } from "../transports/model-request-body.js";
@@ -33,6 +34,7 @@ export function buildBaseOptions(
     [PROVIDER_MODEL_INPUT]: options?.[PROVIDER_MODEL_INPUT],
     [PROVIDER_DEFERRED_TOOL_NAMES]: options?.[PROVIDER_DEFERRED_TOOL_NAMES],
     [PROVIDER_STATE_SCOPE]: options?.[PROVIDER_STATE_SCOPE],
+    [PROVIDER_STATE_SOURCE]: options?.[PROVIDER_STATE_SOURCE],
     temperature: options?.temperature,
     ...(options?.serviceTier ? { serviceTier: options.serviceTier } : {}),
     maxTokens: options?.maxTokens,

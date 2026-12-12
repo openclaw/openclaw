@@ -71,11 +71,7 @@ async function admit(sessionCtx: TemplateContext, owners: readonly string[] = ow
       agents: { defaults: { userTimezone: "America/New_York" } },
     },
   });
-  followup.providerFailureAudience = resolveProviderFailureAudience(
-    command,
-    sessionCtx.Provider,
-    sessionCtx.ChatType,
-  );
+  followup.providerFailureAudience = resolveProviderFailureAudience(command, sessionCtx.Provider);
   return followup;
 }
 

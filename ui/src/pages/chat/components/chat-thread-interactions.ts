@@ -11,7 +11,10 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import { copyMarkdownLabel, handleCopyButton } from "../../../components/copy-button-state.ts";
 import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
-import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
+import {
+  selectedMathHtml,
+  selectedRenderedMathParts,
+} from "../../../components/markdown-math-element.ts";
 import type { SessionLinkTarget } from "../../../components/markdown-session-links.ts";
 import { releaseMarkdownTables } from "../../../components/markdown-tables.ts";
 import type { PersonActivityRouting } from "../../../components/person-activity-link.ts";
@@ -85,6 +88,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSubagent"
       | "onOpenSubagents"
       | "onRetryQueuedMessage"
+      | "onDiscardQueuedMessage"
       | "onSteerNow"
       | "onRewindMessage"
       | "onFocusComposer"
@@ -188,6 +192,11 @@ export type ChatThreadProps = Omit<
     startupLabel?: string;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
+    retryTimer?: {
+      runId?: string;
+      schedule: (runId: string, resetAt: number, retry: () => void) => void;
+      cancel: () => void;
+    };
     onStartNewSession?: (runId: string, summary: string) => void;
     failureActionsRunId?: string;
     onDismissPendingInput?: (inputId: string) => void;
@@ -235,7 +244,7 @@ export type ChatThreadProps = Omit<
     ) => void;
     resolveHomeAgentSelection?: (
       sourceNode?: Node | null,
-    ) => ((selection: ChatSelectionSource) => void) | undefined;
+    ) => ((selection: ChatSelectionSource, anchorRect: DOMRect) => void) | undefined;
     onCompanionSelection?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
     onNewSessionSelection?: (selection: ChatSelectionSource) => void;
     /** Shows one of the session's subagents. */
@@ -558,6 +567,36 @@ export function transcriptRewindOptions(
   };
 }
 
+export function handleTranscriptCopy(event: ClipboardEvent) {
+  if (
+    event.defaultPrevented ||
+    !event.clipboardData ||
+    event
+      .composedPath()
+      .some(
+        (target) =>
+          target instanceof HTMLElement &&
+          (target.isContentEditable || target.matches("input, textarea, select")),
+      )
+  ) {
+    return;
+  }
+  const selection = window.getSelection();
+  if (
+    !(event.currentTarget instanceof Element) ||
+    !selectionIntersectsElement(selection, event.currentTarget)
+  ) {
+    return;
+  }
+  const parts = selectedRenderedMathParts(selection);
+  if (parts) {
+    const text = parts.join("");
+    event.clipboardData.setData("text/plain", text);
+    event.clipboardData.setData("text/html", selectedMathHtml(selection.getRangeAt(0), text));
+    event.preventDefault();
+  }
+}
+
 export function handleTranscriptContextMenu(
   event: MouseEvent,
   props: TranscriptInteractionProps,
@@ -585,10 +624,13 @@ export function handleTranscriptContextMenu(
     return;
   }
   const contentCopy = resolveChatContextCopy(target);
-  const selection = window.getSelection();
-  const selectedText = selectionIntersectsElement(selection, bubble ?? target)
-    ? (selectedRenderedMathParts(selection)?.join("") ?? selection.toString())
-    : "";
+  const readSelectedText = () => {
+    const selection = window.getSelection();
+    return selectionIntersectsElement(selection, bubble ?? target)
+      ? (selectedRenderedMathParts(selection)?.join("") ?? selection.toString())
+      : "";
+  };
+  const selectedText = readSelectedText();
   // The menu and footer consume the same target, including attachment-only replies.
   const replyTarget = bubble?.messageActions?.replyTarget;
   const entryId = bubble?.dataset.entryId?.trim() ?? "";
@@ -617,7 +659,7 @@ export function handleTranscriptContextMenu(
   event.stopPropagation();
   removeReplyContextMenu();
   const actions: ThreadMenuAction[] = [];
-  const appendCopyAction = (label: string, text: string) => {
+  const appendCopyAction = (label: string, text: string, resolveText?: () => string) => {
     if (!text) {
       return;
     }
@@ -625,16 +667,19 @@ export function handleTranscriptContextMenu(
       label,
       tooltip: label,
       onClick: (copyEvent, labelElement) => {
-        void handleCopyButton(copyEvent, text, label, { label: labelElement }).then((copied) => {
-          if (copied && activeReplyContextMenu?.element === menu) {
-            removeReplyContextMenu(props.paneId);
-          }
-        });
+        const copyText = resolveText?.() || text;
+        void handleCopyButton(copyEvent, copyText, label, { label: labelElement }).then(
+          (copied) => {
+            if (copied && activeReplyContextMenu?.element === menu) {
+              removeReplyContextMenu(props.paneId);
+            }
+          },
+        );
       },
     });
   };
   if (selectedText) {
-    appendCopyAction(t("chat.messages.copySelection"), selectedText);
+    appendCopyAction(t("chat.messages.copySelection"), selectedText, readSelectedText);
   }
   if (contentCopy) {
     appendCopyAction(contentCopy.label, contentCopy.text);

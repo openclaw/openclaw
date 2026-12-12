@@ -57,10 +57,7 @@ installGatewayTestHooks({
 
 async function withFollowup(
   run: (fixture: {
-    send: (
-      sessionKey?: string,
-      args?: { timeoutSeconds?: number; watch?: boolean },
-    ) => Promise<unknown>;
+    send: (sessionKey?: string, args?: { timeoutSeconds?: number }) => Promise<unknown>;
     revoke: () => void;
     profileId: string;
     child: string;
@@ -388,7 +385,7 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
     });
     try {
       // agent.wait needs operator.write, which this guest lacks; the input is already accepted.
-      const sent = (await send(undefined, { timeoutSeconds: 30, watch: true })) as {
+      const sent = (await send(undefined, { timeoutSeconds: 30 })) as {
         details: Record<string, unknown>;
       };
       expect(sent.details).toMatchObject({
@@ -420,7 +417,7 @@ it("delivers a guest send with a reply wait exactly once", async ({ signal }) =>
       ).persistApproved();
       return { payloads: [], meta: { durationMs: 1 } };
     });
-    await expect(send(undefined, { timeoutSeconds: 30, watch: true })).resolves.toMatchObject({
+    await expect(send(undefined, { timeoutSeconds: 30 })).resolves.toMatchObject({
       details: { runId },
     });
     await waitForCompletion(signal);

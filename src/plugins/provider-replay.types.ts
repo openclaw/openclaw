@@ -19,6 +19,8 @@ export type ProviderReplayPolicy = {
   duplicateToolCallIdStyle?: "openai";
   preserveNativeAnthropicToolUseIds?: boolean;
   preserveSignatures?: boolean;
+  /** Keep signed thinking in retained turns before a compaction summary. */
+  preserveSignedThinkingBeforeCompaction?: boolean;
   /** @deprecated Ignored. Runtime context always stays in history. */
   appendOnlyRuntimeContext?: boolean;
   /** @deprecated Ignored. Transports choose prompt-update roles. */
@@ -26,6 +28,11 @@ export type ProviderReplayPolicy = {
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    /**
+     * Keep serialized `reasoning.encrypted` details, which Chat Completions routes replay as
+     * `reasoning_details` rather than as a Gemini thought signature.
+     */
+    keepEncryptedReasoningDetails?: boolean;
   };
   dropThinkingBlocks?: boolean;
   dropReasoningFromHistory?: boolean;
@@ -34,6 +41,7 @@ export type ProviderReplayPolicy = {
   validateGeminiTurns?: boolean;
   validateAnthropicTurns?: boolean;
   allowSyntheticToolResults?: boolean;
+  supportsTurnInstructionReferences?: boolean;
 };
 
 /**

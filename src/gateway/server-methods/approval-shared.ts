@@ -305,6 +305,7 @@ export async function handlePendingApprovalRequest<
     requestEvent: RequestedApprovalEvent<TPayload>,
   ) => Promise<void> | void;
   afterDecisionErrorLabel?: string;
+  afterNoRoute?: () => Promise<void> | void;
   keepPendingWithoutRoute?: boolean;
   requireDeliveryRoute?: boolean;
   suppressDelivery?: boolean;
@@ -317,14 +318,16 @@ export async function handlePendingApprovalRequest<
       return;
     }
     let projectedDecision = params.manager.projectDecisionIfActive(params.record.id, decision);
-    if (!noRouteWon && params.afterDecision) {
-      try {
-        await params.afterDecision(projectedDecision, params.requestEvent);
-      } catch (err) {
-        params.context.logGateway?.error?.(
-          `${params.afterDecisionErrorLabel ?? "approval follow-up failed"}: ${String(err)}`,
-        );
+    try {
+      if (noRouteWon) {
+        await params.afterNoRoute?.();
+      } else {
+        await params.afterDecision?.(projectedDecision, params.requestEvent);
       }
+    } catch (err) {
+      params.context.logGateway?.error?.(
+        `${params.afterDecisionErrorLabel ?? "approval follow-up failed"}: ${String(err)}`,
+      );
     }
     projectedDecision = params.manager.projectDecisionIfActive(params.record.id, projectedDecision);
     params.respond(
