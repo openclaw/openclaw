@@ -1823,7 +1823,8 @@ function terminalChildPass(child, policy) {
           (job) =>
             job.name === "Verify stable client compatibility" &&
             job.status === "completed" &&
-            job.conclusion === "success",
+            (job.conclusion === "success" ||
+              (job.conclusion === "failure" && policy.waivedJobNames.has(job.name))),
         ))) &&
     child.jobs.every((job) => job.status === "completed" || policy.waivedJobNames.has(job.name)) &&
     policy.advisoryFailureAllowed &&

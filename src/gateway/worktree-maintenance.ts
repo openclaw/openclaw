@@ -321,6 +321,7 @@ export function startWorktreeMaintenance(params: {
                     await beforeRemoval();
                   },
                   beforeTemplateRemoval: beforeRemoval,
+                  beforeOrphanRemoval: beforeRemoval,
                   checkpoint: async (progress) => {
                     Object.assign(current, progress);
                     assertCurrent();

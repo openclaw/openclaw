@@ -5,6 +5,34 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { observeQaGatewayUpdate } from "./scenario-update-observation.js";
 
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "observes updates without traversing child-private state",
+  async () => {
+    const state = await fs.mkdtemp(path.join(os.tmpdir(), "qa-private-update-"));
+    let trial: unknown = null;
+    const gateway = {
+      runtimeEnv: { OPENCLAW_STATE_DIR: state },
+      call: async () => ({}),
+      readUpdateTrial: async () => trial,
+    };
+    await fs.chmod(state, 0);
+    try {
+      await expect(
+        fs.readFile(path.join(state, "git-install/releases/.trial")),
+      ).rejects.toMatchObject({ code: "EACCES" });
+      const verify = await observeQaGatewayUpdate(gateway);
+      await verify({ deadlineMs: Date.now() + 1_000 });
+      trial = { runId: "fresh", phase: "rolled-back", outcome: { status: "rolled-back" } };
+      await expect(verify({ deadlineMs: Date.now() + 1_000 })).rejects.toThrow(
+        "Update trial rolled back",
+      );
+    } finally {
+      await fs.chmod(state, 0o700);
+      await fs.rm(state, { recursive: true, force: true });
+    }
+  },
+);
+
 it("does not accept a launcher and Gateway that agree on the wrong same-version build", async () => {
   const state = await fs.mkdtemp(path.join(os.tmpdir(), "qa-update-"));
   try {

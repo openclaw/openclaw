@@ -327,7 +327,7 @@ Set `OPENCLAW_DEBUG=1` to include stack traces.
 ## Automatic updates
 
 Long-running packaged `node run` processes and installed node services check
-hourly for updates by default. A new version is prepared in a separate node
+hourly for updates by default, and again whenever they reconnect to the Gateway. A new version is prepared in a separate node
 runtime, leaving the global CLI package and a co-located Gateway in place.
 Activation waits until commands, terminals, workers, plugin work, pending output,
 and cleanup are idle. The node then restarts with its existing identity, pairing,

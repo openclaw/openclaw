@@ -34,11 +34,10 @@ export type DescribeImageFileParams = Omit<RunMediaUnderstandingFileParams, "cap
 
 export type DescribeImageFileWithModelParams = Omit<
   RunMediaUnderstandingFileParams,
-  "capability" | "activeModel" | "scopeContext" | "prompt"
+  "capability" | "activeModel" | "scopeContext"
 > & {
   provider: string;
   model: string;
-  prompt: string;
   maxTokens?: number;
 };
 

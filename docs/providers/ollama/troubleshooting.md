@@ -191,7 +191,9 @@ sidebarTitle: "Troubleshooting"
     `params: { num_predict: -1 }` on a model entry to restore Ollama's unlimited
     generation default; an explicit request output cap still wins.
     The detector starts around 16,000 characters and can stop legitimate output
-    with sufficiently dominant repetition. There is no separate setting.
+    with sufficiently dominant repetition. A block that only grows whitespace
+    stops after 4,096 consecutive whitespace characters. There is no separate
+    setting.
     See [Output budgets and repetition stops](/gateway/local-models#output-budgets-and-repetition-stops).
 
   </Accordion>

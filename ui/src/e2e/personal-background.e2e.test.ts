@@ -476,10 +476,15 @@ suite.define(() => {
       const image = await imageFixture(page);
       await uploadImage(page, section, "replacement.png", image.png);
       await gateway.waitForRequest("users.background.upload");
-      await section
-        .getByRole("alert")
-        .filter({ hasText: "Your background changed elsewhere." })
-        .waitFor();
+      await page
+        .locator(".app-toast--error[data-active=true]")
+        .getByText(
+          "Your background changed elsewhere. Check the current selection and try again.",
+          {
+            exact: true,
+          },
+        )
+        .waitFor({ state: "visible" });
       expect(await source(section, "none").getAttribute("aria-pressed")).toBe("true");
       expect(await section.locator(uploadSelector).isEnabled()).toBe(true);
       await expectNoWrites(gateway, ["users.prefs.set"]);
