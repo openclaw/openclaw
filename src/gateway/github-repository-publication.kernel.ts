@@ -72,8 +72,6 @@ export function matchesRepositoryGitHubPublicationInput(
     published.head_commit !== null &&
     published.head_commit === published.pushed_head_commit &&
     published.pull_request_url !== null &&
-    published.last_effect === "pull_request" &&
-    published.effect_state === "observed" &&
     row.checkpoint_digest !== null &&
     (
       [
@@ -92,7 +90,6 @@ export function matchesRepositoryGitHubPublicationInput(
         "identity_login",
         "checkpoint_digest",
         "source_head_commit",
-        "source_index_tree",
         "workspace_tree",
         "previous_head_commit",
       ] as const
@@ -131,14 +128,11 @@ export function projectRepositoryGitHubPublicationStatus(row: RepositoryGitHubPu
     branch: row.branch,
     base_branch: row.base_branch,
     source_head_commit: row.source_head_commit,
-    source_index_tree: row.source_index_tree,
     workspace_tree: row.workspace_tree,
     head_commit: row.head_commit,
     pull_request_url: row.pull_request_url,
     error_code: row.error_code,
     next_action: row.next_action,
-    last_effect: row.last_effect,
-    effect_state: row.effect_state,
   };
 }
 

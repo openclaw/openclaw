@@ -7,6 +7,11 @@ export const gatewayRequest = <P>(id: string, method: string, params: P) => ({
   params,
 });
 
+export const gatewayHandlerRequest = <P>(method: string, params: P) => ({
+  req: gatewayRequest(method, method, params),
+  params,
+});
+
 export async function createSignedDevice(params: {
   token?: string | null;
   scopes: string[];
