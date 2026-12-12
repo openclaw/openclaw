@@ -114,6 +114,7 @@ struct ChatTranscriptPresentation {
     var repeats: ChatToolRepeats = .none
     var inspectionRows: [ChatTranscriptRow] = []
     var narratedStretch: (run: String, messages: Set<UUID>)?
+    var activeTurnStart: (run: String, row: Int, inspectionRow: Int)?
     /// "↩ name" lines, from the whole history so a turn knows whether several people write here.
     var replyLines: [UUID: ChatReplyLine] = [:]
 
@@ -263,7 +264,8 @@ struct ChatTranscriptPresentation {
                 metadata: prefix.metadata.merging(projected.metadata) { _, latest in latest },
                 repeats: prepared.repeats,
                 inspectionRows: prepared.rows,
-                narratedStretch: projected.narratedStretch)
+                narratedStretch: projected.narratedStretch,
+                activeTurnStart: inputs.state.narratedRunID.map { ($0, prefix.rows.count, cut) })
         }
     }
 
