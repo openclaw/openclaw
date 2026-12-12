@@ -463,20 +463,20 @@ function sendQuestion(monitor: Monitor, id: string, text: string, timestamp: num
   });
 }
 
-function sendQuietEdit(monitor: Monitor, target: string, participant: string) {
+function sendQuietEdit(monitor: Monitor, target: string, participant: string, day = "Friday") {
   monitor.sock.ev.emit("messages.upsert", {
     type: "notify",
     messages: [
       {
-        key: { id: `${target}-update`, remoteJid: GROUP_JID, fromMe: false, participant },
-        messageTimestamp: 1_700_000_047,
+        key: { id: `${target}-update-${day}`, remoteJid: GROUP_JID, fromMe: false, participant },
+        messageTimestamp: day === "Friday" ? 1_700_000_047 : 1_700_000_048,
         message: {
           editedMessage: {
             message: {
               protocolMessage: {
                 type: 14,
                 key: { id: target },
-                editedMessage: { conversation: "Delivery: Friday" },
+                editedMessage: { conversation: `Delivery: ${day}` },
               },
             },
           },
@@ -704,6 +704,104 @@ describe("WhatsApp queued followup group context across restart", () => {
     ]);
     expect(recovered[0]?.body).toContain("@123 When is delivery?");
     expect(recovered[0]?.body).toContain("@123 What is the code?");
+  });
+
+  async function deferQuestionWithTwoEdits() {
+    const cfg = makeGroupConfig();
+    const queue = createTestDurableInboundQueue();
+    const seen: Array<string[] | undefined> = [];
+    const first = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 500 });
+    try {
+      await sendNote(first, "msg-replay-note", "Delivery: Thursday", 1_700_000_045);
+      sendQuestion(first, "msg-replay-q", "@123 When is delivery?", 1_700_000_046);
+      await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(1), {
+        timeout: 5_000,
+      });
+      sendQuietEdit(first, "msg-replay-note", SENDER_JID);
+      await waitForInboundWorkDrained();
+      expect(seen).toEqual([["Delivery: Friday"]]);
+      expect(await queue.listClaims()).toHaveLength(2);
+      sendQuietEdit(first, "msg-replay-note", SENDER_JID, "Saturday");
+      await waitForInboundWorkDrained();
+    } finally {
+      await first.listener.close();
+    }
+
+    const pending = await queue.listPending({ limit: "all" });
+    expect(pending.map((row) => row.metadata?.admittedGroupHistory?.[0]?.body)).toEqual([
+      "Delivery: Saturday",
+      "Delivery: Saturday",
+    ]);
+    return { cfg, queue };
+  }
+
+  it("keeps the latest correction when an earlier quiet edit replays with the question", async () => {
+    const { cfg, queue } = await deferQuestionWithTwoEdits();
+    const { recovered } = await restartAndRecover(cfg, queue, 1, { debounceMs: 500 });
+    expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Saturday"]]);
+    expect(recovered[0]?.body).toContain("@123 When is delivery?");
+  });
+
+  it("keeps the latest correction when the old edit replays separately after another deferral", async () => {
+    const { cfg, queue } = await deferQuestionWithTwoEdits();
+    const seen: Array<string[] | undefined> = [];
+    const second = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 0 });
+    try {
+      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+      expect(seen).toEqual([["Delivery: Saturday"]]);
+    } finally {
+      await second.listener.close();
+    }
+
+    const { pending, recovered } = await restartAndRecover(cfg, queue, 1);
+    expect(pending).toHaveLength(1);
+    expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Saturday"]]);
+    expect(recovered[0]?.body).toContain("@123 When is delivery?");
+  });
+
+  it("saves a queued edit that arrives while the first checkpoint write is pending", async () => {
+    const cfg = makeGroupConfig();
+    const queue = createTestDurableInboundQueue();
+    const update = queue.updateMetadata!.bind(queue);
+    const saving = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    queue.updateMetadata = async (claim, options) => {
+      const snapshot = structuredClone(options);
+      if (snapshot.metadata?.admittedGroupHistory?.[0]?.body === "Delivery: Thursday") {
+        saving.resolve();
+        await resume.promise;
+      }
+      return update(claim, snapshot);
+    };
+    let readQueued: (() => string) | undefined;
+    const defer = deferTurns([]);
+    const first = await startMonitor(cfg, queue, async (params) => {
+      const entries = params.ctx.InboundHistory ?? [];
+      const read = params.replyOptions?.pendingGroupHistory?.retainQueuedRows?.(
+        () => entries,
+        params.replyOptions.turnAdoptionLifecycle!.abortSignal!,
+      );
+      if (read) {
+        readQueued = () => read(entries[0]!);
+      }
+      return defer(params);
+    });
+    try {
+      await sendNote(first, "msg-saving-note", "Delivery: Thursday", 1_700_000_045);
+      sendQuestion(first, "msg-saving-q", "@123 When is delivery?", 1_700_000_046);
+      await saving.promise;
+      sendQuietEdit(first, "msg-saving-note", SENDER_JID);
+      await vi.waitFor(() => expect(readQueued?.()).toBe("Delivery: Friday"), { timeout: 5_000 });
+      resume.resolve();
+      await waitForInboundWorkDrained();
+    } finally {
+      resume.resolve();
+      await first.listener.close();
+    }
+
+    const { recovered } = await restartAndRecover(cfg, queue, 1);
+    expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Friday"]]);
   });
 
   it("retries a failed quiet history edit write before restart", async () => {

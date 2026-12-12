@@ -386,11 +386,16 @@ export async function processMessage(params: {
     unregisterCheckpoint = undefined;
   };
   const checkpointId = randomUUID();
-  const checkpointGroupHistory = async () => {
-    if (!ingressLifecycle?.updateMetadata || checkpointClosed) {
+  const checkpointRows = () => [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
+  const writeCheckpoint = async () => {
+    if (
+      !ingressLifecycle?.updateMetadata ||
+      checkpointClosed ||
+      ingressLifecycle.abortSignal.aborted
+    ) {
       return;
     }
-    const admittedGroupHistory = [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
+    const admittedGroupHistory = checkpointRows();
     if (!admittedGroupHistory.length && !hasRestoredCheckpoints) {
       return;
     }
@@ -398,6 +403,15 @@ export async function processMessage(params: {
     const metadata = admittedGroupHistory.length
       ? { admittedGroupHistory, admittedGroupHistoryCheckpointId: checkpointId }
       : undefined;
+    if (metadata && !unregisterCheckpoint) {
+      unregisterCheckpoint = registerGroupHistoryCheckpoint(
+        params.groupHistories,
+        params.groupHistoryKey,
+        historyVisibility.authDir,
+        { rows: checkpointRows, refresh: checkpointGroupHistory },
+        ingressLifecycle.abortSignal,
+      );
+    }
     let updated: boolean;
     try {
       updated = await ingressLifecycle.updateMetadata(metadata);
@@ -409,18 +423,16 @@ export async function processMessage(params: {
       }
       updated = await ingressLifecycle.updateMetadata(metadata);
     }
-    if (updated && metadata && !checkpointClosed && !unregisterCheckpoint) {
-      unregisterCheckpoint = registerGroupHistoryCheckpoint(
-        params.groupHistories,
-        params.groupHistoryKey,
-        historyVisibility.authDir,
-        {
-          rows: () => [...carriedGroupHistory, ...(visibleGroupHistory ?? [])],
-          refresh: checkpointGroupHistory,
-        },
-        baseTurnAdoptionLifecycle?.abortSignal,
-      );
+    if (!updated) {
+      closeCheckpointRegistration();
     }
+  };
+  let checkpointWrite: Promise<void> | undefined;
+  const checkpointGroupHistory = (): Promise<void> => {
+    checkpointWrite = checkpointWrite
+      ? checkpointWrite.then(writeCheckpoint, writeCheckpoint)
+      : writeCheckpoint();
+    return checkpointWrite;
   };
   const baseTurnAdoptionLifecycle = ingressLifecycle
     ? bindIngressLifecycleToReplyOptions(ingressLifecycle).turnAdoptionLifecycle

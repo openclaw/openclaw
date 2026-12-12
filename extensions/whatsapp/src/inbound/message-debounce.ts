@@ -56,6 +56,27 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   const shouldDebounce = (msg: AdmittedWebInboundCallbackMessage): boolean =>
     msg.event.isEdit === true || (options.shouldDebounce?.(msg) ?? true);
 
+  const deliverMessage = (
+    msg: WhatsAppQueuedInboundMessage,
+    replayCheckpoints?: WhatsAppAdmittedGroupHistoryCheckpoint[],
+  ) => {
+    if (!isHistoryOnlyEdit(msg) || !msg.event.id) {
+      return options.onMessage(msg);
+    }
+    const targetId = msg.event.id;
+    const alreadySaved = msg.admittedGroupHistoryCheckpoints?.some(({ entries }) =>
+      entries.some((row) => (row.batchedMessages ?? [row]).some((part) => part.id === targetId)),
+    );
+    if (alreadySaved) {
+      return Promise.resolve();
+    }
+    return options.onMessage(
+      replayCheckpoints?.length
+        ? { ...msg, admittedGroupHistoryCheckpoints: replayCheckpoints }
+        : msg,
+    );
+  };
+
   const applyBufferedEdits = async (entries: WhatsAppQueuedInboundMessage[]) => {
     const messages: WhatsAppQueuedInboundMessage[] = [];
     const replayCheckpoints = entries.flatMap((entry) =>
@@ -82,10 +103,8 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           body: entry.payload.body,
           participant: entry.platform.senderJid,
         });
-      } else if (isHistoryOnlyEdit(entry) && replayCheckpoints.length) {
-        await options.onMessage({ ...entry, admittedGroupHistoryCheckpoints: replayCheckpoints });
       } else {
-        await options.onMessage(entry);
+        await deliverMessage(entry, replayCheckpoints);
       }
     }
     return messages;
@@ -232,7 +251,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                 event: { ...last.event, isBatched: true },
               };
             }
-            await options.onMessage(attachWhatsAppIngressLifecycle(message, admissionLifecycle));
+            await deliverMessage(attachWhatsAppIngressLifecycle(message, admissionLifecycle));
             await settle();
             await Promise.all(deliveries.map((entry) => options.markRead(entry.readReceipt)));
           } catch (error) {
