@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveConfiguredGitHubToolIdentity } from "../agents/github-tool-identity.js";
 import type { SessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { installSessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
@@ -12,6 +13,7 @@ import {
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { createGitHubPublicationRuntime } from "./github-publication-runtime.js";
@@ -551,17 +553,19 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
         )
       );
     };
-    scheduleDiskSpaceSweep = () => {
-      const atMs = diskSpace.nextSweepAtMs();
-      if (!isStopping() && Number.isFinite(atMs)) {
-        scope.schedule({
-          id: "worker-placements:disk-space",
-          atMs,
-          mode: "earliest",
-          run: () => sweepDiskSpace().catch(() => {}),
-        });
-      }
-    };
+    scheduleDiskSpaceSweep = runOutsideAsyncWorkScope(() =>
+      AsyncLocalStorage.bind(() => {
+        const atMs = diskSpace.nextSweepAtMs();
+        if (!isStopping() && Number.isFinite(atMs)) {
+          scope.schedule({
+            id: "worker-placements:disk-space",
+            atMs,
+            mode: "earliest",
+            run: () => sweepDiskSpace().catch(() => {}),
+          });
+        }
+      }),
+    );
     const sweepActivePlacements = async (): Promise<void> => {
       try {
         await reconcileActivePlacements();
