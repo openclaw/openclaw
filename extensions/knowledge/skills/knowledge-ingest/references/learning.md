@@ -41,13 +41,12 @@ The prompt names which conversations (active only, or active and archived) and
 how far back to start (today, the last 30 or 90 days, or any time, in the
 owner's time zone).
 
-1. **Checkpoint.** Look up `Knowledge scribe checkpoint · Learn from conversations`
-   with `knowledge_lookup`. If found, read its body with `knowledge_record`; if
-   missing, start with no cursors. Each entry records the session key and the
-   time of the last learned message. New rows also carry the observed list
-   activity and publication request ID. Existing Markdown entries keep their
-   progress. If an entry is ambiguous, verify its original time and normalize
-   only that entry before continuing.
+1. **Checkpoint.** The planning and publication tools read the private checkpoint
+   root note and its numbered continuation notes together. They preserve the
+   last learned message time, listing activity, and publication receipt.
+   Publication rolls over to another note as needed; do not move or rewrite
+   checkpoint rows by hand to make room. If a tool reports an ambiguous legacy
+   entry, verify its original time before correcting that entry.
 2. **List.** `sessions_list` with `agentId` from Runtime, `archived: false` for
    active only or `"all"` to include archived, and `excludeSubagents: true`. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
