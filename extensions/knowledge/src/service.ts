@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -210,6 +211,7 @@ export function createKnowledgeService(
       }
       const access = {
         ...opened.access,
+        signal: context.source === "tool" ? context.signal : undefined,
         ...(context.source === "tool" &&
         context.tool.sessionKey &&
         context.tool.sessionId &&
@@ -235,7 +237,10 @@ export function createKnowledgeService(
       withStore(
         context,
         mode,
-        (runtime, access) => runtime.enqueue(access.assertCurrent, () => work(runtime, access)),
+        (runtime, access) =>
+          runtime.enqueue(access.assertCurrent, () => work(runtime, access), {
+            signal: access.signal,
+          }),
         options,
       );
     // A plain storage call: one worker operation in the resolved store.
@@ -393,6 +398,11 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const tool = context.tool;
+        const observe = tool.toolBindings?.knowledge_memory_import_progress;
+        const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
+        const sourceRoot =
+          tool.sandbox?.workspaceDir ??
+          (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
         const selection = tool.toolBindings?.knowledge_scribe;
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
@@ -457,6 +467,25 @@ export function createKnowledgeService(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
                 }
+                if (finishing.operation === "complete") {
+                  const read: unknown =
+                    typeof observe === "function" &&
+                    (await observe({
+                      completed: [],
+                      requireRead: finishing.file,
+                      completion: finishing,
+                      sourceRoot,
+                    }));
+                  if (read !== true) {
+                    return {
+                      completed: [],
+                      nextAction:
+                        typeof read === "string"
+                          ? read
+                          : "The source read could not be confirmed. Leave this file pending and report the incomplete import.",
+                    };
+                  }
+                }
                 let counts;
                 if (learning) {
                   const requestId = publicationRequestId(
@@ -515,15 +544,14 @@ export function createKnowledgeService(
           },
           { requiredVisibility: "private" },
         );
-        const observe = tool.toolBindings?.knowledge_memory_import_progress;
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            result,
+            { ...result, sourceRoot },
             input.operation === "complete" ? input.file : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );
-          if (typeof nextAction === "string") {
+          if (typeof nextAction === "string" && !("nextAction" in result)) {
             return { ...result, nextAction };
           }
         }
@@ -655,8 +683,10 @@ export function createKnowledgeService(
         const { runtime, access } = opened;
         let catalog;
         try {
-          catalog = await runtime.enqueue(access.assertCurrent, () =>
-            runtime.client.call("catalog", access),
+          catalog = await runtime.enqueue(
+            access.assertCurrent,
+            () => runtime.client.call("catalog", access),
+            { background: true },
           );
         } catch (e) {
           // A provisioned store that fails its identity checks is reported, never replaced.

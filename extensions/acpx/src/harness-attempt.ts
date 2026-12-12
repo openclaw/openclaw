@@ -37,7 +37,6 @@ import {
   type SessionEntry,
   SessionManager,
 } from "openclaw/plugin-sdk/agent-sessions";
-import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
@@ -56,6 +55,11 @@ import {
 import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
+import {
+  denyPermissionOnce,
+  hostCapabilityApprovals,
+  resolveAcpPermissionRequest,
+} from "./permission-approval.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 type ToolLoopback = NonNullable<
@@ -629,37 +633,21 @@ export async function runAcpHarnessAttempt(params: {
     const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
-        const approvalSignal = AbortSignal.any([signal, context.signal]);
-        const detail = JSON.stringify(request.raw.toolCall);
-        // ACPX falls back from allow_once to allow_always; never widen the user's grant.
-        const supportsAllowOnce = request.raw.options.some(
-          (option) => option.kind === "allow_once",
-        );
-        const requestResult = await input.hostCapabilities.requestApproval({
-          title: `${params.label} permission request`,
-          description: request.raw.toolCall.title ?? "Native tool action",
-          detail,
-          signal: approvalSignal,
-          severity: "warning",
-          toolName: request.inferredKind ?? "other",
-          toolCallId: request.raw.toolCall.toolCallId,
-          allowedDecisions: supportsAllowOnce ? ["allow-once", "deny"] : ["deny"],
-          timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-          transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
+        const decision = await resolveAcpPermissionRequest({
+          approvals: hostCapabilityApprovals(input.hostCapabilities),
+          label: params.label,
+          request,
+          signal: AbortSignal.any([signal, context.signal]),
+          onUnresolved: "deny",
         });
-        const result = requestResult?.id
-          ? await input.hostCapabilities.waitForApproval({
-              approvalId: requestResult.id,
-              timeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
-              transportTimeoutMs: DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS + 10_000,
-              signal: approvalSignal,
-            })
-          : undefined;
         assertActive();
-        approvalSignal.throwIfAborted();
-        const allowed = supportsAllowOnce && result?.decision === "allow-once";
+        const allowed =
+          decision?.outcome === "selected" &&
+          request.raw.options.some(
+            (option) => option.optionId === decision.optionId && option.kind === "allow_once",
+          );
         denied ||= !allowed;
-        return { outcome: allowed ? "allow_once" : "reject_once" };
+        return decision ?? denyPermissionOnce(request);
       } catch (error) {
         if (!signal.aborted && !context.signal.aborted) {
           approvalFailure = toErrorObject(error, "Native approval request failed");
@@ -680,7 +668,7 @@ export async function runAcpHarnessAttempt(params: {
       }
       if (contained) {
         denied = true;
-        return { outcome: "reject_once" };
+        return denyPermissionOnce(request);
       }
       return fullAccess
         ? { outcome: "allow_once" }
