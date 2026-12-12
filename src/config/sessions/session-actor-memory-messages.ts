@@ -144,7 +144,7 @@ export function createSessionActorMemoryMessages(
     const relocating = promoted && input.custody?.relocation !== undefined;
     const acceptedMessage =
       usesCustody && facts ? parseSessionPendingInputMessage(facts.messageJson) : undefined;
-    const intent = acceptedMessage?.__openclaw?.chatSendIntent;
+    const intent = acceptedMessage?.["__openclaw"]?.chatSendIntent;
     if (!promoted && intent) {
       assertGoalStartTarget(entry.goal, intent.expectedCompletedGoal);
     }

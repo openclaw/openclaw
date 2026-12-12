@@ -359,7 +359,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     if (!entry || entry.sessionId !== resolved.sessionId) {
       throw new Error("Pending input session changed before transcript promotion");
     }
-    const intent = pending.message.__openclaw?.chatSendIntent;
+    const intent = pending.message["__openclaw"]?.chatSendIntent;
     if (!pending.alreadyPromoted && intent) {
       assertGoalStartTarget(entry.goal, intent.expectedCompletedGoal);
     }
