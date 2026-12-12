@@ -1677,16 +1677,12 @@ openclaw-chat-video-player {
   transform: none;
 }
 
-.chat-topbar-notices:has(> .app-toast:not(.chat-error)),
-.chat-gutter-stack:has(.chat-topbar-notices > .app-toast:not(.chat-error)) {
+:not(.chat-gutter-header) > .chat-topbar-notices:has(> .app-toast:not(.chat-error)),
+.chat-gutter-stack:has(.app-toast:not(.chat-error)) {
   position: static;
   transform: none;
   flex: none;
   margin: 8px auto;
-}
-
-.chat-gutter-header .chat-topbar-notices:has(> .app-toast:not(.chat-error)) {
-  margin: 0;
 }
 
 /* The tray is a .chat-queue; rows lead with the author's avatar, not a queue glyph. */
