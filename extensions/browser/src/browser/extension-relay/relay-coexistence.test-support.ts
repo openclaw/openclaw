@@ -8,7 +8,7 @@ import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { relayTestKey } from "../../../chrome-extension/relay-key.test-support.js";
 import { stopBrowserControlService } from "../../control-service.js";
 import { runExtensionRelayDaemon } from "../relay-daemon.js";
-import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./auth-v2.js";
+import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./auth-v3.js";
 import {
   authenticateExtension,
   authenticateRelayHttp,
@@ -25,7 +25,7 @@ const FIXTURE_TAB = {
 const { title, url } = FIXTURE_TAB;
 const FRAME = { name: "", loaderId: "loader", url };
 
-/** An ordinary external v2 client: HTTP authentication/discovery/upgrade on one socket. */
+/** An ordinary external v3 client: HTTP authentication/discovery/upgrade on one socket. */
 export async function externalRelayClient(port: number, token: string): Promise<WebSocket> {
   const connection = await RawHttpConnection.connect(port);
   try {

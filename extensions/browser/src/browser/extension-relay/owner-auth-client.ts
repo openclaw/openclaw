@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import { relayListenerAudience } from "../../../chrome-extension/modules/relay-listener.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import {
   createRelayProof,
@@ -9,8 +10,8 @@ import {
   relayKeyIdFromHex,
   verifyRelayProof,
   type BrowserRelayProofFields,
-} from "./auth-v2-crypto.js";
-import { BROWSER_RELAY_CHALLENGE_TTL_MS, BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./auth-v2.js";
+} from "./auth-v3-crypto.js";
+import { BROWSER_RELAY_CHALLENGE_TTL_MS, BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./auth-v3.js";
 import { relayOwnerResource } from "./owner-protocol.js";
 
 /** Never send a key or client proof until the configured listener proves its resource. */
@@ -21,6 +22,7 @@ export async function authenticateRelayOwner(params: {
   signal: AbortSignal;
 }): Promise<{ ws: WebSocket; owner: string }> {
   const resource = relayOwnerResource(params.port, params.profile);
+  const audience = relayListenerAudience("relay", params.port);
   const disconnected = new AbortController();
   const signal = AbortSignal.any([
     disconnected.signal,
@@ -53,7 +55,7 @@ export async function authenticateRelayOwner(params: {
     const clientNonce = randomRelayNonce();
     const keyId = relayKeyIdFromHex(params.token);
     const challengeRead = read();
-    ws.send(JSON.stringify({ type: "auth.hello", v: 2, keyId, clientNonce }));
+    ws.send(JSON.stringify({ type: "auth.hello", v: 3, keyId, clientNonce }));
     const challenge = await challengeRead;
     const owner =
       typeof challenge.resource === "string"
@@ -61,11 +63,12 @@ export async function authenticateRelayOwner(params: {
         : "";
     const now = Date.now();
     if (
-      Object.keys(challenge).length !== 15 ||
+      Object.keys(challenge).length !== 16 ||
       challenge.type !== "auth.challenge" ||
-      challenge.v !== 2 ||
+      challenge.v !== 3 ||
       challenge.keyId !== keyId ||
       challenge.clientNonce !== clientNonce ||
+      challenge.audience !== audience ||
       challenge.role !== "cdp" ||
       challenge.transport !== "websocket" ||
       challenge.method !== "GET" ||
@@ -87,6 +90,7 @@ export async function authenticateRelayOwner(params: {
     }
     const fields: BrowserRelayProofFields = {
       keyId,
+      audience,
       clientNonce,
       instanceId: challenge.instanceId,
       sessionId: challenge.sessionId,
@@ -105,13 +109,13 @@ export async function authenticateRelayOwner(params: {
     const clientProof = createRelayProof(params.token, "client", fields);
     const acceptedRead = read();
     ws.send(
-      JSON.stringify({ type: "auth.response", v: 2, sessionId: fields.sessionId, clientProof }),
+      JSON.stringify({ type: "auth.response", v: 3, sessionId: fields.sessionId, clientProof }),
     );
     const accepted = await acceptedRead;
     if (
       Object.keys(accepted).length !== 4 ||
       accepted.type !== "auth.ok" ||
-      accepted.v !== 2 ||
+      accepted.v !== 3 ||
       accepted.sessionId !== fields.sessionId ||
       !verifyRelayProof(params.token, "accept", fields, accepted.acceptProof, clientProof)
     ) {

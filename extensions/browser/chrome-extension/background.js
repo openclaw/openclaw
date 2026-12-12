@@ -307,7 +307,7 @@ function failRelayAuthentication(ws, error) {
     return;
   }
   relayStatusHint =
-    "Relay authentication v2 failed. Update OpenClaw, or re-pair after a relay key rotation.";
+    "Browser relay authentication failed. Check the intended OpenClaw host and pairing key. If the host requires v3, update the extension and obtain a current pairing string.";
   try {
     closeRelaySocket(
       4001,
@@ -353,7 +353,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
     !relayConnectionsSuspended &&
     connectionGeneration === relayConnectionGeneration &&
     isConnectionAllowed();
-  const { relayUrl, token } = await getConfig();
+  const { relayUrl, token, listener, authVersion } = await getConfig();
   if (!connectionIsCurrent()) {
     return;
   }
@@ -416,8 +416,23 @@ async function connectRelay(isConnectionAllowed = () => true) {
     ws = openAuthenticatedRelaySocket({
       relayUrl,
       token,
-      isCurrent: (socket) => relayWs === socket,
-      onAuthenticated: async (socket) => {
+      listener,
+      authVersion,
+      isCurrent: (socket) => connectionIsCurrent() && relayWs === socket,
+      onAuthenticated: async (socket, audience) => {
+        if (
+          !(await pairingConfigStore.confirmAuthenticated({
+            relayUrl,
+            token,
+            authVersion,
+            listener: audience,
+          }))
+        ) {
+          throw new Error("Browser relay pairing changed. Reconnect with the current pairing.");
+        }
+        if (!connectionIsCurrent() || relayWs !== socket) {
+          return;
+        }
         relayAuthenticatedSocket = socket;
         relayStatusHint = "";
         clearRelayOpeningDeadline();
@@ -441,7 +456,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
           relayAuthenticatedSocket = null;
         } else if (!relayStatusHint) {
           relayStatusHint =
-            "Relay authentication v2 failed. Update OpenClaw, or re-pair after a relay key rotation.";
+            "Browser relay authentication failed. Check the intended OpenClaw host and pairing key. If the host requires v3, update the extension and obtain a current pairing string.";
         }
         setBadge("error");
         scheduleReconnect();
@@ -477,7 +492,8 @@ function handleRelayOpeningDeadline() {
     // The socket may have changed state while the alarm event was queued.
   }
   setBadge("error");
-  relayStatusHint = "Relay authentication v2 timed out. Make sure OpenClaw is up to date.";
+  relayStatusHint =
+    "Browser relay authentication timed out. Check the intended OpenClaw host and pairing. If the host requires v3, update the extension and obtain a current pairing string.";
   scheduleReconnect();
 }
 
@@ -521,7 +537,7 @@ async function startAutomation() {
   if (retiredCopilotCustodyBlocked) {
     return;
   }
-  await nativeBootstrap.attempt();
+  await nativeBootstrap.attempt({ refreshExisting: true });
   await connectRelay();
 }
 

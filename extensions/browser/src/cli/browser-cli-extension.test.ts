@@ -2,7 +2,7 @@ import { Command } from "commander";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { installChromeExtensionBootstrap } from "../browser/extension-install.js";
-import { relayKeyIdFromHex } from "../browser/extension-relay/auth-v2-crypto.js";
+import { relayKeyIdFromHex } from "../browser/extension-relay/auth-v3-crypto.js";
 import { createBrowserCliCapture } from "./browser-cli-extension.test-support.js";
 
 // Metadata output must remain usable without loading browser or agent execution runtimes.
@@ -216,7 +216,7 @@ describe("browser extension pairing Gateway URL", () => {
     expect(output.log).not.toHaveBeenCalled();
   });
 
-  it("prints safe configured v2 metadata through the lazy root CLI", async () => {
+  it("prints the host-owned v3 requirement through the lazy root CLI", async () => {
     const port = 21117;
     configMocks.read.mockReturnValue({
       browser: { profiles: { custom: { driver: "extension", cdpPort: port, color: "#00AA00" } } },
@@ -228,14 +228,19 @@ describe("browser extension pairing Gateway URL", () => {
     await program.parseAsync(["browser", "extension", "cdp", "--json"], { from: "user" });
 
     expect(output.json).toHaveBeenCalledWith({
+      schemaVersion: 1,
+      minimumAuthVersion: 3,
+      owner: expect.stringMatching(/^[0-9a-f]{64}$/),
+      profile: "custom",
       browserUrl: `http://127.0.0.1:${port}`,
       wsEndpoint: `ws://127.0.0.1:${port}/cdp`,
       auth: {
         label: "openclaw.browser-relay.auth",
-        version: 2,
+        version: 3,
         keyId: relayKeyIdFromHex(relayMocks.relayKey),
-        challengeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v2/challenge`,
-        completeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v2/complete`,
+        audience: `relay:${port}`,
+        challengeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v3/challenge`,
+        completeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v3/complete`,
         role: "cdp",
         transport: "connection",
         method: "SEQUENCE",

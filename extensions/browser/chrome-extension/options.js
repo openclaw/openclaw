@@ -1,4 +1,5 @@
 const connectionStatus = document.getElementById("connectionStatus");
+const connectionHint = document.getElementById("connectionHint");
 const bootstrapStatus = document.getElementById("bootstrapStatus");
 const automaticSetup = document.getElementById("automaticSetup");
 const accessMode = document.getElementById("accessMode");
@@ -20,6 +21,8 @@ async function refresh() {
         ? "Connected"
         : "Paired; relay unavailable"
     : "Not paired";
+  connectionHint.textContent = !custodyBlocked && status.state !== "on" ? (status.hint ?? "") : "";
+  connectionHint.classList.toggle("hidden", !connectionHint.textContent);
   automaticSetup.checked = !status.nativeBootstrap?.disabled && !custodyBlocked;
   bootstrapStatus.textContent = custodyBlocked
     ? "Retired recovery state requires confirmation"

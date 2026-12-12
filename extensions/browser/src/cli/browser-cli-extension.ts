@@ -5,11 +5,6 @@ import { runCommandWithRuntime, theme } from "openclaw/plugin-sdk/cli-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import {
-  resolveBrowserConfig,
-  resolveFirstExtensionProfileName,
-  resolveProfile,
-} from "../browser/config.js";
-import {
   FOUNDATION_CHROME_WEB_STORE_URL,
   NativeHostSetupContextError,
   normalizeExtensionInstallWaitMs,
@@ -20,50 +15,20 @@ import {
   uninstallChromeExtensionNativeHosts,
 } from "../browser/extension-install.js";
 import { buildBrowserExtensionPairing } from "../browser/extension-pairing.js";
-import {
-  BROWSER_RELAY_AUTH_LABEL,
-  BROWSER_RELAY_AUTH_VERSION,
-  relayKeyIdFromHex,
-} from "../browser/extension-relay/auth-v2-crypto.js";
-import {
-  BROWSER_RELAY_AUTH_CHALLENGE_PATH,
-  BROWSER_RELAY_AUTH_COMPLETE_PATH,
-} from "../browser/extension-relay/auth-v2.js";
-import { ensureExtensionRelayToken } from "../browser/extension-relay/relay-auth.js";
+import { resolveBrowserRelayDescriptor } from "../browser/extension-relay-descriptor.js";
 import {
   observeBrowserExtensionSetup,
   runBrowserExtensionSetup,
 } from "../browser/extension-setup.js";
 import { runBrowserCliCommand, type BrowserParentOpts } from "./browser-cli-shared.js";
 
-/** Resolve safe v2 metadata, with an explicit gated legacy credential escape hatch. */
+/** Resolve safe v3 metadata, with an explicit gated legacy credential escape hatch. */
 async function buildCdpEndpoint(legacyBearer: boolean) {
   const cfg = await captureRuntimeConfigAsyncReader()();
-  const resolved = resolveBrowserConfig(cfg.browser, cfg);
-  const token = await ensureExtensionRelayToken();
-  const profileName = resolveFirstExtensionProfileName(resolved);
-  const profile = profileName ? resolveProfile(resolved, profileName) : null;
-  const relayPort = profile?.cdpPort ?? resolved.extensionRelayDefaultPort;
-  const browserUrl = `http://127.0.0.1:${relayPort}`;
-  const metadata = {
-    browserUrl,
-    wsEndpoint: `ws://127.0.0.1:${relayPort}/cdp`,
-    auth: {
-      label: BROWSER_RELAY_AUTH_LABEL,
-      version: BROWSER_RELAY_AUTH_VERSION,
-      keyId: relayKeyIdFromHex(token),
-      challengeUrl: new URL(BROWSER_RELAY_AUTH_CHALLENGE_PATH, browserUrl).toString(),
-      completeUrl: new URL(BROWSER_RELAY_AUTH_COMPLETE_PATH, browserUrl).toString(),
-      role: "cdp" as const,
-      transport: "connection" as const,
-      method: "SEQUENCE" as const,
-      resource: "/json/version -> /cdp" as const,
-      flow: "cdp" as const,
-    },
-  };
+  const { resolved, token, metadata } = await resolveBrowserRelayDescriptor(cfg);
   if (legacyBearer && !resolved.extensionRelay.allowLegacyAuth) {
     throw new Error(
-      "Legacy browser relay auth is disabled; remove --legacy-bearer and use Browser Relay Authentication v2.",
+      "Legacy browser relay auth is disabled; remove --legacy-bearer and use Browser Relay Authentication v3.",
     );
   }
   return {
@@ -401,7 +366,7 @@ export function registerBrowserExtensionCommands(
 
   extension
     .command("cdp")
-    .description("Print non-secret Browser Relay Authentication v2 CDP metadata")
+    .description("Print non-secret Browser Relay Authentication v3 CDP metadata")
     .option("--json", "Print the endpoint as JSON")
     .option(
       "--legacy-bearer",
@@ -415,7 +380,7 @@ export function registerBrowserExtensionCommands(
         if (legacyBearer) {
           defaultRuntime.error(
             theme.warn(
-              "Warning: --legacy-bearer reveals the relay key in an authorization header. Migrate this client to Browser Relay Authentication v2.",
+              "Warning: --legacy-bearer reveals the relay key in an authorization header. Migrate this client to Browser Relay Authentication v3.",
             ),
           );
         }

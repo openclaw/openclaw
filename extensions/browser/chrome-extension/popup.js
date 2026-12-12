@@ -1,4 +1,5 @@
 const statusLine = document.getElementById("status");
+const relayHint = document.getElementById("relayHint");
 const pairedDetails = document.getElementById("pairedDetails");
 const accessMode = document.getElementById("accessMode");
 const tabAction = document.getElementById("tabAction");
@@ -23,6 +24,8 @@ async function refresh() {
   }
   pairedDetails.classList.toggle("hidden", !status.paired);
   const custodyBlocked = status.retiredCopilotCustodyBlocked === true;
+  relayHint.textContent = !custodyBlocked && status.state !== "on" ? (status.hint ?? "") : "";
+  relayHint.classList.toggle("hidden", !relayHint.textContent);
   if (custodyBlocked || !status.paired) {
     statusLine.textContent = custodyBlocked
       ? "Automation paused; open Settings"

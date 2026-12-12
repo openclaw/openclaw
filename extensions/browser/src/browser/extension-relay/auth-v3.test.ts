@@ -5,15 +5,15 @@ import {
   relayKeyIdFromHex,
   verifyRelayProof,
   type BrowserRelayProofFields,
-} from "./auth-v2-crypto.js";
+} from "./auth-v3-crypto.js";
 import {
-  BrowserRelayAuthV2Authority,
-  getBrowserRelayAuthV2Authority,
-  invalidateBrowserRelayAuthV2Authority,
+  BrowserRelayAuthV3Authority,
+  getBrowserRelayAuthV3Authority,
+  invalidateBrowserRelayAuthV3Authority,
   parseExtensionRelayResource,
   parseRelayAuthHello,
   parseRelayAuthResponse,
-} from "./auth-v2.js";
+} from "./auth-v3.js";
 
 const KEY = Array.from({ length: 32 }, (_, index) => index.toString(16).padStart(2, "0")).join("");
 const SOURCE = "127.0.0.1";
@@ -25,6 +25,7 @@ const VECTOR_FIELDS: BrowserRelayProofFields = {
   serverNonce: "REREREREREREREREREREREREREREREREREREREREREQ",
   issuedAtMs: 1_786_123_456_000,
   expiresAtMs: 1_786_123_466_000,
+  audience: "relay:18797",
   role: "extension",
   transport: "websocket",
   method: "GET",
@@ -33,6 +34,7 @@ const VECTOR_FIELDS: BrowserRelayProofFields = {
 };
 
 const BINDING = {
+  audience: "relay:18797",
   role: "extension",
   transport: "websocket",
   method: "GET",
@@ -43,7 +45,7 @@ const BINDING = {
 function hello(clientNonce = "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM") {
   return {
     type: "auth.hello" as const,
-    v: 2 as const,
+    v: 3 as const,
     keyId: relayKeyIdFromHex(KEY),
     clientNonce,
   };
@@ -53,11 +55,11 @@ function proofResponse(
   fields: BrowserRelayProofFields,
   clientProof = createRelayProof(KEY, "client", fields),
 ) {
-  return { type: "auth.response", v: 2, sessionId: fields.sessionId, clientProof } as const;
+  return { type: "auth.response", v: 3, sessionId: fields.sessionId, clientProof } as const;
 }
 
 function issue(
-  authority: BrowserRelayAuthV2Authority,
+  authority: BrowserRelayAuthV3Authority,
   connection: object,
   nonce = hello().clientNonce,
   now = 1_000,
@@ -66,7 +68,7 @@ function issue(
 }
 
 function fillReplay(
-  authority: BrowserRelayAuthV2Authority,
+  authority: BrowserRelayAuthV3Authority,
   count: number,
   source: (index: number) => string,
   assertAdmission = false,
@@ -84,16 +86,16 @@ function fillReplay(
   }
 }
 
-describe("browser relay auth v2 proofs", () => {
+describe("browser relay auth v3 proofs", () => {
   it("matches the frozen Node/WebCrypto test vector", () => {
     expect(relayKeyIdFromHex(KEY)).toBe(VECTOR_FIELDS.keyId);
     expect(createRelayProof(KEY, "server", VECTOR_FIELDS)).toBe(
-      "ynhaAA_l2HkOGXQ8DvIWfzWwwGjDcV93aumHNe_NM-Q",
+      "gojEEFN5sYPwrK3moetx3ZsdX70H9_IRd1Xo0s8K7Bs",
     );
     const clientProof = createRelayProof(KEY, "client", VECTOR_FIELDS);
-    expect(clientProof).toBe("Rl8TStMYlPLxJPDYwSe__mtEjgMf1C4TM-ZN6sUipZ4");
+    expect(clientProof).toBe("9IBFa4AWzcpqnBgvlTfxrFruJBDyi8ou6R5fbUxj1u8");
     expect(createRelayProof(KEY, "accept", VECTOR_FIELDS, clientProof)).toBe(
-      "1R5MpHs6qnAdc0_X6vKBwj91tlRoWfNuGXaNfSD7VnI",
+      "4NvCVN3KQbk53Xp1QTqXVZrf4-Yi2wqZfcMoAdrs4rw",
     );
   });
 
@@ -105,6 +107,7 @@ describe("browser relay auth v2 proofs", () => {
     ["serverNonce", "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM"],
     ["issuedAtMs", VECTOR_FIELDS.issuedAtMs + 1],
     ["expiresAtMs", VECTOR_FIELDS.expiresAtMs + 1],
+    ["audience", "relay:18798"],
     ["role", "cdp"],
     ["transport", "connection"],
     ["method", "SEQUENCE"],
@@ -123,9 +126,9 @@ describe("browser relay auth v2 proofs", () => {
   });
 });
 
-describe("BrowserRelayAuthV2Authority", () => {
+describe("BrowserRelayAuthV3Authority", () => {
   it("binds completion to the exact connection and consumes it atomically", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthV3Authority(KEY);
     const socket = {};
     const otherSocket = {};
     expect(authority.registerPendingConnection(socket, vi.fn(), SOURCE)).toBe(true);
@@ -141,7 +144,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("rejects replayed hello across the same or another socket until expiry", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthV3Authority(KEY);
     const first = {};
     const second = {};
     authority.registerPendingConnection(first, vi.fn(), SOURCE);
@@ -153,16 +156,16 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("invalidates pending and authenticated connections exactly once on rotation", () => {
-    invalidateBrowserRelayAuthV2Authority();
+    invalidateBrowserRelayAuthV3Authority();
     const pendingInvalidated = vi.fn();
     const authenticatedInvalidated = vi.fn();
     const pending = {};
     const authenticated = {};
-    const first = getBrowserRelayAuthV2Authority(KEY);
+    const first = getBrowserRelayAuthV3Authority(KEY);
     first.registerPendingConnection(pending, pendingInvalidated, SOURCE);
     first.registerAuthenticatedConnection(authenticated, authenticatedInvalidated);
     expect(first.issueChallenge(pending, hello(), BINDING, 1_000)).not.toBeNull();
-    const rotated = getBrowserRelayAuthV2Authority("f".repeat(64));
+    const rotated = getBrowserRelayAuthV3Authority("f".repeat(64));
     expect(rotated).not.toBe(first);
     expect(pendingInvalidated).toHaveBeenCalledOnce();
     expect(authenticatedInvalidated).toHaveBeenCalledOnce();
@@ -170,11 +173,11 @@ describe("BrowserRelayAuthV2Authority", () => {
     first.dispose();
     expect(pendingInvalidated).toHaveBeenCalledOnce();
     expect(authenticatedInvalidated).toHaveBeenCalledOnce();
-    invalidateBrowserRelayAuthV2Authority();
+    invalidateBrowserRelayAuthV3Authority();
   });
 
   it("reserves pending admission for independent sources within the global bound", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthV3Authority(KEY);
     const attackerInvalidators = Array.from({ length: 128 }, () => vi.fn());
     const attackerBindings = attackerInvalidators.map(() => ({}));
     const attackerAdmissions = attackerBindings.map((binding, index) =>
@@ -205,7 +208,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("counts loopback aliases as one pending source", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthV3Authority(KEY);
     for (let index = 0; index < 32; index += 1) {
       expect(authority.registerPendingConnection({}, vi.fn(), "127.0.0.2")).toBe(true);
     }
@@ -215,7 +218,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("counts loopback aliases as one replay source", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthV3Authority(KEY);
     fillReplay(authority, 256, (index) => `127.0.0.${2 + (index % 2)}`, true);
     const overflow = {};
     expect(authority.registerPendingConnection(overflow, vi.fn(), "::1")).toBe(true);
@@ -223,7 +226,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("rejects promotion at active capacity without disturbing active connections", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthV3Authority(KEY);
     const pending = {};
     const pendingInvalidated = vi.fn();
     expect(authority.registerPendingConnection(pending, pendingInvalidated, SOURCE)).toBe(true);
@@ -248,7 +251,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("cleans failed and expired pending proofs without affecting active connections", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthV3Authority(KEY);
     const active = {};
     const activeInvalidated = vi.fn();
     authority.registerAuthenticatedConnection(active, activeInvalidated);
@@ -278,7 +281,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("fails closed at the bounded replay-cache limit", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthV3Authority(KEY);
     fillReplay(authority, 1_024, (index) => `192.0.2.${index}`);
     const overflow = {};
     authority.registerPendingConnection(overflow, vi.fn(), SOURCE);
@@ -286,7 +289,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 
   it("reserves replay capacity for independent sources during reconnect churn", () => {
-    const authority = new BrowserRelayAuthV2Authority(KEY);
+    const authority = new BrowserRelayAuthV3Authority(KEY);
     fillReplay(authority, 256, () => "198.51.100.10");
 
     const sameSource = {};
@@ -301,7 +304,7 @@ describe("BrowserRelayAuthV2Authority", () => {
   });
 });
 
-describe("browser relay auth v2 wire validation", () => {
+describe("browser relay auth v3 wire validation", () => {
   it("accepts only exact hello and response shapes", () => {
     expect(parseRelayAuthHello(hello())).toEqual(hello());
     expect(parseRelayAuthHello({ ...hello(), extra: true })).toBeNull();
@@ -309,7 +312,7 @@ describe("browser relay auth v2 wire validation", () => {
     expect(
       parseRelayAuthResponse({
         type: "auth.response",
-        v: 2,
+        v: 3,
         sessionId: "EREREREREREREREREREREQ",
         clientProof: "A".repeat(43),
       }),

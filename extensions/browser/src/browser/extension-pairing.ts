@@ -1,12 +1,8 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
-import {
-  resolveBrowserConfig,
-  resolveFirstExtensionProfileName,
-  resolveProfile,
-} from "./config.js";
-import { ensureExtensionRelayToken } from "./extension-relay/relay-auth.js";
+import { relayListenerAudience } from "../../chrome-extension/modules/relay-listener.js";
+import { resolveBrowserRelayDescriptor } from "./extension-relay-descriptor.js";
 
 /** Gateway route for extension pairing that must wake Browser control. */
 const GATEWAY_EXTENSION_RELAY_PATH = "/browser/extension";
@@ -17,7 +13,7 @@ type BrowserExtensionPairing = {
   topology: "local" | "browser-node" | "direct-remote";
 };
 
-/** Resolve a safe Gateway relay URL with the v2-bound route path. */
+/** Resolve a safe Gateway relay URL with the v3-bound route path. */
 function buildGatewayExtensionRelayUrl(raw: string): URL {
   const url = URL.parse(raw.trim());
   if (!url) {
@@ -33,7 +29,7 @@ function buildGatewayExtensionRelayUrl(raw: string): URL {
   }
   if (url.pathname !== "/") {
     throw new Error(
-      "--gateway-url must not include a path prefix; Browser Relay Authentication v2 binds the exact /browser/extension path",
+      "--gateway-url must not include a path prefix; Browser Relay Authentication v3 binds the exact /browser/extension path",
     );
   }
   url.pathname = GATEWAY_EXTENSION_RELAY_PATH;
@@ -51,14 +47,10 @@ export async function buildBrowserExtensionPairing(params: {
   localTransport?: "relay" | "gateway";
   profile?: string;
 }): Promise<BrowserExtensionPairing> {
-  const resolved = resolveBrowserConfig(params.cfg.browser, params.cfg);
-  const profileName = params.profile || resolveFirstExtensionProfileName(resolved);
-  const profile = profileName ? resolveProfile(resolved, profileName) : null;
-  if (params.profile && profile?.driver !== "extension") {
-    throw new Error("Native bootstrap requires an existing extension profile");
-  }
-  const relayPort = profile?.cdpPort ?? resolved.extensionRelayDefaultPort;
-  const token = await ensureExtensionRelayToken();
+  const { relayPort, token, metadata } = await resolveBrowserRelayDescriptor(
+    params.cfg,
+    params.profile,
+  );
   const gateway = params.gatewayUrl?.trim();
   const configuredRemote =
     !gateway && params.cfg.gateway?.mode === "remote" ? params.cfg.gateway.remote?.url?.trim() : "";
@@ -77,6 +69,18 @@ export async function buildBrowserExtensionPairing(params: {
     relayUrl.searchParams.set("profile", params.profile);
   }
   relayUrl.searchParams.set("gateway", gatewayHint);
+  relayUrl.searchParams.set("schema", "1");
+  relayUrl.searchParams.set("auth", "3");
+  relayUrl.searchParams.set("owner", metadata.owner);
+  relayUrl.searchParams.set("browserProfile", metadata.profile);
+  relayUrl.searchParams.set("keyId", metadata.auth.keyId);
+  relayUrl.searchParams.set("relayPort", String(relayPort));
+  relayUrl.searchParams.set(
+    "listener",
+    relayUrl.pathname === GATEWAY_EXTENSION_RELAY_PATH
+      ? relayListenerAudience("gateway", resolveGatewayPort(params.cfg))
+      : relayListenerAudience("relay", relayPort),
+  );
   return {
     pairingString: `${relayUrl.toString()}#${token}`,
     relayPort,

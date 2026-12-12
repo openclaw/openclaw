@@ -1,4 +1,4 @@
-import { randomRelayBase64Url } from "./relay-auth-v2-crypto.js";
+import { randomRelayBase64Url } from "./relay-auth-v3-crypto.js";
 import { ACCESS_MODE_ALL, parsePairingString } from "./relay-core.js";
 import { hasExactKeys } from "./strict-json.js";
 
@@ -93,6 +93,7 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
   let inFlight = null;
   let disabledNow = false;
   let generation = 0;
+  let checkedOldPairing = "";
 
   async function readState() {
     const stored = await chrome.storage.local.get([DISABLED_KEY, STATE_KEY, FAILURE_KEY]);
@@ -117,7 +118,7 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
     return { status: state, ...(failureCode ? { code: failureCode } : {}) };
   }
 
-  async function attempt() {
+  async function attempt({ refreshExisting = false } = {}) {
     if (inFlight) {
       return await inFlight;
     }
@@ -125,7 +126,12 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
     const isCurrent = () => ownedGeneration === generation && !disabledNow;
     inFlight = (async () => {
       const pairing = await getPairing();
-      if (pairing?.relayUrl) {
+      const oldPairing = pairing?.relayUrl && pairing.authVersion === 2 ? pairing : null;
+      const oldKey = oldPairing ? `${oldPairing.relayUrl}#${oldPairing.token}` : "";
+      if (
+        pairing?.relayUrl &&
+        (!oldPairing || (!refreshExisting && checkedOldPairing === oldKey))
+      ) {
         await writeState("ready");
         return { status: "existing" };
       }
@@ -168,13 +174,44 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
         );
       }
       const current = await getPairing();
-      if (current?.relayUrl || !isCurrent()) {
+      if (
+        !isCurrent() ||
+        (current?.relayUrl &&
+          (!oldPairing ||
+            current.relayUrl !== oldPairing.relayUrl ||
+            current.token !== oldPairing.token ||
+            current.authVersion !== 2))
+      ) {
         return { status: "superseded" };
+      }
+      if (oldPairing) {
+        checkedOldPairing = oldKey;
+        const oldUrl = new URL(oldPairing.relayUrl);
+        const nextUrl = new URL(parsed.pairing.relayUrl);
+        const sameLocalTarget =
+          oldUrl.protocol === "ws:" &&
+          oldUrl.hostname === "127.0.0.1" &&
+          ((oldUrl.pathname === "/extension" &&
+            Number(oldUrl.port || 80) === parsed.pairing.localRelayPort) ||
+            (oldUrl.pathname === "/browser/extension" &&
+              oldUrl.origin === nextUrl.origin &&
+              oldUrl.search === nextUrl.search));
+        if (
+          parsed.pairing.authVersion !== 3 ||
+          parsed.pairing.pairingSchemaVersion !== 1 ||
+          oldPairing.token !== parsed.pairing.token ||
+          !sameLocalTarget
+        ) {
+          return { status: "existing" };
+        }
       }
       const applied = await applyPairing({
         pairing: parsed.pairing,
-        accessMode: ACCESS_MODE_ALL,
-        source: "native",
+        accessMode: oldPairing?.accessMode ?? ACCESS_MODE_ALL,
+        source: oldPairing ? "native-migration" : "native",
+        ...(oldPairing
+          ? { expectedPairing: { relayUrl: oldPairing.relayUrl, token: oldPairing.token } }
+          : {}),
         isCurrent,
       });
       if (!isCurrent()) {

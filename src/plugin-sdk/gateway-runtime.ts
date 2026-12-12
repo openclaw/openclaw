@@ -110,3 +110,10 @@ export async function loadGatewayReaderIdentityV1(identityKey: string) {
   }
   return identity;
 }
+
+/** Resolve the non-secret, durable identity of this local credential owner. */
+export async function resolveLocalHostIdentityV1(): Promise<string> {
+  const { loadOrCreateProcessDeviceIdentityAsync } =
+    await import("../infra/device-identity-async.js");
+  return (await loadOrCreateProcessDeviceIdentityAsync()).deviceId;
+}

@@ -2,13 +2,13 @@ import crypto from "node:crypto";
 import {
   canonicalRelayAuthProofBytes,
   type RelayAuthProofFields as BrowserRelayProofFields,
-} from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
+} from "../../../chrome-extension/modules/relay-auth-v3-crypto.js";
 
 export {
   RELAY_AUTH_LABEL as BROWSER_RELAY_AUTH_LABEL,
   RELAY_AUTH_VERSION as BROWSER_RELAY_AUTH_VERSION,
   type RelayAuthProofFields as BrowserRelayProofFields,
-} from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
+} from "../../../chrome-extension/modules/relay-auth-v3-crypto.js";
 
 const KEY_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
@@ -17,13 +17,13 @@ type BrowserRelayProofKind = "server" | "client" | "accept";
 
 export type BrowserRelayAuthChallenge = BrowserRelayProofFields & {
   type: "auth.challenge";
-  v: 2;
+  v: 3;
   serverProof: string;
 };
 
 export type BrowserRelayAuthOk = {
   type: "auth.ok";
-  v: 2;
+  v: 3;
   sessionId: string;
   acceptProof: string;
 };

@@ -428,7 +428,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "extensions/browser/chrome-extension/background.js",
       "extensions/browser/chrome-extension/modules/native-bootstrap.js",
       "extensions/browser/chrome-extension/modules/popup-background.js",
-      "extensions/browser/chrome-extension/modules/relay-auth-v2.js",
+      "extensions/browser/chrome-extension/modules/relay-auth-v3.js",
       "extensions/browser/chrome-extension/modules/relay-command-handler.js",
       "extensions/browser/chrome-extension/modules/relay-connection.js",
       "extensions/browser/chrome-extension/modules/relay-core.js",

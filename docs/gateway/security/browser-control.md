@@ -22,14 +22,14 @@ Enabling browser control gives the model a real browser. If that profile already
 - Keep Gateway and node hosts tailnet-only; avoid exposing browser control ports to LAN or public internet.
 - Disable browser proxy routing when not needed (`gateway.nodes.browser.mode="off"`).
 - Chrome MCP existing-session mode is not "safer" - it can act as you in whatever that host Chrome profile can reach.
-- Browser Relay Authentication v2 never sends the persistent extension relay
+- Browser Relay Authentication v3 never sends the persistent extension relay
   key. The extension and external CDP clients verify a signed server challenge
   before returning a short-lived, one-time, connection-bound HMAC proof. Proofs
-  bind the protocol version, role, transport, method, resource, flow, profile,
-  and relay instance; replay on the same or another socket fails.
+  bind the protocol version, intended listener, role, transport, method, resource,
+  flow, profile, and relay instance; replay on the same or another socket fails.
 - `browser.extensionRelay.allowLegacyAuth` defaults to `true` for one migration
   window. This temporarily accepts old Bearer, Basic, and token-subprotocol
-  relay clients. Update every relay client, then set it to `false`. V2 clients
+  relay clients. Update every relay client, then set it to `false`. V3 clients
   never downgrade after a failed proof or unsupported response.
 - Chrome extension pairing stores its access mode in extension-owned Chrome
   storage, not Gateway config. **All tabs** exposes every eligible ordinary tab

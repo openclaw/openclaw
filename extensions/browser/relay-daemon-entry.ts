@@ -11,11 +11,11 @@ import { runExtensionRelayDaemon } from "./src/browser/relay-daemon.js";
 const DEFAULT_RELAY_PORT = 18_799;
 
 /**
- * The standalone daemon is v2-only by default. Honor an explicit
+ * The standalone daemon is v3-only by default. Honor an explicit
  * `browser.extensionRelay.allowLegacyAuth=true` opt-in, but never fall back to
  * legacy on a read/parse failure — fail closed to the stricter mode. Read the
  * raw config value (not the resolved `?? true` default) so an unset key stays
- * v2-only rather than inheriting the gateway's permissive default.
+ * v3-only rather than inheriting the gateway's permissive default.
  */
 async function resolveAllowLegacyAuth(): Promise<boolean> {
   try {

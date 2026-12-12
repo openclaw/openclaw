@@ -8,7 +8,7 @@ import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, expect, it, vi } from "vitest";
 import { relayTestKey } from "../../chrome-extension/relay-key.test-support.js";
 import { useAutoCleanupTempDirTracker } from "../../test-support.js";
-import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./extension-relay/auth-v2.js";
+import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./extension-relay/auth-v3.js";
 import { authenticateExtension } from "./extension-relay/relay-http.test-support.js";
 import { runExtensionRelayDaemon } from "./relay-daemon.js";
 
