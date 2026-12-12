@@ -98,6 +98,25 @@ struct ChatViewModelOptimisticSendTests {
         #expect(vm.canSend)
     }
 
+    @Test func `canceling during command validation restores the draft without sending`() async throws {
+        let transport = OutboxTestTransport(healthy: true, supportsSlashCommands: true)
+        let gate = DeleteGate()
+        await transport.state.update { $0.commandListGate = gate }
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.healthOK = true
+        vm.input = "/remote-command"
+        let send = try #require(vm.send())
+        await transport.state.commandListStarted.wait()
+        vm.input = "next"
+        send.cancel()
+        await gate.open()
+        await send.value
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(Self.userRows(vm).isEmpty)
+        #expect(vm.input == "/remote-command\n\nnext")
+    }
+
     #if os(iOS)
     @Test func `send takes a tile still preparing and delivers it once staged`() async throws {
         let (store, _, directory) = try makeOutboxStore()
