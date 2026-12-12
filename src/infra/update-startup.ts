@@ -16,6 +16,7 @@ import {
   readConfigMachineStateAsync,
   writeConfigMachineStateAsync,
 } from "../state/config-machine-state-async.js";
+import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { canWriteUpdatePackage } from "../update/package-write-access.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -62,6 +63,7 @@ type UpdateCheckState = {
   lastNotifiedTag?: string;
   lastAvailableVersion?: string;
   lastAvailableTag?: string;
+  lastAvailableSchemaVersions?: OpenClawSchemaVersions;
   autoInstallId?: string;
   autoFirstSeenVersion?: string;
   autoFirstSeenTag?: string;
@@ -161,6 +163,7 @@ function resolvePersistedUpdateAvailable(
 function clearAvailabilityState(nextState: UpdateCheckState): void {
   delete nextState.lastAvailableVersion;
   delete nextState.lastAvailableTag;
+  delete nextState.lastAvailableSchemaVersions;
 }
 
 function resolveUpdateCheckNowMs(valueMs: unknown): number {
@@ -513,9 +516,9 @@ async function runGatewayUpdateCheckOwned(
   const cacheMatchesChannel = state.lastCheckedChannel === configuredChannel;
   // Stable discovery without auto-update reads the shared telemetry cache; a release
   // newer than the one already published must not wait out the daily throttle.
+  const passiveStable = !shouldRunAutoUpdate && configuredChannel === "stable";
   const hasNewTelemetryRelease =
-    !shouldRunAutoUpdate &&
-    configuredChannel === "stable" &&
+    passiveStable &&
     (compareSemverStrings(
       persistedAvailable?.latestVersion ?? VERSION,
       telemetryUpdate?.version ?? null,
@@ -528,12 +531,55 @@ async function runGatewayUpdateCheckOwned(
     (shouldRunAutoUpdate &&
       scheduledWindow !== undefined &&
       (!lastCheckedAt || lastCheckedAt < scheduledWindow));
-  setAvailable(persistedAvailable);
-  if (persistedAvailable) {
-    setSchedule({
-      ...(getUpdateSchedule() ?? initialSchedule),
-      target: { kind: "package", version: persistedAvailable.latestVersion },
-    });
+  const canOfferPackage = async (version: string, schemas: OpenClawSchemaVersions) => {
+    const message = "skipping package update: database-schema-preflight";
+    try {
+      const [
+        { checkTargetDatabaseSchemasForContexts, hasSchemaRefusal },
+        { runScopedSqliteInspection, withSqliteReadOnlyWorkerScope },
+      ] = await Promise.all([
+        import("../cli/update-cli/schema-preflight.js"),
+        import("./sqlite-readonly-worker.js"),
+      ]);
+      params.signal.throwIfAborted();
+      const result = await runScopedSqliteInspection(params.signal, (signal) =>
+        withSqliteReadOnlyWorkerScope(
+          () => checkTargetDatabaseSchemasForContexts(schemas, [{ config: cfg, env: process.env }]),
+          { signal: signal ?? params.signal, deadlineOwnedByCaller: false },
+        ),
+      );
+      params.signal.throwIfAborted();
+      if (!hasSchemaRefusal(result)) {
+        return true;
+      }
+      params.log.info(message, {
+        version,
+        incompatible: result.incompatible.length,
+        indeterminate: result.indeterminate.length,
+      });
+    } catch (err) {
+      params.signal.throwIfAborted();
+      params.log.info(message, { version, error: String(err) });
+    }
+    return false;
+  };
+  const cachedRefused =
+    persistedAvailable &&
+    state.lastAvailableSchemaVersions &&
+    !(await canOfferPackage(persistedAvailable.latestVersion, state.lastAvailableSchemaVersions));
+  if (!isCurrent()) {
+    return;
+  }
+  if (cachedRefused) {
+    retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);
+  } else {
+    setAvailable(persistedAvailable);
+    if (persistedAvailable) {
+      setSchedule({
+        ...(getUpdateSchedule() ?? initialSchedule),
+        target: { kind: "package", version: persistedAvailable.latestVersion },
+      });
+    }
   }
   const checkIntervalMs = shouldRunAutoUpdate
     ? resolveCheckIntervalMs(cfg, installStatus?.status.installKind)
@@ -605,13 +651,18 @@ async function runGatewayUpdateCheckOwned(
   }
 
   const channel = configuredChannel;
-  const resolved: Awaited<ReturnType<typeof resolveNpmChannelTag>> =
-    shouldRunAutoUpdate || channel !== "stable"
-      ? await resolveNpmChannelTag({ channel, signal: params.signal })
-      : {
-          tag: "latest",
-          version: telemetryUpdate?.version ?? null,
-        };
+  if (
+    passiveStable &&
+    persistedAvailable &&
+    state.lastAvailableSchemaVersions &&
+    telemetryUpdate?.version === persistedAvailable.latestVersion
+  ) {
+    await writeState(nextState);
+    return;
+  }
+  const resolved: Awaited<ReturnType<typeof resolveNpmChannelTag>> = passiveStable
+    ? { tag: "latest", version: telemetryUpdate?.version ?? null }
+    : await resolveNpmChannelTag({ channel, signal: params.signal });
   params.signal?.throwIfAborted();
   if (!isCurrent()) {
     return;
@@ -633,7 +684,13 @@ async function runGatewayUpdateCheckOwned(
     return;
   }
   const cmp = compareSemverStrings(VERSION, resolved.version);
-  if (cmp != null && cmp < 0) {
+  const schemas = resolved.metadata?.schemaVersions;
+  const canOffer =
+    cmp != null && cmp < 0 && (!schemas || (await canOfferPackage(resolved.version, schemas)));
+  if (!isCurrent()) {
+    return;
+  }
+  if (canOffer) {
     const nextAvailable: UpdateAvailable = {
       currentVersion: VERSION,
       latestVersion: resolved.version,
@@ -650,6 +707,7 @@ async function runGatewayUpdateCheckOwned(
     setAvailable(nextAvailable);
     nextState.lastAvailableVersion = resolved.version;
     nextState.lastAvailableTag = tag;
+    nextState.lastAvailableSchemaVersions = schemas;
     const shouldNotify =
       state.lastNotifiedVersion !== resolved.version || state.lastNotifiedTag !== tag;
     if (shouldNotify) {

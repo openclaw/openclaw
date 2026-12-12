@@ -357,7 +357,12 @@ it.each([
   for (const target of ["extended-stable", version]) {
     mockHttp.intercept({
       url: `${base}${encodeURIComponent(name)}/${target}`,
-      reply: { json: { version } },
+      reply: {
+        json: {
+          version,
+          ...(target === version ? { openclaw: { schemaVersions: { state: 3, agent: 11 } } } : {}),
+        },
+      },
     });
   }
   await expect(
@@ -370,6 +375,7 @@ it.each([
     selector: "extended-stable",
     version,
     packageSpec: `${name}@${version}`,
+    metadata: { version, nodeEngine: null, schemaVersions: { state: 3, agent: 11 } },
   });
 });
 
