@@ -751,15 +751,17 @@ extension OpenClawChatViewModel {
         pendingLocalUserEchoMessageIDsByRunID[runId] = userMessageID
         runMessageScopesByRunID[runId] = currentRunMessageScope()
 
-        // The composer emptied at the tap without touching the stored draft; with nothing typed since, the
-        // cleared composer is now an edit to save.
-        if !draft.isImageComment, input.isEmpty, composerRevision(for: sessionKey) == draft.composerRevision {
-            self.noteComposerInputChanged()
+        // A recalled message borrowed the editor. Bring back its working draft before waiting for the
+        // response. Only a regular send turns the empty editor into an edit to save.
+        if !draft.isImageComment, input.isEmpty, visibleComposerKey == draft.composerSessionKey,
+           composerRevision(for: sessionKey) == draft.composerRevision
+        {
+            if !self.cancelInputRecall() { self.noteComposerInputChanged() }
         }
         let sentAttachmentIDs = Set(draft.attachments.map(\.id))
         attachments.removeAll { sentAttachmentIDs.contains($0.id) }
         self.settleOptimisticSend(draft)
-        // A live send has no outbox insert to clear its draft, so write the cleared composer now.
+        // A live send has no outbox insert to clear its draft, so save the resulting composer now.
         if !draft.isImageComment { self.flushComposerDraftText() }
 
         return LiveSendAttempt(
