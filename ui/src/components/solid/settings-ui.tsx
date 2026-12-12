@@ -339,6 +339,7 @@ export function SettingsToggleRow(
     Pick<JSX.HTMLAttributes<HTMLDivElement>, "onFocus" | "onFocusOut"> &
     SettingsRowIdentity & {
       inputRef?: (element: HTMLInputElement) => void;
+      hideSwitch?: boolean;
       icon?: JSX.Element;
       title: JSX.Element;
       ariaLabel?: JSX.Element;
@@ -355,7 +356,7 @@ export function SettingsToggleRow(
     <div
       id={props.setting}
       data-settings-info={props.info ? "" : undefined}
-      class="settings-row settings-row--toggle"
+      class={["settings-row", { "settings-row--toggle": !props.hideSwitch }]}
       onFocus={props.onFocus}
       onFocusOut={props.onFocusOut}
       onClick={(event) => {
@@ -366,7 +367,13 @@ export function SettingsToggleRow(
         ) {
           return;
         }
-        if (!input || input.matches(":disabled") || props.disabled || props.saving) {
+        if (
+          props.hideSwitch ||
+          !input ||
+          input.matches(":disabled") ||
+          props.disabled ||
+          props.saving
+        ) {
           return;
         }
         input.click();
@@ -376,16 +383,18 @@ export function SettingsToggleRow(
       <SettingsRowText id={titleId()} title={props.title} description={props.description} />
       <div class={["settings-row__control", props.controlClass]}>
         {props.actions}
-        <Switch
-          {...props}
-          ariaLabel={undefined}
-          inputRef={(element) => {
-            input = element;
-            props.inputRef?.(element);
-          }}
-          label={props.ariaLabel}
-          ariaLabelledBy={props.ariaLabel == null ? titleId() : undefined}
-        />
+        <Show when={!props.hideSwitch}>
+          <Switch
+            {...props}
+            ariaLabel={undefined}
+            inputRef={(element) => {
+              input = element;
+              props.inputRef?.(element);
+            }}
+            label={props.ariaLabel}
+            ariaLabelledBy={props.ariaLabel == null ? titleId() : undefined}
+          />
+        </Show>
       </div>
     </div>
   );

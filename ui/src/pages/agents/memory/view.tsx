@@ -6,7 +6,6 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { Menu, type MenuEntry } from "../../../components/solid/menu.tsx";
-import { RefreshButton } from "../../../components/solid/refresh-button.tsx";
 import { SettingsSelect } from "../../../components/solid/settings-select.tsx";
 import {
   type SettingIdentifier,
@@ -77,6 +76,7 @@ function describeWaitingEntryOrigin(entry: DreamingEntry): string {
 
 function DreamingControls(props: DreamingProps) {
   const data = () => props.readStatusData();
+  const refreshUnavailable = () => props.header.loading || props.dreamDiaryLoading;
   const description = () => {
     if (props.header.configuredDreaming.engineOff) {
       return t("dreaming.header.engineOff");
@@ -97,6 +97,7 @@ function DreamingControls(props: DreamingProps) {
   return (
     <SettingsGroup>
       <SettingsToggleRow
+        hideSwitch={!props.showDreamingSwitch}
         setting="agentsPage.dreaming"
         title={t("dreaming.header.toggle")}
         description={
@@ -113,11 +114,18 @@ function DreamingControls(props: DreamingProps) {
           return false;
         }}
         actions={
-          <RefreshButton
+          <IconButton
+            class="refresh-button"
+            icon="refresh"
+            tooltip={false}
             label={t("dreaming.header.refresh")}
             busy={props.header.refreshLoading}
-            disabled={props.header.loading || props.dreamDiaryLoading}
-            onClick={() => props.onRefresh()}
+            aria-disabled={refreshUnavailable() ? "true" : undefined}
+            onClick={() => {
+              if (!refreshUnavailable()) {
+                props.onRefresh();
+              }
+            }}
           />
         }
       />
