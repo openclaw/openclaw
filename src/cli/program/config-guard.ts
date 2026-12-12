@@ -106,6 +106,9 @@ export async function ensureConfigReady(params: {
   const commandPath = params.commandPath ?? [];
   const commandName = commandPath[0];
   const subcommandName = commandPath[1];
+  // The native helper runs once per approval request. Leave capture cleanup to other CLI paths.
+  const skipPluginSourceCleanup =
+    commandPath.length === 2 && commandName === "approvals" && subcommandName === "native";
   const prepareGatewayState =
     commandName === "gateway" &&
     (subcommandName === undefined || subcommandName === "run" || subcommandName.trim() === "");
@@ -143,6 +146,7 @@ export async function ensureConfigReady(params: {
     const runStartupConfigPreflight = async () =>
       (await import("../../commands/startup-config-preflight.js")).runStartupConfigPreflight({
         gateway: prepareGatewayState,
+        skipPluginSourceCleanup,
         ...(params.measure ? { measure: params.measure } : {}),
         ...(commandName === "status" || isServiceStart ? { observe: false } : {}),
         ...(prepareGatewayState
@@ -330,6 +334,7 @@ export async function ensureConfigReady(params: {
               await import("../../commands/startup-config-preflight.js")
             ).runStartupConfigPreflight({
               gateway: false,
+              skipPluginSourceCleanup,
               ...(params.measure ? { measure: params.measure } : {}),
               ...(configSnapshotOptions?.observe === false ? { observe: false } : {}),
             })
