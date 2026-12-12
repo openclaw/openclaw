@@ -799,11 +799,7 @@ describe("personal GitHub through authenticated Gateway RPC", () => {
         unobserve();
         unobserveAuthority();
       }
-      expect(retired).toEqual(
-        target === "absent" || source.selection.kind !== "connected"
-          ? []
-          : [source.selection.profileId],
-      );
+      expect(retired).toEqual(target === "absent" ? [] : [source.selection.profileId]);
       expect(observedOwners).toEqual(target === "absent" ? [] : [owner(bob)]);
       expect(authorityOwners).toEqual([owner(bob)]);
       expect(authoritySeenAtRetirement).toEqual(target === "absent" ? [] : [1]);
