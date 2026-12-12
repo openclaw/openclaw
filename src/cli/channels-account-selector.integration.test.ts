@@ -59,6 +59,13 @@ describe.each(["add", "remove", "login", "logout"])("channels %s account selecti
   });
 });
 
+it("rejects a display name with no usable account ID before deleting the default account", async () => {
+  const run = runChannelMutation("remove", { channel: "telegram", account: "客服" });
+
+  await expect(run).rejects.toThrow("--account");
+  expect(requireValidConfigForWrite).not.toHaveBeenCalled();
+});
+
 const whitespace = [" ", "\t", "\r\n", "\u00a0", "\u3000"];
 const blankChannels = [
   "",
