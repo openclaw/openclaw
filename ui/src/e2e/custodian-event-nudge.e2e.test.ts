@@ -3,6 +3,7 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { ChannelsStatusSnapshot, WizardStep } from "../api/types.ts";
+import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import {
   installMockGateway,
   type ControlUiMockGatewayScenario,
@@ -84,6 +85,38 @@ async function settleUi(page: Page): Promise<void> {
 }
 
 suite.define(() => {
+  it("waits for the person before sending the first message after a guide handoff", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "openclaw.chat",
+          "openclaw.chat.history",
+        ],
+        methodResponses: {
+          "openclaw.chat.history": { turns: [] },
+          "openclaw.chat": {
+            sessionId: "e2e-first-wake",
+            reply: "Opening your agent’s chat.",
+            action: "open-agent",
+            agentId: "main",
+            agentDraft: "hatch",
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}custodian?onboarding=1`);
+      const wake = page.getByRole("button", { name: "Wake my agent", exact: true });
+      await wake.waitFor();
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await page.screenshot({ path: `${suite.artifactDir}/guide-wake-invitation.png` });
+      await wake.click();
+      await gateway.waitForRequest("chat.send");
+      const sends = await gateway.getRequests("chat.send");
+      expect(sends).toHaveLength(1);
+      expect(sends[0]?.params).toMatchObject({ message: "Wake up, my friend!" });
+    });
+  });
+
   it("does not reopen agent chat when a deferred setup reply arrives after exit", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await install(page, {

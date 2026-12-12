@@ -24,6 +24,7 @@ export const chatPaneProperties = {
   draft: { default: undefined },
   routeMessageId: { default: undefined },
   focusComposer: { default: false },
+  wakeInvitation: { default: false },
   ownsRouteComposer: { default: false },
   dashboardExpanded: { default: false },
   routeFace: { default: undefined },

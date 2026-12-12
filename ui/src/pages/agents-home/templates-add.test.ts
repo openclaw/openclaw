@@ -100,6 +100,8 @@ describe("Template Add", () => {
       });
       await waitForSolid(() => expect(find(addSelector)).toHaveProperty("disabled", false));
       const button = find(addSelector)!;
+      expect(button.textContent?.trim()).toBe("Add and start setup");
+      expect(calls(request, "templates.add.apply")).toHaveLength(0);
       button.click();
       button.click();
       await waitForSolid(() => expect(calls(request, "templates.add.apply")).toHaveLength(1));

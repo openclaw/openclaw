@@ -397,6 +397,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onScrollPortRef: this.mobileScrollFades.register,
       paneId: this.presentationId,
       ownsComposer: this.active && this.presented,
+      wakeInvitation: this.wakeInvitation && nativeConversation,
       sessionKey: state.sessionKey,
       announceTranscript: this.active && this.presented,
       showThinking: state.settings.chatShowThinking,

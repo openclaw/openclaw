@@ -406,7 +406,23 @@ function ChatThreadContent(
             )
           ) : undefined}
           {isEmpty() && !showLoadingSkeleton() && !noSearchMatches() ? (
-            <div class="agent-chat__empty">{t("chat.thread.noMessages")}</div>
+            <div class="agent-chat__empty">
+              <Show when={input.props.onWakeAgent} fallback={t("chat.thread.noMessages")}>
+                <p>{t("chat.thread.wakeHint")}</p>
+                <button
+                  type="button"
+                  class="btn"
+                  data-wake-agent
+                  onClick={(event) => {
+                    // Consume this click before Solid paints the pending turn.
+                    event.currentTarget.disabled = true;
+                    input.props.onWakeAgent?.();
+                  }}
+                >
+                  {t("chat.thread.wakeAction")}
+                </button>
+              </Show>
+            </div>
           ) : undefined}
         </div>
       );

@@ -43,10 +43,10 @@ const enTemplates = {
     disabled:
       "Templates is turned off in Gateway configuration. Ask an administrator to enable it.",
     retry: "Retry",
-    add: "Add",
-    addNamed: "Add {name}",
+    add: "Add and start setup",
+    addNamed: "Add {name} and start setup",
     adding: "Adding…",
-    addAnyway: "Add anyway",
+    addAnyway: "Add anyway and start setup",
     checkSetupStatus: "Check setup status",
     checkingSetup: "Checking setup with the Gateway…",
     setupRunning: "Setup is still running. This chat will update when it finishes.",

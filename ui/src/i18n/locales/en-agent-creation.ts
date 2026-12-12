@@ -4,6 +4,7 @@ import { en } from "./en.ts";
 const enAgentCreation = {
   agentChip: {
     createDialogTitle: "New agent",
+    createAndStart: "Create and start chat",
     browseAgentTemplates: "Browse templates",
     createDialogName: "Name your agent",
     creationRequiresAdmin: "You need admin access to create an agent.",
