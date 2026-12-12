@@ -222,9 +222,7 @@ export function reconcileCronOperatorSource(params: {
         job.operatorSource = previous;
         return;
       }
-      throw new TypeError(
-        operatorRefusalText("automation-edit-sign-in", "change this automation"),
-      );
+      throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
