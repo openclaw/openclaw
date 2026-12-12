@@ -1,0 +1,200 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  createPluginRecord,
+  createPluginRegistry,
+  createPluginRuntimeMock,
+  disposePluginRegistryInstances,
+  type PluginRuntime,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import {
+  discordComponentRegistryState as projection,
+  getDiscordComponentRegistryPersistenceState,
+  type PersistedDiscordRegistryEntry,
+} from "./components-registry-state.js";
+import {
+  registerDiscordComponentEntries,
+  resolveDiscordComponentEntryWithPersistence as resolveComponent,
+  resolveDiscordModalEntryWithPersistence as resolveModal,
+} from "./components-registry.js";
+import { clearDiscordComponentEntriesForTest } from "./components-registry.test-support.js";
+import type { DiscordComponentEntry, DiscordModalEntry } from "./components.js";
+import { setDiscordRuntime } from "./runtime.js";
+
+afterEach(clearDiscordComponentEntriesForTest);
+
+const button = (id: string): DiscordComponentEntry => ({ id, kind: "button", label: id });
+const modal = (id: string): DiscordModalEntry => ({ id, title: id, fields: [] });
+const register = (id: string) =>
+  registerDiscordComponentEntries({ entries: [button(id)], modals: [modal(id)] });
+const readBoth = (id: string) =>
+  Promise.all([resolveComponent({ id, consume: false }), resolveModal({ id, consume: false })]);
+const unexpectedConversationBinding = (): never => {
+  throw new Error("Unexpected conversation-binding request");
+};
+
+function clearProjection() {
+  projection.componentEntries.clear();
+  projection.modalEntries.clear();
+}
+
+async function fixture() {
+  clearDiscordComponentEntriesForTest();
+  const state = await createOpenClawTestState({
+    layout: "state-only",
+    prefix: "discord-component-lifecycle-",
+  });
+  onTestFinished(() => state.cleanup());
+  resetPluginStateStoreForTests();
+  onTestFinished(() => resetPluginStateStoreForTests());
+  const entered = createDeferred<void>();
+  const release = createDeferred<void>();
+  let gated = false;
+  const errors: unknown[] = [];
+  let staleStore: PluginStateKeyedStore<PersistedDiscordRegistryEntry<DiscordComponentEntry>>;
+
+  function instance(gate = false) {
+    const builder = createPluginRegistry({
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      runtime: createPluginRuntimeMock(),
+      activateGlobalSideEffects: false,
+    });
+    const record = createPluginRecord({ id: "discord", origin: "bundled" });
+    builder.registry.plugins.push(record);
+    const api = builder.createApi(record, { config: {}, registrationMode: "full" });
+    const runtimeState = api.runtime.state;
+    const gatedState: PluginRuntime["state"] = {
+      ...runtimeState,
+      openKeyedStore: <T>(options: Parameters<PluginRuntime["state"]["openKeyedStore"]>[0]) => {
+        const store = runtimeState.openKeyedStore<T>(options);
+        if (gate && options.namespace === "discord.components") {
+          staleStore = store as PluginStateKeyedStore<
+            PersistedDiscordRegistryEntry<DiscordComponentEntry>
+          >;
+          const persist = store.register.bind(store);
+          vi.spyOn(store, "register").mockImplementation(async (...args) => {
+            if (gated) {
+              gated = false;
+              entered.resolve();
+              await release.promise;
+            }
+            try {
+              return await persist(...args);
+            } catch (error) {
+              errors.push(error);
+              throw error;
+            }
+          });
+        }
+        return store;
+      },
+    };
+    const runtime = new Proxy(api.runtime, {
+      get: (target, key) => (key === "state" ? gatedState : Reflect.get(target, key, target)),
+    });
+    let operation: () => Promise<unknown> = async () => undefined;
+    api.registerCommand({
+      name: "registry-lifecycle-fixture",
+      description: "Exercise the Discord registry owner",
+      handler: async () => {
+        setDiscordRuntime(runtime);
+        await operation();
+        return { text: "done" };
+      },
+    });
+    const command = builder.registry.commands[0]?.command;
+    if (!command) {
+      throw new Error("Discord fixture command was not registered");
+    }
+    const dispose = () => disposePluginRegistryInstances(builder.registry);
+    onTestFinished(async () => {
+      await dispose();
+    });
+    return {
+      dispose,
+      async run<T>(run: () => Promise<T>): Promise<T> {
+        let result: T | undefined;
+        operation = async () => (result = await run());
+        await command.handler({
+          channel: "discord",
+          isAuthorizedSender: true,
+          commandBody: "registry-lifecycle-fixture",
+          config: {},
+          requestConversationBinding: unexpectedConversationBinding,
+          detachConversationBinding: unexpectedConversationBinding,
+          getCurrentConversationBinding: unexpectedConversationBinding,
+        });
+        return result as T;
+      },
+    };
+  }
+  return {
+    instance,
+    errors,
+    entered: entered.promise,
+    release: () => release.resolve(),
+    arm: () => {
+      gated = true;
+    },
+    staleWrite: () =>
+      staleStore.register("stale-direct", { version: 1, entry: button("stale-direct") }),
+  };
+}
+
+it("persists both registry families after the Discord instance is replaced", async () => {
+  const f = await fixture();
+  const a = f.instance(true);
+  await a.run(() => register("before"));
+  expect(f.errors).toEqual([]);
+  clearProjection();
+  expect(await a.run(() => resolveComponent({ id: "before", consume: false }))).toMatchObject({
+    id: "before",
+  });
+  await a.dispose();
+  const b = f.instance();
+  await expect(f.staleWrite()).rejects.toThrow(/no longer active|reloaded or disabled/);
+  await b.run(() => register("after"));
+  clearProjection();
+  expect(await b.run(() => readBoth("before"))).toMatchObject([{ id: "before" }, { id: "before" }]);
+  expect(await b.run(() => readBoth("after"))).toMatchObject([{ id: "after" }, { id: "after" }]);
+  expect(await b.run(() => readBoth("stale-direct"))).toEqual([null, null]);
+});
+
+it("keeps a late retired-owner failure from disabling its replacement", async () => {
+  const f = await fixture();
+  const a = f.instance(true);
+  await a.run(() => register("before"));
+  expect(f.errors).toEqual([]);
+  f.arm();
+  let pending: Promise<void> | undefined;
+  onTestFinished(async () => {
+    f.release();
+    await pending;
+  });
+  await a.run(async () => {
+    pending = registerDiscordComponentEntries({ entries: [button("late")], modals: [] });
+  });
+  await f.entered;
+  await a.dispose();
+  const b = f.instance();
+  const replacement = await b.run(async () => getDiscordComponentRegistryPersistenceState());
+  expect(replacement.persistentRegistryDisabled).toBe(false);
+  f.release();
+  await pending;
+  expect(f.errors).toEqual([
+    expect.objectContaining({
+      message: expect.stringMatching(/no longer active|reloaded or disabled/),
+    }),
+  ]);
+  expect(replacement.persistentRegistryDisabled).toBe(false);
+  await b.run(() => register("after-late"));
+  clearProjection();
+  expect(await b.run(() => readBoth("after-late"))).toMatchObject([
+    { id: "after-late" },
+    { id: "after-late" },
+  ]);
+  expect(await b.run(() => readBoth("late"))).toEqual([null, null]);
+});
