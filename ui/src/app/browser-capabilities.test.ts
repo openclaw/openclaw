@@ -6,7 +6,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("Control UI browser capability admission", () => {
   it.each(["supported", "css", "anchor", "popover", "invoker", "field-sizing"])(
-    "requires overlays but accepts unused invokers and optional sizing (%s)",
+    "requires the Popover API and treats anchor positioning as optional (%s)",
     (missing) => {
       vi.stubGlobal(
         "CSS",
@@ -25,9 +25,8 @@ describe("Control UI browser capability admission", () => {
       vi.stubGlobal("HTMLButtonElement", {
         prototype: missing === "invoker" ? {} : { commandForElement: null },
       });
-      expect(isControlUiBrowserSupported()).toBe(
-        missing === "supported" || missing === "invoker" || missing === "field-sizing",
-      );
+      // Only the Popover API is load-bearing: `showPopover()` is called unguarded.
+      expect(isControlUiBrowserSupported()).toBe(missing !== "popover");
     },
   );
 
