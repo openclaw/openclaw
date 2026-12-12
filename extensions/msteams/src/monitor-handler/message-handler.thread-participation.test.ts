@@ -61,7 +61,6 @@ function setup(config: MSTeamsConfig = {}, defaults?: OpenClawConfig["channels"]
   return { handle };
 }
 
-/** A mentioned message in `root`, answered by the bot with one message. */
 async function botRepliesInThread(handle: ReturnType<typeof setup>["handle"], root: string) {
   await handle({ conversation: conversation(root) });
   expect(dispatch).toHaveBeenCalledTimes(1);
