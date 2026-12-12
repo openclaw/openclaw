@@ -581,7 +581,7 @@ function retainOutboxFailureRetirements(retirements: Record<string, unknown>) {
           return [];
         }
         const runIds = value
-          .filter((runId): runId is string => typeof runId === "string" && !!runId.trim())
+          .filter((runId): runId is string => typeof runId === "string" && runId.trim().length > 0)
           .slice(-MAX_STORED_QUEUE_ITEMS);
         return runIds.length ? [[key, runIds] as const] : [];
       })
