@@ -13,7 +13,8 @@ pnpm openclaw models auth login --provider nace --method api-key
 
 Enter the API key in the protected prompt, or provide `NACE_API_KEY` to the
 Gateway process. Connecting credentials does not change model selection. Select
-`nace/drex-max-v1.1` in the Decision picker.
+`nace/drex-latest` in the Decision picker, or an exact version such as
+`nace/drex-max-v2` or `nace/drex-max-v1.2` to pin it.
 
 This initial adapter accepts text and JSON evidence, not image state or chat.
 Decision evaluations send supplied evidence to the provider and incur its normal

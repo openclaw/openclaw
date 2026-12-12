@@ -37,8 +37,9 @@ const cases = [
   {
     plugin: nace,
     provider: "nace",
-    model: "drex-max-v1.1",
-    served: "drex-max-v1.1",
+    model: "drex-latest",
+    served: "drex-max-v2",
+    pinned: ["drex-max-v2", "drex-max-v1.2"],
     url: "https://console.nace.ai/v1/decisions",
     format: "openai",
     maxScore: 255,
@@ -189,12 +190,14 @@ it.each(cases)("evaluates $provider through its registered native protocol", asy
 });
 it.each(cases)("rejects $provider route mismatches and native bounds before HTTP", async (row) => {
   const { decision, context } = registered(row);
-  expect(
-    await decision.evaluate(batch, {
-      ...context,
-      model: { ...context.model, id: "unverified-model" },
-    }),
-  ).toEqual({ status: "unavailable", reason: "unsupported-input" });
+  if (row.provider !== "nace") {
+    expect(
+      await decision.evaluate(batch, {
+        ...context,
+        model: { ...context.model, id: "unverified-model" },
+      }),
+    ).toEqual({ status: "unavailable", reason: "unsupported-input" });
+  }
   expect(
     await decision.evaluate(batch, {
       ...context,
@@ -248,6 +251,23 @@ it.each(
   }
   expect(JSON.parse(body).state).toBe(JSON.stringify(value));
 });
+it("sends a Nace model ID it does not list, such as a newer Drex version, to Nace", async () => {
+  const row = cases[1]!;
+  fetch.mockResolvedValue(
+    Response.json({ ...structuredClone(responses.openai), model: "drex-max-v9" }),
+  );
+  const { decision, context } = registered(row);
+  const outcome = await decision.evaluate(batch, {
+    ...context,
+    model: { ...context.model, id: "drex-max-v9" },
+  });
+  expect(outcome).toMatchObject({ status: "ok", result: { model: "drex-max-v9" } });
+  const body = fetch.mock.calls[0]?.[1]?.body;
+  if (typeof body !== "string") {
+    throw new Error("Expected serialized JSON");
+  }
+  expect(JSON.parse(body).model).toBe("drex-max-v9");
+});
 it("rejects GLiDE scores missing expected_level instead of silently substituting argmax", async () => {
   const row = cases[3]!;
   const payload = structuredClone(responses.fastino);
@@ -288,7 +308,9 @@ it("projects the source manifests into the Decision picker and isolates native P
   const catalog = loadManifestModelCatalog({ config, metadataSnapshot: snapshot });
   const selectable = listDecisionModels({ config, snapshot, catalog });
   expect(selectable.map((row) => row.provider + "/" + row.id).toSorted()).toEqual(
-    cases.map((row) => row.provider + "/" + row.model).toSorted(),
+    cases
+      .flatMap((row) => [row.model, ...(row.pinned ?? [])].map((id) => row.provider + "/" + id))
+      .toSorted(),
   );
   expect(catalog.every((row) => row.inference?.chat === false)).toBe(true);
   const maps = resolveProviderAuthLookupMaps({ config, metadataSnapshot: snapshot });

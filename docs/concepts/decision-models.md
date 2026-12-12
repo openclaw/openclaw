@@ -83,8 +83,8 @@ Configure the provider plugin before selecting its model:
   Install the plugin candidate from a compatible development checkout and
   configure a Liquid AI API key. Text/JSON and inline image evidence use the
   native Decision endpoint; connecting it does not change the chat model.
-- [Nace](/providers/nace) connects to Drex Max v1.1 through Nace's native
-  Decisions endpoint using a Nace key.
+- [Nace](/providers/nace) connects to Nace's current Drex model (`drex-latest`)
+  or a pinned version through Nace's native Decisions endpoint using a Nace key.
 - [ONNX](/plugins/onnx) runs local CPU classifiers in a persistent subprocess.
   Follow its development-checkout or compatible-package setup, then explicitly
   download the model or prepare a local export. Inference needs no hosted API credential.
@@ -126,7 +126,9 @@ The current plugins declare these model references:
 | `celeris/celeris-1.1-decision`                       | Celeris-1.1 Decision   | Celeris credential                                     |
 | `fastino/fastino/GLiDE`                              | GLiDE (hosted)         | Fastino credential; unversioned hosted selector        |
 | `google/gemini-decision-1`                           | Gemini Decision 1      | Gemini API key                                         |
-| `nace/drex-max-v1.1`                                 | Drex Max v1.1          | Nace credential and model access                       |
+| `nace/drex-latest`                                   | Drex Latest            | Nace credential; Nace's current Drex version           |
+| `nace/drex-max-v2`                                   | Drex Max v2            | Nace credential and model access                       |
+| `nace/drex-max-v1.2`                                 | Drex Max v1.2          | Nace credential and model access                       |
 | `onnx/deberta-v3-base-zeroshot-v2.0`                 | DeBERTa Zero-shot v2   | Download pinned ONNX artifacts                         |
 | `onnx/gliclass-base-v3.0`                            | GLiClass Base v3       | Download pinned ONNX artifacts                         |
 | `onnx/gliclass-edge-v3.0`                            | GLiClass Edge v3       | Download pinned ONNX artifacts                         |

@@ -15,7 +15,7 @@ import { createTestPluginApi } from "../src/plugin-sdk/plugin-test-api.js";
 const providers = [
   { plugin: celeris, provider: "celeris", model: "celeris-1.1-decision", key: "CELERIS_API_KEY" },
   { plugin: fastino, provider: "fastino", model: "fastino/GLiDE", key: "FASTINO_API_KEY" },
-  { plugin: nace, provider: "nace", model: "drex-max-v1.1", key: "NACE_API_KEY" },
+  { plugin: nace, provider: "nace", model: "drex-latest", key: "NACE_API_KEY" },
   {
     plugin: perplexity,
     provider: "perplexity-decisions",

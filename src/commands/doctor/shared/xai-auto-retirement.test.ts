@@ -153,3 +153,23 @@ it("removes a Decision selection its provider manifest retires", () => {
     'Removed retired agents.defaults.decisionModel "subq/subq-snap-preview"; decisions use the inherited Decision model, or stay off without one.',
   ]);
 });
+
+it("moves saved Nace Decision selections from retired Drex Max v1.1 to drex-latest", () => {
+  const nace = fileURLToPath(new URL("../../../../extensions/nace", import.meta.url));
+  const plugins = { load: { paths: [nace] }, entries: { nace: { enabled: true } } };
+  const decision: OpenClawConfig = {
+    agents: {
+      defaults: { decisionModel: "nace/drex-max-v1.1" },
+      entries: { reviewer: { decisionModel: "nace/drex-max-v1.1" } },
+    },
+    plugins,
+  };
+  const { config, changes } = repairConfig(
+    decision,
+    createResolver({ cfg: decision, env: state.env }),
+  );
+  expect(config.agents?.defaults?.decisionModel).toBe("nace/drex-latest");
+  expect(config.agents?.entries?.reviewer?.decisionModel).toBe("nace/drex-latest");
+  expect(changes).toHaveLength(2);
+  expect(repairConfig(config, createResolver({ cfg: config, env: state.env })).changes).toEqual([]);
+});

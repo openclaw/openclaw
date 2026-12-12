@@ -60,8 +60,96 @@
         "baseUrl": "https://console.nace.ai/v1",
         "models": [
           {
-            "id": "drex-max-v1.1",
-            "name": "Drex Max v1.1",
+            "id": "drex-latest",
+            "name": "Drex Latest",
+            "input": [
+              "text"
+            ],
+            "inference": {
+              "chat": false,
+              "decision": {
+                "protocol": "openai-decisions",
+                "input": [
+                  "text"
+                ],
+                "questions": {
+                  "boolean": {
+                    "probabilities": "boolean",
+                    "abstention": false
+                  },
+                  "choice": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 255
+                  },
+                  "score": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 255
+                  }
+                },
+                "confidence": "provider-specific",
+                "reasoning": {
+                  "modes": [
+                    "auto"
+                  ]
+                },
+                "limits": {
+                  "maxQuestions": 400,
+                  "maxRequestTokens": 262144
+                }
+              }
+            }
+          },
+          {
+            "id": "drex-max-v2",
+            "name": "Drex Max v2",
+            "input": [
+              "text"
+            ],
+            "inference": {
+              "chat": false,
+              "decision": {
+                "protocol": "openai-decisions",
+                "input": [
+                  "text"
+                ],
+                "questions": {
+                  "boolean": {
+                    "probabilities": "boolean",
+                    "abstention": false
+                  },
+                  "choice": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 255
+                  },
+                  "score": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 255
+                  }
+                },
+                "confidence": "provider-specific",
+                "reasoning": {
+                  "modes": [
+                    "auto"
+                  ]
+                },
+                "limits": {
+                  "maxQuestions": 400,
+                  "maxRequestTokens": 262144
+                }
+              }
+            }
+          },
+          {
+            "id": "drex-max-v1.2",
+            "name": "Drex Max v1.2",
             "input": [
               "text"
             ],
@@ -105,7 +193,17 @@
           }
         ]
       }
-    }
+    },
+    "suppressions": [
+      {
+        "provider": "nace",
+        "model": "drex-max-v1.1",
+        "reason": "Nace retired Drex Max v1.1 on 2026-11-25; use nace/drex-latest, or pin an exact version.",
+        "retirement": {
+          "replacedBy": "drex-latest"
+        }
+      }
+    ]
   },
   "configSchema": {
     "type": "object",
