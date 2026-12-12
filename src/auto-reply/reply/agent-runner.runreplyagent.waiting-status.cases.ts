@@ -43,6 +43,7 @@ export async function mockAcceptedWaitingStatusRun(
   result:
     | EmbeddedAgentRunResult
     | ((params: RunEmbeddedAgentInternalParams) => Promise<EmbeddedAgentRunResult>),
+  completionTarget?: "parent",
 ): Promise<void> {
   const testState = await createOpenClawTestState({ label: "reply-waiting-child" });
   await resetSubagentRegistryForTests({ persist: false });
@@ -65,7 +66,9 @@ export async function mockAcceptedWaitingStatusRun(
       requesterAgentId: params.agentId,
       requesterTurnRunId: params.runId,
     };
-    await registerSubagentRun(createSubagentRunParams({ ...spawn, ...requester, queued: true }));
+    await registerSubagentRun(
+      createSubagentRunParams({ ...spawn, ...requester, queued: true, completionTarget }),
+    );
     const runResult = typeof result === "function" ? await result(params) : result;
     if (runResult.meta.yielded) {
       expect(await markRequesterTurnYielded(requester)).toBe(1);

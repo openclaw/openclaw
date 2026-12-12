@@ -249,23 +249,21 @@ async function restoreConfigPublication(
             entry.path !== filesystemRoot &&
             isPathInside(entry.path, file.targetPath),
         );
-        const freshRoot = anchored
-          ? pathProof.snapshot.entries.find((entry) => entry.path === filesystemRoot)
-          : undefined;
-        // A reopened mount namespace can change its root device. A stable target
-        // ancestor still anchors recovery; retain every historical inode and link,
-        // and fence the complete fresh lookup through publication.
-        const historicalPathSnapshot =
-          freshRoot?.kind === "existing"
-            ? {
-                ...file.pathSnapshot,
-                entries: file.pathSnapshot.entries.map((entry) =>
-                  entry.kind === "existing" && entry.path === filesystemRoot
-                    ? { ...entry, dev: freshRoot.dev }
-                    : entry,
-                ),
-              }
-            : file.pathSnapshot;
+        const freshDevices = new Map(
+          pathProof.snapshot.entries.flatMap((entry) =>
+            entry.kind === "existing" ? [[entry.path, entry.dev] as const] : [],
+          ),
+        );
+        const historicalPathSnapshot = anchored
+          ? {
+              ...file.pathSnapshot,
+              entries: file.pathSnapshot.entries.map((entry) =>
+                entry.kind === "existing"
+                  ? { ...entry, dev: freshDevices.get(entry.path) ?? entry.dev }
+                  : entry,
+              ),
+            }
+          : file.pathSnapshot;
         const assertCurrent = createConfigWriteAuthorityGuard(
           authority.assertCurrent,
           rootGuard,

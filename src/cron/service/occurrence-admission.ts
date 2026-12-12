@@ -13,7 +13,9 @@ export async function admitCronOccurrence(
   agentId: string | undefined,
 ): Promise<ScheduledOccurrence> {
   if (!agentId) {
-    return unadmittedScheduledOccurrence("automation has no effective agent");
+    return unadmittedScheduledOccurrence(
+      "automation has no effective agent. Choose an agent for this automation.",
+    );
   }
   if (!state.deps.admitScheduledOccurrence) {
     return unadmittedScheduledOccurrence("occurrence admission is not configured");

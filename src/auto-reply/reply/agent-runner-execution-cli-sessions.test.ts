@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareCliPromptImagePayload } from "../../agents/cli-runner/helpers.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
-import { detectAndLoadPromptImages } from "../../agents/embedded-agent-runner/run/images.js";
+import {
+  buildPromptImageFailureNotice,
+  detectAndLoadPromptImages,
+} from "../../agents/embedded-agent-runner/run/images.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { registerGeneratedMediaTaskActivity } from "../../agents/media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../agents/media-generation-activity.test-support.js";
@@ -172,6 +175,24 @@ describe("executeAgentTurn: CLI session routing", () => {
     });
   });
 
+  it("sends a stranded-reply retry as host input without changing its provenance (#206304)", async () => {
+    const executeAgentTurn = await getExecuteAgentTurnForTest();
+    const human = createCliRun("claude-cli", "claude-opus-5");
+    human.run.inputProvenance = { kind: "external_user" };
+    const retry = { ...human, strandedReplyRetry: true };
+    for (const followupRun of [human, retry]) {
+      state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+      await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    }
+    // Identical runs differ only in native input origin; authority readers keep the human turn.
+    const [humanParams, retryParams] = state.runCliAgentMock.mock.calls.map(([p]) => p);
+    expect(humanParams?.promptOrigin).toBeUndefined();
+    expect(retryParams).toMatchObject({
+      promptOrigin: "host",
+      inputProvenance: { kind: "external_user" },
+    });
+  });
+
   it("keeps prepared current-turn images aligned with CLI media facts", async () => {
     const followupRun = createCliRun("claude-cli", "claude-opus-5");
     const images = [
@@ -192,17 +213,16 @@ describe("executeAgentTurn: CLI session routing", () => {
       const internalParams = params as RunCliAgentParams & {
         mediaImageLayout?: typeof mediaImageLayout;
       };
-      await expect(
-        prepareCliPromptImagePayload({
-          backend: { command: "claude" },
-          prompt: params.prompt,
-          imagePrompt: params.prompt,
-          workspaceDir: params.workspaceDir,
-          images: [...images, ...images],
-          imageOrder: [...imageOrder, ...imageOrder],
-          media,
-        }),
-      ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+      const degraded = await prepareCliPromptImagePayload({
+        backend: { command: "claude" },
+        prompt: params.prompt,
+        imagePrompt: params.prompt,
+        workspaceDir: params.workspaceDir,
+        images: [...images, ...images],
+        imageOrder: [...imageOrder, ...imageOrder],
+        media,
+      });
+      expect(degraded.prompt).toContain(buildPromptImageFailureNotice(1));
 
       const reconciled = await detectAndLoadPromptImages({
         prompt: params.prompt,
@@ -338,6 +358,7 @@ describe("executeAgentTurn: CLI session routing", () => {
 
     const executeAgentTurn = await getExecuteAgentTurnForTest();
     followupRun.currentInboundEventKind = "room_event";
+    followupRun.run.suppressTranscriptOnlyAssistantPersistence = true;
     const sessionEntry = {
       cliSessionBindings: {
         "codex-cli": { sessionId: "existing-cli-session" },
@@ -354,7 +375,7 @@ describe("executeAgentTurn: CLI session routing", () => {
     expect(result.kind).toBe("success");
     expectMockCallArgFields(state.runCliAgentMock, 0, "CLI run params", {
       currentInboundEventKind: "room_event",
-      persistAssistantTranscript: false,
+      persistAssistantTranscript: true,
       cliSessionId: "existing-cli-session",
       cliSessionBinding: {
         sessionId: "existing-cli-session",

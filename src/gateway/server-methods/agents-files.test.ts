@@ -126,19 +126,49 @@ function registerFileTests(storage: "local" | "remote") {
     }
   });
 
-  it("preserves the first creation when two callers observed a missing document", async () => {
-    expect(await invokeFiles("agents.files.get", { agentId: "main", name: memory })).toMatchObject({
-      ok: true,
-      payload: { workspace, file: { missing: true } },
-    });
-    const preconditions = { expectedMissing: true, expectedWorkspace: workspace };
-    expect(await setFile(drafts[0], preconditions)).toMatchObject({ ok: true });
-    expect(await setFile(drafts[1], preconditions)).toMatchObject({
-      ok: false,
-      error: { details: { type: "agent_file_conflict", name: memory } },
-    });
-    expect(readFile()).toBe(drafts[0]);
-  });
+  it.each(
+    (
+      [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+      ] as const
+    ).flatMap((order) => [false, true].map((external) => ({ order, external }))),
+  )(
+    "preserves the creation winner (order=$order, external=$external)",
+    async ({ order, external }) => {
+      const contents = [...drafts, "# Memory\n- third operator\n"] as const;
+      const observations = await Promise.all(
+        order.map(() => invokeFiles("agents.files.get", { agentId: "main", name: memory })),
+      );
+      for (const observation of observations) {
+        expect(observation).toMatchObject({
+          ok: true,
+          payload: { workspace, file: { missing: true } },
+        });
+      }
+      const winner = external ? "# Memory\n- external editor\n" : contents[order[0]];
+      if (external) {
+        writeFile(winner);
+      }
+      const preconditions = { expectedMissing: true, expectedWorkspace: workspace };
+      for (const [position, index] of order.entries()) {
+        const result = await setFile(contents[index], preconditions);
+        if (!external && position === 0) {
+          expect(result).toMatchObject({ ok: true });
+        } else {
+          expect(result).toMatchObject({
+            ok: false,
+            error: { details: { type: "agent_file_conflict", name: memory } },
+          });
+        }
+        expect(readFile()).toBe(winner);
+      }
+    },
+  );
 
   it("rejects an old workspace binding even when the replacement matches the draft", async () => {
     writeFile(original);

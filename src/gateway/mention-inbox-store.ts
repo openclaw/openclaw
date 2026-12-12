@@ -1,7 +1,12 @@
+import { Check } from "typebox/value";
 import { z } from "zod";
 import { MAX_HUMAN_MENTIONS } from "../../packages/gateway-protocol/src/index.js";
 import {
-  getOrLoadSqliteDatabaseAdmissionForPath,
+  MentionPluginPageSchema,
+  type MentionPluginPage,
+} from "../../packages/gateway-protocol/src/schema/human-mentions.js";
+import {
+  peekSqliteDatabaseAdmissionForPath,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
 
@@ -11,6 +16,9 @@ export const MAX_MENTION_SOURCES = 10_000;
 const reference = z.string().min(1).max(256);
 const timestamp = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const mentionStoreHeadSchema = z.object({ revision: timestamp, nextSequence: timestamp });
+export const mentionPluginPage = z.custom<MentionPluginPage>((value) =>
+  Check(MentionPluginPageSchema, value),
+);
 const messageSchema = z.object({
   sessionId: reference,
   content: z.object({
@@ -20,6 +28,7 @@ const messageSchema = z.object({
     messageId: reference,
     createdAt: timestamp,
     excerpt: z.string().max(280).optional(),
+    pluginPage: mentionPluginPage.optional(),
   }),
 });
 export const mentionStoreSourceSchema = z.object({
@@ -44,9 +53,5 @@ export const mentionStoreHeadAdmission: SqliteDatabaseAdmissionKey<MentionStoreH
 };
 
 export function getMentionStoreHeadAdmission(databasePath: string): MentionStoreHead | undefined {
-  return getOrLoadSqliteDatabaseAdmissionForPath(
-    databasePath,
-    mentionStoreHeadAdmission,
-    () => undefined,
-  );
+  return peekSqliteDatabaseAdmissionForPath(databasePath, mentionStoreHeadAdmission);
 }

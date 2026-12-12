@@ -112,7 +112,8 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
               created_at: options.now,
               updated_at: options.now,
             })),
-          ),
+          )
+          .onConflict((conflict) => conflict.column("id").doNothing()),
       );
     },
     { env },
@@ -298,7 +299,7 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
         () => {},
       );
       mutatePendingInput(
-        { ...identity, kind: "finish", disposition: "interrupted" },
+        { ...identity, kind: "finish", disposition: "interrupted", endCause: "failed" },
         owner,
         () => {},
       );

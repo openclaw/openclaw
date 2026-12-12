@@ -18,6 +18,11 @@ import { installChatComposerPickerDismissal } from "./components/chat-picker-ove
 import * as realtimeTalkInput from "./talk/input.ts";
 
 const discover = vi.fn();
+const { navigateToModelProvider } = vi.hoisted(() => ({ navigateToModelProvider: vi.fn() }));
+vi.mock(import("../model-providers/navigation.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  navigateToModelProvider,
+}));
 const copy = (key: string) => t(`chat.composer.${key}`);
 const emptyDevices = { devices: [], issue: "none-found" };
 const studio = { deviceId: "studio-mic", label: "Studio microphone" };
@@ -79,15 +84,19 @@ async function mountPicker(
   };
 }
 
-function catalogClient(realtime: boolean, transcription: boolean) {
+function catalogClient(realtime: boolean, transcription: boolean, speech?: boolean) {
   const request = vi.fn(async (method: string) => {
     if (method === "talk.config") {
-      return { config: {} };
+      return {
+        config:
+          speech === undefined ? {} : { talk: { provider: "test", realtime: { mode: "stt-tts" } } },
+      };
     }
     if (method === "talk.catalog") {
       return {
         realtime: { ready: realtime, providers: [] },
         transcription: { ready: transcription, providers: [] },
+        speech: { activeProvider: "test", providers: [{ id: "test", configured: speech }] },
       };
     }
     throw new Error(`unexpected request: ${method}`);
@@ -151,10 +160,8 @@ it("persists microphone selection and preserves focused items across redraws", a
     "open",
   );
   focused.focus();
-  v.props.composerHoldToRecord = false;
   v.draw();
   await waitForSolid(() => {
-    expect(v.part("preference")?.getAttribute("aria-checked")).toBe("false");
     expect(v.root.querySelector('[value="studio-mic"]')).toBe(focused);
     expect(document.activeElement).toBe(focused);
   });
@@ -164,33 +171,6 @@ it("persists microphone selection and preserves focused items across redraws", a
   await v.open();
   await waitForSolid(() => expect(discover).toHaveBeenCalledTimes(2));
   expect(v.checked()).toEqual(["false", "false", "true"]);
-});
-
-it("keeps hold-to-dictate controlled without changing the selected microphone", async () => {
-  discover.mockResolvedValue(emptyDevices);
-  patchSettings({ realtimeTalkInputDeviceId: studio.deviceId });
-  const onComposerHoldToRecordChange = vi.fn((enabled: boolean) => {
-    v.props.composerHoldToRecord = patchSettings({
-      composerHoldToRecord: enabled,
-    }).composerHoldToRecord;
-    v.draw();
-  });
-  const v = await mountPicker({
-    composerHoldToRecord: true,
-    realtimeTalkInputDeviceId: studio.deviceId,
-    onComposerHoldToRecordChange,
-  });
-  await v.open();
-  const preference = () => v.part('preference[role="menuitemcheckbox"]');
-  expect(preference()?.getAttribute("aria-checked")).toBe("true");
-  preference()?.click();
-  await waitForSolid(() => expect(onComposerHoldToRecordChange).toHaveBeenCalledWith(false));
-  expect(loadSettings()).toMatchObject({
-    composerHoldToRecord: false,
-    realtimeTalkInputDeviceId: studio.deviceId,
-  });
-  expect(v.dropdown.hasAttribute("open")).toBe(true);
-  expect(preference()?.getAttribute("aria-checked")).toBe("false");
 });
 
 it.each([
@@ -222,11 +202,12 @@ it.each([
     );
     expect(v.dropdown.hasAttribute("open")).toBe(false);
     expect(v.dropdown.querySelector("[data-chat-talk-capability]")).toBeNull();
-    if (pending) {
-      button(v.root, copy("startVoiceInput")).click();
-    } else {
-      await v.open();
-    }
+    await waitForSolid(() =>
+      expect(
+        Boolean(v.root.querySelector('[aria-label="' + copy("realtimeTalkCapability") + '"]')),
+      ).toBe(realtime),
+    );
+    await v.open();
     await expectEventually(
       () => capabilities().map((entry) => entry.dataset.chatTalkCapability),
       unavailable,
@@ -238,11 +219,6 @@ it.each([
       () => v.all('[data-chat-talk-capability][data-status="unavailable"]').length,
       2,
     );
-    const tooltip = v.root.querySelector<HTMLElement & { content?: string }>(
-      ".chat-talk-control > openclaw-tooltip",
-    );
-    expect(v.root.querySelector(".chat-talk-control__capability-alert")).toBeNull();
-    expect(tooltip?.content).toBe(`${t("chat.thread.loading")} · ${copy("voiceGestureHint")}`);
     expect(
       v.all(
         '.chat-talk-input-picker__capability[data-status="unavailable"] .chat-talk-input-picker__capability-alert',
@@ -271,6 +247,44 @@ it.each([
     expect(v.dropdown.hasAttribute("open")).toBe(true);
   },
 );
+
+it("points a sign-in without voice to its provider's API key", async () => {
+  discover.mockResolvedValue(emptyDevices);
+  const openai = { id: "openai", label: "OpenAI", configured: false, apiKeyRequired: true };
+  const request = vi.fn(async (method: string) => {
+    if (method === "talk.config") {
+      return { config: {} };
+    }
+    if (method === "talk.catalog") {
+      return {
+        speech: { providers: [] },
+        realtime: { ready: false, activeProvider: "openai", providers: [openai] },
+        transcription: { ready: false, activeProvider: "openai", providers: [openai] },
+      };
+    }
+    throw new Error(`unexpected request: ${method}`);
+  });
+  const onToggleRealtimeTalk = vi.fn();
+  const onOpenModelProvider = navigateToModelProvider.mockReset();
+  const v = await mountPicker({
+    gatewayClient: { request } as unknown as GatewayBrowserClient,
+    onToggleRealtimeTalk,
+    onOpenTalkSettings: vi.fn(),
+    onOpenDictationSettings: vi.fn(),
+  });
+  const voice = "Talk and Dictation need an OpenAI API key.";
+  await v.open();
+  const rows = await waitForSolid(() => {
+    const found = v.all("[data-chat-talk-capability]");
+    expect(found.map((row) => row.textContent)).toEqual([expect.stringContaining(voice)]);
+    return found;
+  });
+  rows[0]!.click();
+  await waitForSolid(() =>
+    expect(onOpenModelProvider).toHaveBeenCalledWith(expect.anything(), "main", "openai"),
+  );
+  expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
+});
 
 it.each([
   ["none-found", "microphoneNoneFound", false, false],
@@ -330,3 +344,35 @@ it("tracks devicechange only while open", async () => {
   await Promise.resolve();
   expect(discover.mock.calls.length).toBe(callsWhileClosed);
 });
+
+it.each([
+  [false, true, true, undefined],
+  [true, true, false, "splitTalkSpeechUnavailable"],
+  [true, false, true, "dictationProviderUnavailableShort"],
+  [true, false, false, "splitTalkProvidersUnavailable"],
+] as const)(
+  "renders split Talk from transcription and speech, not realtime (%s/%s/%s)",
+  async (realtime, transcription, speech, reason) => {
+    discover.mockResolvedValue(emptyDevices);
+    const { gatewayClient } = catalogClient(realtime, transcription, speech);
+    const toggle = vi.fn();
+    const v = await mountPicker({ gatewayClient, onToggleRealtimeTalk: toggle });
+    await v.open();
+    if (reason) {
+      const row = () => v.root.querySelector('[data-chat-talk-capability="realtime"]');
+      await waitForSolid(() => expect(row()?.textContent).toContain(copy(reason)));
+      expect(row()?.textContent).not.toContain(copy("realtimeTalkProviderUnavailable"));
+      expect(
+        v.root.querySelector('[aria-label="' + copy("realtimeTalkCapability") + '"]'),
+      ).toBeNull();
+    } else {
+      const talkButton = () =>
+        v.root.querySelector<HTMLButtonElement>(
+          '[aria-label="' + copy("realtimeTalkCapability") + '"]',
+        );
+      await waitForSolid(() => expect(talkButton()).not.toBeNull());
+      talkButton()?.click();
+      await waitForSolid(() => expect(toggle).toHaveBeenCalledOnce());
+    }
+  },
+);

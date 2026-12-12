@@ -1273,5 +1273,3 @@ describe("QA Gateway child preparation", () => {
     ).toBe(true);
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

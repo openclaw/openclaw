@@ -2,10 +2,11 @@ import crypto from "node:crypto";
 import { imageMimeFromFormat } from "@openclaw/media-core/mime";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { readImageMetadataFromHeader } from "../../media/image-ops.js";
+import { readImageMetadataFromHeader } from "../../media/image-header-metadata.js";
 import type {
   ComputerActResult,
   ComputerUseCapabilityDescriptor,
@@ -24,7 +25,6 @@ import { markToolExecutionRefused } from "../tool-effect-receipt.js";
 import { sanitizeContentBlocksImages } from "../tool-images.js";
 import { type AnyAgentTool, readFiniteNumberParam, readToolStringParam } from "./common.js";
 import { ComputerToolSession } from "./computer-tool-node.js";
-import { recordComputerToolOutcome } from "./computer-tool-outcome.js";
 import { buildComputerActParams, isComputerActAction } from "./computer-tool-request.js";
 import {
   availableComputerActions,
@@ -46,6 +46,7 @@ import {
   isComputerObservationAction,
   MAX_WAIT_SECONDS,
   MODEL_OBSERVATION_MAX_ELEMENTS,
+  trackComputerFrameDelivery,
 } from "./computer-tool-shared.js";
 import { readGatewayCallOptions } from "./gateway.js";
 import {
@@ -270,6 +271,7 @@ export function createComputerTool(options?: {
   transport?: ComputerToolTransport;
   /** Host-prepared effective paired-node action surface for pre-execution serialization. */
   pairedNodeComputerUse?: PreparedPairedComputerUse;
+  boundComputerClose?: true;
   /** Attempt owner for deterministic provider-execution cleanup. */
   registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
 }): AnyAgentTool {
@@ -345,22 +347,27 @@ export function createComputerTool(options?: {
       })}`;
     },
     registerRunCleanup: options?.registerRunCleanup,
+    boundComputerClose: options?.boundComputerClose,
     getOperationQueue: () => opQueue,
   });
-  if (options?.computerExecutionId && !hasCleanupOwner) {
-    const context = getInProcessGatewayToolContext();
-    const stop = registerAgentRunDelegatedAuthorityClosedHandler((closed, approvalReason) => {
-      if (!approvalReason && closed.operationalRunInstance.instanceId === executionId) {
-        stop();
-        void runWithGatewayToolCleanupContext(
-          () => session.dispose("run-ended"),
-          () => context,
-        ).catch((error: unknown) =>
-          createSubsystemLogger("agents/computer").warn(formatErrorMessage(error)),
-        );
+  const disposesAtRunEnd = Boolean(options?.computerExecutionId) && !hasCleanupOwner;
+  const context = disposesAtRunEnd ? getInProcessGatewayToolContext() : undefined;
+  let watchRunEnd = disposesAtRunEnd
+    ? () => {
+        watchRunEnd = undefined;
+        const stop = registerAgentRunDelegatedAuthorityClosedHandler((closed, approvalReason) => {
+          if (!approvalReason && closed.operationalRunInstance.instanceId === executionId) {
+            stop();
+            void runWithGatewayToolCleanupContext(
+              () => session.dispose("run-ended"),
+              () => context,
+            ).catch((error: unknown) =>
+              createSubsystemLogger("agents/computer").warn(formatErrorMessage(error)),
+            );
+          }
+        });
       }
-    });
-  }
+    : undefined;
 
   const captureAndDeliverScreenshot = async (params: {
     noteLines: string[];
@@ -419,24 +426,28 @@ export function createComputerTool(options?: {
       resolved: params.resolved,
       capture,
       frameId,
-      toolCallId: params.toolCallId,
+      toolCallId: getAgentToolExecutionContext()?.toolCall.id ?? params.toolCallId,
       imageIdentity,
     });
+    if (options?.contextEpoch) {
+      trackComputerFrameDelivery(result, options.contextEpoch);
+    }
     return result;
   };
 
   const tool: AnyAgentTool = {
     label: "Computer",
     name: "computer",
-    // Catalog bridges serialize nested results as JSON, which strips the
-    // model-visible screenshot block that coordinate actions depend on.
-    catalogMode: "direct-only",
     executionMode: "sequential",
+    // Observing a desktop repeats by design; input actions still count.
+    repeatable: { actions: ["screenshot", "wait"] },
+    interruptible: (args) => isRecord(args) && args.action === "wait",
     description: buildComputerToolDescription(initialCapabilities, targetScope),
     parameters: parameterSchema,
     prepareArguments: prepareComputerArguments,
-    execute: (toolCallId, args, signal) =>
-      serialize(async () => {
+    execute: (toolCallId, args, signal) => {
+      watchRunEnd?.();
+      return serialize(async () => {
         signal?.throwIfAborted();
         const params = prepareComputerArguments(args) as Record<string, unknown>;
         const action = readToolStringParam(params, "action", {
@@ -524,9 +535,7 @@ export function createComputerTool(options?: {
             },
           };
           session.recordObservation(resolved, result, imageCoordinates);
-          return action === "get_window_state"
-            ? recordComputerToolOutcome(projected, result)
-            : projected;
+          return projected;
         };
 
         if (action === "screenshot" || action === "wait" || action === "take_control") {
@@ -623,7 +632,8 @@ export function createComputerTool(options?: {
             },
           );
         }
-      }),
+      });
+    },
   };
   return tool;
 }

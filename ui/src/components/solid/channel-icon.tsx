@@ -1,6 +1,6 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
-import { pluginFallbackGradient, pluginMonogram } from "../../pages/plugins/presentation.ts";
-import "../../styles/channels.css";
+import { pluginFallbackGradient, pluginMonogram } from "../../pages/plugins/presentation.tsx";
+import "../../styles/channel-controls.css";
 
 export function ChannelIcon(props: {
   channelId: string;

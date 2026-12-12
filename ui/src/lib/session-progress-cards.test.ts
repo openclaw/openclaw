@@ -219,6 +219,164 @@ describe("session progress card read recovery", () => {
       expect(vi.getTimerCount()).toBe(0);
     },
   );
+
+  it.each(["during", "after"])(
+    "recovers when sharing changes %s a rejected read",
+    async (timing) => {
+      const sharingRead = createDeferred<{ card: ProgressCard }>();
+      const { gateway, request, emit } = createGateway();
+      const restored = progress();
+      request.mockReturnValueOnce(sharingRead.promise).mockResolvedValue({ card: restored });
+      const { store } = watchCards(gateway);
+      const pending = store.load(target);
+      const change = (reason: string, key?: string) =>
+        emit(
+          createGatewayEvent("sessions.changed", {
+            reason,
+            sessionKey: key,
+            ...(key ? { agentId: "main" } : {}),
+          }),
+        );
+      const coalescedSharing = () => {
+        change("patch", sessionKey);
+        change("sharing");
+        change("patch", sessionKey);
+      };
+      change("sharing", "agent:main:other");
+      change("patch", sessionKey);
+      if (timing === "during") {
+        coalescedSharing();
+      }
+      const failure = new GatewayRequestError({
+        code: "INVALID_REQUEST",
+        message: "Session was not found.",
+      });
+      sharingRead.reject(failure);
+      await expect(pending).rejects.toBe(failure);
+      if (timing === "after") {
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(store.getError(target)).toBe("unavailable");
+        coalescedSharing();
+      }
+      await store.getReadCompletion(target);
+      expect(store.get(target)).toEqual(restored);
+      expect(store.getError(target)).toBeUndefined();
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("coalesces keyed and keyless sharing notices while a fresh read is pending", async () => {
+    vi.useFakeTimers();
+    const { gateway, request, emit } = createGateway();
+    const failure = new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Session was not found.",
+    });
+    const fresh = createDeferred<{ card: ProgressCard }>();
+    request
+      .mockRejectedValueOnce(failure)
+      .mockReturnValueOnce(fresh.promise)
+      .mockRejectedValue(failure);
+    const { store } = watchCards(gateway);
+    await expect(store.load(target)).rejects.toBe(failure);
+    emit(
+      createGatewayEvent("sessions.changed", { reason: "sharing", sessionKey, agentId: "main" }),
+    );
+    const pending = store.getReadCompletion(target);
+    emit(createGatewayEvent("sessions.changed", { reason: "sharing" }));
+    fresh.reject(failure);
+    await expect(pending).rejects.toBe(failure);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a matching sharing change that arrives during a catalog recovery read", async () => {
+    vi.useFakeTimers();
+    const { gateway, request, emit } = createGateway();
+    const failure = new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Session was not found.",
+    });
+    const stale = createDeferred<{ card: ProgressCard }>();
+    const restored = progress();
+    request
+      .mockRejectedValueOnce(failure)
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ card: restored });
+    const { store } = watchCards(gateway);
+    await expect(store.load(target)).rejects.toBe(failure);
+    emit(createGatewayEvent("sessions.changed", { reason: "sharing" }));
+    const pending = store.getReadCompletion(target);
+    emit(
+      createGatewayEvent("sessions.changed", { reason: "sharing", sessionKey, agentId: "main" }),
+    );
+    emit(createGatewayEvent("sessions.changed", { reason: "sharing" }));
+    stale.reject(failure);
+    await expect(pending).rejects.toBe(failure);
+    await store.getReadCompletion(target);
+    expect(store.get(target)).toEqual(restored);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["healthy", "hidden", "unwatched", "temporary"] as const)(
+    "leaves a %s watch alone on a keyless sharing notice",
+    async (state) => {
+      vi.useFakeTimers();
+      const { gateway, request, emit } = createGateway();
+      const failure =
+        state === "temporary"
+          ? new Error("Unavailable")
+          : new GatewayRequestError({ code: "INVALID_REQUEST", message: "Session was not found." });
+      if (state === "healthy") {
+        request.mockResolvedValue({ card: progress() });
+      } else {
+        request.mockRejectedValue(failure);
+      }
+      const { store, owner } = watchCards(gateway);
+      await store.load(target).catch(() => undefined);
+      if (state === "hidden") {
+        store.watch(owner, [target], { admitAutomaticRead: () => false });
+      } else if (state === "unwatched") {
+        store.unwatch(owner);
+      }
+      const timers = vi.getTimerCount();
+      emit(createGatewayEvent("sessions.changed", { reason: "sharing" }));
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(timers);
+    },
+  );
+
+  it.each([false, true])("honors an invalid read's retryable flag (%s)", async (retryable) => {
+    vi.useFakeTimers();
+    const { gateway, request, emitChange } = createGateway();
+    const cached = progress();
+    request.mockResolvedValueOnce({ card: cached });
+    const { store } = watchCards(gateway);
+    await store.load(target);
+    const failure = new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Session was not found.",
+      retryable,
+    });
+    request.mockRejectedValueOnce(failure);
+    emitChange(sessionKey, 2);
+    await expect(store.load(target)).rejects.toBe(failure);
+    expect(store.getError(target)).toBe("unavailable");
+    expect(store.get(target)).toEqual(retryable ? cached : null);
+
+    const restored = progress({ revision: 3 });
+    request.mockResolvedValue({ card: restored });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(request).toHaveBeenCalledTimes(retryable ? 3 : 2);
+    if (!retryable) {
+      emitChange(sessionKey, 3);
+      await store.getReadCompletion(target);
+    }
+    expect(store.get(target)).toEqual(restored);
+    expect(store.getError(target)).toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe("session progress card refresh", () => {
@@ -437,7 +595,12 @@ describe("session progress card Gateway response boundary", () => {
         put.resolve({ card: null });
         read.resolve({ card: next });
       });
+      const lifetime = store.getLifetime(target);
       const dismissal = store.dismiss(target, card);
+      expect(store.get(target)).toBeNull();
+      expect(store.get(target, "saved")).toBe(card);
+      expect(store.getLifetime(target)).toBe(lifetime);
+      await expect(store.dismiss(target, card)).resolves.toBe(false);
       emitChange(sessionKey, null);
       const refreshing = store.load(target);
       if (eventFirst) {
@@ -459,6 +622,29 @@ describe("session progress card Gateway response boundary", () => {
       expect(store.get(target)).toEqual(next);
     },
   );
+
+  it("does not roll back a newer clear when the old write fails", async () => {
+    const { store, request, emitChange, card } = await loadedFixture();
+    const next = progress({ revision: 2, markdown: "Revised checklist" });
+    const first = createDeferred<{ card: null }>();
+    const second = createDeferred<{ card: null }>();
+    request
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ card: next })
+      .mockReturnValueOnce(second.promise);
+    const original = store.dismiss(target, card);
+    emitChange(sessionKey, next.revision);
+    await store.load(target);
+    expect(store.get(target)).toBe(next);
+    const latest = store.dismiss(target, next);
+    first.reject(new Error("Retired write failed"));
+    await expect(original).resolves.toBe(false);
+    expect(store.get(target)).toBeNull();
+    expect(store.getError(target)).toBeUndefined();
+    second.reject(new Error("Current write failed"));
+    await expect(latest).rejects.toThrow("Current write failed");
+    expect(store.get(target)).toBe(next);
+  });
 
   it("retires a transient error when a conditional clear returns newer progress", async () => {
     const { store, request, card } = await loadedFixture();

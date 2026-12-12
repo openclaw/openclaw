@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import * as admission from "../../infra/sqlite-database-admission.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -12,12 +14,17 @@ import {
   waitForSessionTranscriptProjection,
 } from "./session-accessor.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "./session-accessor.sqlite-active-context.js";
-import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
+import {
+  readSessionTranscriptContextMessages,
+  readSessionTranscriptModelContext,
+} from "./session-accessor.sqlite-model-context.js";
 import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -29,6 +36,44 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
   await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
   return scope;
 }
+
+it("streams long full-fidelity contexts and closes early readers", () =>
+  withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
+    const scope = await seedScope(state, "cursors");
+    const messages = Array.from({ length: 820 }, (_, index) => ({
+      role: "user" as const,
+      content: `Question ${index}`,
+      timestamp: index,
+    }));
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      ...messages.map((message, index) => ({
+        type: "message",
+        id: `entry-${index}`,
+        parentId: index ? `entry-${index - 1}` : null,
+        message,
+      })),
+    ]);
+    expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
+      messages,
+    );
+    await appendTranscriptEvent(scope, {
+      type: "custom",
+      id: "bad-placement",
+      parentId: "entry-819",
+      customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+      data: { afterEntryId: "entry-819", resultEntryIds: ["missing-result"] },
+    });
+    let retained: Iterator<unknown> | undefined;
+    readSessionTranscriptContextMessages(scope, (context) => {
+      retained = context[Symbol.iterator]();
+      expect(retained.next().value).toEqual(messages[0]);
+    });
+    expect(retained?.next().done).toBe(true);
+    expect(() => readSessionTranscriptContextMessages(scope, (context) => [...context])).toThrow(
+      "Background result placement payload is unavailable",
+    );
+  }));
 
 it("retains accepted background artifacts across bounded placement and compaction without rewriting legacy history", () =>
   withOpenClawTestState({ label: "background-result-placement" }, async (state) => {
@@ -94,6 +139,12 @@ it("retains accepted background artifacts across bounded placement and compactio
     ]) {
       expect((await read()).buildSessionContext().messages).toEqual([legacy, signed, placed, next]);
     }
+    expect(readSessionTranscriptContextMessages(scope, (messages) => [...messages])).toEqual([
+      legacy,
+      signed,
+      placed,
+      next,
+    ]);
     const tail = { maxBytes: 16384, maxEvents: 2 };
     // The second model-context read reuses the navigation cache after the source's physical row
     // left its retained suffix.
@@ -108,6 +159,9 @@ it("retains accepted background artifacts across bounded placement and compactio
     const compacted = (await SessionManager.openModelContextAsync(scope)).buildSessionContext()
       .messages;
     expect(compacted.slice(1)).toEqual([placed, next]);
+    expect(readSessionTranscriptContextMessages(scope, (messages) => [...messages])).toEqual(
+      compacted,
+    );
     expect(
       JSON.stringify(loadTranscriptEventsSync(scope).slice(0, JSON.parse(before).length)),
     ).toBe(before);
@@ -163,7 +217,7 @@ it.each(["missing", "unknown"] as const)(
     }),
 );
 
-it("reuses freshly decoded model payloads while keeping stored and subsequent contexts detached", () =>
+it("keeps stored and subsequent model contexts detached from caller mutations", () =>
   withOpenClawTestState({ label: "model-context-payload-ownership" }, async (state) => {
     const scope = await seedScope(state, "payload-ownership");
     const manager = await SessionManager.openAsync(scope);
@@ -180,18 +234,10 @@ it("reuses freshly decoded model payloads while keeping stored and subsequent co
       timestamp: 2,
     });
     const stored = JSON.stringify(loadTranscriptEventsSync(scope));
-    const parse = vi.spyOn(JSON, "parse");
-    let context: ReturnType<typeof readSessionTranscriptModelContext>;
-    let decoded: unknown[];
-    try {
-      context = readSessionTranscriptModelContext(scope, undefined, {
-        maxBytes: 8192,
-        maxEvents: 2,
-      });
-      decoded = parse.mock.results.map((result) => result.value);
-    } finally {
-      parse.mockRestore();
-    }
+    const context = readSessionTranscriptModelContext(scope, undefined, {
+      maxBytes: 8192,
+      maxEvents: 2,
+    });
     expect(context.events.slice(1)).toMatchObject([
       {
         type: "compaction",
@@ -218,7 +264,30 @@ it("reuses freshly decoded model payloads while keeping stored and subsequent co
       ),
     ).toBe(serialized);
     expect(JSON.stringify(loadTranscriptEventsSync(scope))).toBe(stored);
-    for (const event of context.events) {
-      expect(decoded).toContain(event);
+  }));
+
+it("reuses only unchanged model context without page receipts", () =>
+  withOpenClawTestState({ label: "context-without-receipts" }, async (state) => {
+    const scope = await seedScope(state, "receipts");
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: "hello", timestamp: 1 },
+    });
+    using _ = vi.spyOn(admission, "readSqliteDatabaseScopedWriteToken").mockReturnValue(undefined);
+    const read = () =>
+      readSessionTranscriptModelContext(scope, undefined, { maxBytes: 4096, maxEvents: 1 });
+    const first = read();
+    expect(first.events.length).toBeGreaterThan(0);
+    const sql = observeHostDataSql();
+    try {
+      expect(read()).toEqual(first);
+      expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(false);
+      runOpenClawAgentWriteTransaction(
+        (database) => touchTranscriptMutationInTransaction(database, scope.sessionId),
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      expect(read().version?.updatedAt).not.toBe(first.version?.updatedAt);
+      expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(true);
+    } finally {
+      sql.restore();
     }
   }));

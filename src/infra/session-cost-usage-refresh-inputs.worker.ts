@@ -1,6 +1,6 @@
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import type { SqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
-import { listTranscriptArchiveIdentitiesFromDatabase } from "../config/sessions/session-accessor.sqlite-archive-read.js";
+import { listTranscriptArchiveIdentitiesFromDatabase } from "../config/sessions/session-accessor.sqlite-archive-metadata.js";
 import type { SessionTranscriptStats } from "../config/sessions/session-accessor.sqlite-contract.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
@@ -34,6 +34,10 @@ import type {
 import { readSqliteDatabaseScopedWriteTokenForPath } from "./sqlite-database-admission.js";
 
 type TranscriptStats = SessionTranscriptStats & { generation: string | null; cold: boolean };
+type StatsCheckpoint = Pick<
+  UsageCostSqliteCheckpoint,
+  "eventCount" | "maxSeq" | "size" | "mtimeMs" | "generation"
+>;
 type RollupInput = {
   row: SessionCostUsageRollupRow;
   /** `quarterDates` lists partitions whose report quarter row is current. */
@@ -142,12 +146,22 @@ export function usageRefreshInputs(databasePath: string) {
   };
 }
 
+export function matchesUsageCostSqliteMutation(
+  checkpoint: Pick<StatsCheckpoint, "mtimeMs" | "generation">,
+  mutation: { mtimeMs: number; generation?: string | null },
+): boolean {
+  return (
+    checkpoint.mtimeMs === mutation.mtimeMs &&
+    (checkpoint.generation ?? null) === mutation.generation
+  );
+}
+
 export function createUsageCostCollectionAccess(params: {
   input: UsageCostWorkerInput;
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;
   readStore: <T>(agentId: string, storePath: string, read: () => T) => Promise<T>;
-  yieldRead: (bytes: number, startedAt: number) => Promise<void>;
-  readCheckpoint?: (marker: SqliteSessionFileMarker) => UsageCostSqliteCheckpoint | undefined;
+  yieldRead: (bytes: number, startedAt: number, kind: "stats") => Promise<void>;
+  readCheckpoint?: (marker: SqliteSessionFileMarker) => Promise<StatsCheckpoint | undefined>;
 }) {
   const { input, target, readStore } = params;
   const { location, operation } = input;
@@ -193,6 +207,15 @@ export function createUsageCostCollectionAccess(params: {
                 getSessionKysely(opened.db)
                   .selectFrom("session_windows")
                   .select(["session_id", "session_key", "transcript_updated_at"])
+                  .$if(operation.kind === "refresh", (query) =>
+                    query.select((eb) =>
+                      eb
+                        .selectFrom("transcript_rewrite_watermarks as rewrite")
+                        .select("rewrite.generation")
+                        .whereRef("rewrite.session_id", "=", "session_windows.session_id")
+                        .as("generation"),
+                    ),
+                  )
                   .where("transcript_updated_at", "is not", null)
                   .$narrowType<{ transcript_updated_at: number }>()
                   // Admit recent transcripts before reading sizes; reports preserve this order.
@@ -204,6 +227,7 @@ export function createUsageCostCollectionAccess(params: {
                   agentId: resolveAgentIdFromSessionKey(row.session_key, opened.agentId),
                   sessionId: row.session_id,
                   updatedAtMs: row.transcript_updated_at,
+                  generation: row.generation,
                 }));
             }),
           { ...database, env },
@@ -213,18 +237,18 @@ export function createUsageCostCollectionAccess(params: {
     },
     readSqliteStats: async (markers) => {
       const result: Array<TranscriptStats | undefined> = Array(markers.length);
-      const checkpoints = markers.map((marker) => params.readCheckpoint?.(marker));
+      const checkpoints: Array<StatsCheckpoint | undefined> = [];
+      if (params.readCheckpoint) {
+        for (const marker of markers) {
+          checkpoints.push(await params.readCheckpoint(marker));
+        }
+      }
       const mutations = checkpoints.some(Boolean) ? await readFreshness(markers) : [];
       for (const [index, marker] of markers.entries()) {
         const checkpoint = checkpoints[index];
         const mutation = mutations[index];
         // Unchanged durable rollups already own these exact statistics.
-        if (
-          checkpoint &&
-          mutation &&
-          checkpoint.mtimeMs === mutation.mtimeMs &&
-          (checkpoint.generation ?? null) === mutation.generation
-        ) {
+        if (checkpoint && mutation && matchesUsageCostSqliteMutation(checkpoint, mutation)) {
           result[index] = {
             eventCount: checkpoint.eventCount,
             maxSeq: checkpoint.maxSeq,
@@ -277,19 +301,18 @@ export function createUsageCostCollectionAccess(params: {
                 return { count, bytes, lastSeq };
               });
               if (!page || page.lastSeq <= afterSeq) {
-                throw new Error("Usage transcript changed while reading statistics");
+                throw new Error("Chat history changed while reading usage statistics");
               }
               sizeBytes += page.bytes - (eventCount === 0 ? 1 : 0);
               eventCount += page.count;
               afterSeq = page.lastSeq;
-              // Scalar-page fallback; the worker uses physical read bytes where available.
-              await params.yieldRead(page.count * 4096, startedAt);
+              await params.yieldRead(page.count * 4096, startedAt, "stats");
             }
           }
           if (!cold) {
             const latest = await read((queries) => queries.header(marker.sessionId));
             if (!latest || latest.generation !== header.generation || latest.coldCount !== null) {
-              throw new Error("Usage transcript changed while reading statistics");
+              throw new Error("Chat history changed while reading usage statistics");
             }
           }
           const facts = {

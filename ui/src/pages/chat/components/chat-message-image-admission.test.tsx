@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { getByRole } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
@@ -235,9 +236,9 @@ it.each(["render", "click"] as const)(
       vi.setSystemTime(Date.now() + 5_000);
       onMediaChange();
     } else {
-      const retry = container.querySelector<HTMLButtonElement>("button");
-      expect(retry?.textContent).toContain("Retry");
-      retry?.click();
+      const retry = getByRole(container, "button", { name: "Retry" });
+      expect(retry.textContent?.trim()).toBe("Retry");
+      retry.click();
     }
     await vi.advanceTimersByTimeAsync(0);
     expect(fetch).toHaveBeenCalledTimes(2);
@@ -252,7 +253,11 @@ it("replaces failed native images with unavailable cards and offers local retry"
     "fetch",
     vi.fn(async () => Response.json({ available: true })),
   );
-  const remote = { url: "https://images.example.test/missing.png", alt: "Remote image" };
+  const remote = {
+    url: "https://images.example.test/missing.png",
+    alt: "Remote image",
+    fileName: "remote.png",
+  };
   const local = { url: `/tmp/${crypto.randomUUID()}.png`, alt: "Local image" };
   draw([remote, local]);
   intersections[0]!();
@@ -277,9 +282,13 @@ it("replaces failed native images with unavailable cards and offers local retry"
   expect(card?.textContent).toContain("Couldn’t load this image. Try again.");
   expect(container.querySelector('img[alt="Local image"]')).toBeNull();
   expect(container.querySelectorAll(".chat-image-action")).toHaveLength(1);
-  for (const [index, frame] of [...container.querySelectorAll(".chat-image-frame")].entries()) {
-    const retry = frame.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__retry");
-    expect(retry?.textContent?.trim()).toBe("Retry");
+  for (const [index, frame] of container
+    .querySelectorAll<HTMLElement>(".chat-image-frame")
+    .entries()) {
+    const retry = getByRole(frame, "button", {
+      name: index === 0 ? "Retry remote.png" : "Retry Local image",
+    });
+    expect(retry.textContent?.trim()).toBe("Retry");
     expect(frame.querySelector(".chat-assistant-attachment-card a")).toBeNull();
     if (index === 0) {
       expect(frame.querySelector(".chat-image-actions")).toBeNull();
@@ -293,7 +302,7 @@ it("replaces failed native images with unavailable cards and offers local retry"
     );
   }
 
-  card!.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__retry")!.click();
+  getByRole(container, "button", { name: "Retry remote.png" }).click();
   flush();
   const retried = container.querySelector<HTMLImageElement>('img[alt="Remote image"]');
   expect(retried?.getAttribute("src")).toBe(remote.url);
@@ -382,7 +391,7 @@ it("retries signed artifact downloads without forwarding gateway or requester cr
   expect(resolveArtifactDownload).toHaveBeenCalledTimes(2);
   expect(fetch).toHaveBeenCalledTimes(2);
   for (const [requestUrl, init] of fetch.mock.calls) {
-    expect(requestUrl).toBe(`${ticketedUrl.replace(/\/full(?=\?)/u, "/thumbnail")}&v=4&width=480`);
+    expect(requestUrl).toBe(`${ticketedUrl.replace(/\/full(?=\?)/u, "/thumbnail")}&v=5&width=480`);
     const headers = new Headers(init?.headers);
     expect(headers.has("Authorization")).toBe(false);
     expect(headers.has("x-openclaw-requester-session-key")).toBe(false);

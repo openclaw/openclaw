@@ -79,6 +79,9 @@ export function createStateFixture(now = () => 0) {
           delete: async (key, options) => {
             authority?.assertCurrent();
             options?.assertCurrent?.();
+            if (effects.failure) {
+              throw effects.failure;
+            }
             expires.delete(key);
             return rows.delete(key);
           },

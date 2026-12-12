@@ -1,10 +1,37 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveUsageProviderId } from "../../../src/infra/provider-usage.shared.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import type { ModelAuthStatusProvider, ModelAuthStatusResult } from "../api/types.ts";
+import type {
+  ModelAuthStatusProfile,
+  ModelAuthStatusProvider,
+  ModelAuthStatusResult,
+} from "../api/types.ts";
 import { hasOperatorReadAccess } from "../app/operator-access.ts";
 import { authReads, type ModelAuthRequest } from "./model-auth-request-state.ts";
 import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
+
+export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean {
+  return (
+    profile.type === "oauth" &&
+    profile.reasonCode === "expired" &&
+    (profile.refreshExpiresAt === undefined || profile.refreshExpiresAt > Date.now())
+  );
+}
+
+/** Routine renewal is quiet only when no actionable missing credential also needs attention. */
+export function hasRoutineOAuthExpiry(
+  status: "expired" | "expiring",
+  profiles: readonly ModelAuthStatusProfile[],
+): boolean {
+  const expiring = profiles.filter((profile) => profile.status === status);
+  return (
+    expiring.length > 0 &&
+    !profiles.some(
+      (profile) => profile.status === "missing" && profile.reasonCode !== "setup_inactive",
+    ) &&
+    expiring.every(isOAuthRefreshPending)
+  );
+}
 
 const EMPTY_AUTH_STATUS: ModelAuthStatusResult = { ts: 0, providers: [] };
 const authRefreshDeadlines = new WeakMap<ModelAuthStatusResult, number | undefined>();

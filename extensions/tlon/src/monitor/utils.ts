@@ -66,7 +66,7 @@ export function isBotMentioned(
 
   if (nickname) {
     const escapedNickname = escapeRegExp(nickname);
-    const nicknamePattern = new RegExp(`(^|\\s)${escapedNickname}(?=\\s|$|[,!?.])`, "i");
+    const nicknamePattern = new RegExp(`(^|[\\s*~])${escapedNickname}(?=$|[\\s*~,.!?;:])`, "i");
     if (nicknamePattern.test(messageText)) {
       return true;
     }
@@ -308,7 +308,8 @@ export function extractMessageText(content: unknown, omitCode = false): string {
             fenceLength = Math.max(fenceLength, match[0].length + 1);
           }
           const fence = "`".repeat(fenceLength);
-          return `\n${fence}${lang}\n${code}\n${fence}\n`;
+          const body = code && !code.endsWith("\n") ? `${code}\n` : code;
+          return `\n${fence}${lang}\n${body}${fence}\n`;
         }
 
         if (block.listing) {

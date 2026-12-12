@@ -19,68 +19,104 @@ const run = {
 };
 const harness = { ...run, harnessId: "claude-cli" };
 
-test("redacts captured strings before JSON escaping", async () => {
-  const { service, ctx } = await startOtelService({ traces: true, captureContent: true });
-  const canary = "DUMMY0NOT0A0REAL0SECRET0QZ7";
-  const text = `notes\npassword=${canary}\nAPI_KEY=${canary}\ttoken=${canary}\r\nsecret=${canary}`;
-  emit(
-    { type: "model.call.completed", ...MODEL_CALL_FIXTURE, durationMs: 10 },
-    {
-      modelContent: {
-        inputMessages: [{ role: "user", content: text }],
-        outputMessages: [{ role: "assistant", content: text }],
-        toolDefinitions: [{ name: "example", description: text }],
-      },
-    },
-  );
-  emit(
-    {
-      type: "tool.execution.completed",
-      ...run,
-      toolName: "example",
-      toolCallId: "tool-capture",
-      durationMs: 10,
-    },
-    { toolContent: { toolInput: { command: text }, toolOutput: { result: text } } },
-  );
-  await waitForDiagnosticEventsDrained();
-  await service.stop?.(ctx);
-  for (const [name, keys] of [
+const redactionCases = ["password", "API_KEY", "token", "secret"].flatMap((key) =>
+  (
     [
-      "openclaw.model.call",
-      [
-        "gen_ai.input.messages",
-        "input.value",
-        "gen_ai.output.messages",
-        "output.value",
-        "gen_ai.tool.definitions",
-        "openclaw.content.input_messages",
-        "openclaw.content.output_messages",
-        "openclaw.content.tool_definitions",
-      ],
-    ],
-    [
-      "openclaw.tool.execution",
-      [
-        "gen_ai.tool.call.arguments",
-        "gen_ai.tool.call.result",
-        "openclaw.content.tool_input",
-        "openclaw.content.tool_output",
-      ],
-    ],
-  ] as const) {
-    const attributes = sdk.exporter
-      .getFinishedSpans()
-      .find((span) => span.name === name)?.attributes;
-    for (const key of keys) {
-      const value = attributes?.[key];
-      expect(value, key).toBeTypeOf("string");
-      expect(value, key).toContain("notes");
-      expect(value, key).not.toContain(canary);
-      expect(() => JSON.parse(String(value)), key).not.toThrow();
-    }
-  }
+      ["LF", "\n"],
+      ["CR", "\r"],
+      ["CRLF", "\r\n"],
+      ["tab", "\t"],
+    ] as const
+  ).flatMap(([separatorName, separator]) =>
+    [false, true].map((nested) => ({
+      label: `${key}/${separatorName}/${nested ? "nested" : "plain"}`,
+      text: `notes "quoted" \\ path 🦊${separator}${key}=qz7canary9${separator}done`,
+      expectedText: `notes "quoted" \\ path 🦊${separator}${key}=***${separator}done`,
+      nested,
+    })),
+  ),
+);
+redactionCases.push({
+  label: "original mixed assignments",
+  text: "notes\npassword=DUMMY0NOT0A0REAL0SECRET0QZ7\nAPI_KEY=DUMMY0NOT0A0REAL0SECRET0QZ7\ttoken=DUMMY0NOT0A0REAL0SECRET0QZ7\r\nsecret=DUMMY0NOT0A0REAL0SECRET0QZ7",
+  expectedText: "notes\npassword=DUMMY0…0QZ7\nAPI_KEY=***\ttoken=DUMMY0…0QZ7\r\nsecret=DUMMY0…0QZ7",
+  nested: false,
 });
+
+test.each(redactionCases)(
+  "redacts captured strings before JSON escaping: $label",
+  async ({ text, expectedText, nested }) => {
+    const { service, ctx } = await startOtelService({ traces: true, captureContent: true });
+    const modelContent = (value: string) => ({
+      inputMessages: [{ role: "user", content: nested ? [{ type: "text", text: value }] : value }],
+      outputMessages: [
+        { role: "assistant", content: nested ? [{ type: "text", text: value }] : value },
+      ],
+      toolDefinitions: [
+        { name: "example", description: value, parameters: { type: "object", description: value } },
+      ],
+    });
+    const toolContent = (value: string) => ({
+      toolInput: { command: nested ? { text: value, flags: [false, 2, null] } : value },
+      toolOutput: { result: nested ? { text: value, flags: [false, 2, null] } : value },
+    });
+    emit(
+      { type: "model.call.completed", ...MODEL_CALL_FIXTURE, durationMs: 10 },
+      { modelContent: modelContent(text) },
+    );
+    emit(
+      {
+        type: "tool.execution.completed",
+        ...run,
+        toolName: "example",
+        toolCallId: "tool-capture",
+        durationMs: 10,
+      },
+      { toolContent: toolContent(text) },
+    );
+    await waitForDiagnosticEventsDrained();
+    await service.stop?.(ctx);
+    const expectedModel = modelContent(expectedText);
+    const expectedTool = toolContent(expectedText);
+    const inputMessages = [{ role: "user", parts: [{ type: "text", content: expectedText }] }];
+    const outputMessages = [
+      { role: "assistant", parts: [{ type: "text", content: expectedText }] },
+    ];
+    for (const [name, expectedAttributes] of [
+      [
+        "openclaw.model.call",
+        {
+          "gen_ai.input.messages": inputMessages,
+          "input.value": inputMessages,
+          "gen_ai.output.messages": outputMessages,
+          "output.value": outputMessages,
+          "gen_ai.tool.definitions": [{ type: "function", ...expectedModel.toolDefinitions[0] }],
+          "openclaw.content.input_messages": expectedModel.inputMessages,
+          "openclaw.content.output_messages": expectedModel.outputMessages,
+          "openclaw.content.tool_definitions": expectedModel.toolDefinitions,
+        },
+      ],
+      [
+        "openclaw.tool.execution",
+        {
+          "gen_ai.tool.call.arguments": expectedTool.toolInput,
+          "gen_ai.tool.call.result": expectedTool.toolOutput,
+          "openclaw.content.tool_input": expectedTool.toolInput,
+          "openclaw.content.tool_output": expectedTool.toolOutput,
+        },
+      ],
+    ] as const) {
+      const attributes = sdk.exporter
+        .getFinishedSpans()
+        .find((span) => span.name === name)?.attributes;
+      for (const [key, expected] of Object.entries(expectedAttributes)) {
+        const value = attributes?.[key];
+        expect(value, key).toBeTypeOf("string");
+        expect(JSON.parse(String(value)), key).toEqual(expected);
+      }
+    }
+  },
+);
 
 test.each([
   ["message", true, false],

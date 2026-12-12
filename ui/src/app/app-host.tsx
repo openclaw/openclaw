@@ -1,10 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { onSettled, Show, untrack } from "solid-js";
-import {
-  formatDocumentTitle,
-  isSettingsNavigationRoute,
-  pageTitleForRoute,
-} from "../app-navigation.ts";
+import { formatDocumentTitle, isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
 import "../components/app-topbar-solid.tsx";
@@ -49,6 +45,7 @@ import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
 import { postNativeNavState, type NativeNavState } from "./native-nav-state.ts";
 import { isNativeEmbedHost } from "./native-web-chrome.ts";
+import { NAVIGATION_AUTO_COLLAPSE_IDLE } from "./navigation-auto-collapse.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
 import { RouteElements, type RouteElementEvent } from "./route-elements.ts";
 import { changedServerUiPrefs } from "./server-prefs-intent.ts";
@@ -100,8 +97,11 @@ export class ShellOwner
     Partial<
       Pick<
         AppSidebarElement,
+        | "newSessionInRail"
+        | "connectionFlagAllowed"
         | "navigationVisible"
         | "navigationCollapsed"
+        | "sidebarAlongsidePage"
         | "updateComplete"
         | "findSidebarHovercardRowByKey"
       >
@@ -110,6 +110,7 @@ export class ShellOwner
   // chat (the app default route) when settings was the entry point.
   lastWorkspaceLocation: ShellNavigationHost["lastWorkspaceLocation"] = null;
   custodianMinimizeRequestId = 0;
+  firstUse = false;
   lastConcreteRouteId: RouteId | undefined;
   lastLocalePrefSignature: string | null = null;
   outboxStoreRuntime: OutboxStoreRuntime | null = null;
@@ -158,7 +159,14 @@ export class ShellOwner
   get workspaceChromeVisible(): boolean {
     const routeId = this.routeState.routeId;
     // Hidden workspace chrome must not preload its sidebar and panel graphs.
-    return (routeId === undefined || !isSettingsNavigationRoute(routeId)) && !this.onboardingMode;
+    return (
+      !isSettingsTakeover(
+        routeId,
+        this.context?.gateway.snapshot.hello?.controlUiTabs,
+        this.routeState.location,
+        this.context?.basePath,
+      ) && !this.onboardingMode
+    );
   }
 
   storedOutboxScopeHost(context: ApplicationContext): StoredOutboxScopeHost {
@@ -386,6 +394,7 @@ export class ShellOwner
     this.outboxStoreRuntime?.invalidate();
     this.navDrawerOpen = false;
     this.desktopNavigationExpanded = false;
+    this.navigationAutoCollapse = NAVIGATION_AUTO_COLLAPSE_IDLE;
     this.navDrawerTrigger = null;
     this.lastWorkspaceLocation = null;
     this.activeSessionKey = "";
@@ -450,6 +459,8 @@ export class ShellOwner
   readonly handleCommandPaletteSlashCommand = this.shellChrome.handleCommandPaletteSlashCommand;
   readonly restorePendingLazyAction = this.shellChrome.restorePendingLazyAction;
   readonly nativeNavCollapsed = this.shellChrome.nativeNavCollapsed;
+  readonly showNavigation = this.shellChrome.showNavigation;
+  readonly fitNavigationToContent = this.shellChrome.fitNavigationToContent;
   /** Session publications update the title directly; renders capture route and
    * locale changes. Preserve the static boot title before the first route. */
   private syncDocumentTitle() {
@@ -490,14 +501,10 @@ export class ShellOwner
       this.syncConnectionFeedback(state.gatewayStatus.kind);
       if ((!state.settingsTakeover || state.railAvailable) && !state.nativeEmbed) {
         Object.assign(this.navigationSidebar, state.sidebarProperties, {
-          gatewayStatus: state.gatewayStatus,
+          gatewayStatus: state.chromeGatewayStatus,
           connectionRecovery: this.connectionRecovery,
           connectionFlagVisible: this.connectionFlagVisible,
-          // The floating refresh notice speaks for the collapsed sidebar.
-          connectionFlagAllowed:
-            state.navCollapsed &&
-            !state.mobileNavLayout &&
-            !state.floatingUpdateCard.refreshRequired,
+          connectionFlagAllowed: state.navCollapsed && !state.mobileNavLayout,
         });
       }
       this.syncNavigationPresentation(state);
@@ -516,6 +523,10 @@ export class ShellOwner
     if ((context.overlays?.snapshot.approvalQueue.length ?? 0) > 0) {
       this.shellChrome.requestShellComponent("approvals");
     }
+    this.publishNativeNavState(context);
+  }
+
+  private publishNativeNavState(context: ApplicationContext): void {
     const navState = {
       collapsed: this.nativeNavCollapsed(),
       width: context.navigation.snapshot.navWidth,
@@ -539,8 +550,12 @@ export class ShellOwner
     if (!state.settingsTakeover && !state.nativeEmbed) {
       this.navigationSidebar.navigationVisible = !state.navigationSurfaceHidden;
       this.navigationSidebar.navigationCollapsed = state.navCollapsed;
+      this.navigationSidebar.sidebarAlongsidePage = state.sidebarProperties.sidebarAlongsidePage;
+      this.navigationSidebar.newSessionInRail = state.sidebarProperties.newSessionInRail;
+      this.navigationSidebar.connectionFlagAllowed = state.navCollapsed && !state.mobileNavLayout;
     }
     this.syncNavigationPresentation(state);
+    this.publishNativeNavState(this.context);
   }
 
   private syncNavigationPresentation(state: ShellView): void {

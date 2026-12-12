@@ -6,6 +6,7 @@ import type {
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { togglePinnedSession } from "../../app/bootstrap-navigation-preferences.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type {
   SidebarSessionMutationScope,
   SidebarSessionMutationResult,
@@ -30,6 +31,8 @@ import type {
   HeaderSessionOperation,
 } from "./chat-pane-session-menu-contract.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
+import { showMoveToProjectDialog } from "./components/move-to-project-dialog.tsx";
+import { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
 
 export async function openHeaderSessionGroup(
   owner: Pick<ReturnType<ChatHeaderSessionActionSource["readOwner"]>, "context" | "state">,
@@ -53,6 +56,27 @@ export async function openHeaderSessionGroup(
           : (owner.state?.chatError ?? t("sessionsView.newGroupFailed"));
     },
   });
+}
+
+async function moveHeaderSessionToProject(
+  owner: ReturnType<ChatHeaderSessionActionSource["readOwner"]>,
+  row: GatewaySessionRow,
+): Promise<void> {
+  const client = owner.context.gateway.snapshot.client;
+  if (!client) {
+    return;
+  }
+  const outcomeOwner = owner.headerOutcomeOwner;
+  try {
+    await showMoveToProjectDialog({
+      client,
+      key: row.key,
+      ...(row.agentId ? { agentId: row.agentId } : {}),
+      signal: owner.headerSessionDraftAbortController.signal,
+    });
+  } catch (error) {
+    owner.publishHeaderError(error, outcomeOwner);
+  }
 }
 
 export async function revealHeaderWorkspace(
@@ -219,8 +243,18 @@ export async function runChatHeaderSessionAction(
     return;
   }
   if (action.kind === "continue-in-terminal") {
-    owner.openContinueInTerminalDialog(row);
+    owner.openContinueInTerminalDialog(row, (current, client) =>
+      buildContinueInTerminalCommand({
+        gatewayUrl: client.gatewayUrl,
+        sessionKey: current.key,
+        rowAgentId: current.agentId,
+        selectedAgentId: owner.context.agentSelection.state.selectedId ?? undefined,
+      }),
+    );
     return;
+  }
+  if (action.kind === "move-to-project") {
+    return moveHeaderSessionToProject(owner, row);
   }
   if (action.kind === "toggle-pin") {
     const current = owner.state ? selectedChatSessionRow(owner.state) : undefined;
@@ -301,7 +335,9 @@ export async function runHeaderSessionMutation(
     owner.isHeaderSessionActionCurrent(candidate, outcomeOwner) &&
     (admission?.isCurrent?.() ?? true);
   try {
-    const { runHeaderSessionOperation } = await import("./chat-pane-session-operations.ts");
+    const { runHeaderSessionOperation } = await retryControlUiImport(
+      () => import("./chat-pane-session-operations.ts"),
+    );
     return await runHeaderSessionOperation(action, capturedRow, scope, {
       isCurrent,
       publishError: (error) => owner.publishHeaderError(error, outcomeOwner),

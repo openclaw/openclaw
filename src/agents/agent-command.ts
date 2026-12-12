@@ -13,6 +13,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { defaultRuntime, type RuntimeEnv, withoutRuntimeOutput } from "../runtime.js";
+import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { getCurrentSessionControllerOwner } from "../sessions/session-controller.lifecycle.js";
@@ -84,6 +85,7 @@ async function agentCommandInternal(
       detached: prepared.opts.sessionEffects === "internal",
     },
     async (_operation, abortSignal) => {
+      prepared.opts.assertTurnAdmissionCurrent?.();
       return await agentCommandInternalOwned(
         { ...prepared, opts: { ...prepared.opts, abortSignal } },
         admissionIngress,
@@ -318,7 +320,12 @@ async function agentCommandInternalOwned(
           updatedAt: now,
           status: undefined,
           abortedLastRun: false,
-          endedAt: undefined,
+          // A child result still in preparation does not own the yielded run.
+          // Its lifecycle start clears endedAt when it takes over.
+          endedAt:
+            entry.status === undefined && isCompletionReportInputProvenance(opts.inputProvenance)
+              ? entry.endedAt
+              : undefined,
           lastRunError: undefined,
           sessionStartedAt: isSessionRollover ? now : entry.sessionStartedAt,
           lastInteractionAt: isSessionRollover ? now : entry.lastInteractionAt,
@@ -478,7 +485,7 @@ async function agentCommandInternalOwned(
         { config: cfg },
       );
       sessionEntry = modelSelection.sessionEntry;
-      const { prepared: attemptPrepared, admission } = await prepareCommandForegroundRun({
+      const { prepared: attemptPrepared, admission } = prepareCommandForegroundRun({
         prepared,
         opts,
         sessionEntry,
@@ -486,11 +493,6 @@ async function agentCommandInternalOwned(
         modelSelection,
         lifecycleGeneration,
         ingress: admissionIngress,
-        suppressVisibleSessionEffects,
-        onCommittedSessionId: (committedSessionId) => {
-          runOwnedSessionId = committedSessionId;
-          recordCompactionSessionId(committedSessionId);
-        },
       });
       preparedRunAdmission = admission;
       sessionEntry = attemptPrepared.sessionEntry;
@@ -652,6 +654,7 @@ async function agentCommandFromIngressInternal(
         }
         return result;
       } finally {
+        prepared.releaseParticipation?.();
         await prepared.runLease?.release();
       }
     });

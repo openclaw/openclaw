@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as nativeSections from "../../packages/worker-runtime/src/worker-task-native-sections.js";
 import { resolveSessionHistoryUnavailableMessage } from "../gateway/session-history-error.js";
+import { emitDiagnosticMemorySample } from "../logging/diagnostic-memory.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -70,6 +71,42 @@ function createPool(options: Partial<WorkerTaskPoolOptions<string>> = {}) {
   pools.push(pool);
   return pool;
 }
+
+it("samples admitted inputs across live pools without exposing their individual URLs", async () => {
+  const gate = createDeferredCore<string>();
+  let snapshot: Extract<DiagnosticEventPayload, { type: "diagnostic.memory.sample" }>["memory"];
+  const unsubscribe = onTrustedInternalDiagnosticEvent(
+    (event) => {
+      if (event.type === "diagnostic.memory.sample") {
+        snapshot = event.memory;
+      }
+    },
+    { include: ["diagnostic.memory.sample"] },
+  );
+  const sample = async () => {
+    emitDiagnosticMemorySample();
+    await waitForDiagnosticEventsDrained();
+    return snapshot.workerPoolAdmission;
+  };
+  const first = createPool();
+  const second = createPool({ workerUrl: new URL("file:///fixture/private-worker.js") });
+  const tasks = [
+    first.run(() => gate.promise, { inputBytes: 8 }),
+    second.run(() => gate.promise, { inputBytes: 12 }),
+  ];
+  try {
+    expect(await sample()).toContainEqual({ kind: "extension", tasks: 2, inputBytes: 20 });
+    gate.resolve("done");
+    await Promise.all(tasks);
+    expect(await sample()).toContainEqual({ kind: "extension", tasks: 0, inputBytes: 0 });
+    await Promise.all([first.close(), second.close()]);
+    expect(await sample()).not.toContainEqual(expect.objectContaining({ kind: "extension" }));
+  } finally {
+    unsubscribe();
+    gate.resolve("done");
+    await Promise.allSettled(tasks);
+  }
+});
 
 it.each([
   {
@@ -834,4 +871,47 @@ it("settles a public failure before dispatching its queued successor", async () 
   expect(order).toEqual(["settled:false", "successor", "settled:false"]);
   expect(workers).toHaveLength(1);
   expect(worker.terminate).not.toHaveBeenCalled();
+});
+
+it("serves point reads on a reserved worker ahead of bulk work that fills the pool", async () => {
+  const pool = createPool({ maxPendingTasks: 2 });
+  const bulkGate = createDeferredCore<string>();
+  const order: string[] = [];
+  const bulk = [pool.run(() => bulkGate.promise, {}), pool.run(() => bulkGate.promise, {})];
+  const queuedBulk = bulk[1]!.then(() => order.push("queued bulk"));
+  try {
+    await nextTurn();
+    await expect(pool.run("late bulk", {})).rejects.toMatchObject({
+      code: "overloaded",
+      message: expect.stringContaining("worker task capacity reached"),
+    });
+    // The reserved worker is busy too: a later point read still runs before queued bulk work.
+    const accessGate = createDeferredCore<string>();
+    const first = pool.run(() => accessGate.promise, { pointRead: true, timeoutMs: 1_000 });
+    await nextTurn();
+    const second = pool.run("second access check", { pointRead: true, timeoutMs: 1_000 });
+    accessGate.resolve("first access check");
+    await expect(first).resolves.toBe("first access check");
+    await expect(second).resolves.toBe("second access check");
+    order.push("access checks");
+    expect(pool.getSnapshot()).toMatchObject({ maxWorkers: 1, activeTasks: 1, pendingTasks: 2 });
+    bulkGate.resolve("bulk");
+    await expect(Promise.all(bulk)).resolves.toEqual(["bulk", "bulk"]);
+    await queuedBulk;
+    expect(order).toEqual(["access checks", "queued bulk"]);
+  } finally {
+    bulkGate.resolve("bulk");
+    await Promise.allSettled([...bulk, queuedBulk]);
+  }
+});
+
+it("refuses point reads that would call back into the host", async () => {
+  const input = vi.fn(() => "private input");
+  await expect(
+    createPool().run(input, {
+      pointRead: true,
+      onRequest: async () => ({ input: null, timeoutMs: 1 }),
+    }),
+  ).rejects.toThrow("Point reads carry their facts and cannot call back into the host");
+  expect(input).not.toHaveBeenCalled();
 });

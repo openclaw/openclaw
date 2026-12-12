@@ -9,6 +9,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { runGatewayCloseSteps } from "../../gateway/server-shutdown.js";
 import { GatewayScheduler } from "../../infra/gateway-scheduler.js";
+import * as pathExistence from "../../infra/path-existence.js";
 import { registerProcessExitCleanup } from "../../infra/process-exit-cleanup.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationSettlement } from "../../infra/sqlite-worker-operation-settlement.js";
@@ -165,6 +166,40 @@ describe("worktree run lease", () => {
     await lease.release();
     expect(live()).toBe(false);
   });
+
+  it.each(["unlocked", "externally locked"] as const)(
+    "settles the old run after restoring an %s checkout",
+    async (restoredLock) => {
+      const lease = await acquire();
+      try {
+        await expectCustody(true);
+        await git(repo, "worktree", "remove", "--force", "--force", created.path);
+        await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+        const restored = await service.restore({ id: created.id });
+        expect(restored).toMatchObject({ id: created.id, path: created.path });
+        if (restoredLock === "externally locked") {
+          await git(repo, "worktree", "lock", "--reason", "operator backup", restored.path);
+        }
+
+        await expect(lease.release()).resolves.toBeUndefined();
+        expect(live()).toBe(false);
+        if (restoredLock === "externally locked") {
+          expect(await lock()).toEqual({ kind: "foreign", reason: "operator backup" });
+          await git(repo, "worktree", "unlock", restored.path);
+        }
+
+        const next = await acquire();
+        try {
+          await expectCustody(true);
+        } finally {
+          await next.release();
+        }
+        await expectCustody(false);
+      } finally {
+        await lease.release().catch(() => runLeaseTesting.resetForTest());
+      }
+    },
+  );
 
   it("releases received work's run lease before shutdown closes plugin state admission", async () => {
     const host = new LegacyPluginSdkResourceHost();
@@ -418,6 +453,30 @@ describe("worktree run lease", () => {
     await expectCustody(false);
   });
 
+  it("resolves candidate aliases without probing canonical registry paths", async () => {
+    const nested = path.join(created.path, "workspace");
+    const alias = path.join(root, "workspace-alias");
+    await fs.mkdir(nested);
+    await fs.symlink(nested, alias, process.platform === "win32" ? "junction" : "dir");
+    const resolve = vi.spyOn(pathExistence, "realpathOrResolve");
+    for (const candidate of [alias, nested, `${created.path}-sibling`]) {
+      resolve.mockClear();
+      const selected = await resolveWorktreeForPath({
+        candidatePaths: [undefined, candidate, candidate],
+      });
+      expect(selected?.record.id).toBe(candidate.endsWith("-sibling") ? undefined : created.id);
+      expect(resolve.mock.calls).toEqual([[candidate]]);
+    }
+    await service.remove({ id: created.id, reason: "manual-delete", allowSnapshotLoss: true });
+    expect(await resolveWorktreeForPath({ candidatePaths: [nested] })).toBeUndefined();
+    await expect(
+      resolveWorktreeForPath({
+        sessionEntry: { worktree: { id: created.id } },
+        candidatePaths: [alias],
+      }),
+    ).rejects.toThrow("managed worktree was removed");
+  });
+
   it("prunes a dead owner lease so removal can proceed", async () => {
     seedRunLease("dead-owner", 2_147_483_647, 4242);
     expect(live()).toBe(false);
@@ -614,6 +673,11 @@ describe("worktree run lease", () => {
     await claim("remover-b");
 
     await abortWorktreeRemoval(env, created.id, "remover-a");
-    await expect(acquire()).rejects.toThrow(`managed worktree was removed: ${created.path}`);
+    await expect(acquire()).rejects.toThrow(
+      `managed worktree removal is in progress: ${created.path}`,
+    );
+    await abortWorktreeRemoval(env, created.id, "remover-b");
+    const lease = await acquire();
+    await lease.release();
   });
 });

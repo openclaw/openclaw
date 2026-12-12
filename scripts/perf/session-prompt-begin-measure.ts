@@ -12,7 +12,7 @@
  * It reports unnecessary series restarts; CPU/allocation are owner costs, not billing.
  * In this mode --baseline-source accepts the current-main owner before the repair.
  * --provider-requests also prepares real Responses requests over distinct frozen
- * 600-message tool histories, measured compaction prefixes and accepted continuations.
+ * 600-message tool histories, measured usage and accepted continuations.
  * Test --sessions 65/256 here and 1024 owner-only; histories share immutable payloads,
  * not message identities. Prompts and replay identities are distinct. Exact
  * request/pressure hashes are checked outside timing before and after the loop.
@@ -27,11 +27,6 @@ import { parseArgs } from "node:util";
 import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { Type } from "typebox";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  captureOpenAIResponsesCompaction,
-} from "../../packages/ai/src/transports/openai-responses-compaction-replay.js";
-import { recordResponsesContextUsage } from "../../packages/ai/src/transports/openai-responses-context-usage.js";
 import {
   resolveResponsesContinuationRequest,
   type ResponsesContinuationState,
@@ -196,24 +191,15 @@ if (values["provider-requests"]) {
 }
 const providerFixtures = values["provider-requests"]
   ? sessionKeys.map((sessionKey, index) => {
-      const identity = { sessionId: sessionKey, authProfileId: "synthetic-profile" };
-      const options = { ...identity, replayResponsesItemIds: true };
-      const checkpoint = assistant([]);
-      captureOpenAIResponsesCompaction(
-        checkpoint,
-        { type: "compaction", encrypted_content: "synthetic-checkpoint" },
-        0,
-        model,
-        buildOpenAIResponsesReasoningReplayMetadata(model, identity),
-      );
-      freezeJsonSnapshot(checkpoint);
+      const options = {
+        sessionId: sessionKey,
+        authProfileId: "synthetic-profile",
+        replayResponsesItemIds: true,
+      };
       const context: Context = {
         systemPrompt: prompts[index],
         preparedSystemPrompt: prepareSystemPrompt(prompts[index]!),
-        messages: [
-          checkpoint,
-          ...providerHistory.map((message) => freezeJsonSnapshot({ ...message })),
-        ],
+        messages: providerHistory.map((message) => freezeJsonSnapshot({ ...message })),
         tools: [
           {
             name: "lookup",
@@ -231,7 +217,6 @@ const providerFixtures = values["provider-requests"]
         promptTokens: 100_000,
         totalTokens: 100_100,
       };
-      recordResponsesContextUsage(measured, model, identity, lastRequest, [], "transport");
       context.messages.push(
         freezeJsonSnapshot(measured),
         freezeJsonSnapshot({
@@ -265,7 +250,7 @@ function providerRequest(index: number, systemPrompt: string) {
     context,
     contextTokenBudget: 200_000,
     reserveTokens: 0,
-    replay: { model, ...fixture.options },
+    model,
   });
   const full = buildOpenAIResponsesParams(model, context, fixture.options);
   const continued = resolveResponsesContinuationRequest(fixture.continuation, full);
@@ -310,6 +295,14 @@ const getEntries = () => {
   branchReads++;
   return manager.getBranch();
 };
+// The baseline owner predates universal pinning: it takes route parameters and reads the branch.
+type BaselineBegin = (params: {
+  state: typeof lease.state;
+  routeKey: string;
+  enabled: boolean;
+  entries: unknown;
+  getEntries: () => unknown;
+}) => boolean;
 function runOne() {
   if (continuations) {
     const index = operation++;
@@ -323,14 +316,19 @@ function runOne() {
     }
     return prepared.restart;
   }
-  const params = {
-    state: lease.state,
-    routeKey: "synthetic-route",
-    enabled: !values.disabled,
-    entries: values["baseline-source"] ? getEntries() : undefined,
-    getEntries: () => getEntries(),
-  };
-  return beginSessionSystemPrompt(params);
+  if (values["baseline-source"]) {
+    // SAFETY: --baseline-source replaces this module with the historical owner and its signature.
+    return (beginSessionSystemPrompt as unknown as BaselineBegin)({
+      state: lease.state,
+      routeKey: "synthetic-route",
+      enabled: !values.disabled,
+      entries: getEntries(),
+      getEntries,
+    });
+  }
+  // Every route now pins its series; beginning one no longer reads the branch.
+  beginSessionSystemPrompt(lease.state);
+  return false;
 }
 function sampledBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
   return node.selfSize + node.children.reduce((sum, child) => sum + sampledBytes(child), 0);
@@ -373,10 +371,7 @@ try {
   if (!continuations || !values["baseline-source"]) {
     assert.equal(retirements, 0);
   }
-  assert.equal(
-    branchReads,
-    !continuations && (values["baseline-source"] || values.disabled) ? iterations : 0,
-  );
+  assert.equal(branchReads, !continuations && values["baseline-source"] ? iterations : 0);
   console.log(
     JSON.stringify({
       revision: values["baseline-source"] ? "base" : "candidate",

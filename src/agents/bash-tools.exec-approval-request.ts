@@ -9,6 +9,7 @@ import {
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
+import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
 import type {
   ExecApprovalCommandSpan,
   ExecApprovalUnavailableDecision,
@@ -18,16 +19,11 @@ import type {
 } from "../infra/exec-approvals.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { markToolDecisionRecorded } from "./agent-tools.before-tool-call.decision.js";
-import {
-  DEFAULT_APPROVAL_REQUEST_TIMEOUT_MS,
-  DEFAULT_APPROVAL_TIMEOUT_MS,
-} from "./bash-tools.exec-runtime.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
-import {
-  getGatewayToolCallerIdentity,
-  captureGatewayToolCallerAssertion,
-} from "./tools/gateway-caller-context.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
+
+const APPROVAL_REQUEST_TIMEOUT_MS = DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000;
 
 const loadExecApprovalCommandSpansRuntime = createLazyPromise(
   () => import("./bash-tools.exec-approval-request.runtime.js"),
@@ -86,7 +82,7 @@ function parseDecision(value: unknown): ParsedDecision {
 }
 
 function resolveDefaultExecApprovalExpiresAtMs(): number {
-  return resolveExpiresAtMsFromDurationMs(DEFAULT_APPROVAL_TIMEOUT_MS) ?? 0;
+  return resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
 }
 
 class ExecApprovalRunAbortedError extends Error {
@@ -114,7 +110,7 @@ async function registerExecApprovalRequest(
   }
   const registrationResult = await callGatewayTool(
     "exec.approval.request",
-    { timeoutMs: DEFAULT_APPROVAL_REQUEST_TIMEOUT_MS },
+    { timeoutMs: APPROVAL_REQUEST_TIMEOUT_MS },
     params,
     { expectFinal: false },
   );
@@ -139,24 +135,20 @@ export async function resolveRegisteredExecApprovalDecision(params: {
   if (params.preResolvedDecision !== undefined) {
     return params.preResolvedDecision ?? null;
   }
-  const assertCurrent = captureGatewayToolCallerAssertion();
   const wait =
     params.expiresAtMs === undefined
       ? undefined
       : getGatewayToolCallerIdentity()?.watchdogAttempt?.beginWait({
           kind: "approval",
           deadlineAtMs: params.expiresAtMs,
-          isCurrent: () => {
-            assertCurrent?.();
-            return true;
-          },
+          isCurrent: () => true,
         });
   try {
     const decisionResult = params.approvalTransport
       ? await params.approvalTransport.waitDecision({ id: params.approvalId })
       : await callGatewayTool<{ decision: string }>(
           "exec.approval.waitDecision",
-          { timeoutMs: DEFAULT_APPROVAL_REQUEST_TIMEOUT_MS },
+          { timeoutMs: APPROVAL_REQUEST_TIMEOUT_MS },
           { id: params.approvalId },
         );
     if (
@@ -267,7 +259,7 @@ async function buildHostApprovalDecisionParams(
     // (Control UI, macOS/iOS/Android apps, `approvals`/`exec-approvals` cap
     // holders — not the TUI); allow-always there mints a standing grant that
     // ends the recurrence. With no client connected, the request still registers and
-    // expires no-route into the headless denial (#128031). Node-host cron has
+    // expires no-route into the headless denial. Node-host cron has
     // no grant mint/consume path yet, so it keeps the fully suppressed
     // headless policy instead of raising cards whose allow-always could not
     // stick as a scoped grant.
@@ -279,7 +271,7 @@ async function buildHostApprovalDecisionParams(
       params.trigger === "cron" && params.host === "gateway" ? true : undefined,
     approvalReviewerDeviceIds: params.approvalReviewerDeviceIds,
     ...buildExecApprovalTurnSourceContext(params),
-    timeoutMs: DEFAULT_APPROVAL_TIMEOUT_MS,
+    timeoutMs: DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
     twoPhase: true,
   };
 }

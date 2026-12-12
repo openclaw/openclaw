@@ -52,6 +52,27 @@ export function readCodexConfigValue(config: JsonObject, key: string): JsonValue
   return isJsonObject(child) ? readCodexConfigValue(child, key.slice(separator + 1)) : undefined;
 }
 
+/** Native token overrides cost four UTF-8 bytes per token in either truncation mode.
+ * The model-specific catalog default is not reported by app-server (Codex 0.172.0,
+ * models-manager/src/model_info.rs and utils/string/src/truncate.rs, checked 2026-11-30).
+ */
+export function resolveCodexToolResultMaxBytes(
+  snapshot?: CodexConfigReadResponse,
+  threadConfig?: JsonObject,
+): number | undefined {
+  const key = "tool_output_token_limit";
+  const origin = snapshot?.origins?.[key];
+  const native =
+    snapshot?.config[key] ?? (origin && snapshot && readCodexAuthoredConfigValue(snapshot, key));
+  const tokens =
+    origin && !CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(origin.name.type)
+      ? native
+      : (threadConfig?.[key] ?? native);
+  return typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens >= 0
+    ? tokens * 4
+    : undefined;
+}
+
 export function readCodexAuthoredConfigValue(
   snapshot: CodexConfigReadResponse,
   key: string,

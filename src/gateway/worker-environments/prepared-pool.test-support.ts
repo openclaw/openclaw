@@ -371,6 +371,7 @@ class PreparedPoolFixture {
       reconcile: async () => {},
       signal: this.abort.signal,
       now: () => this.nowMs,
+      info: vi.fn(),
       warn: vi.fn(),
       ...overrides,
     });

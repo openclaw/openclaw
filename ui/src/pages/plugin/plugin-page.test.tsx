@@ -348,6 +348,25 @@ it.each(["descriptor", "connection"] as const)(
   },
 );
 
+it("explains a Gateway plugin frame that a remote-access loader cannot carry", async () => {
+  const root = document.documentElement;
+  root.setAttribute("data-openclaw-id-enabled", "true");
+  root.setAttribute("data-openclaw-control-ui-base-path", "");
+  cleanups.push(() => {
+    root.removeAttribute("data-openclaw-id-enabled");
+    root.removeAttribute("data-openclaw-control-ui-base-path");
+  });
+  vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+  const refresh = vi.fn(async () => externalPluginConfig());
+  const { page } = createExternalPluginPage(refresh);
+  await settle();
+  expect(page.textContent).toContain("Not available over remote access");
+  expect(page.textContent).not.toContain("Plugin panel unavailable");
+  expect(page.querySelector("iframe")).toBeNull();
+  expect(refresh).not.toHaveBeenCalled();
+  expect(probeCalls).toEqual([]);
+});
+
 it("retries the rejected view and recovers without a Gateway update", async () => {
   const { page, load } = await pendingBundledPage();
   expect(page.querySelector('[role="status"]')).not.toBeNull();

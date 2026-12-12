@@ -288,7 +288,11 @@ public struct ChatSessionGroupDefaultsSheet: View {
                 }.disabled(self.model.submitting)
                 if self.model.browserVisible { self.browser }
                 if self.model.repository == .git {
-                    Toggle("Separate working copy", isOn: self.$model.worktree).disabled(self.model.submitting)
+                    Toggle("Separate working copy", isOn: self.$model.worktree)
+                        #if os(iOS)
+                            .tint(OpenClawChatTheme.switchOn)
+                        #endif
+                        .disabled(self.model.submitting)
                 } else if self.model.repository == nil {
                     ProgressView("Checking folder…")
                 } else if self.model.repository == .notGit {
@@ -319,6 +323,7 @@ public struct ChatSessionGroupDefaultsSheet: View {
         .frame(width: 460)
         #else
         .frame(maxWidth: .infinity, alignment: .leading)
+        .tint(.primary)
         #endif
         .font(OpenClawChatTypography.body)
         .interactiveDismissDisabled(self.model.submitting)
@@ -337,7 +342,6 @@ public struct ChatSessionGroupDefaultsSheet: View {
                         self.model.closeBrowser()
                     }
                 } } label: { Image(systemName: "arrow.up") }
-                    .help("Parent folder")
                 TextField("Folder", text: Binding(get: { self.model.draft }, set: { self.model.editDraft($0) }))
                     .onSubmit { Task { await self.model.activate() } }
                     .onKeyPress(.downArrow) { self.model.moveHighlight(1)
@@ -349,7 +353,7 @@ public struct ChatSessionGroupDefaultsSheet: View {
                     .onKeyPress(keys: [.tab]) { press in
                         !press.modifiers.contains(.shift) && self.model.completeHighlighted() ? .handled : .ignored
                     }
-                Button { self.model.closeBrowser() } label: { Image(systemName: "xmark") }.help("Close")
+                Button { self.model.closeBrowser() } label: { Image(systemName: "xmark") }
             }
             if self.model.browsing { ProgressView() }
             if let error = self.model.browserError {

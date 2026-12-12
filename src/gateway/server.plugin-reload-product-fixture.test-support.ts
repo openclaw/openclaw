@@ -17,6 +17,7 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 // Shared external-plugin fixture for the reload continuation product entries.
 export const PLUGIN = "send-continuation-proof";
 export const TOOL = "send_continuation_probe";
+export const RELOAD_SEND_CONTINUATION_SCENARIOS = ["resume", "followup", "failed-reload"] as const;
 
 export type InputItem = {
   type?: string;
@@ -88,6 +89,7 @@ export async function definePluginReloadProductTest(
     testFile: string;
     loadScenarios: () => Promise<unknown>;
     relayOutput?: boolean;
+    timeoutMs?: number;
   },
   assertResult: (result: {
     code: number;
@@ -106,9 +108,6 @@ export async function definePluginReloadProductTest(
     );
     assert.equal(path.resolve(databasePath), databasePath);
     assert.equal(fsSync.realpathSync(path.dirname(databasePath)), path.dirname(databasePath));
-    // The prebound child owns its state files; select its fixture before scenarios allocate them.
-    const root = path.dirname(path.dirname(databasePath));
-    Object.assign(process.env, { TMPDIR: root, TMP: root, TEMP: root });
     const { resolveSecureTempRoot } = createRequire(import.meta.url)(
       "@openclaw/fs-safe/secure-temp-root",
     ) as typeof import("@openclaw/fs-safe/secure-temp-root");
@@ -139,7 +138,7 @@ export async function definePluginReloadProductTest(
     await fixtureWorkers.dispose();
     throw error;
   }
-  it(options.name, async ({ signal }) =>
+  it(options.name, { timeout: options.timeoutMs }, async ({ signal }) =>
     lifetime.run(async () => {
       const root = lifetime.createTempDir(options.prefix);
       const handoff = path.join(root, "handoff");
@@ -149,9 +148,20 @@ export async function definePluginReloadProductTest(
       const guard = writePrivateUpdateHandoffChildGuard(binding.databasePath, handoff);
       const home = path.join(root, "home");
       fsSync.mkdirSync(home, { mode: 0o700 });
+      const noProxy = [
+        process.env.no_proxy ?? process.env.NO_PROXY,
+        "127.0.0.1",
+        "localhost",
+        "::1",
+      ]
+        .filter(Boolean)
+        .join(",");
       const env = withRuntimePreload(
         guard({
           ...process.env,
+          // Only owned loopback fixtures bypass inherited proxies; external routing stays intact.
+          NO_PROXY: noProxy,
+          no_proxy: noProxy,
           HOME: home,
           USERPROFILE: home,
           TMPDIR: root,

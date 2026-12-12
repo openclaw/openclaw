@@ -400,7 +400,7 @@ export class ChatPaneActiveResources {
       // assignment can justify discovery; never infer ownership from global availability.
       const source = resolveChatPaneDesktopTarget(session);
       if (
-        !source ||
+        typeof source !== "string" ||
         source === "gateway" ||
         (desktopSourceForEnvironment({ id: source }).kind === "environment" && !session.sessionId)
       ) {

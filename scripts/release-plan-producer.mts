@@ -47,6 +47,7 @@ const TOOLING_MODULE_PATHS = [
   "scripts/lib/release-plan-source.mts",
   "scripts/lib/release-upgrade-baseline.mjs",
   "scripts/lib/release-validation-waivers.mjs",
+  "scripts/lib/release-validation-waivers.json",
   "scripts/lib/release-version.mjs",
   "scripts/release-plan-contract.mjs",
   "scripts/release-plan-producer-core.mts",
@@ -266,7 +267,6 @@ function verifyRemoteTooling(
   if (
     !inventoryOnly &&
     "intent" in params &&
-    params.intent !== "diagnostic" &&
     params.intent !== "main-qualification" &&
     !protectedMatch
   ) {
@@ -291,7 +291,6 @@ function captureQualificationIdentity(params: ReleaseInventorySource, runGh: Run
     runAttempt = fields.get("runAttempt"),
     artifactId = fields.get("artifactId");
   if (
-    params.candidateSha !== params.toolingSha ||
     params.qualificationInputs === undefined ||
     fields.get("repository") !== REPOSITORY ||
     typeof workflowSha !== "string" ||
@@ -387,6 +386,7 @@ function captureQualificationIdentity(params: ReleaseInventorySource, runGh: Run
   api("actions/artifacts/" + artifactId);
   api("actions/runs/" + runId + "/attempts/" + runAttempt + "/jobs?per_page=100");
   api("actions/artifacts/" + artifactId + "/zip", true);
+  api("contents/scripts/lib/release-validation-waivers.json?ref=" + params.toolingSha);
   const finalAuthorityStart = responses.length;
   api("actions/artifacts/" + artifactId);
   producer();
@@ -752,10 +752,8 @@ function requiredOption(args: string[], name: string) {
 function main() {
   const args = process.argv.slice(2);
   const intent = requiredOption(args, "--intent") as ReleasePlanIntent;
-  if (!["publish", "diagnostic", "postpublish-confidence", "main-qualification"].includes(intent)) {
-    throw new Error(
-      "--intent must be publish, diagnostic, postpublish-confidence, or main-qualification",
-    );
+  if (!["publish", "postpublish-confidence", "main-qualification"].includes(intent)) {
+    throw new Error("--intent must be publish, postpublish-confidence, or main-qualification");
   }
   const source = {
     candidateSha: requiredOption(args, "--candidate-sha"),
@@ -788,6 +786,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     main();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
+    // Identity lookups wrap the gh failure; retain its diagnostic without dumping captured stdout.
+    if (error instanceof Error && error.cause instanceof Error) {
+      console.error(`Caused by: ${error.cause.message}`);
+    }
     console.error("[release-plan-producer] FAILED (exit 1)");
     process.exitCode = 1;
   }

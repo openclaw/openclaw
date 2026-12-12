@@ -1,5 +1,5 @@
 // Vitest project shard helper builds configs for full-suite shards.
-import { defineConfig } from "vitest/config";
+import type { UserConfig } from "vite";
 import { nonIsolatedRunnerPath, sharedVitestConfig } from "./vitest.shared.config.ts";
 import { fullSuiteVitestShards } from "./vitest.test-shards.mjs";
 
@@ -17,7 +17,7 @@ export function createProjectShardVitestConfig(
   } else if (!process.env.OPENCLAW_VITEST_MAX_WORKERS && typeof maxWorkers === "number") {
     process.env.OPENCLAW_VITEST_MAX_WORKERS = String(maxWorkers);
   }
-  return defineConfig({
+  return {
     ...sharedVitestConfig,
     test: {
       ...sharedVitestConfig.test,
@@ -27,5 +27,5 @@ export function createProjectShardVitestConfig(
         ? {}
         : { fileParallelism: options.maxWorkers > 1, maxWorkers: options.maxWorkers }),
     },
-  });
+  } satisfies UserConfig;
 }
