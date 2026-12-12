@@ -2183,7 +2183,7 @@ class NodeRuntime internal constructor(
         ack.copy(runId = ack.runId ?: idempotencyKey)
       },
       refreshAfterTerminalSuccess = {
-        chat.refresh()
+        chat.refresh(retryModelDiscovery = false)
       },
       speakAssistantReply = { text ->
         // Voice-tab replies should speak through the dedicated reply speaker.
