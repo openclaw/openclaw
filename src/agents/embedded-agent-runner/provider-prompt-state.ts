@@ -197,7 +197,13 @@ function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: s
     }
     return undefined;
   };
-  for (let entry = previous(); entry?.type === "message"; entry = previous()) {
+  for (let entry = previous(); entry; entry = previous()) {
+    if (entry.type === "compaction") {
+      continue;
+    }
+    if (entry.type !== "message") {
+      break;
+    }
     if (entry.message.role === "toolResult") {
       continue;
     }

@@ -339,6 +339,8 @@ describe("native OpenAI Responses SSE continuation", () => {
 
   it.each([
     "archived",
+    "two checkpoints",
+    "two checkpoints across tasks",
     "already retained",
     "other model",
     "other session",
@@ -424,6 +426,23 @@ describe("native OpenAI Responses SSE continuation", () => {
       model: scenario === "other model" ? "other" : original.model,
       stopReason: scenario === "completed" ? "stop" : "toolUse",
     });
+    if (scenario === "two checkpoints" || scenario === "two checkpoints across tasks") {
+      if (scenario === "two checkpoints across tasks") {
+        add(userMessage("another task"));
+      }
+      const kept = String(branch.length);
+      add(assistant("earlier"));
+      branch.push({
+        type: "compaction",
+        id: "earlier-checkpoint",
+        parentId: kept,
+        timestamp,
+        firstKeptEntryId: kept,
+        summary: "earlier summary",
+        tokensBefore: 100,
+      });
+      add(assistant("later"));
+    }
     if (scenario === "other turn") {
       add(userMessage("unrelated"));
     }
@@ -526,7 +545,11 @@ describe("native OpenAI Responses SSE continuation", () => {
     };
     const send = async () =>
       (await stream(requestModel, { messages, tools: [functionTool("lookup")] }, options)).result();
-    if (!["archived", "already retained", "yield and failed wakes"].includes(scenario)) {
+    if (
+      !["archived", "two checkpoints", "already retained", "yield and failed wakes"].includes(
+        scenario,
+      )
+    ) {
       await expect(send()).rejects.toThrow("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(0);
       return;
