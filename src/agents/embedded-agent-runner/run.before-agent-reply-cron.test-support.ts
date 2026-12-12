@@ -157,6 +157,61 @@ describe("runEmbeddedAgent before_agent_reply seam", () => {
     expect(() => claimAuthority?.()).toThrow();
   });
 
+  it("keeps a handled hook error out of provider fallback", async () => {
+    // The hook's own failure text can read like a provider failure; no provider ran.
+    const text = "memory-core: dreaming sweep failed: SQLite commit checkpoint expired";
+    hooks.runBeforeAgentReply.mockResolvedValue({ handled: true, reply: { text, isError: true } });
+    const params = {
+      ...(await prepareHookSession("agent:main:cron:hook-error")),
+      prompt: "__openclaw_memory_core_short_term_promotion_dream__",
+    };
+    const config = {
+      models: {
+        providers: {
+          "test-local": {
+            baseUrl: "http://127.0.0.1:11434/v1",
+            api: "openai-completions" as const,
+            auth: "none" as const,
+            models: [],
+          },
+        },
+      },
+    };
+    const { runEmbeddedAgentEntry } = await import("./run-entry.js");
+    const candidates: string[] = [];
+
+    const result = await runEmbeddedAgentEntry({
+      selection: {
+        cfg: config,
+        provider: "test-local",
+        model: "test-model",
+        fallbacksOverride: ["test-local/test-fallback"],
+      },
+      identity: {
+        runId: params.runId,
+        agentId: params.agentId,
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+      },
+      harness: {
+        workspaceDir: params.workspaceDir,
+        preparation: { kind: "direct" },
+        resolveRuntimeOverride: () => "openclaw",
+      },
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate: async (provider, model) => {
+        candidates.push(`${provider}/${model}`);
+        return await runEmbeddedAgent({ ...params, provider, model, config });
+      },
+    });
+
+    expect(candidates).toEqual(["test-local/test-model"]);
+    expect(result.result.payloads).toEqual([{ text, isError: true }]);
+    expect(result.result.meta.providerStarted).toBe(false);
+    expect(mockedRunEmbeddedAttempt).not.toHaveBeenCalled();
+  });
+
   it("stops ordinary reply effects when cancelled during attribution capture", async () => {
     const entered = createDeferred();
     const baseline = createDeferred();

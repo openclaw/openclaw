@@ -21,8 +21,10 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
 import { appendNarrativeEntry } from "./dreaming-dreams-file.js";
 import type { DreamingCompletion } from "./dreaming-narrative.js";
+import * as dreamingPhases from "./dreaming-sweep-phases.js";
 import { registerShortTermPromotionDreaming } from "./dreaming.js";
 import { recordMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
@@ -43,7 +45,13 @@ const LASTING = "Memories that crystallized into something lasting";
 type CompletionInput = Parameters<DreamingCompletion["complete"]>[0];
 type BeforeReply = (
   event: { cleanedBody: string },
-  context: { trigger: string; agentId: string; workspaceDir: string; sessionKey: string },
+  context: {
+    trigger: string;
+    agentId: string;
+    workspaceDir: string;
+    sessionKey: string;
+    jobId?: string;
+  },
 ) => Promise<unknown>;
 
 const execution = (model: string) => ({ execution: { model }, limit: 10 });
@@ -201,11 +209,14 @@ async function createSweep(
     throw new Error("dreaming trigger hook was not registered");
   }
   const beforeReply = registration[1] as BeforeReply;
-  const run = async (trigger: "heartbeat" | "cron" = "heartbeat") => {
-    const sessionKey = "agent:main:main";
+  const run = async (
+    trigger: "heartbeat" | "cron" = "heartbeat",
+    sessionKey = "agent:main:main",
+    jobId?: string,
+  ) => {
     return await beforeReply(
       { cleanedBody: MEMORY_DREAMING_SYSTEM_EVENT_TEXT },
-      { trigger, agentId: "main", workspaceDir, sessionKey },
+      { trigger, agentId: "main", workspaceDir, sessionKey, jobId },
     );
   };
   const readDreams = () =>
@@ -359,6 +370,75 @@ describe("dreaming sweep diary publication", () => {
     expect(logText(sweep.logger.warn)).toContain("failed=1, degraded=0, narrativesPending=0");
     expectNarrative(sweep, "anthropic/claude-haiku-4-5");
     expect(diaryEntryCount(await sweep.readDreams())).toBe(1);
+  });
+
+  it.each([
+    { job: "the managed job", jobId: "managed-dreaming", reports: true },
+    // A conversation's `current` job runs under a cron-shaped child key too.
+    { job: "a conversation-owned job", jobId: "chat-owned", reports: false },
+  ])("keeps healthy work when another workspace throws in $job", async (scenario) => {
+    const sweep = await createSweep({ promote: true });
+    const brokenWorkspace = await createTempWorkspace("broken-sweep-");
+    sweep.config.agents!.entries!.broken = { workspace: brokenWorkspace };
+    const runPhases = dreamingPhases.runDreamingSweepPhases;
+    vi.spyOn(dreamingPhases, "runDreamingSweepPhases").mockImplementation((params) => {
+      if (params.workspaceDir === brokenWorkspace) {
+        throw new Error(`ENOTDIR: ${brokenWorkspace}/memory/dreaming`);
+      }
+      return runPhases(params);
+    });
+    const cron = {
+      list: async () => [
+        {
+          id: "managed-dreaming",
+          declarationKey: MANAGED_DREAMING_DECLARATION_KEY,
+          sessionTarget: "isolated",
+        },
+        // Callers may reuse the declaration key; the Gateway scopes their rows to an owner.
+        {
+          id: "chat-owned",
+          declarationKey: MANAGED_DREAMING_DECLARATION_KEY,
+          sessionTarget: "current",
+          owner: { agentId: "main", sessionKey: "agent:main:dashboard:chat" },
+        },
+      ],
+      add: vi.fn(async () => ({})),
+      update: vi.fn(async () => ({})),
+      remove: vi.fn(async () => ({ removed: false })),
+      removeStaleJobFamily: vi.fn(async () => 0),
+    };
+    await sweep.service.start({ ...sweep.serviceContext, getCron: () => cron });
+    try {
+      const result = await sweep.run(
+        "cron",
+        `agent:main:cron:${scenario.jobId}:run:r1`,
+        scenario.jobId,
+      );
+      if (scenario.reports) {
+        expect(result).toEqual({
+          handled: true,
+          reason: "memory-core: short-term dreaming processed",
+          reply: {
+            isError: true,
+            text: "memory-core: dreaming failed for 1 of 2 workspaces; details are in the gateway log.",
+          },
+        });
+      } else {
+        expect(result).toEqual({
+          handled: true,
+          reason: "memory-core: short-term dreaming processed",
+        });
+      }
+    } finally {
+      await sweep.service.stop?.(sweep.serviceContext);
+    }
+    expect(await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8")).toContain(
+      FRAGMENT,
+    );
+    expect(await sweep.readReport("deep")).toContain("Promoted 1 candidate(s)");
+    expectNarrative(sweep);
+    expect(logText(sweep.logger.error)).toContain(brokenWorkspace);
+    expect(logText(sweep.logger.warn)).toContain("failed=1, degraded=0, narrativesPending=1");
   });
 
   it.each([false, true])("settles the detached diary with Forget=%s", async (forget) => {

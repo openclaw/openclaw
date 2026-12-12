@@ -20,6 +20,7 @@ import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
+import { resolveTransientCronRetryDecision } from "../service/timer-trigger.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -71,6 +72,24 @@ async function useRealOutcome() {
 
 describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   setupRunCronIsolatedAgentTurnSuite();
+
+  it("keeps transient retries for a hook error that never reached a provider", async () => {
+    await useRealOutcome();
+    mockAgentRun({
+      payloads: [{ text: "fetch failed", isError: true }],
+      meta: { providerStarted: false },
+    });
+    const result = await runTurn({ job: { schedule: { kind: "at", at: "2026-01-01T00:00:00Z" } } });
+    expect(result).toMatchObject({ status: "error", error: "fetch failed" });
+    expect(
+      resolveTransientCronRetryDecision({
+        error: result.error,
+        errorClassification: result.errorClassification,
+        executionStarted: result.executionStarted,
+        consecutiveErrors: 1,
+      }),
+    ).toMatchObject({ retryable: true });
+  });
 
   it.each([false, true])(
     "carries native-selected observations to the hook unless delivery replaces the failure (%s)",

@@ -74,6 +74,7 @@ type ManagedCronJobLike = {
   delivery?: {
     mode?: string;
   };
+  owner?: unknown;
 };
 
 export type CronServiceLike = {

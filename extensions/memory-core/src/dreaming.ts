@@ -14,6 +14,7 @@ import {
   normalizeOptionalString,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MANAGED_DREAMING_DECLARATION_KEY } from "./dreaming-cron-contract.js";
 import { type CronServiceLike, reconcileShortTermDreamingCronJob } from "./dreaming-cron.js";
 import { appendFailedDreamingEvent } from "./dreaming-events.js";
 import type { DreamNarrativeRequest } from "./dreaming-narrative.js";
@@ -67,7 +68,9 @@ async function runShortTermDreamingPromotion(params: {
   subagent?: OpenClawPluginApi["runtime"]["subagent"];
   narrativeTimeoutMs: number;
   consolidationTimeoutMs?: number;
-}): Promise<{ handled: true; reason: string } | undefined> {
+  /** Resolves whether this turn is the managed Dreaming job, whose error reply feeds its automation health. */
+  isManagedRun: () => Promise<boolean>;
+}) {
   const recencyHalfLifeDays = params.config.recencyHalfLifeDays;
   const fallbackWorkspaceDir = normalizeOptionalString(params.workspaceDir);
   const triggerAgentId = normalizeLowercaseStringOrEmpty(params.agentId);
@@ -343,18 +346,27 @@ async function runShortTermDreamingPromotion(params: {
     }
   }
   const summary = `memory-core: dreaming promotion complete (workspaces=${workspaces.length}, candidates=${totalCandidates}, applied=${totalApplied}, failed=${failedWorkspaces}, degraded=${degradedNarratives}, narrativesPending=${pendingNarratives}).`;
-  if (failedWorkspaces === workspaces.length || degradedNarratives > 0) {
-    params.logger.warn(summary);
-  } else {
+  const reason =
+    degradedNarratives > 0
+      ? "memory-core: short-term dreaming degraded"
+      : "memory-core: short-term dreaming processed";
+  if (failedWorkspaces === 0 && degradedNarratives === 0) {
     params.logger.info(summary);
+    return { handled: true, reason };
   }
-
+  params.logger.warn(summary);
+  // Only the managed job reports: other turns carrying the token belong to a conversation,
+  // where an error reply reaches the chat or a repair turn. Raw errors stay in the log.
+  if (failedWorkspaces === 0 || !(await params.isManagedRun())) {
+    return { handled: true, reason };
+  }
   return {
     handled: true,
-    reason:
-      degradedNarratives > 0
-        ? "memory-core: short-term dreaming degraded"
-        : "memory-core: short-term dreaming processed",
+    reason,
+    reply: {
+      isError: true,
+      text: `memory-core: dreaming failed for ${failedWorkspaces} of ${workspaces.length} workspaces; details are in the gateway log.`,
+    },
   };
 }
 
@@ -588,6 +600,31 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
     });
   });
 
+  // The job id, not the session key, identifies the managed job: a conversation's `current`
+  // job carrying the Dreaming token also runs under a cron-shaped child key. Callers can reuse
+  // the declaration key, but the Gateway scopes every agent-created row to an owner; only the
+  // ownerless isolated row this service reconciles counts as managed.
+  const isManagedDreamingJob = async (jobId: string | undefined): Promise<boolean> => {
+    const id = normalizeOptionalString(jobId);
+    const cron = resolveServiceCron?.();
+    if (!id || !cron) {
+      return false;
+    }
+    try {
+      const jobs = await cron.list({ includeDisabled: true });
+      return jobs.some(
+        (job) =>
+          job.id === id &&
+          job.declarationKey === MANAGED_DREAMING_DECLARATION_KEY &&
+          job.sessionTarget === "isolated" &&
+          job.owner === undefined,
+      );
+    } catch (err) {
+      api.logger.warn(`memory-core: dreaming job lookup failed: ${formatErrorMessage(err)}`);
+      return false;
+    }
+  };
+
   api.on(
     "before_agent_reply",
     async (event, ctx) => {
@@ -612,6 +649,8 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
           runInBackground: ctx.trigger === "cron" ? trackDreamingTask : undefined,
           agentId: ctx.agentId,
           workspaceDir: ctx.workspaceDir,
+          isManagedRun: async () =>
+            ctx.trigger === "cron" && (await isManagedDreamingJob(ctx.jobId)),
           cfg: currentConfig,
           config,
           logger: api.logger,

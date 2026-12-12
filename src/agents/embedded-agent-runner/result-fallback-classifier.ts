@@ -218,7 +218,7 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     .join("\n");
   const failoverReason = providerErrorPayloadReason(
     providerFailure?.reason ??
-      (unclassifiedErrorText.trim()
+      (unclassifiedErrorText.trim() && params.result.meta.providerStarted !== false
         ? classifyFailoverReason(unclassifiedErrorText, { provider: params.provider })
         : null),
   );

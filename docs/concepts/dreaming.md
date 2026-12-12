@@ -30,6 +30,17 @@ Existing databases remain protected against replacement during cleanup.
 Explicitly disabling dreaming removes jobs carrying
 its stable declaration key in the active cron store.
 
+The managed sweep records an automation error when any workspace fails. It
+finishes the other workspaces first, preserving their promotions and reports, then
+reports how many workspaces failed through the normal automation
+failure-notification policy. The error names no workspace; the raw error stays in
+the Gateway log, and a failed phase also records it in the workspace's dreaming
+history. Other turns that carry the
+dreaming trigger (a heartbeat, or an automation created in a conversation) only
+log the failure. Detached narratives that are still pending do not make the run
+unhealthy. Their later publication outcomes and retry behavior are separate from
+this synchronous sweep status.
+
 ## What dreaming writes
 
 - **Machine state** in SQLite-backed plugin state (recall store, phase signals, ingestion checkpoints, locks).
