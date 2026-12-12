@@ -347,6 +347,28 @@ it.each(["unbuildable", "older-schema"] as const)(
 );
 
 describe("preparing the selected Git release", () => {
+  it("requires consent before preparing an older SHA on an untracked branch", async () => {
+    const fixture = await selectedRelease();
+    const newer = path.join(fixture.prefix, "releases", "newer", "openclaw");
+    await fixture.git("worktree", "add", "--detach", newer, fixture.targetSha);
+    await switchLink(path.relative(fixture.prefix, newer));
+    await fixture.git("-C", fixture.updater, "switch", "-c", "operator");
+    const previousExit = process.exitCode;
+    try {
+      await runReleaseUpdateCli({
+        runningRoot: fixture.updater,
+        sha: fixture.servingSha,
+        restart: false,
+        json: true,
+        storedChannel: "dev",
+      });
+      expect((await listUpdateRunsAsync())[0]?.reason).toBe("downgrade-confirmation-required");
+      expect(await readTrial()).toBeNull();
+    } finally {
+      process.exitCode = previousExit;
+    }
+  });
+
   it.each(["committed", "rolled-back"] as const)(
     "settles a %s trial before replacing its only receipt",
     async (phase) => {
