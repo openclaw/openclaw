@@ -270,11 +270,11 @@ function createPluginToolDelivery(params: {
 
 /**
  * A run's personal-library grant also governs the agent's own skills, which plugins author
- * through their manifest `agentSkillsDir`. A personal-default requester (several profiles, or
- * not an administrator) never runs those plugins' tools: a session that lists one tool set
- * keeps them listed and refuses the call; a run without one leaves them out. A
- * workspace-default requester keeps them, rechecked against the grant's current
- * administrator authority before every call.
+ * through their manifest `agentSkillsDir`. A personal-default grant (the turn is not an
+ * administrator's, or its runtime authors only the personal library) never runs those plugins'
+ * tools: a session that lists one tool set keeps them listed and refuses the call; a run without
+ * one leaves them out. A workspace-default grant keeps them; only a grant that carries a
+ * workspace gate checks it before each call.
  */
 function applySkillLibraryGrant(
   tools: AnyAgentTool[],
@@ -305,10 +305,14 @@ function applySkillLibraryGrant(
       copyPluginToolMeta(tool, refused);
       return [refused];
     }
+    const assertWorkspaceCurrent = grant.assertWorkspaceCurrent;
+    if (!assertWorkspaceCurrent) {
+      return [tool];
+    }
     const guarded: AnyAgentTool = {
       ...tool,
       execute: (...args) => {
-        grant.assertWorkspaceCurrent?.({ sandboxed: options?.sandboxed });
+        assertWorkspaceCurrent({ sandboxed: options?.sandboxed });
         return tool.execute(...args);
       },
     };
