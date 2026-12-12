@@ -1,6 +1,7 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
@@ -13,7 +14,7 @@ import { resolveGatewayInstallToken } from "../../commands/gateway-install-token
 import { resolveFutureConfigActionBlock } from "../../config/future-version-guard.js";
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
-import { resolveGatewayPort } from "../../config/paths.js";
+import { resolveGatewayPort, resolveIsConfigReadOnly } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
 import { normalizeWindowsTaskIdentity } from "../../daemon/constants.js";
 import {
@@ -241,6 +242,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     OPENCLAW_STATE_DIR: savedEnv.OPENCLAW_STATE_DIR,
     OPENCLAW_CONFIG_PATH: savedEnv.OPENCLAW_CONFIG_PATH,
     OPENCLAW_WINDOWS_TASK_NAME: savedEnv.OPENCLAW_WINDOWS_TASK_NAME,
+    ...(resolveIsConfigReadOnly(savedEnv) ? { OPENCLAW_CONFIG_READONLY: "1" } : {}),
   };
   await spawnCommand(
     [process.execPath, path.join(root, "openclaw.mjs"), "doctor", "--fix", "--non-interactive"],
@@ -287,6 +289,15 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       programArguments.slice(1, entryIndex).join(" ") ||
     resolveGatewayHeapNodeOptions(nodeOptions) !== nodeOptions ||
     [oldEntry, runner].some((value) => path.resolve(value) !== path.normalize(value))
+  ) {
+    return false;
+  }
+  if (
+    !task.enabled &&
+    !sameFileIdentity(
+      await fs.stat(runner, { bigint: true }),
+      await fs.stat(process.execPath, { bigint: true }),
+    )
   ) {
     return false;
   }

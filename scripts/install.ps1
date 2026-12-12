@@ -2644,16 +2644,20 @@ function Main {
             return
         }
 
-        Refresh-GatewayServiceIfLoaded
         $mayRetireNpm = $null
-        if ($previousNpmRoot) {
-            try {
-                $mayRetireNpm = Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
-            } catch {
-                Write-Host "[!] $($_.Exception.Message) Keeping the previous npm install." -ForegroundColor Red
-                Fail-Install
-                return
+        try {
+            if ($previousNpmRoot -and ((Get-OpenClawCommandPath) -ine $gitWrapper -or -not (Invoke-OpenClawCommand --version).Trim())) {
+                throw "Git replacement failed CLI verification."
             }
+            Refresh-GatewayServiceIfLoaded
+            if ($previousNpmRoot) {
+                $mayRetireNpm = Refresh-DisabledGatewayTask -PreviousNpmRoot $previousNpmRoot
+            }
+        } catch {
+            if (-not $previousNpmRoot) { throw }
+            Write-Host "[!] $($_.Exception.Message) Keeping the previous npm install." -ForegroundColor Red
+            Fail-Install
+            return
         }
         if ($null -eq $mayRetireNpm -and ($isUpgrade -or $InstallMethod -eq "git")) {
             $doctorResults = @(Run-Doctor)

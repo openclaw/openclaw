@@ -521,6 +521,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     fs.writeFileSync(${JSON.stringify(doctorProof)}, JSON.stringify({
       argv: process.argv.slice(2), cwd: process.cwd(), runtime: process.execPath,
       state: process.env.OPENCLAW_STATE_DIR, config: process.env.OPENCLAW_CONFIG_PATH,
+      readOnly: process.env.OPENCLAW_CONFIG_READONLY,
       taskOnly: process.env.CUTOVER_TASK_ONLY ?? null,
       launcher: fs.readFileSync(${JSON.stringify(scriptPath)}, 'utf8')
     }));
@@ -529,12 +530,15 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
   );
 
   const runtimePath = path.join(root, "node.exe");
-  copyTreeCloseOnExec(process.execPath, runtimePath);
+  const installerNode = path.join(checkout, "node.exe");
+  copyTreeCloseOnExec(process.execPath, installerNode);
+  await fs.writeFile(runtimePath, "incompatible runtime", { mode: 0o755 });
   const shellState = path.join(root, ".openclaw-cutover");
   const state = path.join(root, "saved state");
   await fs.mkdir(shellState);
   await fs.symlink(shellState, state, "junction");
   const config = path.join(state, "openclaw.json");
+  const savedConfig = '{"gateway":{"mode":"local"}}';
   const task = "OpenClaw Gateway (cutover)";
   const environment = {
     OPENCLAW_PROFILE: "cutover",
@@ -557,6 +561,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
         "@echo off",
         renderCmdSetAssignment("PATH", environment.PATH),
         renderCmdSetAssignment("CUTOVER_TASK_ONLY", "saved"),
+        renderCmdSetAssignment("OPENCLAW_CONFIG_READONLY", "1"),
         'set "EMPTY_VALUE="',
         "",
       ].join("\r\n"),
@@ -564,7 +569,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     .replace(/< NUL\r\n$/u, '< "NUL"\r\n');
   await Promise.all([
     fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content })),
-    fs.writeFile(config, '{"gateway":{"mode":"local"}}'),
+    fs.writeFile(config, savedConfig),
     fs.writeFile(path.join(root, ".env"), "CUTOVER_BOOTSTRAP_SCOPE=saved\n"),
   ]);
 
@@ -602,10 +607,8 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     async (_env, _deadline, command) => (command ? { port: 19437, pid: null, command } : null),
   );
 
+  vi.spyOn(process, "execPath", "get").mockReturnValue(installerNode);
   if (host !== "win32") {
-    const installerNode = path.join(checkout, "node.exe");
-    await fs.link(runtimePath, installerNode);
-    vi.spyOn(process, "execPath", "get").mockReturnValue(installerNode);
     const readCommand = readScheduledTaskCommand;
     vi.spyOn(taskLayout, "readScheduledTaskCommand").mockImplementation((taskEnv, options) =>
       readCommand(taskEnv, { ...options, requireLoaded: false, requireEffective: true }),
@@ -635,6 +638,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     commitDaemonRuntimePin(scope, { expected: readDaemonRuntimePin(scope, before), pin }, before);
     Object.assign(process.env, shell);
     delete process.env.OPENCLAW_WINDOWS_TASK_NAME;
+    delete process.env.OPENCLAW_CONFIG_READONLY;
     let bootstrap: unknown;
     vi.spyOn(configGuard, "ensureConfigReady").mockImplementation(async () => {
       bootstrap = [
@@ -642,21 +646,31 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
         process.env.OPENCLAW_CONFIG_PATH,
         process.env.OPENCLAW_WINDOWS_TASK_NAME,
         process.env.CUTOVER_BOOTSTRAP_SCOPE,
+        process.env.OPENCLAW_CONFIG_READONLY,
       ];
     });
     await fs.writeFile(doctorProof + ".fail", "");
     await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
+    expect
+      .soft(JSON.parse(await fs.readFile(doctorProof, "utf8")))
+      .toMatchObject({ readOnly: "1" });
     expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
     expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
     await fs.unlink(doctorProof + ".fail");
+    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
+    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    await fs.unlink(runtimePath);
+    await fs.link(installerNode, runtimePath);
     const mayRetire = await runInstallerDisabledGatewayRefresh(npm);
     expect
       .soft(bootstrap)
-      .toEqual([state, config, environment.OPENCLAW_WINDOWS_TASK_NAME, undefined]);
+      .toEqual([state, config, environment.OPENCLAW_WINDOWS_TASK_NAME, undefined, "1"]);
     const rebound = content.replace(quoteCmdScriptArg(previous), quoteCmdScriptArg(replacement));
     expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(rebound);
     const after = await readScheduledTaskCommand(env, { requireLoaded: true });
     expect(readDaemonRuntimePin(scope, after).pin).toEqual(pin);
+    expect(await fs.readFile(config, "utf8")).toBe(savedConfig);
     expect(await fs.readFile(launcherPath, "utf8")).toBe("original hidden launcher");
     expect(registration.xml).toBe(originalXml);
     expect(native.run).not.toHaveBeenCalled();

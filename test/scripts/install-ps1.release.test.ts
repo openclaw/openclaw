@@ -388,7 +388,7 @@ try {
         [IO.File]::WriteAllText($script:SavedCommand, $npmEntry)
         $env:Path = $script:NpmPrefix
         $script:SavedPath = "$script:NpmPrefix;$gitBin"
-        $script:RefreshReached = $script:DoctorRan = $false
+        $script:RefreshReached = $script:DoctorRan = $script:VersionFails = $false
         if ($layout -eq 'coexisting') {
             [IO.File]::WriteAllText($gitWrapper, (Format-OpenClawGitWrapper -EntryPath $script:GitEntry))
             $script:SavedPath = $env:Path = "$gitBin;$env:Path"
@@ -417,7 +417,7 @@ try {
         $script:PublicationFails = $true
         $script:DoctorFails = $layout -eq 'shared'
         $null = Main
-        if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne 1) { throw 'Incomplete switch reported success' }
+        if (-not $script:RefreshReached -or -not $script:DoctorRan -or $script:InstallExitCode -ne 1) { throw "Expected incomplete $layout switch after Doctor (refresh=$script:RefreshReached doctor=$script:DoctorRan exit=$script:InstallExitCode)" }
         if (-not (Test-Path -LiteralPath $npmEntry) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Failed publication stranded the saved task' }
         $script:DoctorFails = $false
         $script:InstallExitCode = 0
@@ -426,6 +426,11 @@ try {
         $script:PublicationFails = $false
         $script:InstallExitCode = 0
         if ($layout -eq 'shared') {
+            $script:VersionFails = $true
+            $failedOutput = Main 6>&1 | Out-String
+            if ($script:InstallExitCode -eq 0 -or $failedOutput -match 'installed successfully|Upgrade complete' -or -not (Test-Path $npmEntry) -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'Failed Git wrapper lost the previous npm command' }
+            $script:VersionFails = $false
+            $script:InstallExitCode = 0
             $script:UninstallFails = $true
             $failedOutput = Main 6>&1 | Out-String
             if ($script:InstallExitCode -eq 0 -or $failedOutput -match 'OpenClaw installed successfully') { throw 'Failed native npm uninstall reported success' }
