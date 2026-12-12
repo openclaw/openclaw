@@ -356,6 +356,15 @@ it.each(["none", "ro"] as const)("stages download-file into sandbox (%s)", async
       expect(rPath).toMatch(/input-r\.pdf$/u);
       expect(await fs.readdir(local)).toEqual([]);
       expect(await readStr(local, rBridge, rPath)).toContain("[application/pdf]");
+      await fs.writeFile(f("big.zip"), "");
+      await fs.truncate(f("big.zip"), 60 * 1024 * 1024);
+      reply = () => mkRes(f("big.zip"), "application/zip");
+      const big = await dl(local, rBridge);
+      expect(pathOf(big)).toBe(f("big.zip"));
+      expect(big.content.at(-1)).toEqual({
+        type: "text",
+        text: "[media unavailable: big.zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]",
+      });
     }
   });
 });

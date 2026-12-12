@@ -29,7 +29,9 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
 
     Downloads use bounded idle and total timeouts. If Slack file retrieval stalls or fails, OpenClaw keeps processing the message and falls back to the file placeholder.
 
-    Inbound files stream to disk. The per-file cap is `channels.slack.accounts.<id>.mediaMaxMb`, then `channels.slack.mediaMaxMb`, then `agents.defaults.mediaMaxMb`, then Slack's own 1 GB file limit. A changed cap applies to the next download without restarting the Slack channel.
+    Inbound files stream to disk. The per-file cap is `channels.slack.accounts.<id>.mediaMaxMb`, then `channels.slack.mediaMaxMb`, then `agents.defaults.mediaMaxMb`, then Slack's own 1 GB file limit. A changed cap applies to the next message or `downloadFile` call without restarting the Slack channel; files from a message already being processed keep the cap that message started with.
+
+    SSH sandboxes and remote workspaces copy files over their remote connection with a 50 MiB limit, or `agents.defaults.mediaMaxMb` when that is higher. A file already over that limit is not copied: the agent gets a note naming the file, its size, the limit and `agents.defaults.mediaMaxMb`, and the turn still runs.
 
   </Accordion>
 

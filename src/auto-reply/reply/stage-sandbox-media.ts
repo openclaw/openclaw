@@ -38,6 +38,7 @@ import { parseInboundMediaUri, resolveInboundMediaReference } from "../../media/
 import {
   STAGED_INPUT_GITIGNORE,
   ensureStagedInputDirectory,
+  formatRemoteStagingUnavailable,
   stagedInputDirectory,
   stagedInputFileName,
 } from "../../media/staged-inputs.js";
@@ -53,6 +54,8 @@ const SCP_STDERR_TAIL_CHARS = 16_384;
 // partial failures without matching rewritten strings back to source paths.
 export type StageSandboxMediaResult = {
   staged: ReadonlyMap<number, string>;
+  /** Inputs already above the buffered remote copy limit; each value is the prompt note. */
+  unavailable?: ReadonlyMap<number, string>;
 };
 
 const EMPTY_STAGE_RESULT: StageSandboxMediaResult = { staged: new Map() };
@@ -210,6 +213,7 @@ async function stageSandboxMediaIntoWorkspace(
 
   const usedNames = new Set<string>();
   const staged = new Map<number, string>();
+  const unavailable = new Map<number, string>();
   const stagedUrls = new Map<number, string>();
   const inputDirectory = stagedInputDirectory(crypto.randomUUID());
   let stagingReady = false;
@@ -281,6 +285,17 @@ async function stageSandboxMediaIntoWorkspace(
           signal: abortSignal,
         });
         return;
+      }
+      {
+        // A size known before transfer is a limit, not a transfer failure.
+        await using opened = await openLocalFileSafely({ filePath: sourcePath });
+        if (opened.stat.size > stagingMaxBytes) {
+          throw new FsSafeError(
+            "too-large",
+            `file exceeds limit of ${stagingMaxBytes} bytes (got ${opened.stat.size})`,
+            { details: { sizeBytes: opened.stat.size } },
+          );
+        }
       }
       const { buffer } = await readLocalFileSafely({
         filePath: sourcePath,
@@ -391,6 +406,17 @@ async function stageSandboxMediaIntoWorkspace(
       }
       if (err instanceof FsSafeError && err.code === "too-large") {
         console.warn(`Inbound media staging skipped for ${fileName}: ${err.message}`);
+        const sizeBytes = err.details?.sizeBytes;
+        if (destination.bridge && typeof sizeBytes === "number") {
+          unavailable.set(
+            entry.index,
+            formatRemoteStagingUnavailable(
+              path.basename(media[entry.index]?.fileName?.trim() || source),
+              sizeBytes,
+              stagingMaxBytes,
+            ),
+          );
+        }
       } else {
         console.warn(`Failed to stage inbound media path ${source}: ${String(err)}`);
       }
@@ -428,15 +454,22 @@ async function stageSandboxMediaIntoWorkspace(
       ({ index }) =>
         isManagedInboundMedia(media[index]!) &&
         !isManagedInboundPdf(media[index]!) &&
-        !staged.has(index),
+        !staged.has(index) &&
+        !unavailable.has(index),
     )
   ) {
     throw new Error(
       "Failed to prepare attachments in the agent workspace. Retry the message; if it persists, ask the gateway operator to check the workspace.",
     );
   }
+  if (unavailable.size > 0) {
+    const notes = [...unavailable.values()];
+    for (const target of new Set([ctx, sessionCtx])) {
+      target.ChannelPromptContext = [...(target.ChannelPromptContext ?? []), ...notes];
+    }
+  }
   if (staged.size === 0) {
-    return { staged };
+    return { staged, unavailable };
   }
 
   const nextMedia = [...media];
@@ -457,7 +490,7 @@ async function stageSandboxMediaIntoWorkspace(
     sessionCtx.media = nextMedia;
   }
 
-  return { staged };
+  return { staged, unavailable };
 }
 
 async function isUrlAliasForStagedSource(params: {

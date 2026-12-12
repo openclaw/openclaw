@@ -6,11 +6,11 @@ import { readLocalMediaFile } from "../media/local-media-access.js";
 import { resolveMediaReferenceLocalPath } from "../media/media-reference.js";
 import {
   ensureStagedInputDirectory,
+  formatRemoteStagingUnavailable,
   stagedInputDirectory,
   stagedInputFileName,
 } from "../media/staged-inputs.js";
 import { getMediaDir } from "../media/store.js";
-import { formatMediaSize } from "../media/store.shared.js";
 import { resolveMediaFactLocalRef } from "./embedded-agent-runner/run/images.media-refs.js";
 import type { createWorkspaceAttachmentPreparer } from "./workspace-attachment-preparer.js";
 
@@ -86,7 +86,11 @@ export async function prepareWorkspaceAttachments(
       }
       paths.set(source, "");
       unavailable.push(
-        `[media unavailable: ${path.basename(fact.fileName?.trim() || source)} (${formatMediaSize(sizeBytes)}) is larger than the ${formatMediaSize(maxBytes)} limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]`,
+        formatRemoteStagingUnavailable(
+          path.basename(fact.fileName?.trim() || source),
+          sizeBytes,
+          maxBytes,
+        ),
       );
       continue;
     }
