@@ -123,7 +123,6 @@ function rollback(trial, reason) {
 function startRule(trial) {
   if (trial?.phase === "pending") {
     switchLink(trial.target);
-    followLegacySlot();
     trial.phase = "trial";
     trial.createdAt = Date.now();
     trial.attempts = 0;
@@ -184,8 +183,7 @@ if (!gatewayRun) {
   const canonical = (file) => {
     try { return fs.realpathSync.native(file); } catch { return path.resolve(file); }
   };
-  function readOwnTrial() {
-    const trial = readTrial();
+  function readOwnTrial(trial = readTrial()) {
     if (!trial?.config || !selection) return trial;
     if (canonical(selection.config) === canonical(trial.config)) return trial;
     return canonical(selection.stateDir) === canonical(path.dirname(prefix)) ? trial : null;
@@ -197,9 +195,11 @@ if (!gatewayRun) {
     selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
       .then(({ run }) => run() ?? false)
       .catch(() => false);
-    const owned = readOwnTrial();
+    const stored = readTrial();
+    const owned = readOwnTrial(stored);
     const switching = owned?.phase === "pending";
     const trial = startRule(owned);
+    if (!stored || switching) followLegacySlot();
     // The previous child stopped serving when it exited; this start switched to the candidate.
     if (switching && trial?.phase === "trial") trialStoppedAt = childExitedAt;
     // This optional platform module is runtime-selected from the release, never a recovery dependency.

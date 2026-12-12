@@ -731,7 +731,7 @@ describe("preparing the selected Git release", () => {
       }
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
       const entry = path.join(fixture.checkout, "dist", "entry.mjs");
-      if (invoker === "checkout") {
+      if (invoker === "checkout" || scenario === "failed") {
         await fs.mkdir(path.dirname(entry));
         await fs.copyFile(
           new URL("../../release-launcher-forward.mjs", import.meta.url),
@@ -764,11 +764,6 @@ describe("preparing the selected Git release", () => {
       });
 
       expect(await fs.realpath(fixture.slot)).toBe(fixture.serving);
-      if (scenario === "keep") {
-        expect(result.status).toBe("current");
-        expect(await readTrial()).toBeNull();
-        return;
-      }
       if (scenario === "failed") {
         assert(result.status === "failed");
         expect(result.record.steps.find((step) => step.step === "outcome")?.detail).toContain(
@@ -779,11 +774,8 @@ describe("preparing the selected Git release", () => {
           previous: await fs.readlink(fixture.slot),
         });
         expect(await fs.readFile(launcher, "utf8")).toBe("// legacy launcher");
+        expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
         return;
-      }
-      expect(result.status).toBe("pending");
-      if (deferred) {
-        expect(await fs.readFile(launcher, "utf8")).not.toBe("// legacy launcher");
       }
       const fallback = await fs.realpath(path.join(fixture.prefix, "openclaw"));
       if (nested) {
@@ -792,6 +784,15 @@ describe("preparing the selected Git release", () => {
           fixture.servingSha,
         );
       }
+      if (deferred) {
+        expect(await fs.readFile(launcher, "utf8")).not.toBe("// legacy launcher");
+      }
+      if (scenario === "keep") {
+        expect(result.status).toBe("current");
+        expect(await readTrial()).toBeNull();
+        return;
+      }
+      expect(result.status).toBe("pending");
       const trial = await readTrial();
       expect(trial).toMatchObject({ phase: "pending", version: targetVersion });
       const prepared = path.resolve(fixture.prefix, trial!.target);

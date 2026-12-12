@@ -31,8 +31,8 @@ export async function attachLauncher(params: {
   const releases = path.join(prefix, "releases") + path.sep;
   if (params.convertService !== false && !runningRoot.startsWith(releases)) {
     await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
+    await markForwarding(runningRoot, launcher, prefix);
   }
-  await markForwarding(runningRoot, launcher, prefix);
   return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };
 }
 
