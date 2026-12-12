@@ -112,30 +112,67 @@ describe("message tool NO_REPLY refusal at the prepared payload", () => {
     expect(posted).toEqual([]);
   });
 
-  it("refuses the token when a response prefix or group-thread label would decorate it", async () => {
-    const tool = createWorkspaceMessageTool({
-      ...workspaceConfig,
-      messages: { responsePrefix: "[ops]" },
-    });
-    const participant = { agentId: "main", name: "Reviewer" };
-
-    const prefixed = await tool.execute("prefixed", { action: "send", message: "NO_REPLY" });
-    const labeled = await withGroupThreadTurn(
+  const participant = { agentId: "main", name: "Reviewer" };
+  const inGroupThread = <T>(run: () => Promise<T>) =>
+    withGroupThreadTurn(
       {
         turn: { ...participant, round: 1, messageId: "inbound-1" },
         participant,
         formatReply: (text, agent) => `**${agent.name}**\n${text}`,
         recordReply: vi.fn(),
       },
-      () => tool.execute("labeled", { action: "send", message: "NO_REPLY" }),
+      run,
+    );
+
+  it("refuses the token when a response prefix or group-thread label would decorate it", async () => {
+    const tool = createWorkspaceMessageTool({
+      ...workspaceConfig,
+      messages: { responsePrefix: "[ops]" },
+    });
+
+    const prefixed = await tool.execute("prefixed", { action: "send", message: "NO_REPLY" });
+    const labeled = await inGroupThread(() =>
+      tool.execute("labeled", { action: "send", message: "NO_REPLY" }),
+    );
+    // The send strips directive tags, so the label decision must see the same text.
+    const tagged = await inGroupThread(() =>
+      tool.execute("labeled-tagged", { action: "send", message: "[[reply_to_current]] NO_REPLY" }),
+    );
+    // The send omits a location beside text, so it cannot keep a label on the token.
+    const located = await inGroupThread(() =>
+      tool.execute("labeled-location", {
+        action: "send",
+        message: "NO_REPLY",
+        location: { latitude: 48.858844, longitude: 2.294351 },
+      }),
     );
     await tool.execute("ordinary", { action: "send", message: "Deploy finished." });
 
-    expect([prefixed.details, labeled.details]).toEqual([
+    expect([prefixed.details, labeled.details, tagged.details, located.details]).toEqual([
+      expect.objectContaining(REFUSAL),
+      expect.objectContaining(REFUSAL),
       expect.objectContaining(REFUSAL),
       expect.objectContaining(REFUSAL),
     ]);
     expect(posted).toEqual([{ text: "[ops] Deploy finished." }]);
+  });
+
+  it("keeps the prefix and group-thread label on a token sent beside media", async () => {
+    const tool = createWorkspaceMessageTool({
+      ...workspaceConfig,
+      messages: { responsePrefix: "[ops]" },
+    });
+    const media = "https://example.com/a.png";
+
+    await tool.execute("prefixed-media", { action: "send", message: "NO_REPLY", media });
+    await inGroupThread(() =>
+      tool.execute("labeled-media", { action: "send", message: "NO_REPLY", media }),
+    );
+
+    expect(posted).toEqual([
+      { text: "[ops] NO_REPLY", mediaUrl: media },
+      { text: "[ops] **Reviewer**\nNO_REPLY", mediaUrl: media },
+    ]);
   });
 
   it.each([

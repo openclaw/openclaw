@@ -8,7 +8,6 @@ import {
   getGroupThreadTurn,
   recordGroupThreadReply,
 } from "../../auto-reply/group-thread-context.js";
-import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import type { PreparedMessageToolCatalog } from "../../channels/plugins/message-action-discovery.js";
 import type {
   ChannelMessageActionName,
@@ -16,6 +15,7 @@ import type {
 } from "../../channels/plugins/types.public.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
+import { isSilentReplySendText } from "../../infra/outbound/message-action-send.js";
 import { resolveActionDeliveryTargetAlias } from "../../infra/outbound/message-action-spec.js";
 import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
 import { isDeliveredCurrentSourceReply } from "../../infra/outbound/source-reply-mirror.js";
@@ -102,13 +102,24 @@ export function prepareMessageToolGroupThread(
     if (!text && hasSanitizedSendPayloadContent({ ...args, location: undefined })) {
       args.message = formatGroupThreadReply("");
     }
+    // A label would turn a send of only the silent-reply token into visible text that delivery
+    // cannot refuse. A send that delivers other content keeps its label; a location beside
+    // text is omitted by the send, so it does not count.
+    const deliversOtherContent = hasSanitizedSendPayloadContent({
+      ...args,
+      message: undefined,
+      text: undefined,
+      content: undefined,
+      caption: undefined,
+      SendMessage: undefined,
+      location: undefined,
+    });
     for (const field of ["message", "text", "content", "caption"]) {
-      // A label would turn the silent-reply token into visible text that delivery cannot refuse.
       if (
         text &&
         typeof args[field] === "string" &&
         args[field].trim() &&
-        !isSilentReplyText(args[field])
+        (deliversOtherContent || !isSilentReplySendText(args[field]))
       ) {
         args[field] = formatGroupThreadReply(args[field]);
       }

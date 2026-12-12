@@ -77,9 +77,32 @@ import {
   materializeMessagePresentationFallback,
 } from "./outbound-send-service.js";
 import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
+import { isSilentReplyOnlyPayload } from "./silent-reply-send-refusal.js";
 import { mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js";
 
 const log = createSubsystemLogger("outbound/message-action");
+
+function expandEscapedNewlines(text: string): string {
+  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
+  return text.replace(/\\n/g, (match, offset: number) =>
+    isInsideCode(offset, (codeRegions ??= findCodeRegions(text))) ? match : "\n",
+  );
+}
+
+function stripSendTextScaffolding(text: string): string {
+  return stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(text), {
+    resolveProtectedRanges: findCodeRegions,
+  });
+}
+
+/** Whether buildMessagePayload turns this text into only the silent-reply token. */
+export function isSilentReplySendText(text: string): boolean {
+  const parsed = parseInlineDirectives(expandEscapedNewlines(text), {
+    stripAudioTag: true,
+    stripReplyTags: true,
+  });
+  return isSilentReplyText(stripSendTextScaffolding(parsed.text));
+}
 
 // Keep the TTS runtime lazy so ordinary sends do not pay the provider import cost.
 const loadMessageActionTtsRuntime = createLazyRuntimeModule(
@@ -154,10 +177,7 @@ export async function buildMessagePayload(params: {
   if (params.appendedReplyText) {
     message = appendDistinctReplyText(message, caption);
   }
-  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
-  message = message.replace(/\\n/g, (match, offset: number) =>
-    isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
-  );
+  message = expandEscapedNewlines(message);
   if (!message.trim()) {
     message = caption.trim() ? caption : "";
   }
@@ -215,9 +235,7 @@ export async function buildMessagePayload(params: {
     ),
   );
 
-  message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
-    resolveProtectedRanges: findCodeRegions,
-  });
+  message = stripSendTextScaffolding(parsed.text);
   // Append verified text after processing authored directives, never as another directive.
   if (params.appendedReplyText) {
     message = appendDistinctReplyText(message, params.appendedReplyText);
@@ -264,8 +282,20 @@ export async function buildMessagePayload(params: {
   }
   applySendLocationToActionParams(actionParams, location);
 
-  // Host decorations must leave a bare silent-reply token bare so delivery can refuse it.
-  const bareSilentReply = input.actionOrigin === "message-tool" && isSilentReplyText(message);
+  // Host decorations must leave a send of only the silent-reply token bare so delivery can
+  // refuse it. A send that delivers other content keeps them.
+  const bareSilentReply =
+    input.actionOrigin === "message-tool" &&
+    isSilentReplyText(message) &&
+    !voiceText &&
+    !hasBuffer &&
+    !hasReplyPayloadContent({
+      mediaUrls: mergedMediaUrls,
+      presentation: actionParams.presentation,
+      interactive: actionParams.interactive,
+      location,
+      channelData: params.resolvedChannelData ?? asOptionalRecord(actionParams.channelData),
+    });
   if (params.channel && params.target && !bareSilentReply) {
     const { channel, target } = params;
     message = await withChannelReadAuthority(
@@ -426,7 +456,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     !prefixHasUnresolvedVar &&
     sendPayload.message &&
     !sendPayload.message.startsWith(responsePrefix) &&
-    !(input.actionOrigin === "message-tool" && isSilentReplyText(sendPayload.message))
+    !(input.actionOrigin === "message-tool" && isSilentReplyOnlyPayload(sendPayload.payload))
   ) {
     const prefixedMessage = `${responsePrefix} ${sendPayload.message}`;
     sendPayload = {
