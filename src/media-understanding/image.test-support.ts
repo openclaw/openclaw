@@ -161,6 +161,7 @@ export function installImageRuntimeTestHooks({
             config: input.config,
             workspaceDir: input.workspaceDir,
             metadataSnapshot,
+            isCurrent: () => true,
             createStores: () => ({
               authStorage: preparedAuthStorage,
               modelRegistry: {},
