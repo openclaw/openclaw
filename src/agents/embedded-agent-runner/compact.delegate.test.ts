@@ -304,4 +304,66 @@ describe("direct compactor through the context-engine delegate", () => {
       { role: "user", content: "Unrelated store history", timestamp: 1 },
     ]);
   });
+
+  it("preserves the newest user image in rebuilt context during manual zero-keep retry", async () => {
+    const fixture = await createFixture({ archivedTurns: 0, liveOutputChars: 80 });
+    const imageBlock = {
+      type: "image" as const,
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      mimeType: "image/png",
+    };
+    const mgr = await sessions.SessionManager.openAsync(fixture.target);
+    await mgr.appendMessageAsync({
+      role: "user",
+      content: [{ type: "text", text: "Inspect this photo." }, imageBlock],
+      timestamp: 100,
+    });
+    await mgr.appendMessageAsync({
+      role: "assistant",
+      content: [{ type: "text", text: "I see the photo." }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "compaction-fixture",
+      usage: {
+        input: 50,
+        output: 20,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 70,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: 101,
+    });
+
+    const config = {
+      ...fixture.runtimeContext.config,
+      agents: {
+        ...fixture.runtimeContext.config.agents,
+        defaults: {
+          ...fixture.runtimeContext.config.agents?.defaults,
+          compaction: {
+            ...fixture.runtimeContext.config.agents?.defaults?.compaction,
+            keepRecentTokens: 24_000,
+          },
+        },
+      },
+    };
+    configRuntime.setRuntimeConfigSnapshot(config);
+
+    const result = await delegate({
+      ...fixture.delegateParams,
+      runtimeContext: {
+        ...fixture.runtimeContext,
+        config,
+        trigger: "manual",
+      },
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
+
+    const rebuilt = (await sessions.SessionManager.openAsync(fixture.target)).buildSessionContext()
+      .messages;
+    expect(rebuilt.map((m) => m.role)).toEqual(["compactionSummary", "user", "assistant"]);
+    expect(JSON.stringify(rebuilt)).toContain(imageBlock.data);
+  });
 });

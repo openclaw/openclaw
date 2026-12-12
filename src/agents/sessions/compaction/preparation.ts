@@ -143,7 +143,7 @@ function prepareAgentCompactionSource<
     const preflight = preflightManualCompactionPreparation(
       options.settings,
       pathEntries.at(-1)?.type,
-      (settings) => source.prepare(settings),
+      (settings, constraints) => source.prepare(settings, undefined, constraints),
     );
     if (!preflight.compactable) {
       throw new Error(preflight.reason);

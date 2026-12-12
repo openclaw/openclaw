@@ -150,6 +150,7 @@ export interface CompactionRetentionConstraints {
     entryId: string;
     preserve: boolean;
   };
+  preserveLatestTurn?: boolean;
   /** Automatic callers supply the remaining foreground budget and its message estimator. */
   budget?: {
     maxTokens: number;
@@ -165,6 +166,7 @@ export type CompactionCutEntryFact = {
   hasMessage: boolean;
   isCutPoint: boolean;
   isTurnStart: boolean;
+  isUserMessage?: boolean;
   pairing?: ToolPairingMessageFact;
 };
 
@@ -178,6 +180,7 @@ export function collectCompactionCutEntryFact(
     hasMessage: message !== undefined,
     isCutPoint: message ? isCutPointMessage(message) : false,
     isTurnStart: message ? isTurnStartMessage(message) : false,
+    isUserMessage: message?.role === "user",
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }
@@ -280,6 +283,7 @@ export function findCutPointFromFacts(
   constraints:
     | {
         requestBoundary?: CompactionRetentionConstraints["requestBoundary"];
+        preserveLatestTurn?: CompactionRetentionConstraints["preserveLatestTurn"];
         budget?: Pick<
           NonNullable<CompactionRetentionConstraints["budget"]>,
           "maxTokens" | "reserveTokens"
@@ -290,6 +294,7 @@ export function findCutPointFromFacts(
 ): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
   const retention = constraints?.budget;
   let cutIndex: number | undefined;
+  let latestTurnStart: number | undefined;
   let lastAllowedCut = endIndex - 1;
   const toolMessages: ToolPairingMessageFact[] = [];
   const toolEntryIndexes: number[] = [];
@@ -301,6 +306,9 @@ export function findCutPointFromFacts(
       entry.id === constraints.requestBoundary.entryId
     ) {
       lastAllowedCut = i;
+    }
+    if (entry?.isUserMessage) {
+      latestTurnStart = i;
     }
     if (entry?.isCutPoint) {
       cutIndex = i;
@@ -316,6 +324,9 @@ export function findCutPointFromFacts(
   }
   if (cutIndex === undefined) {
     return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };
+  }
+  if (constraints?.preserveLatestTurn && latestTurnStart !== undefined) {
+    lastAllowedCut = Math.min(lastAllowedCut, latestTurnStart);
   }
   const resolveCutPoint = createToolPairCutResolver(toolMessages, toolEntryIndexes);
   cutIndex = resolveCutPoint(cutIndex);

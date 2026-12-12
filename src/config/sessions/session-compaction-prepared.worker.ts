@@ -4,6 +4,8 @@ import {
   prepareCompactionEntryFacts,
   type CompactionPreparationEntryFact,
 } from "../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
+import { DEFAULT_COMPACTION_SETTINGS } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
+import { preflightManualCompactionPreparation } from "../../agents/sessions/manual-compaction-preflight.js";
 import type { SessionHeader } from "../../agents/sessions/session-manager-types.js";
 import { assertOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -101,18 +103,25 @@ export async function readPreparedSessionCompaction(
       throw new SessionTranscriptStorageUnavailableError(result.reason);
     }
     const { entries, eventCount, preparation } = result.value;
-    const prepared = prepareCompactionEntryFacts(entries, {
-      enabled: true,
-      reserveTokens: 0,
-      keepRecentTokens: 0,
-    });
-    // Malformed preparation still reaches the normal execution error owner.
-    const reason =
-      prepared.ok && !prepared.value
-        ? entries.at(-1)?.type === "compaction"
-          ? ("Already compacted" as const)
-          : ("Nothing to compact (session too small)" as const)
-        : undefined;
+    let reason: "Already compacted" | "Nothing to compact (session too small)" | undefined;
+    try {
+      const preflight = preflightManualCompactionPreparation(
+        {
+          enabled: true,
+          reserveTokens: 0,
+          keepRecentTokens:
+            request.operation.keepRecentTokens ?? DEFAULT_COMPACTION_SETTINGS.keepRecentTokens,
+        },
+        entries.at(-1)?.type,
+        (selectedSettings, constraints) =>
+          prepareCompactionEntryFacts(entries, selectedSettings, undefined, constraints),
+      );
+      if (!preflight.compactable) {
+        reason = preflight.reason;
+      }
+    } catch {
+      // Malformed preparation still reaches the normal execution error owner.
+    }
     return {
       kind: "compaction-preparation",
       status: "preflight",

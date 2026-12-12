@@ -526,3 +526,89 @@ it("deduplicates legacy session methods across managers while preserving immedia
     );
   }
 });
+
+it("preserves budgeted split-turn eligibility for large single-turn sessions in worker preflight", async () => {
+  await withOpenClawTestState({ label: "compaction-worker-large-single" }, async (state) => {
+    const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+    const largeTarget = sessionScope(storePath, "large-single-turn");
+    await replaceSessionEntry(largeTarget, { sessionId: largeTarget.sessionId, updatedAt: 1 });
+    const largeManager = await SessionManager.openAsync(largeTarget, state.workspaceDir);
+    await largeManager.appendMessageAsync(makeUserMessage("Analyze large tool output", 1));
+    await largeManager.appendMessageAsync({
+      role: "assistant",
+      content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "fixture",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "toolUse",
+      timestamp: 2,
+    });
+    await largeManager.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "call_1",
+      toolName: "read",
+      content: [{ type: "text", text: "x".repeat(120_000) }],
+      isError: false,
+      timestamp: 3,
+    });
+    await largeManager.appendMessageAsync({
+      role: "assistant",
+      content: [{ type: "text", text: "Done." }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "fixture",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: 4,
+    });
+    const largePrepared = await readPreparedSessionCompactionInWorker(largeTarget, {
+      kind: "preflight",
+      keepRecentTokens: 24_000,
+    });
+    expect(largePrepared.status).toBe("preflight");
+    expect(largePrepared.reason).toBeUndefined();
+
+    const smallTarget = sessionScope(storePath, "small-single-turn");
+    await replaceSessionEntry(smallTarget, { sessionId: smallTarget.sessionId, updatedAt: 1 });
+    const smallManager = await SessionManager.openAsync(smallTarget, state.workspaceDir);
+    await smallManager.appendMessageAsync(makeUserMessage("Short question", 1));
+    await smallManager.appendMessageAsync({
+      role: "assistant",
+      content: [{ type: "text", text: "Short answer." }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "fixture",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: 2,
+    });
+    const smallPrepared = await readPreparedSessionCompactionInWorker(smallTarget, {
+      kind: "preflight",
+      keepRecentTokens: 24_000,
+    });
+    expect(smallPrepared.status).toBe("preflight");
+    expect(smallPrepared.reason).toBe("Nothing to compact (session too small)");
+  });
+});

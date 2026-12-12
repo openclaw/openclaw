@@ -214,6 +214,68 @@ describe("findCutPoint", () => {
     ).toEqual({ firstKeptEntryIndex: 2, turnStartIndex: -1, isSplitTurn: false });
   });
 
+  it("keeps the newest turn intact when preserveLatestTurn guards a zero-keep cut", () => {
+    const entries = [
+      messageEntry(userText("older request", 1), 0),
+      messageEntry(assistantText("older answer", 2), 1),
+      messageEntry(userText("newest image request", 3), 2),
+      messageEntry(assistantText("newest answer", 4), 3),
+    ];
+    expect(findCutPoint(entries, 0, entries.length, 0)).toEqual({
+      firstKeptEntryIndex: 3,
+      turnStartIndex: 2,
+      isSplitTurn: true,
+    });
+    expect(findCutPoint(entries, 0, entries.length, 0, { preserveLatestTurn: true })).toEqual({
+      firstKeptEntryIndex: 2,
+      turnStartIndex: -1,
+      isSplitTurn: false,
+    });
+
+    const singleTurn = entries.slice(2);
+    expect(findCutPoint(singleTurn, 0, singleTurn.length, 0, { preserveLatestTurn: true })).toEqual(
+      { firstKeptEntryIndex: 0, turnStartIndex: -1, isSplitTurn: false },
+    );
+
+    const toolTurn = [
+      ...entries.slice(0, 3),
+      messageEntry(callingAssistant("read", "call-latest"), 3),
+      messageEntry(
+        { ...toolResultText("file output", 5), toolCallId: "call-latest", toolName: "read" },
+        4,
+      ),
+      messageEntry(assistantText("done reading", 6), 5),
+    ];
+    expect(findCutPoint(toolTurn, 0, toolTurn.length, 0, { preserveLatestTurn: true })).toEqual({
+      firstKeptEntryIndex: 2,
+      turnStartIndex: -1,
+      isSplitTurn: false,
+    });
+
+    const withSystemUpdate: SessionTreeEntry[] = [
+      ...entries.slice(0, 3),
+      {
+        type: "custom_message",
+        customType: "openclaw.system-update",
+        content: "System prompt update.",
+        display: false,
+        id: "entry-sys-update",
+        parentId: "entry-2",
+        timestamp: new Date(4).toISOString(),
+      },
+      messageEntry(assistantText("newest answer", 5), 4),
+    ];
+    expect(
+      findCutPoint(withSystemUpdate, 0, withSystemUpdate.length, 0, {
+        preserveLatestTurn: true,
+      }),
+    ).toEqual({
+      firstKeptEntryIndex: 2,
+      turnStartIndex: -1,
+      isSplitTurn: false,
+    });
+  });
+
   it("trims the prefix instead of keeping the whole transcript", () => {
     const entries = buildTranscriptWithToolResult();
 
