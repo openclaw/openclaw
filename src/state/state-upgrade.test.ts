@@ -346,15 +346,25 @@ it("reports a config warning once and retries only recovery cleanup on the next 
   });
 });
 
-it.skipIf(process.platform !== "linux")(
-  "skips a valid single-file config mount without refusing startup",
-  async () => {
+it.skipIf(process.platform !== "linux").each([false, true])(
+  "skips a valid single-file config mount without refusing startup (trial: %s)",
+  async (trial) => {
     await withOpenClawTestState(
       { label: "boot-config-mount", env: { OPENAI_API_KEY: "synthetic-openai-key" } },
       async (state) => {
         await state.writeConfig({ plugins: { enabled: false } });
         openOpenClawStateDatabase({ env: state.env });
         await closeOpenClawStateDatabaseAsync();
+        if (trial) {
+          const prefix = resolvePrefix(state.env);
+          const target = path.join(prefix, "releases", "candidate", "openclaw");
+          fs.mkdirSync(target, { recursive: true });
+          const pending = await createTrialPending(
+            { runId: "config-mount", target, previous: state.stateDir, version: "synthetic" },
+            prefix,
+          );
+          await writeTrial({ ...pending, phase: "trial" }, prefix);
+        }
         const authored = JSON.stringify({
           meta: { lastTouchedVersion: "2026.11.6" },
           plugins: { enabled: false },
@@ -388,6 +398,12 @@ it.skipIf(process.platform !== "linux")(
           expect.stringMatching(/single-file mount.*openai\/gpt-6-astra.*openclaw doctor --fix/),
         );
         expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+        if (trial) {
+          await recordCommittedTrialConvergence();
+          expect(
+            readMachineState("state.upgrade.convergedBuild", { env: state.env }),
+          ).toBeUndefined();
+        }
       },
     );
   },

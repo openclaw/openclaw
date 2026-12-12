@@ -281,6 +281,7 @@ export async function upgradeStateDirectory(params: {
     : undefined;
   let configWritePending =
     configRepair !== null && !isDeepStrictEqual(configRepair.config, snapshot.sourceConfig);
+  let repairSkipped = false;
   if (snapshot.valid && (configWritePending || includeRepair)) {
     try {
       const readOnly = resolveIsConfigReadOnly(env);
@@ -297,6 +298,7 @@ export async function upgradeStateDirectory(params: {
         configRepair = null;
         includeRepair = undefined;
         configWritePending = false;
+        repairSkipped = true;
       }
     } catch (error) {
       warnMigration("config migration", error);
@@ -795,7 +797,7 @@ export async function upgradeStateDirectory(params: {
             ) {
               // A trial can restore config or another store without restoring this record.
               if (restore) {
-                trialConvergence = { buildId, env };
+                trialConvergence = repairSkipped ? undefined : { buildId, env };
                 return { status: upgraded ? "upgraded" : "current" };
               }
               try {
