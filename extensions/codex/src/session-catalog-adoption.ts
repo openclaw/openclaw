@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import {
@@ -36,6 +37,9 @@ import {
 } from "./session-upstream-marker.js";
 
 const CODEX_SUPERVISION_SESSION_KEY_PREFIX = "harness:codex:supervision:";
+const loadSessionHistoryImport = createLazyRuntimeModule(
+  () => import("./app-server/session-history-import.js"),
+);
 type ContinuedCodexSession = {
   sessionKey: string;
   disposition: CodexSessionDisposition;
@@ -65,17 +69,9 @@ export function requireIdleThread(thread: CodexThread, action: "continue" | "arc
   );
 }
 
-function adoptionSessionKey(threadId: string, sourceHomeId?: string): string {
+export function adoptionSessionKey(threadId: string, sourceHomeId?: string): string {
   const source = sourceHomeId ? JSON.stringify([sourceHomeId, threadId]) : threadId;
   return sessionCatalogAdoptedSessionKey(CODEX_SUPERVISION_SESSION_KEY_PREFIX, source);
-}
-
-export function isAdoptionSessionKeyForThread(
-  sessionKey: string,
-  threadId: string,
-  sourceHomeId?: string,
-): boolean {
-  return adoptionSessionKeyRest(sessionKey) === adoptionSessionKey(threadId, sourceHomeId);
 }
 
 type CodexSupervisionMarker = { sourceThreadId: string; sourceHomeId?: string };
@@ -299,7 +295,7 @@ async function continueLocalCodexSessionInner(
         sourceThreadId: sourceThread.id,
         ...(params.sourceHomeId ? { sourceHomeId: params.sourceHomeId } : {}),
       };
-      const { createImportedCodexSession } = await import("./app-server/session-history-import.js");
+      const { createImportedCodexSession } = await loadSessionHistoryImport();
       const created = await createImportedCodexSession({
         runtime: params.api.runtime,
         bindingStore: params.bindingStore,

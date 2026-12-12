@@ -11,6 +11,12 @@ sidebarTitle: "Troubleshooting"
 
 Symptom-first checks for a Discord account that is not behaving.
 
+Discord attachment and sticker downloads do not inherit
+`browser.ssrfPolicy.allowPrivateNetwork` or `dangerouslyAllowPrivateNetwork`.
+CDN names resolving to private addresses need an explicit trusted hostname in
+`browser.ssrfPolicy.allowedHostnames`. RFC2544 proxy addresses remain supported;
+IPv6 fake-IP proxies can use `browser.ssrfPolicy.allowIpv6UniqueLocalRange`.
+
 Each account start logs `[account] starting account (reason: ...)` at info level.
 The reason distinguishes startup, manual starts, automatic retries, health recovery,
 config/plugin/secret reloads, and host-thaw recovery. A Discord socket reconnect or
@@ -87,6 +93,18 @@ openclaw logs --follow
 
     Discord does not apply a channel-owned timeout to queued agent turns. Message listeners hand off immediately, and queued Discord runs preserve per-session ordering until the session/tool/runtime lifecycle completes or aborts the work.
 
+    Before a turn is adopted, durable ingress retries attempts that stall for five
+    minutes. A timed-out attempt releases its Discord dispatch slots so the retry
+    can run. After eight failed attempts, OpenClaw dead-letters the message and
+    attempts a short failure reply asking you to try again. The reply requires
+    fresh Discord access checks, current account authority, and automatic source
+    replies enabled by the reply visibility policy. If those checks
+    fail or the notice takes more than 15 seconds, OpenClaw logs the suppressed
+    or failed notice alongside the original failure cause. A process crash
+    between dead-lettering and sending the notice can still prevent the reply.
+    Queued notices recheck access and reply visibility before sending or retrying;
+    a notice already sent to Discord can finish after its deadline.
+
   </Accordion>
 
   <Accordion title="Gateway metadata lookup timeout warnings">
@@ -123,6 +141,7 @@ openclaw logs --follow
 
     Keep mention and allowlist rules appropriate for the room. Set `channels.discord.allowBots=false` to disable bot-triggered turns, or `channels.discord.allowBots="mentions"` to only accept bot messages that mention the bot. These settings do not hide accessible bot-authored history or human-selected reply context.
     In `"mentions"` mode, reply-ping metadata alone does not count. Bot replies need an active native mention or a configured text/transcript mention outside Markdown code.
+    With inbound debouncing enabled, each standalone bot post in a guild channel must qualify on its own. If your bot splits a request into ordinary posts, mention OpenClaw in each part you want it to process. Bot replies that share a parent can be batched as one handoff.
 
     OpenClaw also ships shared [bot loop protection](/channels/bot-loop-protection). Whenever `allowBots` lets bot-authored messages reach dispatch, Discord maps the inbound event to `(account, channel, bot pair)` facts and the generic pair guard suppresses the pair after it crosses the configured event budget. The guard bounds rapid two-bot loops; exchanges below the budget can continue. It does not affect human messages or one-shot bot replies that stay under the budget.
 
@@ -186,7 +205,7 @@ openclaw logs --follow
 
   <Accordion title="Voice STT drops with DecryptionFailed(...)">
 
-    - run OpenClaw 2026.2.24 or newer (`openclaw update`), the release that added the Discord voice receive recovery logic ([#25861](https://github.com/openclaw/openclaw/pull/25861))
+    - run OpenClaw 2026.2.24 or newer (`openclaw update`) for Discord voice receive recovery
     - confirm `channels.discord.voice.daveEncryption=true` (default)
     - start from `channels.discord.voice.decryptionFailureTolerance=24` (upstream default) and tune only if needed
     - watch logs for:

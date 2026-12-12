@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { listProfilesForProvider } from "./auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { resolveUsableCustomProviderApiKey } from "./model-auth-provider-config.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
 import { createToolPolicyMatcher, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import {
@@ -174,11 +175,29 @@ function hasConfiguredVisionModelAuthSignal(params: {
     ) {
       continue;
     }
-    if (profileIds.length > 0 || hasEnv) {
+    if (
+      profileIds.length > 0 ||
+      hasEnv ||
+      resolveUsableCustomProviderApiKey({
+        cfg: params.config,
+        provider: providerId,
+        authStore: params.authStore,
+      })
+    ) {
       return true;
     }
   }
   return false;
+}
+
+export function createBuiltInToolFactoryPolicyMatcher(params: {
+  config?: OpenClawConfig;
+  toolAllowlist?: string[];
+  toolDenylist?: string[];
+}) {
+  const allow = mergeBuiltInFactoryAllowlist(params.config?.tools?.allow, params.toolAllowlist);
+  const deny = mergeFactoryPolicyList(params.config?.tools?.deny, params.toolDenylist);
+  return createToolPolicyMatcher({ allow, deny });
 }
 
 export function resolveOptionalMediaToolFactoryPlan(params: {
@@ -190,12 +209,7 @@ export function resolveOptionalMediaToolFactoryPlan(params: {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
 }): OptionalMediaToolFactoryPlan {
   const defaults = params.config?.agents?.defaults;
-  const toolAllowlist = mergeBuiltInFactoryAllowlist(
-    params.config?.tools?.allow,
-    params.toolAllowlist,
-  );
-  const toolDenylist = mergeFactoryPolicyList(params.config?.tools?.deny, params.toolDenylist);
-  const matches = createToolPolicyMatcher({ allow: toolAllowlist, deny: toolDenylist });
+  const matches = createBuiltInToolFactoryPolicyMatcher(params);
   const allowPdf = matches("pdf");
   const explicitPdf =
     hasExplicitToolModelConfig(defaults?.pdfModel) ||

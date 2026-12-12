@@ -1,5 +1,4 @@
 export {
-  callGateway,
   callGatewayLeastPrivilege,
   isGatewayTransportError,
   randomIdempotencyKey,

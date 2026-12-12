@@ -7,7 +7,7 @@ import {
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { normalizeTestText } from "../../test/helpers/normalize-text.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { createClientTestIdentity } from "../gateway/client.test-support.js";
 import { ChatLog } from "./components/chat-log.js";
 import { withGatewayChatConnection } from "./gateway-chat.test-support.js";
@@ -264,7 +264,9 @@ describe("GatewayChatClient", () => {
         expect(onConnectError).toHaveBeenCalledExactlyOnceWith(connectError);
         expect(connectError.message).toContain("Pairing request sent.");
         expect(connectError.message).toContain("Control UI (Settings -> Devices)");
-        expect(connectError.message).toContain("openclaw devices approve --latest");
+        expect(connectError.message).toMatch(
+          /on the gateway host.*`openclaw devices approve --latest`.*preview.*review.*`openclaw devices approve <requestId>`.*approve.*retry/isu,
+        );
         expect(connectError.details).toEqual({ code: "PAIRING_REQUIRED", requestId: "pair-1" });
         expect(onDisconnected).not.toHaveBeenCalled();
 
@@ -405,6 +407,68 @@ describe("GatewayChatClient", () => {
     );
   });
 
+  it("shows the stored reply for display-capped history rows", async () => {
+    const preview = "a".repeat(8_000);
+    const capped = {
+      role: "assistant",
+      content: [{ type: "text", text: `${preview}\n...(truncated)...` }],
+      __openclaw: { id: "msg-long", truncated: true, reason: "display-cap" },
+    };
+    const short = { role: "assistant", content: [{ type: "text", text: "short" }] };
+    const full = {
+      role: "assistant",
+      content: [{ type: "text", text: `${preview} more text\n\nTHE END` }],
+      __openclaw: { id: "msg-long" },
+    };
+    const { client, request } = mockClient();
+    request.mockResolvedValueOnce({ sessionId: "session-1", messages: [capped, short] });
+    request.mockResolvedValueOnce({ ok: true, message: full });
+
+    await expect(
+      client.loadHistory({ sessionKey: "agent:main:long", limit: 50 }),
+    ).resolves.toMatchObject({ sessionId: "session-1", messages: [full, short] });
+    expectRequests(
+      request,
+      ["chat.history", { sessionKey: "agent:main:long", limit: 50 }],
+      [
+        "chat.message.get",
+        { sessionKey: "agent:main:long", sessionId: "session-1", messageId: "msg-long" },
+      ],
+    );
+  });
+
+  it("keeps a visibly marked preview when the stored reply cannot be loaded", async () => {
+    const preview = "a".repeat(8_000);
+    const capped = (id: string) => ({
+      role: "assistant",
+      content: [{ type: "text", text: `${preview}\n...(truncated)...` }],
+      __openclaw: { id, truncated: true, reason: "display-cap" },
+    });
+    const marked = (id: string, note: string) => ({
+      ...capped(id),
+      content: [{ type: "text", text: `${preview}\n...(truncated; ${note})...` }],
+    });
+    const retry = "couldn't load the full reply. Reopen the session to try again";
+    const { client, request } = mockClient();
+    request.mockResolvedValueOnce({ messages: [capped("huge"), capped("older"), capped("newer")] });
+    request.mockResolvedValueOnce({ ok: false, unavailableReason: "not_found" });
+    request.mockRejectedValueOnce(new Error("unknown method: chat.message.get"));
+    request.mockResolvedValueOnce({ ok: false, unavailableReason: "oversized" });
+
+    await expect(client.loadHistory({ sessionKey: "agent:main:long" })).resolves.toEqual({
+      messages: [
+        marked("huge", "the full reply is too large to show here"),
+        marked("older", retry),
+        marked("newer", retry),
+      ],
+    });
+    expect(request.mock.calls.slice(1).map(([, params]) => params)).toEqual([
+      { sessionKey: "agent:main:long", messageId: "newer" },
+      { sessionKey: "agent:main:long", messageId: "older" },
+      { sessionKey: "agent:main:long", messageId: "huge" },
+    ]);
+  });
+
   it("retries session aborts without side-run preservation on older Gateways", async () => {
     const { client, request } = mockClient();
     const result = { ok: true, aborted: true, runIds: ["run-main"] };
@@ -418,6 +482,53 @@ describe("GatewayChatClient", () => {
       ["chat.abort", { sessionKey: "main", preserveSideRuns: true }],
       ["chat.abort", { sessionKey: "main" }],
     );
+  });
+
+  it("sends /stop as the whole-session Stop", async () => {
+    const { client, request } = mockClient();
+    request.mockResolvedValueOnce({ ok: true, abortedRunId: "run-main", status: "aborted" });
+
+    await expect(client.abortSession({ sessionKey: "main", agentId: "work" })).resolves.toEqual({
+      ok: true,
+      aborted: true,
+      runIds: ["run-main"],
+    });
+    expectRequests(request, [
+      "sessions.abort",
+      { key: "main", agentId: "work", clearQueued: true },
+    ]);
+  });
+
+  it("falls back to the turn Stop when the caller may not stop the whole session", async () => {
+    const { client, request } = mockClient();
+    const forbidden = new GatewayClientRequestError({
+      code: "FORBIDDEN",
+      message: "Only the session creator or an admin can manage this session.",
+    });
+    request
+      .mockRejectedValueOnce(forbidden)
+      .mockResolvedValueOnce({ ok: true, aborted: true, runIds: ["run-mine"] });
+
+    await expect(client.abortSession({ sessionKey: "main" })).resolves.toEqual({
+      ok: true,
+      aborted: true,
+      runIds: ["run-mine"],
+      turnOnly: true,
+    });
+    expectRequests(
+      request,
+      ["sessions.abort", { key: "main", clearQueued: true }],
+      ["chat.abort", { sessionKey: "main", preserveSideRuns: true }],
+    );
+  });
+
+  it("does not hide other whole-session Stop failures", async () => {
+    const { client, request } = mockClient();
+    request.mockRejectedValueOnce(
+      new GatewayClientRequestError({ code: "UNAVAILABLE", message: "busy" }),
+    );
+    await expect(client.abortSession({ sessionKey: "main" })).rejects.toThrow("busy");
+    expectRequests(request, ["sessions.abort", { key: "main", clearQueued: true }]);
   });
 
   it.each([true, false])(
@@ -665,9 +776,7 @@ describe("GatewayChatClient session description lifetime", () => {
           held.resolve(oldResponse);
         }
         if (transition === "stop") {
-          await new Promise<void>((resolve) => {
-            setImmediate(resolve);
-          });
+          await nextEventLoopTurn();
           await client.stop();
         }
         await settled;

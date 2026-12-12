@@ -63,7 +63,7 @@ type TelegramPollingSessionOpts = {
   accountId: string;
   ownerAgentId?: string;
   runtime: Parameters<typeof createTelegramBot>[0]["runtime"];
-  buildContext?: Parameters<typeof createTelegramBot>[0]["buildContext"];
+  buildContext: Parameters<typeof createTelegramBot>[0]["buildContext"];
   dispatchReplyFromConfig?: Parameters<typeof createTelegramBot>[0]["dispatchReplyFromConfig"];
   proxyFetch: Parameters<typeof createTelegramBot>[0]["proxyFetch"];
   botInfo?: Parameters<typeof createTelegramBot>[0]["botInfo"];
@@ -126,19 +126,29 @@ export class TelegramPollingSession {
           continue;
         }
 
-        if ((await this.#ensureWebhookCleanup(bot)) === "exit") {
-          return;
-        }
+        try {
+          if ((await this.#ensureWebhookCleanup(bot)) === "exit") {
+            return;
+          }
 
-        const state = await this.#runPollingCycle(bot, cycleAbortController);
-        if (state === "exit") {
-          return;
+          const state = await this.#runPollingCycle(bot, cycleAbortController);
+          if (state === "exit") {
+            return;
+          }
+        } finally {
+          cycleAbortController.abort();
+          // Bot construction owns binding registrations before polling is initialized.
+          await waitForGracefulStop(() =>
+            Promise.resolve(bot.stop())
+              .then(() => undefined)
+              .catch(() => undefined),
+          );
         }
       }
     } finally {
       // Release the transport's dispatchers on session shutdown. Without
       // this, the undici keep-alive sockets survive beyond the session and
-      // leak to api.telegram.org; see openclaw#68128.
+      // leak to api.telegram.org.
       await this.#transportState.dispose();
       this.#status.noteStop();
     }
@@ -286,7 +296,8 @@ export class TelegramPollingSession {
       cycleAbortController.abort();
     };
     try {
-      await bot.init();
+      // SAFETY: grammY types a legacy signal; init only uses aborted and abort event listeners.
+      await bot.init(this.opts.abortSignal as Parameters<(typeof bot)["init"]>[0]);
     } catch (err) {
       abortMedia();
       return await this.#waitBeforeRetryOnRecoverableSetupError(err, "Telegram bot init failed");
@@ -403,7 +414,7 @@ export class TelegramPollingSession {
         );
         // The worker waits for the whole response's ACK before advancing its offset.
         // The committed spool enqueue is the ACK boundary; offset persistence is
-        // monotonic catch-up and must not stall intake during a state-store outage.
+        // catch-up and must not stall intake during a state-store outage.
         void (async () => {
           let updateId = -1;
           for (const update of message.updates) {
@@ -510,7 +521,7 @@ export class TelegramPollingSession {
         abortMedia();
         // The worker only issues getUpdates, so a 409 is always a duplicate
         // poller (or stale webhook) conflict. Re-clear the webhook, rotate
-        // the transport (#69787), and
+        // the transport, and
         // restart with backoff instead of crashing the whole account.
         const isConflict = pollState.errorCode === 409;
         if (isConflict) {
@@ -566,13 +577,6 @@ export class TelegramPollingSession {
       await waitForGracefulStop(() => ingressMonitor.stop());
       // Accepted replay writes and introductions keep ownership after transport grace expires.
       await ingressMonitor.waitForDeferredClaims();
-      // Fail closed when the spool stops making progress: keeping any claim live would
-      // prevent a healthy process from recovering a wedged drain.
-      await waitForGracefulStop(() =>
-        Promise.resolve(bot.stop())
-          .then(() => undefined)
-          .catch(() => undefined),
-      );
     }
   }
 }

@@ -1,8 +1,15 @@
 import fs from "node:fs/promises";
+import { createServer } from "node:net";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createNpmTarget, writePackageRoot } from "../infra/package-update-steps.test-support.js";
+import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
+import { swapStagedPackageInstall } from "../infra/package-update-swap.js";
+import { listenServer } from "../infra/ports.test-support.js";
+import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
+import { installDurableServiceCli } from "./durable-service-entrypoint.js";
 import { installScheduledTask, stageScheduledTask } from "./schtasks-install.js";
 import {
   buildTaskScript,
@@ -17,12 +24,22 @@ import {
 } from "./service-update-authority.js";
 
 const native = vi.hoisted(() => ({
+  durableUpdate: vi.fn(),
   exec: vi.fn<typeof import("./schtasks-exec.js").execSchtasks>(),
   run: vi.fn<typeof import("./schtasks-control.js").runScheduledTaskOrThrow>(),
   probe: vi.fn<typeof import("./schtasks-state-probe.js").probeScheduledTaskState>(),
   runtime: vi.fn<typeof import("./schtasks-runtime.js").resolveFallbackRuntime>(),
   running: vi.fn<typeof import("./schtasks-runtime.js").waitForScheduledTaskRunningEvidence>(),
   stop: vi.fn<typeof import("./schtasks-control.js").stopRegisteredScheduledTask>(),
+}));
+// mock-isolation: npm staging is replaced by a prepared stage; the real package swap runs.
+vi.mock("../infra/package-update-steps.js", () => ({
+  runGlobalPackageUpdateSteps: native.durableUpdate,
+}));
+// mock-isolation: no npm prefix probe may spawn on the test host.
+vi.mock("../infra/update-global.js", async (original) => ({
+  ...(await original<typeof import("../infra/update-global.js")>()),
+  resolveGlobalInstallTarget: async () => ({ manager: "npm", command: "npm" }),
 }));
 // mock-isolation: Install recovery changes only the task registration modeled by this fixture.
 vi.mock("./schtasks-exec.js", () => ({
@@ -156,6 +173,22 @@ it.each([false, true])(
     expect(f.args.warn).not.toHaveBeenCalled();
   },
 );
+
+it("leaves a running task untouched when its new port is occupied", async ({ skip }) => {
+  const f = await fixture(true);
+  native.probe.mockReturnValue({ status: "found", state: 4, enabled: true });
+  await using listener = createServer();
+  const { port } = await listenServer(skip, listener, 0, "127.0.0.1");
+  await expect(
+    installScheduledTask({
+      ...f.args,
+      env: { ...f.args.env, OPENCLAW_GATEWAY_PORT: "18789" },
+      programArguments: [...f.args.programArguments, "--port", String(port)],
+    }),
+  ).rejects.toThrow(String(port));
+  expect(native.stop).not.toHaveBeenCalled();
+  await f.assertRestored();
+});
 
 it.each(
   ["runtime", "arguments", "environment"].flatMap((change) => [
@@ -427,32 +460,26 @@ it("leaves both original launchers intact when staging cannot capture the hidden
   expect((await fs.stat(launcherPath)).isDirectory()).toBe(true);
 });
 
-it.each(["registration", "xml-upgrade"])("preserves recovery when %s fails", async (failure) => {
-  const { args, scriptPath, assertRestored, assertBackups } = await fixture();
+it("keeps the registration and recovery when the XML upgrade is rejected", async () => {
+  const { args, scriptPath, registration, assertBackups } = await fixture();
   const execute = native.exec.getMockImplementation()!;
   native.exec.mockImplementation(async (command) =>
-    command[0] === "/Create" || (failure === "registration" && command[0] === "/Change")
+    command[0] === "/Create"
       ? { code: 2, stdout: "", stderr: "registration rejected" }
       : execute(command),
   );
-  const installation = installScheduledTask(args);
-  if (failure === "xml-upgrade") {
-    await expect(installation).resolves.toEqual({ scriptPath });
-    expect(args.warn).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /launch command.*refreshed.*XML settings.*battery settings.*not.*registration rejected.*Inspect Task Scheduler.*retry the service installation/u,
-      ),
-    );
-    expect(native.run).toHaveBeenCalledOnce();
-    expect((await readScheduledTaskCommand(args.env))?.programArguments).toEqual(
-      args.programArguments,
-    );
-  } else {
-    await expect(installation).rejects.toThrow("registration rejected");
-    await assertRestored();
-    expect(native.run).not.toHaveBeenCalled();
-    expect(args.warn).not.toHaveBeenCalled();
-  }
+  await expect(installScheduledTask(args)).resolves.toEqual({ scriptPath });
+  expect(args.warn).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /left unchanged.*battery settings.*registration rejected.*Inspect Task Scheduler.*retry the service installation/u,
+    ),
+  );
+  expect(registration.xml).toBe(originalXml);
+  expect(native.exec.mock.calls.some(([command]) => command[0] === "/Change")).toBe(false);
+  expect(native.run).toHaveBeenCalledOnce();
+  expect((await readScheduledTaskCommand(args.env))?.programArguments).toEqual(
+    args.programArguments,
+  );
   await assertBackups();
 });
 
@@ -530,13 +557,12 @@ it.each([
     .filter((command) => command[0] !== "/Query");
   if (phase === "during-activation" || phase === "after-registration") {
     expect(mutations.map((command) => command[0])).toEqual([
-      "/Change",
       "/Create",
       "/Change",
       "/End",
       "/Create",
     ]);
-    expect(mutations[2]).toContain("/DISABLE");
+    expect(mutations[1]).toContain("/DISABLE");
   } else {
     expect(mutations).toEqual([]);
     expect(native.run).not.toHaveBeenCalled();
@@ -804,4 +830,149 @@ it.each([
   } else {
     expect(args.warn).not.toHaveBeenCalled();
   }
+});
+
+it("runs the caller's recovery hook once the replacement has stopped, before the previous task runs", async () => {
+  const { args } = await fixture(true);
+  let running = true;
+  let enabled = true;
+  native.probe.mockImplementation(() => ({
+    status: "found",
+    state: running ? 4 : enabled ? 3 : 1,
+    enabled,
+  }));
+  native.runtime.mockImplementation(async () => ({ status: running ? "running" : "stopped" }));
+  native.stop.mockImplementation(async (params) => {
+    params.onProcessStopped?.();
+    running = false;
+    params.onEndMutation?.();
+    return false;
+  });
+  const events: string[] = [];
+  const execute = native.exec.getMockImplementation()!;
+  native.exec.mockImplementation(async (command) => {
+    if (command[0] === "/End" || command[0] === "/Run") {
+      events.push(command[0]);
+      running = command[0] === "/Run";
+    }
+    if (command.includes("/DISABLE")) {
+      enabled = false;
+    }
+    if (command.includes("/ENABLE")) {
+      enabled = true;
+    }
+    return execute(command);
+  });
+  native.run.mockRejectedValueOnce(new Error("Synthetic activation failure"));
+
+  await expect(
+    installScheduledTask({
+      ...args,
+      beforeRecovery: async () => {
+        events.push(running || enabled ? "hook before settlement" : "hook");
+      },
+    }),
+  ).rejects.toThrow("Synthetic activation failure");
+  expect(events).toEqual(["/End", "hook", "/Run"]);
+});
+
+it("keeps the durable copy and its backup when task recovery cannot settle the replacement", async () => {
+  const { args } = await fixture();
+  const durable = resolveNpmGlobalPrefixLayoutFromPrefix(
+    path.join(args.env.OPENCLAW_STATE_DIR, "npm"),
+  );
+  const packageRoot = path.join(durable.globalRoot, "openclaw");
+  const liveVersion = async () =>
+    JSON.parse(await fs.readFile(path.join(packageRoot, "package.json"), "utf8")).version;
+  await writePackageRoot(packageRoot, "1.0.0");
+  native.durableUpdate.mockImplementation(
+    async (params: {
+      validateCandidate?: (root: string) => Promise<unknown>;
+      beforeActivate?: () => Promise<void>;
+      onTransaction?: (transaction: PackageUpdateTransaction) => void | Promise<void>;
+    }) => {
+      const prefix = path.join(args.env.OPENCLAW_STATE_DIR, "stage");
+      const layout = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
+      const stagedRoot = path.join(layout.globalRoot, "openclaw");
+      await writePackageRoot(stagedRoot, "2.0.0");
+      await fs.mkdir(layout.binDir, { recursive: true });
+      await fs.writeFile(path.join(layout.binDir, "openclaw"), "launcher 2.0.0\n");
+      await params.validateCandidate?.(stagedRoot);
+      await params.beforeActivate?.();
+      const result = await swapStagedPackageInstall({
+        installTarget: createNpmTarget(durable.globalRoot),
+        packageName: "openclaw",
+        stage: {
+          prefix,
+          layout,
+          packageRoot: stagedRoot,
+          installTarget: createNpmTarget(layout.globalRoot),
+        },
+        ...(params.onTransaction ? { onTransaction: params.onTransaction } : {}),
+      });
+      return { failedStep: result.status === "committed" ? null : result.step };
+    },
+  );
+  // Activation fails with the replacement task still queued, so task recovery refuses.
+  native.run.mockImplementation(async () => {
+    native.probe.mockReturnValue({ status: "found", state: 2, enabled: false });
+    throw new Error("Synthetic activation failure");
+  });
+  const warn = vi.fn();
+
+  await expect(
+    installDurableServiceCli({
+      env: args.env,
+      replacement: {
+        version: "2.0.0",
+        globalRoot: durable.globalRoot,
+        packageRoot,
+        entrypoint: path.join(packageRoot, "dist", "index.js"),
+      },
+      // The service guard runs beforeMutation and then the native install.
+      install: async (beforeMutation, beforeRecovery) => {
+        await beforeMutation?.();
+        await installScheduledTask({ ...args, beforeRecovery });
+      },
+      verify: async () => true,
+      warn,
+    }),
+  ).rejects.toThrow("previous service definition could not be restored");
+  expect(await liveVersion()).toBe("2.0.0");
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("without a settled service recovery"));
+  // The package transaction keeps the previous copy's backup rather than retiring it.
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining("inspect the installation and backups"),
+  );
+});
+
+it("restores an enabled task whose export places the update's disable in schema order", async () => {
+  const f = await fixture(true);
+  // Task Scheduler exports omit Enabled=true and serialize false after earlier settings.
+  const exported =
+    "<Task><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><Hidden>false</Hidden></Settings><Actions><Exec><Command>original</Command></Exec></Actions></Task>";
+  let enabled = true;
+  const exportXml = (xml: string) =>
+    xml
+      .replace(/(<Settings>[\s\S]*?)<Enabled>(?:true|false)<\/Enabled>/u, "$1")
+      .replace("</Hidden>", enabled ? "</Hidden>" : "</Hidden><Enabled>false</Enabled>");
+  f.registration.xml = exported;
+  native.probe.mockImplementation(() => ({ status: "found", state: 3, enabled }));
+  const execute = native.exec.getMockImplementation()!;
+  native.exec.mockImplementation(async (command) => {
+    if (command[0] === "/Query") {
+      return { code: 0, stdout: exportXml(f.registration.xml), stderr: "" };
+    }
+    if (command.includes("/DISABLE") || command.includes("/ENABLE")) {
+      enabled = command.includes("/ENABLE");
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return execute(command);
+  });
+  const failure = new Error("Synthetic activation failure");
+  native.run.mockRejectedValueOnce(failure);
+  await expect(installScheduledTask(f.args)).rejects.toBe(failure);
+  expect(await fs.readFile(f.scriptPath)).toEqual(f.original);
+  expect(enabled).toBe(true);
+  expect(exportXml(f.registration.xml)).toBe(exported);
 });

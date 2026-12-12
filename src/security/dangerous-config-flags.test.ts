@@ -12,10 +12,7 @@ const pluginEntries = { "workspace-danger": { config: { mode: "danger" } } };
 function writeDangerousWorkspacePlugin(workspaceDir: string) {
   const pluginDir = path.join(workspaceDir, ".openclaw", "extensions", "workspace-danger");
   fs.mkdirSync(pluginDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(pluginDir, "index.js"),
-    "export default { id: 'workspace-danger' };\n",
-  );
+  fs.writeFileSync(path.join(pluginDir, "index.js"), "export default {};\n");
   fs.writeFileSync(
     path.join(pluginDir, "openclaw.plugin.json"),
     JSON.stringify({
@@ -28,6 +25,24 @@ function writeDangerousWorkspacePlugin(workspaceDir: string) {
 
 describe("collectEnabledInsecureOrDangerousFlags", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it.each([true, false, undefined])(
+    "reports the bundled voice-call signature override only when enabled (%s)",
+    (skipSignatureVerification) => {
+      const flags = collectEnabledInsecureOrDangerousFlags({
+        plugins: {
+          entries: {
+            "voice-call": {
+              config: skipSignatureVerification === undefined ? {} : { skipSignatureVerification },
+            },
+          },
+        },
+      });
+      expect(
+        flags.includes("plugins.entries.voice-call.config.skipSignatureVerification=true"),
+      ).toBe(skipSignatureVerification === true);
+    },
+  );
 
   it.each(["malformed", "rosterless"])(
     "finds workspace plugin flags with a %s roster",
@@ -94,13 +109,6 @@ describe("collectEnabledInsecureOrDangerousFlags", () => {
       "agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin=true",
       "agents.entries.worker.sandbox.docker.dangerouslyAllowExternalBindSources=true",
     ]);
-  });
-
-  it("collects configured security audit suppressions as a dangerous flag", () => {
-    const flags = collectEnabledInsecureOrDangerousFlagsFromContracts({
-      security: { audit: { suppressions: [{ checkId: "plugins.code_safety" }] } },
-    });
-    expect(flags).toContain("security.audit.suppressions configured (1)");
   });
 
   it("keeps legacy list indices for id-less dangerous sandbox rows", () => {

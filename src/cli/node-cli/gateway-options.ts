@@ -1,3 +1,4 @@
+import { parseCanonicalIpAddress } from "@openclaw/net-policy/ip";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { requireTlsFingerprint } from "../../../packages/gateway-client/src/client-address-utils.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
@@ -9,6 +10,10 @@ import {
 import { decodePairingSetupCode } from "../../pairing/setup-code.js";
 
 type NodePairGatewayOptions = ReturnType<typeof resolveNodePairGatewayPayload>;
+
+function gatewayHostForComparison(host: string): string {
+  return host.includes(":") ? (parseCanonicalIpAddress(host)?.toString() ?? host) : host;
+}
 
 function gatewayConfigFromUrl(
   url: string,
@@ -58,19 +63,28 @@ export function resolveNodeGatewayOptions(
   pair?: NodePairGatewayOptions,
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const baselineHost = pair?.host ?? config?.gateway?.host ?? "127.0.0.1";
-  const baselinePort = pair?.port ?? config?.gateway?.port ?? 18789;
+  const savedPort = config?.gateway?.port ?? 18789;
+  const savedGateway =
+    pair &&
+    config?.gateway &&
+    !nodeHostGatewaysShareOrigin({ ...config.gateway, port: savedPort }, pair.candidates[0]!)
+      ? undefined
+      : config?.gateway;
+  const baselineHost = pair?.host ?? savedGateway?.host ?? "127.0.0.1";
+  const baselinePort = pair?.port ?? savedPort;
   const host = normalizeOptionalString(options.host) || baselineHost;
   const port = options.port === undefined ? baselinePort : parseTcpPort(options.port);
-  const endpointChanged = host !== baselineHost || (port !== null && port !== baselinePort);
-  const baselineTlsFingerprint = pair?.tlsFingerprint ?? config?.gateway?.tlsFingerprint;
+  const endpointChanged =
+    gatewayHostForComparison(host) !== gatewayHostForComparison(baselineHost) ||
+    (port !== null && port !== baselinePort);
+  const baselineTlsFingerprint = pair?.tlsFingerprint ?? savedGateway?.tlsFingerprint;
   // Empty CLI values must not discard the saved endpoint's certificate pin.
   const selectedTlsFingerprint =
     options.tls === false
       ? undefined
       : (normalizeOptionalString(options.tlsFingerprint) ??
         (endpointChanged ? undefined : baselineTlsFingerprint));
-  const baselineTls = pair?.tls ?? config?.gateway?.tls;
+  const baselineTls = pair?.tls ?? savedGateway?.tls;
   const tlsFingerprint = selectedTlsFingerprint
     ? requireTlsFingerprint(selectedTlsFingerprint)
     : undefined;
@@ -82,21 +96,21 @@ export function resolveNodeGatewayOptions(
     normalizeOptionalString(options.contextPath) ??
     (options.contextPath !== undefined || endpointChanged
       ? undefined
-      : (pair?.contextPath ?? config?.gateway?.contextPath));
+      : (pair?.contextPath ?? savedGateway?.contextPath));
   const hasExplicitEndpoint =
     options.host !== undefined ||
     options.port !== undefined ||
     options.contextPath !== undefined ||
     options.tls !== undefined ||
     options.tlsFingerprint !== undefined;
-  const savedGatewayMatchesBaseline =
-    !pair ||
-    (config?.gateway !== undefined &&
-      nodeHostGatewaysShareOrigin(config.gateway, pair.candidates[0]!));
-  const cloudflareAccess =
-    (!endpointChanged && savedGatewayMatchesBaseline
-      ? config?.gateway?.cloudflareAccess
-      : undefined) ?? nodeHostCloudflareAccessConfigFromEnv(env);
+  const gatewayTarget =
+    !pair && !hasExplicitEndpoint && savedGateway?.kind === "openclaw-id"
+      ? savedGateway
+      : undefined;
+  const cloudflareAccess = gatewayTarget
+    ? undefined
+    : ((endpointChanged ? undefined : savedGateway?.cloudflareAccess) ??
+      nodeHostCloudflareAccessConfigFromEnv(env));
   const gatewayCandidates =
     pair && !hasExplicitEndpoint
       ? pair.candidates.map((candidate, index) =>
@@ -112,5 +126,6 @@ export function resolveNodeGatewayOptions(
     tlsFingerprint,
     cloudflareAccess,
     gatewayCandidates,
+    gatewayTarget,
   };
 }

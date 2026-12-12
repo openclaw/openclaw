@@ -1,4 +1,4 @@
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 // Gateway tool invocation engine.
 // Shared implementation behind HTTP and RPC tool invocation adapters.
 import {
@@ -7,27 +7,30 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
+import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { runBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
-import { resolveToolLoopDetectionConfig } from "../agents/agent-tools.js";
 import { getChannelAgentToolMeta } from "../agents/channel-tool-metadata.js";
 import { readEmbeddedMessageDeliveryFact } from "../agents/embedded-agent-message-delivery.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { isKnownCoreToolId } from "../agents/tool-catalog.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 import {
   AUTOMATIONS_TOOL_NAME,
   isAutomationsToolName,
 } from "../agents/tools/automations-tool-name.js";
 import { ToolInputError, type AnyAgentTool } from "../agents/tools/common.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
 } from "../channels/plugins/conversation-read-origin.js";
 import { isMessageToolSendActionName } from "../channels/plugins/message-action-names.js";
 import { getRuntimeConfig } from "../config/io.js";
-import { withSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -44,8 +47,12 @@ import {
   isAgentHarnessSessionStoreEntryProtected,
 } from "../sessions/agent-harness-session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
-import { ADMIN_SCOPE } from "./method-scopes.js";
-import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
+import {
+  authorizeGatewaySessionCreation,
+  resolveOperatorRolePolicy,
+  resolveOperatorRolePolicyForProfile,
+} from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -70,29 +77,13 @@ import {
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
+import { resolveToolsWithInvocationMcp } from "./tools-invoke-mcp.js";
+import { isToolUploadRequest } from "./tools-invoke-upload.js";
 import {
   areGatewayUploadsEnabled,
   assertGatewayUploadsEnabled,
   GATEWAY_UPLOADS_DISABLED_MESSAGE,
-  isGatewayUploadRequest,
 } from "./upload-policy.js";
-
-/** New client bytes, not a request to deliver a file already owned by the Gateway. */
-function isToolUploadRequest(toolName: string, args: unknown): boolean {
-  if (!isRecord(args)) {
-    return false;
-  }
-  switch (toolName) {
-    case "file_write":
-      return typeof args.contentBase64 === "string";
-    case "workboard_attachment_add":
-      return true;
-    case "message":
-      return isGatewayUploadRequest("message.action", { params: args });
-    default:
-      return false;
-  }
-}
 
 const MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
 
@@ -115,7 +106,7 @@ type ToolsInvokeOutcome =
       ok: true;
       status: 200;
       toolName: string;
-      source: "core" | "plugin" | "channel";
+      source: "core" | "plugin" | "mcp" | "channel";
       result: unknown;
     }
   | {
@@ -201,9 +192,9 @@ function resolveToolInputErrorStatus(err: unknown): number | null {
   return name === "ToolAuthorizationError" ? 403 : 400;
 }
 
-function resolveToolSource(tool: AnyAgentTool): "core" | "plugin" | "channel" {
+function resolveToolSource(tool: AnyAgentTool): "core" | "plugin" | "mcp" | "channel" {
   if (getPluginToolMeta(tool)) {
-    return "plugin";
+    return getPluginToolMeta(tool)?.mcp ? "mcp" : "plugin";
   }
   if (getChannelAgentToolMeta(tool)) {
     return "channel";
@@ -221,6 +212,8 @@ type InvokeGatewayToolParams = {
   authenticatedUserProfile?: GatewayClient["authenticatedUserProfile"];
   /** Host-minted authority from the calling connection; never derived from wire params. */
   operatorRoleActor?: NonNullable<GatewayClient["internal"]>["operatorRoleActor"];
+  /** Original authenticated HTTP principal or the enclosing RPC scope's principal. */
+  openclawIdPrincipal?: NonNullable<GatewayClient["internal"]>["openclawIdPrincipal"];
   operatorScopes?: readonly string[];
   approvalReviewerDeviceId?: string;
   senderIsOwner?: boolean;
@@ -237,6 +230,7 @@ async function invokeGatewayToolWithSignal(
     signal: AbortSignal;
     preparedSession?: { entry: SessionEntry | undefined };
     releaseSessionFacts: Array<() => void>;
+    disposals: Array<() => Promise<void>>;
   },
 ): Promise<ToolsInvokeOutcome> {
   let hasClientUploads = false;
@@ -291,7 +285,6 @@ async function invokeGatewayToolWithSignal(
   }
 
   const knownCoreTool = isKnownCoreToolId(toolName);
-  const gatewayRequestedTools = knownCoreTool ? [] : [toolName];
 
   const action = normalizeOptionalString(params.input.action);
   const argsRaw = params.input.args;
@@ -322,14 +315,18 @@ async function invokeGatewayToolWithSignal(
     return failure(400, "invalid_request", sessionTarget.error.message);
   }
   const { agentId: selectedAgentId, sessionKey } = sessionTarget;
-  const authenticatedUserProfile = params.cfg.gateway?.roles
-    ? params.authenticatedUserProfile
-    : undefined;
+  const profile = params.authenticatedUserProfile;
+  const authenticatedUserProfile =
+    isNamedOperatorRoleEnforcementEnabled(params.cfg) ||
+    (profile && resolveOperatorRolePolicyForProfile(profile.profileId, params.cfg))
+      ? profile
+      : undefined;
   // HTTP and RPC auth boundaries supply authority independently of profile attribution.
   const client = createSyntheticPluginRuntimeClient({
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
     operatorRoleActor: params.operatorRoleActor,
-    scopes: params.senderIsOwner ? [ADMIN_SCOPE] : [...(params.operatorScopes ?? [])],
+    openclawIdPrincipal: params.openclawIdPrincipal ?? sourceClient?.internal?.openclawIdPrincipal,
+    scopes: [...(params.operatorScopes ?? [])],
   });
   const sessionEntry = params.preparedSession
     ? params.preparedSession.entry
@@ -342,7 +339,9 @@ async function invokeGatewayToolWithSignal(
         })
       ).entry;
   const profiles =
-    isGatewayAdmin(client) && !params.cfg.gateway?.roles
+    isGatewayAdmin(client) &&
+    !isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
+    resolveOperatorRolePolicy(client, params.cfg) === undefined
       ? undefined
       : await prepareSessionSharingProfiles(client);
   const prepareAuthorization = async (
@@ -355,7 +354,10 @@ async function invokeGatewayToolWithSignal(
   ) => {
     if (!profiles) {
       sessionChecks.push(() => {
-        if (getRuntimeConfig().gateway?.roles) {
+        if (
+          isNamedOperatorRoleEnforcementEnabled(getRuntimeConfig()) ||
+          resolveOperatorRolePolicy(client, getRuntimeConfig()) !== undefined
+        ) {
           throw sessionMutationForbiddenError("Session role policy changed; retry the request");
         }
       });
@@ -495,35 +497,46 @@ async function invokeGatewayToolWithSignal(
     sessionEntry,
     sessionWorkspace,
   );
-  const resolveTools = (disablePluginTools: boolean) =>
-    resolveGatewayScopedTools({
+  const sessionModel = resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId);
+  const authProfileId = sessionEntry?.authProfileOverride;
+  const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
+    toolName,
+    knownCoreTool,
+    resolveTools: (disablePluginTools, overrides) =>
+      resolveGatewayScopedTools({
+        cfg: params.cfg,
+        sessionKey,
+        sessionId: sessionEntry?.sessionId,
+        sessionPermissionPolicy,
+        preparedSessionWorkspaceDir: sessionWorkspace,
+        agentId: selectedAgentId,
+        webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
+        messageProvider: params.messageChannel,
+        accountId: params.accountId,
+        agentTo: params.agentTo,
+        agentThreadId: params.agentThreadId,
+        approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+        senderIsOwner: params.senderIsOwner,
+        clientCaps: params.clientCaps,
+        conversationReadOrigin,
+        allowGatewaySubagentBinding: true,
+        allowMediaInvokeCommands: true,
+        surface: "http",
+        assertInvocationCurrent,
+        assertInputCommitAllowed,
+        disablePluginTools,
+        ...overrides,
+      }),
+    mcp: {
       cfg: params.cfg,
-      sessionKey,
-      sessionId: sessionEntry?.sessionId,
-      sessionPermissionPolicy,
-      preparedSessionWorkspaceDir: sessionWorkspace,
+      workspaceDir: sessionWorkspace,
       agentId: selectedAgentId,
-      messageProvider: params.messageChannel,
-      accountId: params.accountId,
-      agentTo: params.agentTo,
-      agentThreadId: params.agentThreadId,
-      approvalReviewerDeviceId: params.approvalReviewerDeviceId,
-      senderIsOwner: params.senderIsOwner,
-      clientCaps: params.clientCaps,
-      conversationReadOrigin,
-      allowGatewaySubagentBinding: true,
-      allowMediaInvokeCommands: true,
-      surface: "http",
-      assertInvocationCurrent,
-      assertInputCommitAllowed,
-      disablePluginTools,
-      gatewayRequestedTools,
-    });
-
-  let { agentId, tools, workspaceDir } = await resolveTools(knownCoreTool);
-  if (knownCoreTool && !tools.some((candidate) => candidate.name === toolName)) {
-    ({ agentId, tools, workspaceDir } = await resolveTools(false));
-  }
+      session: { key: sessionKey, entry: sessionEntry },
+      owner: { disposals: params.disposals, sessionChecks },
+      signal: params.signal,
+    },
+  });
+  const { agentId, tools, workspaceDir } = resolved;
   const requestedAgentId = normalizeOptionalString(params.input.agentId);
   if (requestedAgentId && agentId && selectedAgentId !== agentId) {
     return failure(
@@ -534,6 +547,9 @@ async function invokeGatewayToolWithSignal(
   }
   const tool = tools.find((candidate) => candidate.name === toolName);
   if (!tool) {
+    if (mcpUnavailable) {
+      return failure(500, "tool_error", mcpUnavailable);
+    }
     return failure(404, "not_found", `Tool not available: ${toolName}`);
   }
 
@@ -555,17 +571,25 @@ async function invokeGatewayToolWithSignal(
         ? { ...args, action }
         : args;
     assertInvocationCurrent();
+    if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+      const result = await tool.execute?.(toolCallId, toolArgs, params.signal);
+      return failure(
+        403,
+        "tool_call_blocked",
+        readToolExecutionRefusal(result)?.reason ?? formatErrorMessage(result),
+      );
+    }
     const hookResult = await runBeforeToolCallHook({
       toolName,
       params: toolArgs,
       toolCallId,
+      // Operator calls share a session key but are outside its agent run.
       ctx: {
         agentId,
         config: params.cfg,
         sessionKey,
         approvalReviewerDeviceId: params.approvalReviewerDeviceId,
         workspaceDir,
-        loopDetection: resolveToolLoopDetectionConfig({ cfg: params.cfg, agentId }),
       },
       signal: params.signal,
       approvalMode: params.approvalMode,
@@ -589,9 +613,29 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent();
         assertCapturedInputCommitAllowed();
         createGatewayToolPolicyAssertion(tool, params.cfg)(hookResult.params);
-        return await tool.execute?.(toolCallId, hookResult.params, params.signal);
+        // Bind the request's Gateway as an admitted agent run does, so the tool's own
+        // Gateway calls dispatch in process under this caller's scopes.
+        const scope = getPluginRuntimeGatewayRequestScope();
+        const context = scope?.context;
+        return await withGatewayToolCallerIdentity(
+          {
+            agentId: agentId ?? selectedAgentId,
+            sessionKey,
+            gatewayContextResolver: scope?.resolveGatewayContext ?? (context && (() => context)),
+          },
+          () =>
+            // MCP requests recheck caller authority at server I/O, after reconnection or catalog waits.
+            runWithSessionMcpToolCallAuthority(
+              getPluginToolMeta(tool)?.mcp ? assertInvocationCurrent : undefined,
+              () => tool.execute?.(toolCallId, hookResult.params, params.signal),
+            ),
+        );
       },
     );
+    const refusal = readToolExecutionRefusal(result);
+    if (refusal) {
+      return failure(403, "tool_call_blocked", refusal.reason);
+    }
     const executedAction = asOptionalRecord(hookResult.params)?.action;
     const delivery =
       toolName === "message" &&
@@ -632,12 +676,13 @@ async function invokeGatewayToolWithSignal(
   }
 }
 
-/** Resolves, authorizes, and invokes one gateway-visible core/plugin/channel tool. */
+/** Resolves, authorizes, and invokes one gateway-visible core/plugin/MCP/channel tool. */
 export async function invokeGatewayTool(
   params: InvokeGatewayToolParams,
 ): Promise<ToolsInvokeOutcome> {
   const requestAbort = new AbortController();
   const releaseSessionFacts: Array<() => void> = [];
+  const disposals: Array<() => Promise<void>> = [];
   const signal = params.signal
     ? AbortSignal.any([params.signal, requestAbort.signal])
     : requestAbort.signal;
@@ -676,6 +721,7 @@ export async function invokeGatewayTool(
               ...params,
               signal,
               releaseSessionFacts,
+              disposals,
               preparedSession: { entry },
               assertInvocationCurrent: assertCurrent,
             });
@@ -688,21 +734,23 @@ export async function invokeGatewayTool(
         }
       );
     }
-    return await invokeGatewayToolWithSignal({ ...params, signal, releaseSessionFacts });
+    return await invokeGatewayToolWithSignal({ ...params, signal, releaseSessionFacts, disposals });
   } catch (error) {
-    if (!(error instanceof SessionMutationFactsUnavailableError)) {
+    const revoked = resolveToolInputErrorStatus(error) === 403;
+    if (!revoked && !(error instanceof SessionMutationFactsUnavailableError)) {
       throw error;
     }
     return {
       ok: false,
       status: 403,
       toolName: normalizeOptionalString(params.input.name ?? params.input.tool) ?? "",
-      error: { type: "tool_call_blocked", message: error.message },
+      error: { type: "tool_call_blocked", message: formatErrorMessage(error) },
     };
   } finally {
     for (const release of releaseSessionFacts) {
       release();
     }
+    await Promise.all(disposals.map(async (dispose) => await dispose()));
     requestAbort.abort();
   }
 }

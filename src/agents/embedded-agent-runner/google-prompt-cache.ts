@@ -1,9 +1,9 @@
+import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import {
-  sortPromptCacheToolsByName,
-  splitSystemPromptCacheBoundary,
-  stripSystemPromptCacheBoundary,
-} from "@openclaw/ai/internal/shared";
-import { mergeTransportHeaders, sanitizeTransportPayloadText } from "@openclaw/ai/transports";
+  convertGoogleTools,
+  mergeTransportHeaders,
+  sanitizeTransportPayloadText,
+} from "@openclaw/ai/transports";
 import { stableStringify } from "@openclaw/normalization-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
@@ -36,7 +36,6 @@ import {
   resolveCacheRetention,
   resolveExplicitCachedContent,
 } from "./prompt-cache-retention.js";
-import { prependRuntimeContextForModel } from "./run/runtime-context-prompt.js";
 
 const GOOGLE_PROMPT_CACHE_CUSTOM_TYPE = "openclaw.google-prompt-cache";
 // CachedContent metadata responses are tiny (name + expireTime); cap the read so
@@ -224,24 +223,13 @@ export async function prepareGooglePromptCacheStreamFn(
 
   const inner = params.streamFn;
   return async (model, context, options) => {
-    const split = splitSystemPromptCacheBoundary(context.systemPrompt ?? "");
     const systemPrompt = sanitizeTransportPayloadText(
-      stripSystemPromptCacheBoundary(split?.stablePrefix ?? ""),
+      stripSystemPromptCacheBoundary(context.systemPrompt ?? ""),
     );
-    if (!split || !systemPrompt.trim()) {
+    if (!systemPrompt.trim()) {
       return inner(model, context, options);
     }
-    const tools = context.tools?.length
-      ? [
-          {
-            functionDeclarations: sortPromptCacheToolsByName(context.tools).map((tool) => ({
-              name: tool.name,
-              description: tool.description,
-              parametersJsonSchema: tool.parameters,
-            })),
-          },
-        ]
-      : undefined;
+    const tools = convertGoogleTools(context.tools ?? []);
     const toolChoice = tools
       ? mapManagedGoogleToolChoice((options as { toolChoice?: unknown } | undefined)?.toolChoice)
       : undefined;
@@ -437,18 +425,15 @@ export async function prepareGooglePromptCacheStreamFn(
       {
         ...context,
         systemPrompt: undefined,
-        tools: undefined,
-        // Only a ready cache owns the stable system instructions. Keep fallback
-        // requests intact, and never persist this per-request suffix projection.
-        messages: prependRuntimeContextForModel(
-          context.messages,
-          sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(split.dynamicSuffix)),
-        ),
       },
       // A provider cache resource belongs to its credential scope; inference
       // must not rotate to another project's API key while referencing it.
       { ...options, headers },
       (payload) => {
+        // Retain canonical schemas for argument decoding and replay, but the
+        // cache resource owns their wire declarations and calling config.
+        delete payload.tools;
+        delete payload.toolConfig;
         payload.cachedContent = cachedContent;
       },
     );

@@ -30,14 +30,6 @@ function ownerFor(host: Host) {
   for (const key of ["hostedTabs", "activeHostedTabId"] as const) {
     Object.defineProperty(host, key, { configurable: true, get: () => owner[key] });
   }
-  const bridgePrototype = Object.getPrototypeOf(host);
-  Object.defineProperty(host, "updateComplete", {
-    configurable: true,
-    get: () =>
-      Promise.resolve(Reflect.get(bridgePrototype, "updateComplete", host)).then(() =>
-        host.isConnected ? owner.updateComplete : false,
-      ),
-  });
   return owner;
 }
 
@@ -66,6 +58,7 @@ export const BrowserPanelHost = defineSolidBridge<BrowserPanelInputs, BrowserPan
       fetchFavicon: { default: undefined, attribute: false },
       presented: { default: false, type: Boolean },
       refreshOnPresentation: { default: true, type: Boolean },
+      agentId: { default: null, attribute: false },
       sessionKey: { default: "", attribute: false },
       sessionTabs: { default: [], attribute: false },
       preferredTab: { default: undefined, attribute: false },
@@ -73,6 +66,7 @@ export const BrowserPanelHost = defineSolidBridge<BrowserPanelInputs, BrowserPan
       dashboardTarget: { default: undefined, attribute: false },
     },
     propertyChanged: (host, key) => owners.get(host)?.inputsChanged(key),
+    updateComplete: (host) => (host.isConnected ? owners.get(host)?.updateComplete : false),
     methods: {
       browserPanelIsOpen: (host) => ownerFor(host).browserPanelIsOpen(),
       toggle: (host) => ownerFor(host).toggle(),
@@ -122,6 +116,7 @@ function browserPanelContent(owner: BrowserPanelPresentation) {
               label={t("browser.resize")}
             />
           }
+          agentId={panel().inputs.agentId}
           embedded={panel().inputs.embedded}
           tabsInHeader={panel().inputs.tabsInHeader}
           mobilePresentation={panel().inputs.mobilePresentation}

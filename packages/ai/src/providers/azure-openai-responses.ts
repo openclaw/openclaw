@@ -1,9 +1,10 @@
 import OpenAI, { AzureOpenAI } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { getEnvApiKey } from "../env-api-keys.js";
-import { getAiTransportHost } from "../host.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import { buildGuardedModelFetch } from "../transports/host-policy.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
+import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
 import {
   resolvePromptCacheKey,
   withOpenAIErrorResponseHook,
@@ -78,7 +79,9 @@ export const streamAzureOpenAIResponses: StreamFunction<
         defaultHeaders: headers,
         baseURL: baseUrl,
         fetch: withOpenAIErrorResponseHook(
-          getAiTransportHost().buildModelFetch({ ...requestModel, baseUrl }) ?? globalThis.fetch,
+          buildGuardedModelFetch({ ...requestModel, baseUrl }, undefined, {
+            formatJsonSseData: formatResponsesJsonSseData,
+          }),
           options?.onResponse,
           requestModel,
         ),
@@ -97,7 +100,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
           });
       const messages = convertResponsesMessages(requestModel, context, AZURE_TOOL_CALL_PROVIDERS, {
         sessionId: options?.sessionId,
-        authProfileId: options?.authProfileId,
+        mutableInput: Boolean(options?.onPayload),
         replayMode,
       });
 
@@ -105,7 +108,10 @@ export const streamAzureOpenAIResponses: StreamFunction<
         model: deploymentName,
         input: messages,
         stream: true,
-        prompt_cache_key: resolvePromptCacheKey(options, options?.cacheRetention ?? "short"),
+        prompt_cache_key: resolvePromptCacheKey(
+          requestModel.compat?.supportsPromptCacheKey === false ? undefined : options,
+          options?.cacheRetention ?? "short",
+        ),
         store: false,
       };
 
@@ -166,6 +172,9 @@ function resolveAzureConfig(
   const baseUrl =
     options?.azureBaseUrl?.trim() || process.env.AZURE_OPENAI_BASE_URL?.trim() || undefined;
   const resourceName = options?.azureResourceName || process.env.AZURE_OPENAI_RESOURCE_NAME;
+  if (!baseUrl && resourceName && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(resourceName)) {
+    throw new Error("Invalid Azure OpenAI resource name: expected a single DNS label");
+  }
 
   const resolvedBaseUrl =
     baseUrl ||

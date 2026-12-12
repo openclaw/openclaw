@@ -2,7 +2,9 @@ import { CONTROL_UI_LOCALE_ENTRIES } from "./control-ui-i18n-config.ts";
 
 // The opaque Mermaid sandbox loads one self-contained classic script only when
 // a diagram is viewed. Keep its size visible without relaxing ordinary chunks.
-export const MERMAID_RENDERER_ASSET = /^assets\/mermaid\.min-[\w-]+\.js$/u;
+export const MERMAID_RENDERER_ASSET = /^assets\/pele\.min-[\w-]+\.js$/u;
+export const MARKDOWN_MATH_CHUNK = "markdown-math-runtime";
+const markdownMathAsset = new RegExp("^assets/" + MARKDOWN_MATH_CHUNK + "-[\\w-]+\\.js$", "u");
 // Locale catalogs are named Vite chunks loaded only after a language selection.
 // Keep one combined cap for base and on-demand config hints in every locale.
 const CONTROL_UI_LOCALE_ASSET_PATTERNS = CONTROL_UI_LOCALE_ENTRIES.flatMap(({ locale }) => [
@@ -33,6 +35,7 @@ const localeNamespacePatterns = CONTROL_UI_LOCALE_ENTRIES.map(
 export function isControlUiOptionalAsset(file: string): boolean {
   return (
     MERMAID_RENDERER_ASSET.test(file) ||
+    markdownMathAsset.test(file) ||
     controlUiLocaleAssetIdentity(file) !== null ||
     localeNamespacePatterns.some((pattern) => pattern.test(file))
   );

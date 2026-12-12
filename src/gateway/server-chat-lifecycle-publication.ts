@@ -25,7 +25,12 @@ export type SessionEventSnapshotDependencies = {
       ownerEvent?: AgentEventPayload;
       sessionRows?: SessionRowReadView;
     },
-  ) => { row: GatewaySessionRow | null; lifecycleRunId?: string; storePath?: string };
+  ) => {
+    row: GatewaySessionRow | null;
+    lifecycleRunId?: string;
+    storePath?: string;
+    withholdEventFailure?: boolean;
+  };
   resolveSessionActiveRunState?: (params: {
     requestedKey: string;
     canonicalKey: string;
@@ -75,6 +80,7 @@ function createSessionEventSnapshotBuilder({
       agentId,
       lifecycle: lifecycleProjection,
       event: evt,
+      withholdEventFailure: lifecycleSnapshot.withholdEventFailure,
       lifecycleRunId,
       activeRunState,
     });
@@ -113,6 +119,7 @@ export function createSessionLifecyclePublisher(
       sessionEventConnIds: ReadonlySet<string>,
       projection: SessionRowProjection | undefined,
       read?: SessionRowReadView,
+      ancestors?: ReturnType<SessionRowProjection["ancestorRows"]>,
     ) =>
       deps.broadcastToConnIds(
         "sessions.changed",
@@ -140,7 +147,12 @@ export function createSessionLifecyclePublisher(
             agentId ? resolveSessionSubscriptionKey(sessionKey, agentId) : sessionKey,
           ],
           ...(read && projection
-            ? { prepareSessionProjection: prepareSessionEventProjection(projection, read) }
+            ? {
+                prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+                  ancestors,
+                  reuseEnvelope: true,
+                }),
+              }
             : {}),
         },
       );
@@ -148,16 +160,21 @@ export function createSessionLifecyclePublisher(
       case "end":
       case "error": {
         const { persistence, projection } = params;
-        const broadcastSessionChange = (snapshotEvent?: AgentEventPayload) =>
-          withPreparedSessionEventRow(projection, sessionKey, agentId, (read) => {
-            if (params.publishLifecycle === false || parseCronRunScopeSuffix(sessionKey).runId) {
-              return;
-            }
+        const broadcastSessionChange = (snapshotEvent?: AgentEventPayload) => {
+          if (
+            params.publishLifecycle === false ||
+            parseCronRunScopeSuffix(sessionKey).runId ||
+            !hasSessionChangeReceivers(deps.sessionEventSubscribers.getAll())
+          ) {
+            return undefined;
+          }
+          return withPreparedSessionEventRow(projection, sessionKey, agentId, (read, ancestors) => {
             const sessionEventConnIds = deps.sessionEventSubscribers.getAll();
             if (hasSessionChangeReceivers(sessionEventConnIds)) {
-              broadcastSnapshot(snapshotEvent, sessionEventConnIds, projection, read);
+              broadcastSnapshot(snapshotEvent, sessionEventConnIds, projection, read, ancestors);
             }
           });
+        };
         // Terminal writes serialize with restart markers. Reload only after the
         // write so subscribers see the canonical post-race session state.
         void persistence
@@ -213,12 +230,15 @@ export function createSessionLifecyclePublisher(
           return;
         }
         const projection = deps.getSessionRowProjection?.();
-        const publishPrepared = (read?: SessionRowReadView) => {
+        const publishPrepared: Parameters<typeof withPreparedSessionEventRow>[3] = (
+          read,
+          ancestors,
+        ) => {
           const modelInput = readModelInput();
           if (runContext && modelInput && publishedModelInputs.get(runContext) === modelInput) {
             return;
           }
-          broadcastSnapshot(event, sessionEventConnIds, projection, read);
+          broadcastSnapshot(event, sessionEventConnIds, projection, read, ancestors);
           // Failed preparation/publication must leave the next observation publishable.
           if (runContext && modelInput) {
             publishedModelInputs.set(runContext, modelInput);

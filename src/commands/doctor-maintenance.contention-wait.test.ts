@@ -7,6 +7,7 @@ import {
   readGatewayLockProcessNamespace,
   type GatewayLockRole,
 } from "../infra/gateway-lock-payload.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { createUpdateRun, recordUpdateRunStep } from "../infra/update-run-ledger.js";
@@ -17,6 +18,7 @@ import {
   withOpenClawStateStartupMigrationCheckpointDatabase,
 } from "../state/openclaw-state-db.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
+import { mockDoctorMaintenancePollClock } from "./doctor-maintenance.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -62,16 +64,18 @@ function holdState(role: GatewayLockRole, update: boolean, pid = process.ppid) {
 }
 
 /** `startMs` is how long this Doctor process ran before entering maintenance. */
-function startDoctor(startMs = 0, waitForMaintenance = false) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
-  const clock = { ms: startMs };
-  vi.spyOn(performance, "now").mockImplementation(() => clock.ms);
+function startDoctor(startMs = 0, waitForMaintenance = false, serviceInspectionTimeoutMs?: number) {
+  const advancePoll = mockDoctorMaintenancePollClock(startMs);
   const firstLog = createDeferredCore();
   const log = vi.fn((..._args: unknown[]) => firstLog.resolve());
   let settled = false;
   // Published drivers can run the activation Doctor without an update authority callback.
   const result = beginDoctorMaintenance({
     waitForMaintenance,
+    serviceInspectionDeadlineAtMs:
+      serviceInspectionTimeoutMs === undefined
+        ? undefined
+        : Date.now() + serviceInspectionTimeoutMs,
     options: { repair: true, nonInteractive: true },
     root: null,
     runtime: { log, error: vi.fn(), exit: vi.fn() },
@@ -83,10 +87,7 @@ function startDoctor(startMs = 0, waitForMaintenance = false) {
     .finally(() => {
       settled = true;
     });
-  const advanceTo = async (ms: number) => {
-    clock.ms = ms;
-    await vi.advanceTimersToNextTimerAsync();
-  };
+  const advanceTo = (ms: number) => advancePoll(result, ms);
   // Without the wait, admission settles before logging anything.
   const firstWait = Promise.race([firstLog.promise, result]);
   return { log, result, advanceTo, firstWait, isSettled: () => settled };
@@ -162,6 +163,40 @@ it.each([
   },
 );
 
+it.runIf(process.platform === "linux")(
+  "keeps a legacy Gateway lock and explains how to retry the update",
+  async () => {
+    using state = holdState("gateway", true);
+    state.holder.release();
+    const { stateLockPath, configPath, stateDir } = gatewayLock.resolveGatewayLockPaths(
+      process.env,
+    );
+    const legacy = JSON.stringify({
+      pid: process.ppid,
+      role: "gateway",
+      createdAt: new Date().toISOString(),
+      configPath,
+      stateDir,
+    });
+    fs.mkdirSync(path.dirname(stateLockPath), { recursive: true });
+    fs.writeFileSync(stateLockPath, legacy);
+    const acquire = gatewayLock.acquireGatewayLock;
+    vi.spyOn(gatewayLock, "acquireGatewayLock").mockImplementation((options) =>
+      acquire({ ...options, timeoutMs: 0 }),
+    );
+    const result = await state.startDoctor().result;
+    expect(result).toMatchObject({
+      error: {
+        message: expect.stringMatching(
+          /keep the Gateway stopped.*retry the same update.*when it succeeds, start the Gateway with openclaw gateway/i,
+        ),
+      },
+    });
+    expect(fs.readFileSync(stateLockPath, "utf8")).toBe(legacy);
+    expect(fs.readFileSync(state.databasePath)).toEqual(state.before);
+  },
+);
+
 it("preserves accepted shutdown after cancelling a startup maintenance wait", async () => {
   using state = holdState("agent-embedded", false);
   const { databasePath, holder, before } = state;
@@ -188,14 +223,26 @@ it("preserves accepted shutdown after cancelling a startup maintenance wait", as
 it.each([
   ["manual doctor --fix with a transient holder", "agent-embedded", false, process.ppid],
   ["update Doctor with a Gateway holder", "gateway", true, process.ppid],
+  ["bounded update Doctor with a Gateway holder", "gateway", true, process.ppid, 60_000],
   // This process's own owner cannot release while Doctor waits on it.
   ["update Doctor with its own process's owner", "sqlite-maintenance", true, process.pid],
-] as const)("keeps immediate contention failure for %s", async (_name, role, update, pid) => {
-  using state = holdState(role, update, pid);
-  const doctor = state.startDoctor();
-  const completed = await doctor.result;
-  expect(completed).toMatchObject({
-    error: { message: expect.stringContaining("OpenClaw state database is busy at") },
-  });
-  expect(doctor.log).not.toHaveBeenCalledWith(expect.stringContaining("Waiting up to"));
-});
+] as const)(
+  "keeps immediate contention failure for %s",
+  async (_name, role, update, pid, timeoutMs?: number) => {
+    using state = holdState(role, update, pid);
+    const doctor = state.startDoctor(0, false, timeoutMs);
+    try {
+      await doctor.firstWait;
+      expect(doctor.isSettled()).toBe(true);
+    } finally {
+      if (!doctor.isSettled()) {
+        await doctor.advanceTo(timeoutMs ?? FALLBACK_DEADLINE_MS);
+      }
+    }
+    const completed = await doctor.result;
+    expect(completed).toMatchObject({
+      error: { message: expect.stringContaining("OpenClaw state database is busy at") },
+    });
+    expect(doctor.log).not.toHaveBeenCalledWith(expect.stringContaining("Waiting up to"));
+  },
+);

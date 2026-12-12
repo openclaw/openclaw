@@ -1,4 +1,7 @@
-import type { AgentHarness, AgentHarnessNativeCompaction } from "../agents/harness/types.js";
+import type {
+  AgentHarnessImplementation,
+  AgentHarnessNativeCompaction,
+} from "../agents/harness/types.js";
 import type { GatewayMethodDescriptor } from "../gateway/methods/descriptor.js";
 import type { GatewayRequestHandlers } from "../gateway/server-methods/types.js";
 import type { InternalHookHandler } from "../hooks/internal-hook-types.js";
@@ -47,11 +50,12 @@ import type {
 import type { PluginProviderRegistration } from "./provider-plugin.types.js";
 import type {
   ContextEngineRegistration,
+  LearnContributionRegistration,
+  MemoryBackendRegistration,
   MemoryCorpusSupplementRegistration,
   MemoryPluginCapabilityRegistration,
   MemoryPromptPreparationRegistration,
   MemoryPromptSupplementRegistration,
-  RegisteredCompactionProvider,
   ResolvedPluginRuntimeArtifact,
   SessionDiscussionProvider,
 } from "./registry-contribution-types.js";
@@ -72,12 +76,15 @@ type PluginRegistrationOwner = {
 /** Agent tool factory registered by one plugin runtime. */
 export type PluginToolRegistration = PluginRegistrationOwner & {
   factory: import("./types.js").OpenClawPluginToolFactory;
+  verifyRead?: import("./tool-types.js").OpenClawPluginToolOptions["verifyRead"];
   /** Explicitly registered required-authority context, never inferred from plugin identity. */
   contextVersion?: 2;
   names: string[];
   declaredNames?: ReadonlySet<string>;
   optional: boolean;
   workspaceAccess?: boolean | "execute";
+  /** Shown only while one of `names` is callable; see listToolPromptGuidance. */
+  promptGuidance?: string;
   /** Loader-owned provenance. Missing values are conservative legacy registrations. */
   origin?: PluginOrigin;
 };
@@ -145,16 +152,12 @@ export type PluginAgentToolResultMiddlewareRegistration = PluginRegistrationOwne
   runtimes: AgentToolResultMiddlewareRuntime[];
   scopes?: AgentToolResultMiddlewareScope[];
 };
-export type PluginAgentToolResultMiddlewareOwner = {
-  pluginId: string;
-  runtimes: AgentToolResultMiddlewareRuntime[];
-  manifest: PluginManifestRecord;
-};
 export type PluginServiceRegistration = PluginRegistrationOwner & {
   readonly id: string;
   service:
     | import("./types.js").OpenClawPluginService
-    | import("./types.js").OpenClawPluginServiceV2;
+    | import("./types.js").OpenClawPluginServiceV2
+    | import("./types.js").OpenClawPluginServiceV3;
   origin: PluginOrigin;
   trustedOfficialInstall?: boolean;
 };
@@ -189,7 +192,12 @@ export type PluginSessionActionRegistryRegistration = PluginRegistrationOwner & 
 
 export type PluginRecord = {
   id: string;
+  /** Manifest opt-in; the replacement owner also checks registered resource surfaces. */
+  generationOverlap?: boolean;
   nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup;
+  manifestModelDefaults?: PluginManifestRecord["manifestModelDefaults"];
+  /** Manifest per-agent learned-skill folder name; the host resolves skill authoring roots from it. */
+  agentSkillsDir?: string;
   name: string;
   packageVersion?: string;
   version?: string;
@@ -239,6 +247,8 @@ export type PluginRecord = {
   migrationProviderIds: string[];
   contextEngineIds?: string[];
   declaredContextEngineIds?: readonly string[];
+  /** Manifest `reload.turnHandover`: a reload hands this generation's running turns to the next one. */
+  turnHandover?: boolean;
   agentHarnessIds: string[];
   cliCommands: string[];
   services: string[];
@@ -256,6 +266,8 @@ export type PluginRecord = {
   uiCapabilities?: PluginManifestRecord["uiCapabilities"];
   mcpServers?: Record<string, PluginManifestMcpServer>;
   memorySlotSelected?: boolean;
+  /** Operator opted this non-owner memory plugin in as a passive backend for the slot owner. */
+  memoryBackend?: boolean;
   dependencyStatus?: PluginDependencyStatus;
 };
 
@@ -324,14 +336,12 @@ export type PluginRegistry = {
   migrationProviders: PluginOwnedProviderRegistration<
     import("./types.js").MigrationProviderPlugin
   >[];
-  agentToolResultMiddlewareOwners: PluginAgentToolResultMiddlewareOwner[];
   agentToolResultMiddlewares: PluginAgentToolResultMiddlewareRegistration[];
   agentHarnesses: (PluginRegistrationOwner & {
-    harness: AgentHarness;
+    harness: AgentHarnessImplementation;
     nativeCompaction?: AgentHarnessNativeCompaction;
   })[];
   pluginRuntimeArtifacts: Map<string, ResolvedPluginRuntimeArtifact>;
-  compactionProviders: RegisteredCompactionProvider[];
   decisionProviders: Array<{
     pluginId: string;
     host: import("../decisions/provider-host.js").DecisionProviderHost;
@@ -343,9 +353,11 @@ export type PluginRegistry = {
     handler: InternalHookHandler;
   }[];
   memoryCapabilities: MemoryPluginCapabilityRegistration[];
+  memoryBackends: MemoryBackendRegistration[];
   memoryCorpusSupplements: MemoryCorpusSupplementRegistration[];
   memoryPromptPreparations: MemoryPromptPreparationRegistration[];
   memoryPromptSupplements: MemoryPromptSupplementRegistration[];
+  learnContributions: LearnContributionRegistration[];
   sessionDiscussionProviders: Map<
     string,
     {
@@ -379,6 +391,12 @@ export type PluginRegistry = {
     pluginConfig?: Record<string, unknown>;
   })[];
   gatewayAccessPolicies: Array<PluginRegistrationOwner & { policy: PluginGatewayAccessPolicy }>;
+  repositoryIntegrations: Array<
+    PluginRegistrationOwner & {
+      assertCurrent: () => void;
+      integration: import("./repository-integration.types.js").RepositoryIntegration;
+    }
+  >;
   securityAuditCollectors: Array<
     PluginRegistrationOwner & {
       collector: import("./types.js").OpenClawPluginSecurityAuditCollector;

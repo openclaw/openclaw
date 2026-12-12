@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { withTestTimeout } from "../../../../test/helpers/promise.js";
 import {
   readMemoryHostResponseTextSnippet as snippet,
   readResponseJsonWithLimit as json,
 } from "./response-snippet.js";
-import { createPendingResponse } from "./response-snippet.test-harness.js";
+import { expectPendingResponseAbort } from "./response-snippet.test-harness.js";
 
 function read(kind: "snippet" | "json", response: Response, signal: AbortSignal) {
   return kind === "snippet"
@@ -103,32 +102,21 @@ describe("readMemoryHostResponseTextSnippet", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it.each([
+  it.for([
     ["snippet", undefined],
     ["json", undefined],
     ["json", '{"ok":true}'],
-  ] as const)("cancels %s body reads when the caller aborts (prefix: %s)", async (kind, prefix) => {
-    const fixture = createPendingResponse({ prefix });
-    const controller = new AbortController();
-    const expected = new Error(`${kind} aborted`);
-    const settled = read(kind, fixture.response, controller.signal).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    try {
-      await withTestTimeout(fixture.readStarted, 1_000, "read did not start");
-      expect(fixture.response.body?.locked).toBe(true);
-      controller.abort(expected);
-
-      await expect(withTestTimeout(settled, 1_000, "abort did not settle")).resolves.toBe(expected);
-      expect(fixture.cancel).toHaveBeenCalledOnce();
-      expect(fixture.response.body?.locked).toBe(false);
-    } finally {
-      controller.abort(expected);
-      fixture.dispose();
-      await withTestTimeout(settled, 1_000, "cleanup did not settle");
-    }
-  });
+  ] as const)(
+    "cancels %s body reads when the caller aborts (prefix: %s)",
+    ([kind, prefix], { signal }) =>
+      expectPendingResponseAbort({
+        prefix,
+        reason: new Error(`${kind} aborted`),
+        notStartedMessage: "read did not start",
+        testSignal: signal,
+        start: (response, callerSignal) => read(kind, response, callerSignal),
+      }),
+  );
 
   it("rejects a JSON body with invalid UTF-8 bytes", async () => {
     const body = new TextEncoder().encode('{"ok":"value"}');

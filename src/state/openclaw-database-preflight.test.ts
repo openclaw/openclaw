@@ -3,10 +3,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
+import { expectFamilyEqual, expectFilesEqual } from "../../test/helpers/file-snapshots.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { SqliteReadOnlyInspectionContentionError } from "../infra/sqlite-readonly-worker-protocol.js";
+import { SqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-error.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { SQLITE_STAGING_TOKEN_FILES } from "../infra/sqlite-staging-token.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
@@ -23,14 +25,18 @@ import {
   rejectSnapshot,
 } from "./database-preflight-fixtures.test-support.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
+import { stampAgentSchemaForTest } from "./openclaw-agent-db.test-support.js";
 import {
   assertOpenClawDatabasesReady,
   preflightOpenClawStateDatabasePath,
 } from "./openclaw-database-preflight.js";
 import {
+  expectLiveReadSourceFamily,
+  expectLiveReadSourceManifest,
   snapshotPreflightSourceManifest,
   snapshotSourceFamily,
 } from "./openclaw-database-preflight.test-support.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import {
   CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS,
   CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS,
@@ -48,6 +54,7 @@ import {
   ensureDevicePairSetupBootstrapSchema,
 } from "./openclaw-state-db-schema-additive.js";
 import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "./openclaw-state-db-schema-migration-required.js";
+import { TEMPLATE_STATE_TABLE_RENAMES } from "./openclaw-state-db-schema-v36-template-names.js";
 import {
   closeOpenClawStateDatabaseForTest,
   closeOpenClawStateDatabaseAsync,
@@ -57,6 +64,7 @@ import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import {
   withStateMigrationBackupForTest,
   addPreCutoverClientCredentialTablesForTest,
+  restorePreTemplateStateIdentifiersForTest,
 } from "./openclaw-state-schema.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -77,7 +85,10 @@ it("keeps restart discovery off the caller thread and observes changed retained-
   const { statePath, ready, agent: openAgent } = createState();
   const agent = openAgent("retained");
   closeDatabases();
-  execSql(agent.path, `PRAGMA user_version = ${supportedVersions.agent + 1};`);
+  {
+    using database = openRawDatabase(agent.path);
+    stampAgentSchemaForTest(database, agent.agentId, supportedVersions.agent + 1);
+  }
   {
     using database = openRawDatabase(statePath);
     database
@@ -134,14 +145,14 @@ function createReleasedStateDatabase() {
   return fixture;
 }
 
-it("refuses released legacy audit state before changing any persistent artifact", async () => {
+it("refuses released legacy audit state without changing stored data", async () => {
   const { dir: stateDir, statePath, ready } = createReleasedStateDatabase();
   const before = snapshotPreflightSourceManifest(stateDir);
-  await expect(ready()).rejects.toBeInstanceOf(OpenClawStateDatabaseSchemaMigrationRequiredError);
-  expect(snapshotPreflightSourceManifest(stateDir)).toEqual(before);
   await expect(preflightOpenClawStateDatabasePath(statePath)).resolves.toMatchObject({
     foundVersion: 1,
   });
+  await expect(ready()).rejects.toBeInstanceOf(OpenClawStateDatabaseSchemaMigrationRequiredError);
+  expectLiveReadSourceManifest(stateDir, before, statePath);
 });
 
 it("refuses a configured legacy agent database without mutating its WAL or creating stores", async () => {
@@ -151,15 +162,14 @@ it("refuses a configured legacy agent database without mutating its WAL or creat
   fixture.agent("main", agentPath);
   closeDatabases();
   using writer = openRawDatabase(agentPath);
-  writer.exec(
-    "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 15; UPDATE schema_meta SET schema_version = 15;",
-  );
+  writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+  stampAgentSchemaForTest(writer, "main", 15);
   const config = { session: { store: path.join(stateDir, "custom", "sessions.json") } };
   const before = snapshotPreflightSourceManifest(stateDir, agentPath);
   await expect(fixture.ready(config)).rejects.toBeInstanceOf(
     OpenClawAgentDatabaseMediaMigrationRequiredError,
   );
-  expect(snapshotPreflightSourceManifest(stateDir, agentPath)).toEqual(before);
+  expectLiveReadSourceManifest(stateDir, before, fixture.statePath, agentPath);
 });
 
 it("rejects a canonical configured agent path owned by another agent before writes", async () => {
@@ -175,7 +185,7 @@ it("rejects a canonical configured agent path owned by another agent before writ
   await expect(fixture.ready({ session: { store } })).rejects.toThrow(
     "belongs to agent beta; requested agent alpha",
   );
-  expect(snapshotPreflightSourceManifest(root)).toEqual(before);
+  expectLiveReadSourceManifest(root, before, fixture.statePath);
 });
 
 it("admits supported forward state migration with backup custody after the Doctor-owned audit repair", async () => {
@@ -187,7 +197,7 @@ it("admits supported forward state migration with backup custody after the Docto
   }
   const before = snapshotPreflightSourceManifest(stateDir);
   await expect(fixture.ready()).resolves.toBeUndefined();
-  expect(snapshotPreflightSourceManifest(stateDir)).toEqual(before);
+  expectLiveReadSourceManifest(stateDir, before, statePath);
   await withStateMigrationBackupForTest({ env: fixture.env }, () => fixture.state());
   const migrated = fixture.state();
   expect(migrated.db.prepare("PRAGMA user_version").get()).toEqual({
@@ -221,6 +231,7 @@ it.each([false, true])(
     }
     const before = snapshotSourceFamily(statePath);
     const result = await fixture.inspect({ verifyCurrentSchemaShape: true });
+    expectFamilyEqual(snapshotSourceFamily(statePath), before);
     const indeterminate = damaged
       ? [
           expect.objectContaining({
@@ -241,6 +252,14 @@ it.each([false, true])(
       }),
     ]);
     expect(result.indeterminate).toEqual(indeterminate);
+    if (!damaged) {
+      await expect(preflightOpenClawStateDatabasePath(statePath)).resolves.toMatchObject({
+        status: "exact",
+        foundVersion: supportedVersions.state - 1,
+        contentVersion: supportedVersions.state,
+        deferredPublication: expect.objectContaining({ runId: run.runId }),
+      });
+    }
     const olderTarget = await fixture.inspect(
       {
         verifyCurrentSchemaShape: true,
@@ -255,7 +274,7 @@ it.each([false, true])(
       expect.objectContaining({ foundVersion: supportedVersions.state - 1 }),
     ]);
     expect(olderTarget.indeterminate).toEqual(indeterminate);
-    expect(snapshotSourceFamily(statePath)).toEqual(before);
+    expectLiveReadSourceFamily(statePath, before);
     if (damaged) {
       await expect(fixture.ready(undefined, "gateway-restart")).rejects.toThrow(
         /Gateway refused restart.*column definitions differ for worktrees/su,
@@ -270,12 +289,6 @@ it.each([false, true])(
         }),
       ).resolves.toMatchObject({
         incompatible: [expect.objectContaining({ foundVersion: supportedVersions.state })],
-      });
-      await expect(preflightOpenClawStateDatabasePath(statePath)).resolves.toMatchObject({
-        status: "exact",
-        foundVersion: supportedVersions.state - 1,
-        contentVersion: supportedVersions.state,
-        deferredPublication: expect.objectContaining({ runId: run.runId }),
       });
     }
   },
@@ -319,7 +332,7 @@ it("holds an unregistered store without deletion history or creating shared stat
       }),
     }),
   );
-  expect(snapshotSourceFamily(agent.path)).toEqual(before);
+  expectFamilyEqual(snapshotSourceFamily(agent.path), before);
   expect(fs.existsSync(statePath)).toBe(false);
 });
 
@@ -403,14 +416,14 @@ it("admits a dangling Workshop index only for Doctor without mutating the source
     fs
       .readdirSync(sourceDir)
       .toSorted()
-      .map((name) => [name, fs.readFileSync(path.join(sourceDir, name))]);
+      .map((name) => ({ name, bytes: fs.readFileSync(path.join(sourceDir, name)) }));
   const before = snapshot();
 
   const runtime = await fixture.inspect({ scope: "state" });
   expect(runtime.indeterminate).toEqual([
     expect.objectContaining({ reason: expect.stringMatching(/openclaw doctor --fix/) }),
   ]);
-  expect(snapshot()).toEqual(before);
+  expectFilesEqual(snapshot(), before);
 
   await expect(
     fixture.inspect({
@@ -419,10 +432,24 @@ it("admits a dangling Workshop index only for Doctor without mutating the source
       supportedVersions,
     }),
   ).resolves.toEqual(compatible);
-  expect(snapshot()).toEqual(before);
+  expectFilesEqual(snapshot(), before);
 });
 
 it.each([
+  {
+    name: "snapshot storage exhaustion",
+    error: new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)"),
+    guidance: "Free snapshot disk space or quota, then retry the inspection.",
+    restore: false,
+  },
+  {
+    name: "worker-hydrated snapshot quota exhaustion",
+    error: Object.assign(new Error("snapshot storage unavailable (code=EDQUOT)"), {
+      name: "SqliteSnapshotCapacityError",
+    }),
+    guidance: "Free snapshot disk space or quota, then retry the inspection.",
+    restore: false,
+  },
   {
     name: "retryable snapshot contention",
     error: new SqliteReadOnlyInspectionContentionError("snapshot did not stabilize"),
@@ -454,10 +481,11 @@ it.each([
   },
 );
 
-it("keeps retry and restore guidance with their affected agent databases", async () => {
+it("keeps capacity, retry, and restore guidance with their affected agent databases", async () => {
   const fixture = databaseFixture(tempDirs.make("doctor-mixed-readiness-"));
   const busy = fixture.agent("busy");
   const corrupt = fixture.agent("corrupt");
+  const full = fixture.agent("full");
   closeDatabases();
   const prepare = snapshots.prepareSqliteReadOnlyLocation;
   vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation").mockImplementation((source, options) => {
@@ -467,13 +495,16 @@ it("keeps retry and restore guidance with their affected agent databases", async
     if (source === corrupt.path) {
       throw new Error("database disk image is malformed");
     }
+    if (source === full.path) {
+      throw new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)");
+    }
     return prepare(source, options);
   });
 
   await expect(
     withArtifactPreservingStateReads(() => fixture.doctor(), { agentDatabases: true }),
   ).rejects.toThrow(
-    `Doctor could not complete repair because persisted database readiness could not be verified:\nagent ${busy.path}: snapshot did not stabilize Wait a moment for write activity to settle, then retry the inspection.\nagent ${corrupt.path}: database disk image is malformed Stop OpenClaw processes, then restore the affected database from a verified backup.`,
+    `Doctor could not complete repair because persisted database readiness could not be verified:\nagent ${busy.path}: snapshot did not stabilize Wait a moment for write activity to settle, then retry the inspection.\nagent ${corrupt.path}: database disk image is malformed Stop OpenClaw processes, then restore the affected database from a verified backup.\nagent ${full.path}: snapshot storage unavailable (code=ENOSPC) Free snapshot disk space or quota, then retry the inspection.`,
   );
 });
 
@@ -492,7 +523,19 @@ it("upgrades captured subagent authority state without rewriting rows and refuse
   let catalog;
   {
     using writer = openRawDatabase(pathname);
+    // Raw catalog equality needs a post-cutover reference, not fresh CREATE
+    // spelling: SQLite quotes table names after the legitimate rename cycle.
+    for (const table of [
+      ...TEMPLATE_STATE_TABLE_RENAMES.map(([, current]) => current),
+      "agent_provenance",
+    ]) {
+      if (writer.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(table)) {
+        writer.exec(`ALTER TABLE ${table} RENAME TO ${table}_fixture_cutover;
+          ALTER TABLE ${table}_fixture_cutover RENAME TO ${table};`);
+      }
+    }
     catalog = writer.prepare(catalogSql).all();
+    restorePreTemplateStateIdentifiersForTest(writer);
     addPreCutoverClientCredentialTablesForTest(writer);
     writer.exec(`PRAGMA user_version = 24;
       UPDATE schema_meta SET schema_version = 24 WHERE meta_key = 'primary';
@@ -597,9 +640,6 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   closeDatabases();
   using writer = openRawDatabase(agentPath);
   writer.exec("PRAGMA journal_mode=DELETE; PRAGMA wal_autocheckpoint=0;");
-  writer
-    .prepare("UPDATE schema_meta SET app_version='inspection-fixture' WHERE meta_key='primary'")
-    .run();
   rejectSnapshot(agentPath, "No space for a full agent database snapshot", true);
   const config = { agents: { entries: { worker: {} } } };
   const ready = (operation: "doctor" | "gateway-restart" | "gateway-startup") =>
@@ -624,7 +664,11 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
   } finally {
     writer.exec("ROLLBACK;");
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent + 1};`);
+  const newerVersion = supportedVersions.agent + 1;
+  stampAgentSchemaForTest(writer, "worker", newerVersion);
+  writer
+    .prepare("UPDATE schema_meta SET app_version='inspection-fixture' WHERE meta_key='primary'")
+    .run();
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(
       await inspect(verifyCurrentSchemaShape),
@@ -632,15 +676,19 @@ it("checks fresh metadata without space for an agent snapshot", async () => {
     ).toMatchObject({
       incompatible: [
         {
-          ...versionRow("agent", agentPath, supportedVersions.agent + 1),
+          ...versionRow("agent", agentPath, newerVersion),
           writerAppVersion: "inspection-fixture",
         },
       ],
       indeterminate: [],
     });
   }
-  writer.exec(`PRAGMA user_version=${supportedVersions.agent};`);
-  writer.prepare("UPDATE schema_meta SET agent_id = ? WHERE meta_key = 'primary'").run("foreign");
+  stampAgentSchemaForTest(
+    writer,
+    "foreign",
+    supportedVersions.agent,
+    agentReaderFloor(undefined, supportedVersions.agent),
+  );
   for (const verifyCurrentSchemaShape of [false, true]) {
     expect(
       (await inspect(verifyCurrentSchemaShape)).agentRefusals,

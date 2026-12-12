@@ -1,8 +1,6 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, describe, expect, it } from "vitest";
-import { openFileBackedSessionManagerForTest } from "../../../test/helpers/session-manager-file-fixture.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
@@ -191,6 +189,11 @@ describe("SessionManager persistence compatibility", () => {
     });
     const beforeRows = readRows();
     const beforeManager = structuredClone(readManager());
+    const target = manager.getSessionTarget();
+    assert(target, "Expected persisted session target");
+    const beforeTarget = Object.fromEntries(
+      Reflect.ownKeys(target).map((key) => [key, structuredClone(Reflect.get(target, key))]),
+    );
     database.db.exec(`CREATE TRIGGER reject_tail_rewrite BEFORE INSERT ON transcript_events
           BEGIN SELECT RAISE(ABORT, 'tail rewrite failed'); END;`);
     const rewrite = () =>
@@ -204,7 +207,8 @@ describe("SessionManager persistence compatibility", () => {
 
     await expect(rewrite()).rejects.toThrow();
     expect(readRows()).toEqual(beforeRows);
-    expect(readManager()).toEqual(beforeManager);
+    expect(structuredClone(readManager())).toEqual(beforeManager);
+    expect(manager.getSessionTarget()).toEqual(beforeTarget);
 
     database.db.exec("DROP TRIGGER reject_tail_rewrite");
     await expect(rewrite()).resolves.toBe(1);
@@ -244,19 +248,6 @@ describe("SessionManager persistence compatibility", () => {
   });
 });
 
-it("keeps file fixture appends and rewrites readable after an unterminated record", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-compat-");
-  const file = path.join(dir, "unterminated.jsonl");
-  await fs.writeFile(file, JSON.stringify(header("unterminated", dir)));
-  const manager = openFileBackedSessionManagerForTest(file, dir);
-  manager.appendMessage(makeUserMessage("appended", 1));
-  expect(openFileBackedSessionManagerForTest(file, dir).buildSessionContext().messages).toEqual([
-    expect.objectContaining({ content: "appended", role: "user" }),
-  ]);
-  expect(manager.removeTrailingEntries((entry) => entry.type === "message")).toBe(1);
-  expect(openFileBackedSessionManagerForTest(file, dir).buildSessionContext().messages).toEqual([]);
-});
-
 async function userSession() {
   const { dir, scope } = createScope("user-replay");
   await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
@@ -290,36 +281,36 @@ function expectSingleUser(events: unknown[], key: string) {
 }
 
 describe("SessionManager user idempotency", () => {
-  it.each([
-    { kind: "subagent-completion-direct", adopts: true },
-    { kind: "channel-final", adopts: false },
-    { kind: undefined, adopts: false },
-  ] as const)("keyed replay behind a $kind mirror (adopts: $adopts)", async ({ kind, adopts }) => {
-    const { dir, scope, user, persist } = await userSession();
-    await persist("wake-user", user);
-    expect(
-      await appendAssistantMessageToSessionTranscript({
-        ...scope,
-        text: "Synthetic child result",
-        idempotencyKey: "announce:child:text-direct",
-        ...(kind ? { deliveryMirror: { kind } } : {}),
-      }),
-    ).toMatchObject({ ok: true });
-    const manager = await SessionManager.openBoundedAsync(scope, { cwd: dir, ...replayLimits });
-    if (adopts) {
-      expect(await manager.appendMessageAsync(user)).toBe("wake-user");
-      expect(manager.appendMessage(user)).toBe("wake-user");
-    } else {
-      // Unmarked historical mirrors and ordinary final replies still close turns.
-      await expect(manager.appendMessageAsync(user)).rejects.toThrow(
-        "Session transcript keyed user is outside the current turn",
+  it.each(["subagent-completion-direct", "channel-final", undefined] as const)(
+    "acknowledges keyed replay behind a %s mirror without changing the turn",
+    async (kind) => {
+      const { dir, scope, user, persist } = await userSession();
+      await persist("wake-user", user);
+      expect(
+        await appendAssistantMessageToSessionTranscript({
+          ...scope,
+          text: "Synthetic child result",
+          idempotencyKey: "announce:child:text-direct",
+          ...(kind ? { deliveryMirror: { kind } } : {}),
+        }),
+      ).toMatchObject({ ok: true });
+      const manager = await SessionManager.openBoundedAsync(scope, { cwd: dir, ...replayLimits });
+      const tail = manager.getAppendParentId();
+      expect(await manager.appendMessageWithTranscriptAnchorAsync(user)).toMatchObject({
+        entryId: "wake-user",
+        appended: false,
+      });
+      expect(manager.appendMessageWithTranscriptAnchor(user)).toMatchObject({
+        entryId: "wake-user",
+        appended: false,
+      });
+      expect(() => manager.appendMessage({ ...user, content: "Different input" })).toThrow(
+        "conflicts with the admitted message",
       );
-      expect(() => manager.appendMessage(user)).toThrow(
-        "Session transcript keyed user is outside the current turn",
-      );
-    }
-    expectSingleUser(await loadTranscriptEvents(scope), user.idempotencyKey);
-  });
+      expect(manager.getAppendParentId()).toBe(tail);
+      expectSingleUser(await loadTranscriptEvents(scope), user.idempotencyKey);
+    },
+  );
 
   it("allows an explicitly caller-checked keyed user append", () => {
     const manager = SessionManager.inMemory();
@@ -331,7 +322,7 @@ describe("SessionManager user idempotency", () => {
     expect(manager.appendMessage(message, { idempotencyLookup: "caller-checked" })).not.toBe(first);
   });
 
-  it("rejects a keyed user collision behind an excluded assistant", async () => {
+  it("acknowledges a keyed user replay behind an excluded assistant", async () => {
     const { dir, scope, user, persist } = await userSession();
     const excluded = { ...user, excludeFromContext: true };
     await persist("pre-persisted-user", excluded);
@@ -341,9 +332,10 @@ describe("SessionManager user idempotency", () => {
       "pre-persisted-user",
     );
     const manager = SessionManager.openBounded(scope, { cwd: dir, ...replayLimits });
-    expect(() => manager.appendMessage(excluded)).toThrow(
-      "Session transcript keyed user is outside the current turn",
-    );
+    expect(manager.appendMessageWithTranscriptAnchor(excluded)).toMatchObject({
+      entryId: "pre-persisted-user",
+      appended: false,
+    });
     expect(manager.getAppendParentId()).toBe("persisted-assistant");
     expect(manager.resolveCurrentTurnEntryId(() => true)).toBe("persisted-assistant");
     expectSingleUser(await loadTranscriptEvents(scope), user.idempotencyKey);

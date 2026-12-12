@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from "vitest";
+import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { attachEmbeddedMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
-import { copyInternalToolResultState } from "./runtime/internal-hooks.js";
 import {
   createSourceReplyBatchCompletion,
   ToolSourceReplyCell,
@@ -33,7 +33,7 @@ function expectCompletion(
   directFinal = false,
   input = inputA,
 ) {
-  expect(owner.complete(results, directFinal, input)).toBe(expected);
+  expect(owner.complete(results, directFinal, input).delivered).toBe(expected);
 }
 const waiting = (cell: ToolSourceReplyCell, input = inputA) => cell.attach({}, "waiting", input);
 const settled = (cell: ToolSourceReplyCell, input = inputA) => cell.attach({}, "completed", input);

@@ -51,12 +51,29 @@ const source: BoardSnapshot = {
   ],
 };
 
+const boardSnapshot = (overrides: Partial<BoardSnapshot> = {}): BoardSnapshot => ({
+  ...structuredClone(source),
+  ...overrides,
+});
+const tabs = (count: number, title: (index: number) => string, id = (i: number) => `tab-${i}`) =>
+  Array.from({ length: count }, (_, position) => ({
+    tabId: id(position),
+    title: title(position),
+    position,
+    chatDock: "right" as const,
+  }));
+
+async function updateSnapshot(view: OpenClawBoardView, overrides: Partial<BoardSnapshot>) {
+  view.snapshot = boardSnapshot(overrides);
+  await settle(view);
+}
+
 async function mount(
-  applyOps = vi.fn(async () => undefined),
+  applyOps = vi.fn(async (): Promise<void> => undefined),
   parent: HTMLElement = document.body,
 ): Promise<OpenClawBoardView> {
   const view = document.createElement("openclaw-board-view");
-  view.snapshot = structuredClone(source);
+  view.snapshot = boardSnapshot();
   view.activeTabId = "main";
   view.widgetFrameUrl = () => "about:blank";
   view.callbacks = { applyOps, grant: vi.fn(async () => undefined), selectTab: vi.fn() };
@@ -104,11 +121,9 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     const view = await mount(undefined, parent);
     expect(parent.scrollTop).toBe(0);
 
-    view.snapshot = {
-      ...structuredClone(source),
+    await updateSnapshot(view, {
       tabs: [...source.tabs, { tabId: "later", title: "Later", position: 2, chatDock: "right" }],
-    };
-    await view.updateComplete;
+    });
     expect(parent.scrollTop).toBe(0);
   });
 
@@ -116,21 +131,15 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     const { page } = await import("vitest/browser");
     const view = await mount();
     view.style.width = "340px";
-    view.snapshot = {
-      ...structuredClone(source),
-      tabs: Array.from({ length: 8 }, (_, index) => ({
-        tabId: `tab-${index}`,
-        title: `Research area ${index + 1}`,
-        position: index,
-        chatDock: "right" as const,
-      })),
+    view.snapshot = boardSnapshot({
+      tabs: tabs(8, (index) => `Research area ${index + 1}`),
       widgets: [],
-    };
+    });
     view.activeTabId = "tab-0";
     view.callbacks = { ...view.callbacks!, selectTab: (tabId) => (view.activeTabId = tabId) };
     await view.updateComplete;
     const track = view.querySelector<HTMLElement>(".board-tabs__track")!;
-    expect(track.scrollWidth).toBeGreaterThan(track.clientWidth);
+    await vi.waitFor(() => expect(track.scrollWidth).toBe(track.clientWidth));
     const trigger = view.querySelector<HTMLButtonElement>(".board-tabs__overflow-trigger")!;
     await page.elementLocator(trigger).click();
     await page.getByRole("menuitem", { name: "Research area 8", exact: true }).click();
@@ -154,6 +163,34 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
       expect(restored).not.toBe(track);
       expectSelectedTabVisible(view, restored);
     });
+  });
+
+  it("refits dashboard tabs when the board lane or labels change", async () => {
+    const view = await mount();
+    view.style.width = "1000px";
+    const short = tabs(9, (index) => `Region ${index + 1}`);
+    view.activeTabId = "tab-0";
+    await updateSnapshot(view, { tabs: short });
+    const labels = () => [...view.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent);
+    const allLabels = short.map((tab) => tab.title);
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels));
+
+    view.style.width = "260px";
+    await vi.waitFor(() => expect(labels().length).toBeLessThan(6));
+    view.style.width = "1000px";
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels));
+
+    const long = { ...short[1]!, title: "A very long dashboard tab title. ".repeat(12).trim() };
+    await updateSnapshot(view, { tabs: [short[0]!, long, ...short.slice(2)] });
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels.filter((_, index) => index !== 1)));
+    view.querySelector<HTMLButtonElement>(".board-tabs__overflow-trigger")!.focus();
+    await updateSnapshot(view, { tabs: short.filter((_, index) => index !== 1) });
+    await vi.waitFor(() => {
+      expect(view.querySelector(".board-tabs__overflow-trigger")).toBeNull();
+      expect(document.activeElement).toBe(view.querySelector('[aria-selected="true"]'));
+    });
+    await updateSnapshot(view, { tabs: short });
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels));
   });
 
   it.each(["switch", "move"])("retains loaded widget state during %s", async (action) => {
@@ -265,8 +302,9 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     },
   );
 
-  it("moves a narrow card onto the visible target's logical position", async () => {
-    const applyOps = vi.fn(async () => undefined);
+  it("holds a narrow card at its drop target until a newer snapshot arrives", async () => {
+    const saving = createDeferred();
+    const applyOps = vi.fn(() => saving.promise);
     const view = await mount(applyOps);
     view.style.width = "354px";
     const cards = [...view.querySelectorAll<HTMLElement>(".board-widget")];
@@ -278,6 +316,15 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     await vi.waitFor(() =>
       expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_move", name: "second", position: 0 }]),
     );
+    const firstIsAbove = () =>
+      cards[0]!.getBoundingClientRect().top < cards[1]!.getBoundingClientRect().top;
+    await vi.waitFor(() => expect(firstIsAbove()).toBe(false));
+    expect(view.querySelector(".board-widget--dragging")).toBeNull();
+    await updateSnapshot(view, { revision: 2 });
+    expect(firstIsAbove()).toBe(true);
+    saving.resolve();
+    await settle(view);
+    expect(firstIsAbove()).toBe(true);
   });
 
   // Chrome must stay revealed while focus is anywhere inside the cell (menu
@@ -312,33 +359,54 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     expect(getComputedStyle(bar).visibility, revealState).toBe("hidden");
   }
 
-  it("reveals widget chrome while the widget has focus", async () => {
-    const view = await mount();
-    view.style.width = "1200px";
-    const sink = focusSink();
-    const widget = view.querySelector<HTMLElement>('[data-test-id="board-widget"]');
-    const bar = widget!.querySelector<HTMLElement>(".board-widget__bar");
+  it.each([240, 320, 594])(
+    "reveals responsive chrome on a %ipx widget without covering its content",
+    async (width) => {
+      const view = await mount();
+      view.style.width = `${width * 4 + BOARD_GRID_GAP * 3}px`;
+      view.snapshot = {
+        ...structuredClone(source),
+        widgets: source.widgets.map((widget) => ({ ...widget, sizeW: 3 })),
+      };
+      await settle(view);
+      const sink = focusSink();
+      const widget = view.querySelector<HTMLElement>('[data-test-id="board-widget"]');
+      const bar = widget!.querySelector<HTMLElement>(".board-widget__bar");
 
-    expect(getComputedStyle(bar!).visibility).toBe("hidden");
-    expect(
-      getComputedStyle(widget!.querySelector(".board-widget__resize-handle")!).visibility,
-    ).toBe("hidden");
-    widget!.focus();
-    expect(getComputedStyle(bar!).visibility).toBe("visible");
-    // Chrome is a compact centered pill, not a full-width strip: it must not
-    // stretch across the card, so widget-owned corner actions stay clear.
-    const barBounds = bar!.getBoundingClientRect();
-    const widgetBounds = widget!.getBoundingClientRect();
-    expect(barBounds.width).toBeLessThan(widgetBounds.width * 0.75);
-    expect(barBounds.left + barBounds.width / 2).toBeCloseTo(
-      widgetBounds.left + widgetBounds.width / 2,
-      0,
-    );
+      expect(getComputedStyle(bar!).visibility).toBe("hidden");
+      expect(
+        getComputedStyle(widget!.querySelector(".board-widget__resize-handle")!).visibility,
+      ).toBe("hidden");
+      widget!.focus();
+      expect(getComputedStyle(bar!).visibility).toBe("visible");
+      // Chrome is a compact centered pill, not a full-width strip: it must not
+      // stretch across the card, so widget-owned corner actions stay clear.
+      const barBounds = bar!.getBoundingClientRect();
+      const widgetBounds = widget!.getBoundingClientRect();
+      expect(barBounds.width).toBeLessThan(widgetBounds.width * 0.75);
+      if (width < 266) {
+        expect(barBounds.left).toBeCloseTo(widgetBounds.left + 8, 0);
+      } else {
+        expect(barBounds.left + barBounds.width / 2).toBeCloseTo(
+          widgetBounds.left + widgetBounds.width / 2,
+          0,
+        );
+      }
+      expect(getComputedStyle(widget!.querySelector(".board-widget__title")!).display).toBe(
+        width < 378 ? "none" : "block",
+      );
+      expect(
+        document.elementFromPoint(
+          widgetBounds.left + widgetBounds.width / 2,
+          widgetBounds.bottom - 25,
+        ),
+      ).toBe(widget!.querySelector("iframe"));
 
-    sink.focus();
-    expect(widget!.matches(":focus-within")).toBe(false);
-    await vi.waitFor(() => expectChromeHidden(widget!, bar!));
-  });
+      sink.focus();
+      expect(widget!.matches(":focus-within")).toBe(false);
+      await vi.waitFor(() => expectChromeHidden(widget!, bar!));
+    },
+  );
 
   it("scrolls a dense widget menu to Remove with End and activates it", async () => {
     const { userEvent } = await import("vitest/browser");
@@ -348,19 +416,15 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
       return undefined;
     });
     const view = await mount(applyOps);
-    view.snapshot = {
-      ...structuredClone(source),
-      tabs: Array.from({ length: 30 }, (_, index) => ({
-        tabId: index ? `tab-${index}` : "main",
-        title: index ? `Dashboard ${index + 1}` : "Main",
-        position: index,
-        chatDock: "right" as const,
-      })),
+    await updateSnapshot(view, {
+      tabs: tabs(
+        30,
+        (i) => (i ? `Dashboard ${i + 1}` : "Main"),
+        (i) => (i ? `tab-${i}` : "main"),
+      ),
       widgets: [source.widgets[0]!],
-    };
-    await view.updateComplete;
+    });
     const cell = view.querySelector("openclaw-board-widget-cell")!;
-    await cell.updateComplete;
     cell.querySelector<HTMLElement>(".board-widget")!.focus();
     await userEvent.click(cell.querySelector<HTMLButtonElement>(".board-widget__menu-trigger")!);
     const panel = cell.querySelector<HTMLElement>(".board-widget__menu-panel")!;
@@ -373,7 +437,8 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     const bounds = panel.getBoundingClientRect();
     const row = remove.getBoundingClientRect();
     expect(row.top).toBeGreaterThanOrEqual(bounds.top);
-    expect(row.bottom).toBeLessThanOrEqual(bounds.bottom);
+    // Native scrolling can round a fractional menu edge by less than one CSS pixel.
+    expect(row.bottom).toBeLessThanOrEqual(bounds.bottom + 1);
     expect(panel.scrollTop).toBeGreaterThan(0);
 
     await userEvent.keyboard("{Enter}");
@@ -404,14 +469,12 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
 
   it("grows an auto-height card from its frame message and reflows its neighbor", async () => {
     const view = await mount();
-    view.snapshot = {
-      ...structuredClone(source),
+    await updateSnapshot(view, {
       widgets: [
         { ...source.widgets[0]!, sizeW: 8 },
         { ...source.widgets[1]!, sizeW: 6, presentation: "frameless" },
       ],
-    };
-    await settle(view);
+    });
     const cells = [...view.querySelectorAll<HTMLElement>('[data-test-id="board-widget"]')];
     const first = cells[0]!;
     const second = cells[1]!;
@@ -448,6 +511,53 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     expect(getComputedStyle(second).borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
   });
 
+  it.each([
+    { width: 480, height: 634 },
+    { width: 354, height: 178 },
+  ])(
+    "fits a page dashboard inside a $width×$height side panel across expansion",
+    async ({ width, height }) => {
+      const host = document.createElement("div");
+      host.className = "sidebar-region sidebar-region--open";
+      host.style.width = `${width}px`;
+      const panel = document.createElement("div");
+      panel.dataset.region = "side";
+      const parent = document.createElement("div");
+      parent.className = "board-session-surface__board";
+      parent.style.height = `${height}px`;
+      panel.append(parent);
+      host.append(panel);
+      document.body.append(host);
+      const view = await mount(undefined, parent);
+      view.pageWidgetName = "first";
+      await updateSnapshot(view, {
+        tabs: [source.tabs[0]!],
+        widgets: [{ ...source.widgets[0]!, sizeW: 12, sizeH: 20, presentation: "full-bleed" }],
+      });
+      const frame = view.querySelector("iframe")!;
+
+      for (const expanded of [false, true, false]) {
+        host.classList.toggle("sidebar-region--expanded", expanded);
+        await vi.waitFor(() => {
+          const available = parent.getBoundingClientRect();
+          const bounds = frame.getBoundingClientRect();
+          expect(bounds.height).toBeGreaterThan(0);
+          expect(bounds.top).toBeGreaterThanOrEqual(available.top - 1);
+          expect(bounds.bottom).toBeLessThanOrEqual(available.bottom + 1);
+          expect(view.scrollHeight).toBeLessThanOrEqual(view.clientHeight + 1);
+        });
+        expect(view.querySelector("iframe")).toBe(frame);
+      }
+
+      // An ordinary grid still uses its saved rows rather than clipping its cards.
+      view.pageWidgetName = "";
+      await settle(view);
+      expect(view.scrollHeight).toBeGreaterThan(view.clientHeight);
+      expect(frame.getBoundingClientRect().height).toBeGreaterThan(height);
+      expect(view.querySelector("iframe")).toBe(frame);
+    },
+  );
+
   it.each(
     (["card", "full-bleed", "frameless"] as const).flatMap((presentation) => [
       { presentation, surface: "grid" },
@@ -468,14 +578,11 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
         document.body.append(host);
       }
       const view = await mount(undefined, focused ? parent : document.body);
-      view.snapshot = {
-        ...structuredClone(source),
+      await updateSnapshot(view, {
         ...(focused ? { tabs: [source.tabs[0]!] } : {}),
         widgets: [{ ...source.widgets[0]!, presentation, ...(focused ? { sizeW: 12 } : {}) }],
-      };
-      await view.updateComplete;
+      });
       const cell = view.querySelector("openclaw-board-widget-cell")!;
-      await cell.updateComplete;
       const frame = cell.querySelector("iframe")!;
       const initialHeight = frame.getBoundingClientRect().height;
       const reports: number[] = [];
@@ -545,14 +652,13 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     const view = await mount(applyOps);
 
     const other = await mount();
-    other.snapshot = {
-      ...structuredClone(source),
+    other.snapshot = boardSnapshot({
       tabs: [
         { tabId: "foreign-a", title: "Foreign A", position: 0, chatDock: "right" },
         { tabId: "foreign-b", title: "Foreign B", position: 1, chatDock: "right" },
       ],
       widgets: [],
-    };
+    });
     other.activeTabId = "foreign-a";
     await other.updateComplete;
 
@@ -579,11 +685,9 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     const applyOps = vi.fn(async () => undefined);
     const view = await mount(applyOps);
     view.style.width = `${width}px`;
-    view.snapshot = {
-      ...structuredClone(source),
+    await updateSnapshot(view, {
       widgets: source.widgets.map((widget) => ({ ...widget, sizeW: 12 })),
-    };
-    await settle(view);
+    });
     const handle = view.querySelector<HTMLElement>(".board-widget__drag-handle");
     pointer(handle!, "pointerdown", 61, 100, 100);
     await view.updateComplete;
@@ -599,13 +703,9 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
 
   it("keeps approval controls scrollable in a one-row widget", async () => {
     const view = await mount();
-    view.snapshot = {
-      ...structuredClone(source),
+    await updateSnapshot(view, {
       widgets: [{ ...source.widgets[0]!, sizeH: 1, grantState: "pending" }],
-    };
-    await view.updateComplete;
-    const cell = view.querySelector("openclaw-board-widget-cell");
-    await cell?.updateComplete;
+    });
     const body = view.querySelector<HTMLElement>(".board-widget__body--scrollable");
     const allow = view.querySelector<HTMLButtonElement>('[data-test-id="board-grant-allow"]');
     expect(getComputedStyle(body!).overflowY).toBe("auto");

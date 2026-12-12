@@ -2,7 +2,10 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
-import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
+import {
+  addSessionMember,
+  removeSessionMember,
+} from "../../config/sessions/session-sharing-store.native.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -11,6 +14,7 @@ import {
   rotateAgentRunRegistryLifecycleGeneration,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
 import { isSecretValueRegisteredForRedaction } from "../../logging/secret-redaction-registry.js";
 import * as secretsRuntimeState from "../../secrets/runtime-state.js";
 import {
@@ -27,6 +31,7 @@ import { abortChatRunById, registerChatAbortController } from "../chat-abort.js"
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { createChatRunState } from "../server-chat-state.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
@@ -82,7 +87,7 @@ function mockReferencedStoreSnapshot() {
   });
 }
 
-async function sharingFixture(others: "none" | "suggest" = "none") {
+async function sharingFixture(others: "none" | "suggest" | "invited" = "none") {
   const owner = ensureProfileForEmail("owner@example.test");
   const guest = ensureProfileForEmail("guest@example.test");
   const cfg: OpenClawConfig = {
@@ -114,7 +119,7 @@ async function sharingFixture(others: "none" | "suggest" = "none") {
     updatedAt: user.updatedAt,
   });
   const client = {
-    connect: { scopes: ["operator.questions"] },
+    connect: { scopes: ["operator.questions"], client: { id: "test" } },
     authenticatedUserProfile: profile(guest),
   } as GatewayClient;
   return { owner, guest, cfg, client, profile };
@@ -168,84 +173,142 @@ it("requires membership to resolve a suggest-capped guest question", async () =>
   });
 });
 
-it("scopes requested and resolved questions to operators allowed to see their session", async () => {
-  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-    const { owner, guest, cfg, profile: userProfile } = await sharingFixture();
-    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-    const viewer = ensureProfileForEmail("viewer@example.test");
-    setUserProfileRole(viewer.id, "viewer");
-    const makeQuestionClient = (
-      profile: ReturnType<typeof ensureProfileForEmail>,
-      connId: string,
-    ) => {
-      const socket = { bufferedAmount: 0, close: vi.fn(), readyState: 1, send: vi.fn() };
-      const client: GatewayWsClient = {
-        socket: socket as unknown as GatewayWsClient["socket"],
-        connect: {
-          role: "operator",
-          scopes: ["operator.questions"],
-        } as GatewayWsClient["connect"],
-        connId,
-        usesSharedGatewayAuth: false,
-        authenticatedUserProfile: userProfile(profile),
+it.each([
+  { others: "none", member: false, revoke: false },
+  { others: "invited", member: false, revoke: false },
+  { others: "invited", member: true, revoke: false },
+  { others: "invited", member: true, revoke: true },
+] as const)(
+  "scopes question reads and events to current membership ($others, member: $member, revoke: $revoke)",
+  async ({ others, member, revoke }) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const { owner, guest, cfg, profile: userProfile } = await sharingFixture(others);
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const scope = { agentId: "main", sessionKey: requestParams.sessionKey };
+      if (member) {
+        addSessionMember(scope, {
+          identityId: guest.id,
+          addedBy: owner.id,
+          expectedSessionId: "question-session",
+        });
+      }
+      const viewer = ensureProfileForEmail("viewer@example.test");
+      setUserProfileRole(viewer.id, "viewer");
+      const makeQuestionClient = (
+        profile: ReturnType<typeof ensureProfileForEmail>,
+        connId: string,
+      ) => {
+        const socket = { bufferedAmount: 0, close: vi.fn(), readyState: 1, send: vi.fn() };
+        const client: GatewayWsClient = {
+          socket: socket as unknown as GatewayWsClient["socket"],
+          connect: gatewayConnect(["operator.questions"]),
+          connId,
+          usesSharedGatewayAuth: false,
+          authenticatedUserProfile: userProfile(profile),
+        };
+        prepareGatewayRecipientProfile(client);
+        return { client, socket };
       };
-      prepareGatewayRecipientProfile(client);
-      return { client, socket };
-    };
-    const ownerClient = makeQuestionClient(owner, "question-owner");
-    const viewerClient = makeQuestionClient(viewer, "question-viewer");
-    const guestClient = makeQuestionClient(guest, "question-guest");
-    const projection = await createSessionRowProjection({ cfg });
-    onTestFinished(() => projection.dispose());
-    await projection.ensureMaterialized();
-    const gatewayBroadcaster = createGatewayBroadcaster({
-      clients: new GatewayClientRegistry([
-        ownerClient.client,
-        viewerClient.client,
-        guestClient.client,
-      ]),
-      canReceiveSessionEvent: createProjectedSessionEventPredicate(cfg, projection),
+      const ownerClient = makeQuestionClient(owner, "question-owner");
+      const viewerClient = makeQuestionClient(viewer, "question-viewer");
+      const guestClient = makeQuestionClient(guest, "question-guest");
+      const projection = await createSessionRowProjection({ cfg });
+      onTestFinished(() => projection.dispose());
+      await projection.ensureMaterialized();
+      const gatewayBroadcaster = createGatewayBroadcaster({
+        clients: new GatewayClientRegistry([
+          ownerClient.client,
+          viewerClient.client,
+          guestClient.client,
+        ]),
+        canReceiveSessionEvent: createProjectedSessionEventPredicate(cfg, projection),
+      });
+      broadcast.mockImplementation(gatewayBroadcaster.broadcast);
+
+      const request = await call("question.request", requestParams, {
+        cfg,
+        client: ownerClient.client,
+      });
+      const id = (request[1] as { id: string }).id;
+      const answers = { answers: { destination: ["Home"] } };
+      const sessionScope = {
+        sessionKeys: [requestParams.sessionKey],
+        agentId: "main",
+        ...publicationOptions,
+      };
+
+      expect(ownerClient.socket.send).toHaveBeenCalledTimes(1);
+      expect(viewerClient.socket.send).toHaveBeenCalledTimes(1);
+      expect(guestClient.socket.send).toHaveBeenCalledTimes(member ? 1 : 0);
+      expect(broadcast).toHaveBeenCalledWith(
+        "question.requested",
+        expect.objectContaining({ id, sessionKey: requestParams.sessionKey }),
+        sessionScope,
+      );
+
+      const guestOptions = { cfg, client: guestClient.client };
+      expect((await call("question.get", { id }, guestOptions))[0]).toBe(member);
+      expect((await call("question.list", {}, guestOptions))[1]).toMatchObject({
+        questions: member ? [expect.objectContaining({ id })] : [],
+      });
+      let waiting: ReturnType<typeof call> | undefined;
+      if (member) {
+        const entered = createDeferred();
+        const wait = manager.waitAnswer.bind(manager);
+        const observed = vi.spyOn(manager, "waitAnswer").mockImplementationOnce((...args) => {
+          const answer = wait(...args);
+          entered.resolve();
+          return answer;
+        });
+        waiting = call("question.waitAnswer", { id }, guestOptions);
+        await Promise.race([entered.promise, waiting]);
+        expect(observed).toHaveBeenCalledOnce();
+        observed.mockRestore();
+        if (revoke) {
+          removeSessionMember(scope, guest.id, undefined, "question-session");
+        }
+      } else {
+        expect(await call("question.waitAnswer", { id }, guestOptions)).toMatchObject([
+          false,
+          undefined,
+          { details: { reason: "QUESTION_NOT_FOUND" } },
+        ]);
+      }
+      await call("question.resolve", { id, answers }, { cfg, client: ownerClient.client });
+      if (waiting) {
+        expect(await waiting).toMatchObject(
+          revoke
+            ? [false, undefined, { details: { reason: "QUESTION_NOT_FOUND" } }]
+            : [true, { status: "answered", answers }, undefined],
+        );
+      }
+      await manager.drain();
+
+      expect(broadcast).toHaveBeenCalledWith(
+        "question.resolved",
+        { id, status: "answered", answers },
+        sessionScope,
+      );
+      expect(ownerClient.socket.send).toHaveBeenCalledTimes(2);
+      expect(viewerClient.socket.send).toHaveBeenCalledTimes(2);
+      expect(guestClient.socket.send).toHaveBeenCalledTimes(member ? (revoke ? 1 : 2) : 0);
     });
-    broadcast.mockImplementation(gatewayBroadcaster.broadcast);
-
-    const request = await call("question.request", requestParams, {
-      cfg,
-      client: ownerClient.client,
-    });
-    const id = (request[1] as { id: string }).id;
-    const answers = { answers: { destination: ["Home"] } };
-    const sessionScope = {
-      sessionKeys: [requestParams.sessionKey],
-      agentId: "main",
-      ...publicationOptions,
-    };
-
-    expect(ownerClient.socket.send).toHaveBeenCalledTimes(1);
-    expect(viewerClient.socket.send).toHaveBeenCalledTimes(1);
-    expect(guestClient.socket.send).not.toHaveBeenCalled();
-    expect(broadcast).toHaveBeenCalledWith(
-      "question.requested",
-      expect.objectContaining({ id, sessionKey: requestParams.sessionKey }),
-      sessionScope,
-    );
-
-    await call("question.resolve", { id, answers }, { cfg, client: ownerClient.client });
-    await manager.drain();
-
-    expect(broadcast).toHaveBeenCalledWith(
-      "question.resolved",
-      { id, status: "answered", answers },
-      sessionScope,
-    );
-    expect(ownerClient.socket.send).toHaveBeenCalledTimes(2);
-    expect(viewerClient.socket.send).toHaveBeenCalledTimes(2);
-    expect(guestClient.socket.send).not.toHaveBeenCalled();
-  });
-});
+  },
+);
 
 const credentialUrl = new URL("https://example.test/connect");
 credentialUrl.username = "fixture-user";
 credentialUrl.password = "fixture-password";
+
+it("keeps a form readable by clients with the original closed question schema", async () => {
+  const message = "Move the draft to the trash?";
+  await call("question.request", { ...requestParams, id: "file", message });
+  const [, result] = await call("question.get", { id: "file" });
+  expect(result).toMatchObject({
+    question: { questions: [{ question: "Move the draft to the trash?\n\nWhere next?" }] },
+  });
+  expect(result).not.toHaveProperty("question.message");
+});
 
 it.each([
   ["script", "javascript:alert(1)"],
@@ -450,7 +513,7 @@ it.each(["release", "replacement", "rotation", "abort"] as const)(
                 broadcast: vi.fn(),
                 nodeSendToSession: vi.fn(),
               },
-              { runId: requestParams.runId, sessionKey: requestParams.sessionKey },
+              { diagnosticReason: "rpc", runId: requestParams.runId },
             ),
           ).toEqual({ aborted: true });
         } finally {
@@ -474,7 +537,7 @@ it.each(["release", "replacement", "rotation", "abort"] as const)(
         await manager.drain();
         expect(broadcast).toHaveBeenCalledWith(
           "question.resolved",
-          { id, status: "cancelled" },
+          { id, status: "cancelled", resolvedBy: "requester-inactive" },
           publicationOptions,
         );
         expect(
@@ -567,7 +630,7 @@ it("diverts operator-entered credentials into the store and exposes only a store
     await manager.drain();
     expect(broadcast).toHaveBeenCalledWith(
       "question.resolved",
-      { id, status: "answered", answers: safeAnswers },
+      { id, status: "answered", answers: safeAnswers, resolvedBy: "control-ui" },
       publicationOptions,
     );
     expect(JSON.stringify([resolved, manager.get(id), broadcast.mock.calls])).not.toContain(value);
@@ -575,12 +638,51 @@ it("diverts operator-entered credentials into the store and exposes only a store
   });
 });
 
-it("uses operator-edited hosts and keeps invalid store submissions pending for retry", async () => {
+it("saves a started credential answer whose access policy fails only its live assertion", async () => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    setRuntimeConfigSnapshot({});
+    const id = await requestSecretQuestion();
+    // Admitted at request start; the policy now fails its assertion without aborting its signal.
+    // That loss applies on the connection's next request, not to this started answer.
+    const client = {
+      connect: { client: { displayName: "Trusted Operator" }, scopes: ["operator.questions"] },
+    } as GatewayClient;
+    client.internal = {
+      operatorAccessAuthority: {
+        signal: new AbortController().signal,
+        assertCurrent: () => {
+          throw new GatewayOperatorAccessDeniedError("grant-revoked");
+        },
+      },
+    };
+    const safeAnswers = { answers: { secret_value: ["stored"] } };
+    expect(
+      await call(
+        "question.resolve",
+        { id, answers: { answers: { secret_value: ["test-secret-value-started-answer"] } } },
+        { client },
+      ),
+    ).toEqual([true, { status: "answered", answers: safeAnswers }, undefined]);
+    expect(await listSecretStoreEntries({ scope: { kind: "team" } })).toMatchObject([
+      { name: "SERVICE_API_KEY", kind: "secret" },
+    ]);
+  });
+});
+
+it("rejects invalid hosts before accessing an unavailable store and accepts a corrected retry", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (ctx) => {
     setRuntimeConfigSnapshot({});
     const id = await requestSecretQuestion();
     const value = "test-secret-value-retry-123";
     const answers = { answers: { secret_value: [value] } };
+    const write = vi.spyOn(storeWriteService, "write").mockImplementation((input) =>
+      writeSecretStoreEntry({
+        ...input,
+        scope: { kind: "team" },
+        // A directory cannot be opened as a SQLite database.
+        database: { path: ctx.root },
+      }),
+    );
 
     const invalid = await call("question.resolve", {
       id,
@@ -592,13 +694,15 @@ it("uses operator-edited hosts and keeps invalid store submissions pending for r
       undefined,
       { code: "INVALID_REQUEST", message: expect.stringContaining("wildcard") },
     ]);
+    expect(write).not.toHaveBeenCalled();
     expect(manager.get(id)?.status).toBe("pending");
     expect(isSecretValueRegisteredForRedaction(value)).toBe(true);
 
+    write.mockRestore();
     const retried = await call("question.resolve", {
       id,
       answers,
-      secretStoreAllowedHosts: ["replacement.example.test"],
+      secretStoreAllowedHosts: [" Replacement.Example.Test ", "replacement.example.test"],
     });
     expect(retried[0]).toBe(true);
     expect((await listSecretStoreEntries({ scope: { kind: "team" } }))[0]).toMatchObject({
@@ -654,11 +758,10 @@ it("rejects masked env requests while preserving ordinary question host validati
     ).toMatchObject(invalidRequest);
     expect(manager.get(ordinaryId)?.status).toBe("pending");
     const id = await requestSecretQuestion();
-    expect(await call("question.resolve", { id, cancel: true })).toEqual([
-      true,
-      { status: "cancelled" },
-      undefined,
-    ]);
+    expect(
+      await call("question.resolve", { id, cancel: true, resolvedBy: "chat-composer-replacement" }),
+    ).toEqual([true, { status: "cancelled" }, undefined]);
+    expect(manager.get(id)).not.toHaveProperty("resolvedBy");
   });
 });
 

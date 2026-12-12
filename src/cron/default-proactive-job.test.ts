@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { loseFirstCronMutationReply } from "../../test/helpers/cron/runtime-mutation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -6,7 +6,7 @@ import {
   writeConfigMachineStateInDatabase,
 } from "../state/config-machine-state-write.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
-import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { expectNoMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createDefaultProactiveJob,
@@ -29,6 +29,10 @@ const config: OpenClawConfig = {
   },
 };
 
+const provision = (agent = "main", cfg = config, cadenceMs = 60_000) =>
+  provisionDefaultProactiveJob(cfg, agent, { cadenceMs });
+const readJobs = async (storePath: string) => (await loadCronJobsStore(storePath)).jobs;
+
 it("invalidates retained summaries when provisioning commits but its reply is lost", async () => {
   await withOpenClawTestState({ label: "proactive-provision-lost-reply" }, async (state) => {
     const storePath = state.statePath("selected", "jobs.json");
@@ -37,9 +41,7 @@ it("invalidates retained summaries when provisioning commits but its reply is lo
     const before = getCronJobsStoreRevision(storePath);
     const dropped = loseFirstCronMutationReply("cron.provisionDefaultProactive");
     try {
-      await expect(
-        provisionDefaultProactiveJob(config, "main", { cadenceMs: 60_000 }),
-      ).rejects.toThrow();
+      await expect(provision()).rejects.toThrow();
       expect(dropped.wasDropped()).toBe(true);
       const after = getCronJobsStoreRevision(storePath);
       expect(await readDefaultProactiveJobsAsync(storePath, ["main"])).toHaveLength(1);
@@ -54,50 +56,47 @@ it("provisions only the ambient owner once in the selected partition without hos
   await withOpenClawTestState({ label: "proactive-provision" }, async (state) => {
     const storePath = state.statePath("selected", "jobs.json");
     writeConfigMachineState("cron.store", storePath);
-    const sql = observeMainThreadSql();
-    try {
+    await expectNoMainThreadSql(async () => {
       const before = getCronJobsStoreRevision(storePath);
       expect(
-        await provisionDefaultProactiveJob(
-          { agents: { ownership: "explicit", entries: { main: {}, helper: {} } } },
-          "main",
-          { cadenceMs: 60_000 },
-        ),
+        await provision("main", {
+          agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
+        }),
       ).toBeUndefined();
-      expect(
-        await provisionDefaultProactiveJob(config, "helper", { cadenceMs: 60_000 }),
-      ).toBeUndefined();
-      const job = await provisionDefaultProactiveJob(config, "main", { cadenceMs: 60_000 });
+      expect(await provision("helper")).toBeUndefined();
+      const job = await provision();
+      assert.isDefined(job);
       expect(job).toMatchObject({
         agentId: "main",
-        enabled: true,
+        enabled: false,
         sessionTarget: "session:agent:main:main",
         schedule: { kind: "every", everyMs: 60_000 },
         payload: { kind: "agentTurn", skipIfScratchEmpty: true },
         delivery: { mode: "announce", target: "owner" },
       });
+      expect(job.state.nextRunAtMs).toBeUndefined();
       expect(getCronJobsStoreRevision(storePath)).toBeGreaterThan(before);
-      expect(await provisionDefaultProactiveJob(config, "main", { cadenceMs: 120_000 })).toEqual(
-        job,
-      );
-      expect((await loadCronJobsStore(storePath)).jobs).toEqual([job]);
+      expect(await provision("main", config, 120_000)).toEqual(job);
+      expect(await readJobs(storePath)).toEqual([job]);
       expect(await readDefaultProactiveJobReceiptsAsync(undefined, ["main", "helper"])).toEqual({
-        main: { jobId: job?.id, provisionedAtMs: job?.createdAtMs, phase: "complete" },
+        main: { jobId: job.id, provisionedAtMs: job.createdAtMs, phase: "complete" },
       });
       expect(await readDefaultProactiveJobsAsync(undefined, ["main"])).toEqual([job]);
 
-      await saveCronJobsStore(storePath, { version: 1, jobs: [] });
-      expect(
-        await provisionDefaultProactiveJob(config, "main", { cadenceMs: 60_000 }),
-      ).toBeUndefined();
-      expect((await loadCronJobsStore(storePath)).jobs).toEqual([]);
+      // A user can enable the check and create a separate job with the same name.
+      const enabled = { ...job, enabled: true };
+      const manual = { ...enabled, id: "manual-check" };
+      await saveCronJobsStore(storePath, { version: 1, jobs: [manual, enabled] });
+      expect(await provision()).toEqual(enabled);
+      expect(await readJobs(storePath)).toEqual([manual, enabled]);
+
+      await saveCronJobsStore(storePath, { version: 1, jobs: [manual] });
+      expect(await provision()).toBeUndefined();
+      expect(await readJobs(storePath)).toEqual([manual]);
       expect((await readDefaultProactiveJobReceiptsAsync(undefined, ["main"])).main?.jobId).toBe(
-        job?.id,
+        job.id,
       );
-      sql.expectIdle();
-    } finally {
-      sql.restore();
-    }
+    });
   });
 });
 
@@ -117,10 +116,8 @@ it.each([
           phase,
         });
       });
-      await expect(
-        provisionDefaultProactiveJob(config, "main", { cadenceMs: 60_000 }),
-      ).rejects.toThrow(expected);
-      expect((await loadCronJobsStore(storePath)).jobs).toEqual([]);
+      await expect(provision()).rejects.toThrow(expected);
+      expect(await readJobs(storePath)).toEqual([]);
     });
   },
 );
@@ -138,15 +135,9 @@ it("reports complete receipt jobs primary-first while excluding incomplete cutov
       recordConvertedProactiveJobInDatabase(db, storeKey, "main", converted.id);
       recordDefaultProactiveJobInDatabase(db, storeKey, "helper", pending.id, 3, "pending");
     });
-    const sql = observeMainThreadSql();
-    try {
-      expect(await readDefaultProactiveJobsAsync(undefined, ["main", "helper"])).toEqual([
-        primary,
-        converted,
-      ]);
-      sql.expectIdle();
-    } finally {
-      sql.restore();
-    }
+    await expectNoMainThreadSql(async () => {
+      const jobs = await readDefaultProactiveJobsAsync(undefined, ["main", "helper"]);
+      expect(jobs).toEqual([primary, converted]);
+    });
   });
 });

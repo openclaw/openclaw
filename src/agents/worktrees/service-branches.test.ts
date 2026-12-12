@@ -1,141 +1,47 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import * as gitExec from "../../infra/git-exec.js";
-import * as gitWorkerContext from "../../infra/git-worker-context.js";
-import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
-import {
-  CommandProcessCleanupError,
-  readCommandProcessFailure,
-  recordCommandProcessFailure,
-} from "../../process/exec-result.js";
-import * as execRunner from "../../process/exec-runner.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
-import {
-  InvalidWorktreeBaseRefError,
-  resolveWorktreeBase,
-  withWorktreeBasePreparation,
-  type WorktreeBasePreparation,
-} from "./base-ref.js";
+import { InvalidWorktreeBaseRefError, resolveWorktreeBase } from "./base-ref.js";
 import { readRepositoryBranches } from "./branches.runtime.js";
 import {
   createWorktreeCapacityStatfs,
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
-import { hasWorktreeUnknownOutcome } from "./errors.js";
-import { git, gitIdentity } from "./git-fixture.test-support.js";
+import { createWorktreeBranchGitFixture, git } from "./git-fixture.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
 
 const execFileAsync = promisify(execFile);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function trackBaseLookupCallers(repo: string, count: number) {
-  const current = new AsyncLocalStorage<number>();
-  const seen = new Set<number>();
-  const ready = createDeferred();
-  const observe = () => {
-    const caller = current.getStore();
-    if (caller !== undefined) {
-      seen.add(caller);
-      if (seen.size === count) {
-        ready.resolve();
-      }
-    }
-  };
-  const realpath = fs.realpath;
-  vi.spyOn(fs, "realpath").mockImplementation(async (...args) => {
-    const result = await realpath(...args);
-    if (result === repo) {
-      observe();
-    }
-    return result;
-  });
-  return {
-    ready: ready.promise,
-    run: <T>(index: number, run: () => T) => current.run(index, run),
-    observeCommand: (args: string[]) => {
-      // Uncoalesced implementations reach discovery without resolving a sharing key.
-      if (args[0] === "symbolic-ref" && args[1] === "--quiet") {
-        observe();
-      }
-    },
-  };
-}
-
 describe("ManagedWorktreeService branch discovery", () => {
   let root: string;
   let repo: string;
+  let createRemote: (mainCommit?: string) => Promise<string>;
+  let createChildCommit: (tree?: string, message?: string) => Promise<string>;
   let service: ManagedWorktreeService;
-
-  async function createRemote(mainCommit?: string) {
-    const remote = path.join(root, "remote.git");
-    await git(root, "clone", "--bare", repo, remote);
-    if (mainCommit) {
-      await git(remote, "update-ref", "refs/heads/main", mainCommit);
-    }
-    await git(repo, "remote", "add", "origin", remote);
-    return remote;
-  }
-
-  async function createChildCommit(tree = "HEAD^{tree}", message = "remote update") {
-    return await git(repo, "commit-tree", tree, "-p", "HEAD", "-m", message);
-  }
-
-  function admitBranchSuggestionCache() {
-    vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue("test-env");
-  }
-
-  async function expectWarmBranchAdmission(
-    checkout: string,
-    resetCommands?: () => void,
-    readBranches = readRepositoryBranches,
-  ) {
-    if (readBranches === readRepositoryBranches) {
-      admitBranchSuggestionCache();
-    }
-    const first = await readBranches(checkout, { includeRepositoryStatus: true });
-    expect(first.repositoryStatus).toBe("git");
-    resetCommands?.();
-    expect(await readBranches(checkout, { includeRepositoryStatus: true })).toEqual(first);
-  }
-
-  function expireBranchSuggestions() {
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
-  }
 
   beforeEach(async () => {
     root = tempDirs.make("openclaw-worktree-branches-", await fs.realpath(os.tmpdir()));
+    // Keep inherited command-line config out of the repository fixtures.
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", undefined);
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global.gitconfig"));
-    const template = path.join(root, "git-template");
-    repo = path.join(root, "repo");
-    await fs.mkdir(path.join(template, "hooks"), { recursive: true });
-    await fs.mkdir(repo);
-    await git(repo, "init", "-b", "main", `--template=${template}`);
-    await git(repo, "config", "user.name", "OpenClaw Test");
-    await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-    await fs.writeFile(path.join(repo, "README.md"), "base\n");
-    await git(repo, "add", "README.md");
-    await git(repo, "commit", "-m", "initial");
+    ({ repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root));
     setRuntimeConfigSnapshot({});
     service = new ManagedWorktreeService({
       env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") },
@@ -144,220 +50,13 @@ describe("ManagedWorktreeService branch discovery", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    syncBuiltinESMExports();
     vi.unstubAllEnvs();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
     clearRuntimeConfigSnapshot();
     await fs.rm(root, { recursive: true, force: true });
   });
-
-  it("coalesces default discovery and refreshes settled refs after their freshness window", async ({
-    signal,
-  }) => {
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    const remote = await createRemote();
-    const head = await git(repo, "rev-parse", "HEAD");
-    const nested = path.join(repo, "nested");
-    await fs.mkdir(nested);
-    const callers = 40;
-    const admission = trackBaseLookupCallers(repo, callers);
-    const release = createDeferred();
-    const execute = gitExec.executeGitCommand;
-    let discoveries = 0;
-    let fetches = 0;
-    vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-      admission.observeCommand(args);
-      if (args[0] === "ls-remote" && ++discoveries === 1) {
-        await release.promise;
-      }
-      if (args[0] === "fetch") {
-        fetches++;
-      }
-      return await execute(cwd, args, options);
-    });
-    const pending = Array.from({ length: callers }, (_, index) =>
-      admission.run(index, () => resolveWorktreeBase(index % 2 ? `${nested}${path.sep}..` : repo)),
-    );
-    try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          admission.ready,
-          Promise.all(pending),
-          "base lookup did not reach every caller",
-        ),
-        signal,
-      );
-      release.resolve();
-      expect(await Promise.all(pending)).toMatchObject(
-        Array.from({ length: callers }, () => ({
-          commit: head,
-          gitOperand: "refs/remotes/origin/main",
-          recordRef: "origin/main",
-          fetchSucceeded: true,
-        })),
-      );
-      expect({ discoveries, fetches }).toEqual({ discoveries: 1, fetches: 1 });
-      await expect(resolveWorktreeBase(repo, "main")).resolves.toMatchObject({ commit: head });
-      expect({ discoveries, fetches }).toEqual({ discoveries: 1, fetches: 1 });
-
-      const next = await git(
-        remote,
-        ...gitIdentity,
-        "commit-tree",
-        "HEAD^{tree}",
-        "-p",
-        "HEAD",
-        "-m",
-        "next default",
-      );
-      await git(remote, "update-ref", "refs/heads/next", next);
-      await git(remote, "symbolic-ref", "HEAD", "refs/heads/next");
-      clock.mockReturnValue(now + 30_000);
-      await expect(resolveWorktreeBase(repo)).resolves.toMatchObject({
-        commit: next,
-        recordRef: "origin/next",
-      });
-      expect({ discoveries, fetches }).toEqual({ discoveries: 2, fetches: 2 });
-      expect(await git(repo, "rev-parse", "main")).toBe(head);
-    } finally {
-      release.resolve();
-      await Promise.allSettled(pending);
-    }
-  });
-
-  it("closes an unused base preparation without allowing later Git effects", async () => {
-    let expired: WorktreeBasePreparation | undefined;
-    const execute = vi.spyOn(gitExec, "executeGitCommand");
-    await withWorktreeBasePreparation(
-      { repoRoot: repo, commonDir: path.join(repo, ".git") },
-      async (resolve) => {
-        expired = resolve;
-      },
-    );
-    await expect(expired!({})).rejects.toThrow("Worktree base preparation is closed");
-    expect(execute).not.toHaveBeenCalled();
-  });
-
-  it.for([
-    ...["aborted", "revoked"].flatMap((mode) =>
-      [
-        "settled",
-        "uncertain-result",
-        "uncertain-error",
-        "uncertain-metadata",
-        "outcome-unknown",
-      ].map((outcome) => ({ mode, outcome })),
-    ),
-    { mode: "active", outcome: "uncertain-result" },
-  ])(
-    "settles shared default fetching after its owner is $mode ($outcome)",
-    async ({ mode, outcome }, { signal }) => {
-      await createRemote();
-      const entered = createDeferred();
-      const joined = createDeferred();
-      const release = createDeferred();
-      const controller = new AbortController();
-      const failure = new Error("default lookup authority ended");
-      const uncertain =
-        outcome === "uncertain-metadata"
-          ? recordCommandProcessFailure(new Error("fetch process settlement failed"), {
-              pid: 123,
-              code: null,
-              cleanup: "uncertain",
-              termination: "signal",
-            })
-          : outcome === "outcome-unknown"
-            ? new SqliteWorkerError("fetch owner outcome unknown", "outcome-unknown")
-            : new CommandProcessCleanupError();
-      let revoked = false;
-      const assertCurrent = () => {
-        if (revoked) {
-          throw failure;
-        }
-      };
-      const execute = gitExec.executeGitCommand;
-      let discoveries = 0;
-      let fetches = 0;
-      vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-        if (args[0] === "ls-remote") {
-          discoveries++;
-        }
-        if (args[0] === "fetch" && ++fetches === 1) {
-          entered.resolve();
-          await release.promise;
-          if (outcome === "uncertain-result") {
-            return {
-              stdout: "",
-              stderr: "",
-              code: null,
-              signal: null,
-              killed: false,
-              termination: "signal",
-              cleanup: "uncertain",
-              timeoutMs: options?.timeoutMs ?? 60_000,
-            };
-          }
-          if (outcome !== "settled") {
-            throw uncertain;
-          }
-        }
-        return await execute(cwd, args, options);
-      });
-      const first = resolveWorktreeBase(repo, undefined, controller.signal, assertCurrent);
-      const firstResult = first.catch((error: unknown) => error);
-      let second: ReturnType<typeof resolveWorktreeBase> | undefined;
-      let secondResult: Promise<unknown> | undefined;
-      try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, first, "first fetch did not start"),
-          signal,
-        );
-        second = withWorktreeBasePreparation(
-          { repoRoot: repo, commonDir: path.join(repo, ".git") },
-          (resolve) => {
-            joined.resolve();
-            return resolve({});
-          },
-        );
-        secondResult = second.catch((error: unknown) => error);
-        await withinTest(
-          awaitGateBeforeSettlement(joined.promise, second, "second lookup did not join"),
-          signal,
-        );
-        if (mode === "aborted") {
-          controller.abort(failure);
-        } else if (mode === "revoked") {
-          revoked = true;
-        }
-        release.resolve();
-        const [firstOutcome, secondOutcome] = await withinTest(
-          Promise.all([firstResult, secondResult]),
-          signal,
-        );
-        if (outcome === "settled") {
-          expect(firstOutcome).toBe(failure);
-          expect(secondOutcome).toBe(failure);
-          expect({ discoveries, fetches }).toEqual({ discoveries: 1, fetches: 1 });
-        } else {
-          expect(hasWorktreeUnknownOutcome(firstOutcome)).toBe(true);
-          expect(hasWorktreeUnknownOutcome(secondOutcome)).toBe(true);
-          if (outcome === "uncertain-metadata") {
-            expect(firstOutcome).toMatchObject({ cause: uncertain });
-            expect(readCommandProcessFailure(firstOutcome)).toEqual(
-              readCommandProcessFailure(uncertain),
-            );
-          } else if (outcome !== "uncertain-result") {
-            expect(firstOutcome).toBe(uncertain);
-          }
-          expect({ discoveries, fetches }).toEqual({ discoveries: 1, fetches: 1 });
-        }
-      } finally {
-        release.resolve();
-        await Promise.allSettled([firstResult, secondResult]);
-      }
-    },
-  );
 
   it.each([
     { offline: false, dirty: false, switching: false },
@@ -380,10 +79,12 @@ describe("ManagedWorktreeService branch discovery", () => {
       await git(repo, "remote", "set-head", "origin", "-a");
       await git(remote, "update-ref", "refs/heads/main", remoteHead, localHead);
 
+      // Explicit refs other than origin's default branch resolve locally without fetching.
+      await git(repo, "branch", "local-topic");
       const explicit = await service.create({
         repoRoot: repo,
         name: "local-base",
-        baseRef: "main",
+        baseRef: "local-topic",
       });
       expect(await git(explicit.path, "rev-parse", "HEAD")).toBe(localHead);
       expect(await git(repo, "rev-parse", "origin/main")).toBe(localHead);
@@ -445,6 +146,50 @@ describe("ManagedWorktreeService branch discovery", () => {
         }
       } finally {
         logs.cleanup();
+      }
+    },
+  );
+
+  it.each(["idle", "unreadable", "dirty"])(
+    "checks linked reservations only for eligible checkouts (%s)",
+    async (kind) => {
+      const localHead = await git(repo, "rev-parse", "HEAD");
+      const remoteHead = await createChildCommit();
+      await createRemote(remoteHead);
+      const linked = path.join(root, "idle-linked");
+      await git(repo, "worktree", "add", "--detach", linked);
+      const gitDir = await git(linked, "rev-parse", "--absolute-git-dir");
+      if (kind === "unreadable") {
+        // A directory produces EISDIR, which must not be treated as an absent reservation.
+        await fs.mkdir(path.join(gitDir, "BISECT_START"));
+      }
+      if (kind === "dirty") {
+        await fs.writeFile(path.join(repo, "README.md"), "local work\n");
+      }
+      const directories = vi.spyOn(fs, "readdir");
+      const reads = vi.spyOn(fs, "readFile");
+      const selected = await resolveWorktreeBase(
+        repo,
+        undefined,
+        undefined,
+        undefined,
+        "fast-forward",
+      );
+      expect(selected.commit).toBe(remoteHead);
+      expect(await git(repo, "rev-parse", "main")).toBe(kind === "idle" ? remoteHead : localHead);
+      if (kind === "unreadable") {
+        expect(selected.warning).toContain("Git worktree operation state could not be checked");
+      } else if (kind === "dirty") {
+        expect(directories.mock.calls.map(([directory]) => directory)).not.toContain(
+          path.dirname(gitDir),
+        );
+      } else {
+        expect(selected.warning).toBeUndefined();
+        expect(
+          reads.mock.calls.filter(
+            ([file]) => typeof file === "string" && file.startsWith(`${gitDir}${path.sep}`),
+          ),
+        ).toHaveLength(0);
       }
     },
   );
@@ -553,7 +298,7 @@ describe("ManagedWorktreeService branch discovery", () => {
     },
   );
 
-  it.each(["primary", "main", "unrelated", "update-refs", "attached-update-refs"])(
+  it.each(["primary", "main", "apply", "unrelated", "update-refs", "attached-update-refs"])(
     "only retains the default branch reserved by a rebase (%s)",
     async (kind) => {
       const linked = kind !== "primary";
@@ -571,7 +316,7 @@ describe("ManagedWorktreeService branch discovery", () => {
       const rebasing = linked ? path.join(root, "rebasing") : repo;
       if (linked) {
         await git(repo, "worktree", "add", "--force", rebasing, "main");
-        if (kind !== "main") {
+        if (kind !== "main" && kind !== "apply") {
           await git(rebasing, "switch", "-c", "topic");
         }
       }
@@ -584,7 +329,15 @@ describe("ManagedWorktreeService branch discovery", () => {
         await git(rebasing, "commit", "-m", "topic tip");
       }
       await expect(
-        git(rebasing, "rebase", ...(updateRefs ? ["--update-refs"] : []), "onto"),
+        git(
+          rebasing,
+          "-c",
+          "sequence.editor=true",
+          "rebase",
+          kind === "apply" ? "--apply" : "--interactive",
+          ...(updateRefs ? ["--update-refs"] : []),
+          "onto",
+        ),
       ).rejects.toMatchObject({ code: 1 });
       if (updateRefs) {
         const gitDir = await git(rebasing, "rev-parse", "--absolute-git-dir");
@@ -601,13 +354,21 @@ describe("ManagedWorktreeService branch discovery", () => {
       const pausedStatus = await git(rebasing, "status", "--porcelain");
       expect(pausedStatus).toContain("UU README.md");
 
-      const created = await service.create({ repoRoot: repo, name: "during-rebase" });
-      expect(await git(created.path, "rev-parse", "HEAD")).toBe(remoteHead);
-      expect(await git(repo, "rev-parse", "main")).toBe(
-        kind === "unrelated" ? remoteHead : localHead,
-      );
-      expect(await git(rebasing, "rev-parse", "HEAD")).toBe(pausedHead);
-      expect(await git(rebasing, "status", "--porcelain")).toBe(pausedStatus);
+      const logs = createWarnLogCapture("worktree-base-busy");
+      try {
+        const created = await service.create({ repoRoot: repo, name: "during-rebase" });
+        expect(await git(created.path, "rev-parse", "HEAD")).toBe(remoteHead);
+        expect(await git(repo, "rev-parse", "main")).toBe(
+          kind === "unrelated" ? remoteHead : localHead,
+        );
+        expect(await git(rebasing, "rev-parse", "HEAD")).toBe(pausedHead);
+        expect(await git(rebasing, "status", "--porcelain")).toBe(pausedStatus);
+        if (linked && kind !== "unrelated") {
+          expect(await logs.findText("Local default retained")).toContain("reserving it");
+        }
+      } finally {
+        logs.cleanup();
+      }
     },
   );
 
@@ -637,6 +398,11 @@ describe("ManagedWorktreeService branch discovery", () => {
       expect(selected.commit).toBe(remoteHead);
       expect(await git(repo, "rev-parse", "main")).toBe(branch === "main" ? localHead : remoteHead);
       expect(await git(linked, "rev-parse", "HEAD")).toBe(pausedHead);
+      if (branch === "main") {
+        expect(selected.warning).toContain("Local default retained");
+      } else {
+        expect(selected.warning).toBeUndefined();
+      }
     },
   );
 
@@ -717,39 +483,26 @@ describe("ManagedWorktreeService branch discovery", () => {
     },
   );
 
-  it("reuses branch suggestions until expiry, then observes loose, packed, tag, and HEAD changes", async () => {
-    admitBranchSuggestionCache();
+  it("observes loose, packed, tag, and HEAD changes during discovery", async () => {
     const linked = path.join(root, "linked");
     await git(repo, "worktree", "add", "-b", "tasks/selected", linked, "HEAD");
-    const run = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
     const first = await readRepositoryBranches(linked);
     expect(first.headBranch).toBe("tasks/selected");
-    run.mockClear();
-    expect(await readRepositoryBranches(linked)).toEqual(first);
-    expect(run).toHaveBeenCalledTimes(0);
 
     await git(repo, "branch", "tasks/added");
-    expect((await readRepositoryBranches(linked)).branches).not.toContainEqual({
-      name: "tasks/added",
-      kind: "local",
-    });
-    expireBranchSuggestions();
     expect((await readRepositoryBranches(linked)).branches).toContainEqual({
       name: "tasks/added",
       kind: "local",
     });
     await git(repo, "pack-refs", "--all", "--prune");
     await git(repo, "branch", "-d", "tasks/added");
-    expireBranchSuggestions();
     expect((await readRepositoryBranches(linked)).branches).not.toContainEqual({
       name: "tasks/added",
       kind: "local",
     });
     await git(repo, "tag", "tasks/selected");
-    expireBranchSuggestions();
     expect((await readRepositoryBranches(linked)).headBranch).toBe("heads/tasks/selected");
     await git(linked, "switch", "--detach");
-    expireBranchSuggestions();
     expect((await readRepositoryBranches(linked)).headBranch).toBeUndefined();
     expect((await readRepositoryBranches(repo)).headBranch).toBe("main");
 
@@ -761,20 +514,18 @@ describe("ManagedWorktreeService branch discovery", () => {
         fs.writeFile(path.join(refs, String(index).padStart(4, "0")), `${commit}\n`),
       ),
     );
-    expireBranchSuggestions();
-    const fleet = await readRepositoryBranches(repo);
-    run.mockClear();
-    expect(await readRepositoryBranches(repo)).toEqual(fleet);
-    expect(run).toHaveBeenCalledTimes(0);
+    expect((await readRepositoryBranches(repo)).branches).toContainEqual({
+      name: "fleet/0000",
+      kind: "local",
+    });
     await fs.unlink(path.join(refs, "0000"));
-    expireBranchSuggestions();
     expect((await readRepositoryBranches(repo)).branches).not.toContainEqual({
       name: "fleet/0000",
       kind: "local",
     });
   });
 
-  it("reuses inventories with more than 1,024 pack metadata files and refreshes expired suggestions", async () => {
+  it("discovers branches with more than 1,024 pack metadata files", async () => {
     const packs = path.join(repo, ".git", "objects", "pack");
     await fs.mkdir(packs, { recursive: true });
     // Git ignores keep markers during discovery.
@@ -783,11 +534,8 @@ describe("ManagedWorktreeService branch discovery", () => {
         fs.writeFile(path.join(packs, `pack-${index}.keep`), "synthetic keep marker\n"),
       ),
     );
-    const run = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
-    await expectWarmBranchAdmission(repo, () => run.mockClear());
-    expect(run).toHaveBeenCalledTimes(0);
+    expect((await readRepositoryBranches(repo)).headBranch).toBe("main");
     await git(repo, "branch", "new-branch");
-    expireBranchSuggestions();
     expect((await readRepositoryBranches(repo)).branches).toContainEqual({
       name: "new-branch",
       kind: "local",
@@ -811,15 +559,12 @@ describe("ManagedWorktreeService branch discovery", () => {
       if (damage.startsWith("corrupt")) {
         await fs.chmod(object, 0o600);
       }
-      const run = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
-      await expectWarmBranchAdmission(repo, () => run.mockClear());
-      expect(run).toHaveBeenCalledTimes(0);
+      expect((await readRepositoryBranches(repo)).headBranch).toBe("main");
       if (damage.startsWith("missing")) {
         await fs.unlink(object);
       } else {
         await fs.writeFile(object, Buffer.alloc((await fs.stat(object)).size));
       }
-      expireBranchSuggestions();
 
       await expect(
         readRepositoryBranches(repo, { includeRepositoryStatus: true }),
@@ -852,15 +597,12 @@ describe("ManagedWorktreeService branch discovery", () => {
         source === "environment"
           ? service.listRepositoryBranches.bind(service)
           : readRepositoryBranches;
-      await expectWarmBranchAdmission(repo, undefined, readBranches);
+      expect((await readBranches(repo)).headBranch).toBe("main");
       if (source === "environment") {
         config = path.join(root, "redirected.gitconfig");
         vi.stubEnv("GIT_CONFIG_GLOBAL", config);
       }
       await fs.writeFile(config, "[malformed\n");
-      if (source !== "environment") {
-        expireBranchSuggestions();
-      }
       expect(await readBranches(repo, { includeRepositoryStatus: true })).toEqual({
         branches: [],
         repositoryStatus: "unavailable",
@@ -876,10 +618,12 @@ describe("ManagedWorktreeService branch discovery", () => {
     await git(root, "clone", "--shared", "--no-checkout", repo, alternate);
     await fs.writeFile(path.join(repo, ".git", "HEAD"), `${tag}\n`);
     for (const checkout of [repo, alternate]) {
-      await expectWarmBranchAdmission(checkout);
+      expect(
+        (await readRepositoryBranches(checkout, { includeRepositoryStatus: true }))
+          .repositoryStatus,
+      ).toBe("git");
     }
     await fs.unlink(path.join(repo, ".git", "objects", head.slice(0, 2), head.slice(2)));
-    expireBranchSuggestions();
     for (const checkout of [repo, alternate]) {
       expect(await readRepositoryBranches(checkout, { includeRepositoryStatus: true })).toEqual({
         branches: [],
@@ -931,13 +675,6 @@ describe("ManagedWorktreeService branch discovery", () => {
         kind: "local",
       })),
     ]);
-    const run = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
-    expect(await service.listRepositoryBranches(repo, { includeRepositoryStatus: true })).toEqual(
-      result,
-    );
-    expect(run).toHaveBeenCalledTimes(0);
-    run.mockRestore();
-
     const baseRef = `origin/overflow-${String(2_999).padStart(80, "0")}`;
     expect(result.branches.some((branch) => branch.name === baseRef)).toBe(false);
     const worktree = await service.create({ repoRoot: repo, name: "unlisted-base", baseRef });

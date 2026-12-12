@@ -28,6 +28,7 @@ import {
   isRpcSourceActive,
   isRpcSourceQueued,
   listRpcSourceEntries,
+  listRpcSourceEntriesForTarget,
   listRpcSourceEntriesForSession as sessionSources,
   requestRpcSourceCancellation as cancelSource,
   setRpcSourceProjectSessionActive as setProjectedActive,
@@ -40,13 +41,11 @@ import { rpcSourceTesting } from "./session-lifecycle-admission.test-support.js"
 const storeScope = "/synthetic/rpc-source-contracts/sessions.db";
 const sessionKey = "agent:main:rpc-sources";
 const sessionId = "rpc-source-session";
-function registration(
+const registration = (
   runId: string,
   target: ReturnType<typeof captureSessionTarget>,
   scope = { sessionKey, sessionId },
-) {
-  return { runId, ...scope, timeoutMs: 1, target };
-}
+) => ({ runId, ...scope, timeoutMs: 1, target });
 afterEach(() => {
   controllerTesting.resetSessionControllerForTest();
   vi.useRealTimers();
@@ -86,15 +85,13 @@ function runSource(ref: RpcSourceRef, run: Parameters<typeof withSessionTurn>[1]
   );
 }
 
-function state(ref: RpcSourceRef) {
-  return {
-    active: isRpcSourceActive(ref),
-    projected: projectedActive(ref),
-    queued: isRpcSourceQueued(ref),
-    aborted: ref.input.abortSignal.aborted,
-    startedAt: startedAt(ref),
-  };
-}
+const state = (ref: RpcSourceRef) => ({
+  active: isRpcSourceActive(ref),
+  projected: projectedActive(ref),
+  queued: isRpcSourceQueued(ref),
+  aborted: ref.input.abortSignal.aborted,
+  startedAt: startedAt(ref),
+});
 const settle = (...sources: ReturnType<typeof reserve>[]) =>
   Promise.all(sources.map(({ entry }) => sourceSettlement(entry.input)));
 
@@ -146,7 +143,7 @@ it("cancels the exact claimed operation but retains retry custody until its prod
     expect(signal.aborted).toBe(true);
   });
   await started.promise;
-  expect(cancelSource(source.entry)).toBe(true);
+  expect(cancelSource(source.entry, undefined)).toBe(true);
   expect(isRpcSourceActive(source.entry)).toBe(false);
   source.cleanup();
   expect(rpcSourceTesting.get("active-source")).toBe(source.entry);
@@ -172,7 +169,7 @@ it("keeps byte-exact spaced protocol IDs distinct during cancellation and duplic
   const plain = reserve("run");
   const duplicate = registerSource(registration(" run ", spaced.target));
   expect(duplicate.registered).toBe(false);
-  expect(cancelSource(spaced.entry)).toBe(true);
+  expect(cancelSource(spaced.entry, undefined)).toBe(true);
   expect(plain.entry.input.abortSignal.aborted).toBe(false);
   spaced.cleanup();
   expect([...rpcSourceTesting].map(([runId]) => runId)).toEqual(["run"]);
@@ -244,6 +241,25 @@ it("keeps protocol IDs unique while selecting independent physical targets", () 
   second.cleanup();
 });
 
+it("selects a chat's sources from a reader that holds the physical store path", () => {
+  const source = reserve("physical-reader-run");
+  const physicalStore = "/synthetic/rpc-source-contracts/openclaw-agent.sqlite";
+  // The controller captured the store locator; the reader's topology maps it to the database.
+  const physicalPaths = (locator: string) => (locator === storeScope ? [physicalStore] : [locator]);
+  const reader = (store: string, agentId: string) =>
+    captureSessionTarget({ storeScope: store, physicalPaths, sessionKey, agentId });
+
+  expect(gatewaySource("physical-reader-run", undefined, reader(physicalStore, "main"))).toBe(
+    source.entry,
+  );
+  expect(listRpcSourceEntriesForTarget(reader(physicalStore, "main"))).toEqual([
+    ["physical-reader-run", source.entry],
+  ]);
+  expect(listRpcSourceEntriesForTarget(reader(physicalStore, "other"))).toEqual([]);
+  expect(listRpcSourceEntriesForTarget(reader("/synthetic/other.sqlite", "main"))).toEqual([]);
+  source.cleanup();
+});
+
 it("keeps duplicate and reserved registrations inside their captured Gateway scope", () => {
   const resolveOuter: GatewayContextResolver = () => undefined;
   const resolveInner: GatewayContextResolver = () => undefined;
@@ -309,7 +325,7 @@ it("retains collected siblings as retry identities after retiring cancellation u
     return run;
   });
   for (const source of originals) {
-    expect(cancelSource(source.entry)).toBe(false);
+    expect(cancelSource(source.entry, undefined)).toBe(false);
     expect(state(source.entry)).toMatchObject({ aborted: false, queued: false });
     expect(rpcSourceTesting.get(source.entry.input.protocolRunId!)).toBe(source.entry);
   }

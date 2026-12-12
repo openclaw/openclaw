@@ -1,7 +1,9 @@
 import "../../test/dom.setup.ts";
 import { createComponent, render } from "@solidjs/web";
-import { createRoot, flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { AgentAvatar } from "../../components/host-components.tsx";
+import { workboardTestHost } from "../../test/host.setup.ts";
 import { workboardPopoverRef } from "./view-popover.ts";
 import { SessionStatus } from "./view-session-status.tsx";
 
@@ -11,7 +13,55 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("keeps closed status rows unregistered and shares dismissal only for open or pending rows", () => {
+it("updates an avatar only when its agent or label changes and disposes its host handle", () => {
+  let setProps!: (value: { agentId: string; label: string }) => void;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const mount = vi.mocked(workboardTestHost().host.components.mountAgentAvatar);
+  const dispose = render(() => {
+    const [props, updateProps] = createSignal({ agentId: "writer", label: "Writer" });
+    setProps = updateProps;
+    return createComponent(AgentAvatar, {
+      get agentId() {
+        return props().agentId;
+      },
+      get label() {
+        return props().label;
+      },
+    });
+  }, container);
+  flush();
+  expect(mount).toHaveBeenCalledTimes(1);
+  const handle = mount.mock.results[0]!.value;
+  try {
+    expect(container.querySelector("[data-test-agent-avatar]")).not.toBeNull();
+    setProps({ agentId: "writer", label: "Writer" });
+    flush();
+    expect(handle.update).not.toHaveBeenCalled();
+
+    setProps({ agentId: "writer", label: "Writer renamed" });
+    flush();
+    expect(handle.update).toHaveBeenCalledExactlyOnceWith({
+      agentId: "writer",
+      label: "Writer renamed",
+    });
+
+    setProps({ agentId: "reader", label: "Writer renamed" });
+    flush();
+    expect(handle.update).toHaveBeenCalledTimes(2);
+    expect(handle.update).toHaveBeenLastCalledWith({
+      agentId: "reader",
+      label: "Writer renamed",
+    });
+    expect(mount).toHaveBeenCalledTimes(1);
+  } finally {
+    dispose();
+  }
+  expect(handle.dispose).toHaveBeenCalledTimes(1);
+  expect(container.childElementCount).toBe(0);
+});
+
+it("keeps hovered status rows closed and shares dismissal only for open rows", () => {
   vi.useFakeTimers();
   const add = vi.spyOn(document, "addEventListener");
   const remove = vi.spyOn(document, "removeEventListener");
@@ -53,14 +103,7 @@ it("keeps closed status rows unregistered and shares dismissal only for open or 
     vi.spyOn(panels[0]!, "hidePopover").mockImplementation(() => {});
     vi.spyOn(panels[1]!, "hidePopover").mockImplementation(() => {});
     triggers[0]!.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
-    expect(active()).toBe(3);
-    document.body.dispatchEvent(new Event("scroll", { bubbles: true, composed: true }));
-    vi.advanceTimersByTime(350);
-    expect(firstShow).not.toHaveBeenCalled();
-    expect(active()).toBe(0);
-    triggers[0]!.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
-    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, composed: true }));
-    vi.advanceTimersByTime(350);
+    vi.runAllTimers();
     expect(firstShow).not.toHaveBeenCalled();
     expect(active()).toBe(0);
     triggers[0]!.click();

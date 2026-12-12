@@ -57,7 +57,7 @@ export function defineSessionPlacementModuleBoundaryTests(
   };
   const popoverOpen = (locator: Locator) =>
     expect.poll(() => locator.evaluate((element) => element.matches(":popover-open")));
-  it("dispatches a cloud target before sending its first turn and shows placement", async () => {
+  it("queues the first cloud turn during dispatch and shows placement", async () => {
     const context = await suite.browser.newContext({
       locale: "en-US",
       serviceWorkers: "block",
@@ -160,7 +160,9 @@ export function defineSessionPlacementModuleBoundaryTests(
         "chat.send": { runId: "run-cloud-e2e", status: "started" },
       },
     });
-    const profileRequestCount = async () => (await gateway.getRequests("environments.list")).length;
+    const profiles = { projection: "profiles" };
+    const profileRequestCount = async () =>
+      (await gateway.getRequests("environments.list", profiles)).length;
 
     try {
       await page.goto(`${suite.server.baseUrl}new`);
@@ -177,7 +179,7 @@ export function defineSessionPlacementModuleBoundaryTests(
       await place.getByRole("button", { name: "aws", exact: true }).click();
       const trigger = page.locator("#new-session-where-trigger");
       await pollAttribute(trigger, "data-cloud-profile").toBe("aws");
-      await place.getByText("Machine", { exact: true }).waitFor();
+      await place.getByText("Device size", { exact: true }).waitFor();
       await place.locator('[data-value="machine:fast"]').click();
       await pollAttribute(trigger, "data-machine-class").toBe("fast");
       await pollLocatorText(trigger.locator(".new-session-page__trigger-label")).toBe("aws");
@@ -195,7 +197,9 @@ export function defineSessionPlacementModuleBoundaryTests(
       const currentCheckout = checkout.locator('[data-value="checkout"]');
       expect(await currentCheckout.isDisabled()).toBe(true);
       expect(await currentCheckout.getAttribute("aria-pressed")).toBe("false");
-      expect(await tooltipTitleText(currentCheckout)).toBe("Devices and cloud run in a worktree");
+      expect(await tooltipTitleText(currentCheckout)).toBe(
+        "Paired and cloud devices use a worktree",
+      );
       expect(await checkout.locator('[data-value="worktree"]').getAttribute("aria-pressed")).toBe(
         "true",
       );
@@ -245,7 +249,7 @@ export function defineSessionPlacementModuleBoundaryTests(
       await pollValue(baseRef).toBe("release");
       await pollLocatorText(checkoutLabel).toBe("From release");
       await baseRef.fill("main");
-      await pollLocatorText(checkoutNote).toContain("Syncs target-repo to the selected runner");
+      await pollLocatorText(checkoutNote).toContain("Syncs target-repo to the selected device");
       await page.keyboard.press("Escape");
       await popoverOpen(checkout).toBe(false);
 
@@ -257,7 +261,7 @@ export function defineSessionPlacementModuleBoundaryTests(
       await checkoutTrigger.click();
       await popoverOpen(checkout).toBe(true);
       await checkout.getByLabel("Name", { exact: true }).fill("cloud-e2e");
-      await pollLocatorText(checkoutNote).toContain("Syncs OpenClaw to the selected runner");
+      await pollLocatorText(checkoutNote).toContain("Syncs OpenClaw to the selected device");
       await page.keyboard.press("Escape");
 
       const message = "fix the cloud-only failure";
@@ -266,16 +270,20 @@ export function defineSessionPlacementModuleBoundaryTests(
       await pastePng(composer);
       await page.getByRole("img", { name: "pixel.png" }).waitFor();
       const startButton = page.getByRole("button", { name: "Start session" });
-      await gateway.deferNext("environments.list");
+      await gateway.deferNext("environments.list", profiles);
       const profileRequests = await profileRequestCount();
       await replaceGatewayClient(page);
       await expect.poll(profileRequestCount).toBeGreaterThan(profileRequests);
       await pollAttribute(trigger, "data-cloud-profile").toBe("aws");
       await pollDisabled(startButton).toBe(true);
-      await gateway.rejectDeferred("environments.list", {
-        code: "UNAVAILABLE",
-        message: "profile lookup unavailable",
-      });
+      await gateway.rejectDeferred(
+        "environments.list",
+        {
+          code: "UNAVAILABLE",
+          message: "profile lookup unavailable",
+        },
+        { match: profiles },
+      );
       await pollAttribute(trigger, "data-cloud-profile").toBe("aws");
       await pollDisabled(startButton).toBe(true);
       const failedProfileRequests = await profileRequestCount();
@@ -287,31 +295,35 @@ export function defineSessionPlacementModuleBoundaryTests(
         message: "profile catalog remains unavailable",
       };
       await gateway.setMethodResponse("environments.list", { __mockError: profileCatalogError });
-      await gateway.deferNext("environments.list");
+      await gateway.deferNext("environments.list", profiles);
       const requestsBeforePersistentFailure = await profileRequestCount();
       await gateway.emitGatewayEvent("node.runnerInventory.changed");
       await gateway.waitForRequest("environments.list", {
         after: requestsBeforePersistentFailure,
+        match: profiles,
       });
       await pollDisabled(startButton).toBe(true);
       // Hold each retry's deadline until the next deferred response is installed.
       await pauseVirtualClock(page);
-      await gateway.rejectDeferred("environments.list", profileCatalogError);
+      await gateway.rejectDeferred("environments.list", profileCatalogError, { match: profiles });
 
       // A recorded request is not a processed failure. Let the page settle and
       // schedule its next retry before advancing the clock.
       await pollDisabled(startButton).toBe(false);
       for (const delayMs of CLOUD_PROFILE_RETRY_DELAYS_MS) {
-        await gateway.deferNext("environments.list");
+        await gateway.deferNext("environments.list", profiles);
         const requestsBeforeRetry = await profileRequestCount();
         await page.clock.fastForward(delayMs + 1);
-        await gateway.waitForRequest("environments.list", { after: requestsBeforeRetry });
+        await gateway.waitForRequest("environments.list", {
+          after: requestsBeforeRetry,
+          match: profiles,
+        });
         await pollDisabled(startButton).toBe(true);
-        await gateway.rejectDeferred("environments.list", profileCatalogError);
+        await gateway.rejectDeferred("environments.list", profileCatalogError, { match: profiles });
         await pollDisabled(startButton).toBe(false);
       }
       await page.clock.resume();
-      expect(await gateway.getRequests("environments.list")).toHaveLength(
+      expect(await gateway.getRequests("environments.list", profiles)).toHaveLength(
         requestsBeforePersistentFailure + 1 + CLOUD_PROFILE_RETRY_DELAYS_MS.length,
       );
       await pollAttribute(trigger, "data-cloud-profile").toBe("aws");
@@ -365,7 +377,7 @@ export function defineSessionPlacementModuleBoundaryTests(
       await gateway.waitForRequest("sessions.describe", { match: { key: sessionKey } });
       await expect.poll(() => page.url()).toContain(controlUiSessionPath(sessionKey));
       await pollDisabled(page.locator(".agent-chat__composer-combobox textarea")).toBe(false);
-      await pollLocatorText(startupStatus).toContain("Provisioning environment…");
+      await pollLocatorText(startupStatus).toContain("Provisioning environment");
       const publishPlacement = async (
         state: "provisioning" | "syncing" | "starting",
         generation: number,
@@ -411,13 +423,14 @@ export function defineSessionPlacementModuleBoundaryTests(
       };
 
       const transitions = [
-        ["provisioning", 2, "Provisioning environment…"],
-        ["syncing", 3, "Preparing workspace…"],
-        ["starting", 4, "Starting…"],
+        ["provisioning", 2, "Provisioning environment"],
+        ["syncing", 3, "Preparing workspace"],
+        ["starting", 4, "Starting"],
       ] as const;
+      const send = await gateway.waitForRequest("chat.send");
       for (const [state, generation, label] of transitions) {
         await publishPlacement(state, generation, label);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       }
       await gateway.resolveDeferred("sessions.describe", undefined, {
         match: { key: sessionKey },
@@ -437,7 +450,7 @@ export function defineSessionPlacementModuleBoundaryTests(
         controlUiSessionPath(sessionKey),
       );
       await expect.poll(() => page.url()).toContain(controlUiSessionPath(sessionKey));
-      await pollLocatorText(startupStatus).toContain("Starting…");
+      await pollLocatorText(startupStatus).toContain("Starting");
       expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
       expect(await gateway.getRequests("environments.destroy")).toHaveLength(0);
       expect(await gateway.getRequests("sessions.delete")).toHaveLength(0);
@@ -450,7 +463,7 @@ export function defineSessionPlacementModuleBoundaryTests(
       });
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       expect(await gateway.getRequests("sessions.delete")).toHaveLength(0);
-      const send = await gateway.waitForRequest("chat.send");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       expect(send.params).toMatchObject({
         sessionKey,
         sessionId: "session-cloud-e2e",
@@ -492,19 +505,29 @@ export function defineSessionPlacementModuleBoundaryTests(
       const localSessionRow = page.locator('[data-session-key="agent:cloud:local-e2e"]');
       await sessionRow.waitFor();
       await localSessionRow.waitFor();
-      const cloudPlacementBadge = sessionRow.locator('[data-placement-state="active"]');
-      await cloudPlacementBadge.waitFor();
+      const managedCloudBadge = sessionRow.locator(".session-row-badge--cloud");
+      await managedCloudBadge.waitFor();
+      expect(await managedCloudBadge.count()).toBe(1);
+      expect(await managedCloudBadge.getAttribute("data-placement-state")).toBe("active");
+      expect(await localSessionRow.locator(".session-row-badge--cloud").count()).toBe(0);
+      await localSessionRow.click({ button: "right" });
+      const sessionMenu = page.getByRole("menu", {
+        name: "Actions for Local session",
+        exact: true,
+      });
+      await sessionMenu.waitFor();
+      expect(await sessionMenu.getByRole("menuitem", { name: "Stop cloud device…" }).count()).toBe(
+        0,
+      );
+      await page.keyboard.press("Escape");
       await sessionRow.hover();
       await sessionRow.click({ button: "right" });
       const stopWorker = page
         .locator("openclaw-session-menu")
-        .getByRole("menuitem", { name: "Stop cloud worker…" });
+        .getByRole("menuitem", { name: "Stop cloud device…" });
       await stopWorker.waitFor();
-      expect(await localSessionRow.locator(".session-row-badge--cloud").count()).toBe(0);
-      expect(await cloudPlacementBadge.locator("circle").count()).toBe(1);
-      expect(await cloudPlacementBadge.locator("rect").count()).toBe(0);
       await stopWorker.click();
-      await (await waitForConfirmModal(page)).getByRole("button", { name: "Stop worker" }).click();
+      await (await waitForConfirmModal(page)).getByRole("button", { name: "Stop" }).click();
       const reclaim = await gateway.waitForRequest("sessions.reclaim");
       expect(reclaim.params).toEqual({ key: managedSessionKey, agentId: "cloud" });
       expect(await gateway.getRequests("environments.destroy")).toHaveLength(0);

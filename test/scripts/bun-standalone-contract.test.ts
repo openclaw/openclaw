@@ -24,11 +24,16 @@ function fixture() {
   return { root, runtime };
 }
 
+const retained = ["run", "interpreter", "password", "toml", "yaml", "json5", "jsonc"];
+const aotFlags = ["--aot", "--aot-allow-code-from-disk", `--trim-allow=${retained.join(",")}`];
+const aotCompileOptions = { allowCodeFromDisk: true, trim: { allow: retained } };
+
 describe("standalone build interface", () => {
   it.each<[string[], string, string[], Record<string, unknown>]>([
     [[], "jit", [], {}],
     [["--bytecode"], "bytecode", ["--bytecode"], {}],
-    [["--compile-aot"], "aot", ["--aot"], {}],
+    [["--compile-aot"], "aot", aotFlags, { aotCompileOptions }],
+    [["--aot-source"], "aot", aotFlags, { source: true, aotCompileOptions }],
     [
       ["--plugins", "codex, slack,codex", "--bytecode"],
       "bytecode",
@@ -38,9 +43,10 @@ describe("standalone build interface", () => {
     [
       ["--compile-aot", "--support-output", "support"],
       "aot",
-      ["--aot"],
-      { supportOutputDirectory: "support" },
+      aotFlags,
+      { supportOutputDirectory: "support", aotCompileOptions },
     ],
+    [["--bytecode", "--plugins", "slack"], "bytecode", ["--bytecode"], { pluginIds: ["slack"] }],
   ])("parses standalone options %j", (flags, mode, compileFlags, extra) => {
     expect(parse(...flags)).toEqual({ outputDirectory: "out", mode, compileFlags, ...extra });
   });
@@ -50,6 +56,9 @@ describe("standalone build interface", () => {
     [["--plugins"], "--plugins"],
     [["--plugins", "codex,"], "--plugins"],
     [["--plugins", "codex", "--plugins", "slack"], "--plugins"],
+    [["--plugins", ""], "--plugins"],
+    [["--plugins", "--bytecode"], "--plugins"],
+    [["--unknown"], "at most one"],
     [["--support-output", "support"], "requires --compile-aot"],
     [["--aot-source", "--support-output", "support"], "requires --compile-aot"],
     [["--support-output", "support", "--aot-source"], "requires --compile-aot"],
@@ -62,60 +71,8 @@ describe("standalone build interface", () => {
   it("requires an output directory", () => {
     expect(() => parseStandaloneArguments([])).toThrow("Usage:");
   });
-  it("defaults to JIT and selects exactly one explicit compilation mode", () => {
-    expect(parseStandaloneArguments(["out"])).toEqual({
-      outputDirectory: "out",
-      mode: "jit",
-      compileFlags: [],
-    });
-    for (const [flag, mode] of Object.entries({
-      "--bytecode": "bytecode",
-      "--compile-aot": "aot",
-    })) {
-      const parsed = parseStandaloneArguments(["out", flag]);
-      if (parsed.help) {
-        throw new Error("A build mode must not request help");
-      }
-      expect(parsed.mode).toBe(mode);
-    }
-    expect(() => parseStandaloneArguments(["out", "--bytecode", "--compile-aot"])).toThrow(
-      "at most one",
-    );
-    expect(() => parseStandaloneArguments(["out", "--unknown"])).toThrow("at most one");
-    expect(() => parseStandaloneArguments([])).toThrow("Usage:");
-  });
-
-  it("limits type-mismatch logging to AOT and accepts either option order", () => {
-    for (const flags of [
-      ["--compile-aot", "--aot-log-type-mismatches"],
-      ["--aot-log-type-mismatches", "--compile-aot"],
-    ]) {
-      expect(parseStandaloneArguments(["out", ...flags])).toEqual({
-        outputDirectory: "out",
-        mode: "aot",
-        compileFlags: ["--aot", "--aot-log-type-mismatches"],
-        aotCompileOptions: { aotLogTypeMismatches: true },
-      });
-    }
-    expect(() => parseStandaloneArguments(["out", "--aot-log-type-mismatches"])).toThrow(
-      "requires --compile-aot",
-    );
-    expect(() =>
-      parseStandaloneArguments(["out", "--bytecode", "--aot-log-type-mismatches"]),
-    ).toThrow("requires --compile-aot");
-    expect(() =>
-      parseStandaloneArguments(["out", "--compile-aot", "--aot-type-errors=log"]),
-    ).toThrow("Unknown option");
-  });
 
   it("selects original TypeScript without changing the emitted-JavaScript AOT mode", () => {
-    expect(parseStandaloneArguments(["out", "--aot-source", "--aot-log-type-mismatches"])).toEqual({
-      outputDirectory: "out",
-      mode: "aot",
-      source: true,
-      compileFlags: ["--aot", "--aot-log-type-mismatches"],
-      aotCompileOptions: { aotLogTypeMismatches: true },
-    });
     expect(() => parseStandaloneArguments(["out", "--compile-aot", "--aot-source"])).toThrow(
       "at most one",
     );
@@ -131,7 +88,6 @@ describe("standalone build interface", () => {
         "--explain",
         "--explain=statistics",
         "--explain=trim",
-        "--trim",
         "--no-compile-function-source",
         "--disallow-code-generation-from-strings=strict",
         mode,
@@ -144,12 +100,16 @@ describe("standalone build interface", () => {
           "--explain",
           "--explain=statistics",
           "--explain=trim",
-          "--trim",
           "--no-compile-function-source",
           "--disallow-code-generation-from-strings=strict",
+          "--aot-allow-code-from-disk",
+          `--trim-allow=${retained.join(",")}`,
         ],
         aotCompileOptions: {
-          trim: { locales: ["en", "de"] },
+          trim: {
+            allow: retained,
+            locales: ["en", "de"],
+          },
           aotExplain: ["text", "statistics", "trim"],
           functionSource: false,
           disallowCodeGenerationFromStrings: "strict",
@@ -159,94 +119,40 @@ describe("standalone build interface", () => {
     },
   );
 
-  it("preserves the non-strict string-code policy and plain trimming", () => {
+  it.each(["--compile-aot", "--aot-source"])("retains the JIT on request with %s", (mode) => {
+    const allow = [...retained, "jit"];
     expect(
-      parseStandaloneArguments([
-        "out",
-        "--compile-aot",
-        "--trim",
-        "--disallow-code-generation-from-strings",
-      ]),
+      parse(mode, "--trim-allow", "jit", "--disallow-code-generation-from-strings"),
     ).toMatchObject({
-      aotCompileOptions: { trim: true, disallowCodeGenerationFromStrings: true },
+      compileFlags: expect.arrayContaining([`--trim-allow=${allow.join(",")}`]),
+      aotCompileOptions: { trim: { allow }, disallowCodeGenerationFromStrings: true },
     });
   });
 
-  it.each(["--compile-aot", "--aot-source"])(
-    "normalizes retained trim features with %s",
-    (mode) => {
-      for (const flags of [
-        ["--trim-allow", "run,jit,run", "--trim-locales=en,de"],
-        ["--trim-locales=en,de", "--trim-allow=jit,run"],
-        ["--trim", "--trim-allow=run", "--trim-allow=jit", "--trim-locales=en,de"],
-      ]) {
-        const parsed = parseStandaloneArguments(["out", mode, ...flags]);
-        expect(parsed).toMatchObject({
-          aotCompileOptions: { trim: { allow: ["run", "jit"], locales: ["en", "de"] } },
-        });
-        if (!parsed.help) {
-          expect(parsed.compileFlags.filter((flag) => flag.startsWith("--trim-allow="))).toEqual([
-            "--trim-allow=run,jit",
-          ]);
-        }
-      }
-      expect(parseStandaloneArguments(["out", mode, "--trim-allow=run"])).toMatchObject({
-        aotCompileOptions: { trim: { allow: ["run"] } },
-      });
-    },
-  );
-
   it.each([
-    ["--trim"],
     ["--explain"],
     ["--no-compile-function-source"],
     ["--disallow-code-generation-from-strings=strict"],
-    ["--bytecode", "--trim"],
-    ["--trim-allow=run"],
-    ["--bytecode", "--trim-allow=run,jit"],
+    ["--trim-allow=jit"],
+    ["--bytecode", "--trim-allow=jit"],
+    ["--bytecode", "--trim-locales=en"],
   ])("requires AOT for compiler options %j", (...flags) => {
     expect(() => parseStandaloneArguments(["out", ...flags])).toThrow("requires --compile-aot");
   });
 
   it.each([
-    ["--trim", "--trim"],
     ["--no-compile-function-source", "--no-compile-function-source"],
-    ["--aot-log-type-mismatches", "--aot-log-type-mismatches"],
     ["--disallow-code-generation-from-strings", "--disallow-code-generation-from-strings=strict"],
     ["--disallow-code-generation-from-strings=invalid"],
     ["--trim-locales"],
     ["--trim-locales=en,"],
-    ["--trim-locales=en"],
     ["--trim-allow"],
     ["--trim-allow="],
-    ["--trim-allow=run,"],
+    ["--trim-allow=run"],
     ["--trim-allow=ffi"],
     ["--explain="],
   ])("rejects incomplete or repeated AOT options %j", (...flags) => {
     expect(() => parseStandaloneArguments(["out", "--compile-aot", ...flags])).toThrow();
-  });
-
-  it("accepts one plugin list independently of the compilation mode", () => {
-    for (const flags of [
-      ["--plugins", "codex, slack,codex", "--bytecode"],
-      ["--bytecode", "--plugins", "codex,slack"],
-    ]) {
-      expect(parseStandaloneArguments(["out", ...flags])).toEqual({
-        outputDirectory: "out",
-        mode: "bytecode",
-        compileFlags: ["--bytecode"],
-        pluginIds: ["codex", "slack"],
-      });
-    }
-    for (const flags of [
-      ["--plugins"],
-      ["--plugins", ""],
-      ["--plugins", "codex,"],
-      ["--plugins", "--bytecode"],
-      ["--plugins", "codex", "--plugins", "slack"],
-    ]) {
-      expect(() => parseStandaloneArguments(["out", ...flags])).toThrow("--plugins");
-    }
   });
 
   it("refuses experimental AOT on a compiler without that capability", () => {
@@ -300,7 +206,7 @@ describe("standalone build interface", () => {
     const manifest = await createStandaloneManifest({
       outputRoot: root,
       mode: "jit",
-      bun: { version: "1.4.3", revision: "1.4.3+fixture", executableSha256: "a".repeat(64) },
+      bun: { version: "1.4.4", revision: "1.4.4+fixture", executableSha256: "a".repeat(64) },
       openclaw: { version: "2026.10.3", commit: "b".repeat(40) },
       embedded: { modules: 4, plugins: 1, workers: 2, inlineWorkers: 0 },
       plugins: { embedded: ["slack", "codex"], omitted: ["signal", "matrix"] },

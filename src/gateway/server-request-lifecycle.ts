@@ -9,6 +9,8 @@ import {
   GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS,
   GATEWAY_SUSPEND_UNAVAILABLE_REASON,
 } from "../../packages/gateway-protocol/src/restart-unavailable.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { isGatewaySuspendDrainActive } from "../infra/gateway-suspend-coordinator.js";
 import {
   getGatewayRestartDrainSignal,
   getGatewaySuspendAdmissionPhase,
@@ -46,15 +48,12 @@ export function runGatewayPendingWorkContinuation<T>(params: {
   if (!isRecord(params.requestParams)) {
     return null;
   }
+  const suspendDrainActive = isGatewaySuspendDrainActive();
+  if (params.admission !== "continuation" && !suspendDrainActive && !isGatewayRestartDraining()) {
+    return null;
+  }
   const request = params.requestParams;
   if (params.client?.connect.role === "node") {
-    if (
-      params.admission !== "continuation" &&
-      getGatewaySuspendAdmissionPhase() !== "draining" &&
-      !isGatewayRestartDraining()
-    ) {
-      return null;
-    }
     const invokeId =
       params.method === "node.invoke.progress"
         ? request.invokeId
@@ -73,7 +72,6 @@ export function runGatewayPendingWorkContinuation<T>(params: {
   }
   if (
     params.admission === "continuation" ||
-    (getGatewaySuspendAdmissionPhase() !== "draining" && !isGatewayRestartDraining()) ||
     params.client?.connect.role !== "operator" ||
     typeof request.id !== "string"
   ) {
@@ -84,6 +82,15 @@ export function runGatewayPendingWorkContinuation<T>(params: {
     return questionManager && canSelectQuestion(questionManager, request.id, params.client)
       ? questionManager.runPendingContinuation(request.id, params.run)
       : null;
+  }
+  if (params.method === "approval.get" && suspendDrainActive) {
+    // The CLI looks up the approval to learn its kind before sending the decision.
+    return (
+      params.context.execApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      params.context.pluginApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      params.context.systemAgentApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      null
+    );
   }
   const manager =
     params.method === "exec.approval.resolve"
@@ -130,8 +137,16 @@ export async function runWithGatewayObservationScope<T>(
   run: (retainRoot: () => void) => T | Promise<T>,
   requestSignals: (AbortSignal | undefined)[],
   cancelled: (error: ErrorShape) => T | Promise<T>,
+  timeoutMs?: number,
 ): Promise<T> {
   const work = new AsyncWorkScope();
+  const timeoutError =
+    timeoutMs === undefined ? undefined : new Error(`${method} timed out. Retry the request.`);
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => work.beginClose(timeoutError), timeoutMs);
+  timer?.unref?.();
   const rootHold: { release: (() => void) | null } = { release: null };
   // Authorization precedes admission; the envelope hands off its root before invoking work.
   const retainRoot = () => {
@@ -150,7 +165,9 @@ export async function runWithGatewayObservationScope<T>(
   }
   try {
     work.signal.throwIfAborted();
-    const result = await work.track(() => run(retainRoot));
+    const pending = work.track(() => run(retainRoot));
+    // Respond on the read deadline; retain custody below until accepted work settles.
+    const result = await (timer ? racePromiseWithAbortSignal(pending, work.signal) : pending);
     work.signal.throwIfAborted();
     return result;
   } catch (error) {
@@ -160,11 +177,18 @@ export async function runWithGatewayObservationScope<T>(
     return await cancelled(
       getGatewayRestartDrainSignal().aborted
         ? workAdmissionUnavailableError(method)
-        : errorShape(ErrorCodes.UNAVAILABLE, `${method} observation cancelled`, {
-            retryable: true,
-          }),
+        : errorShape(
+            ErrorCodes.UNAVAILABLE,
+            timeoutError && work.signal.reason === timeoutError
+              ? timeoutError.message
+              : `${method} observation cancelled`,
+            {
+              retryable: true,
+            },
+          ),
     );
   } finally {
+    clearTimeout(timer);
     signal.removeEventListener("abort", close);
     try {
       await work.drain();

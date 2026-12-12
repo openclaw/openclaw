@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AgentSelectionRequiredError, listAgentIds } from "../../agents/agent-scope-config.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   classifySessionKeyShape,
   normalizeAgentId,
@@ -38,10 +39,10 @@ import type {
   SessionTranscriptTurnPersistOptions,
   SessionTranscriptTurnPersistResult,
 } from "./session-accessor.types.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import {
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
-  withSessionActorStorage,
 } from "./session-actor-storage-binding.js";
 import { readRetainedSessionEntryFacts } from "./session-entry-read-facts.js";
 import { getSessionInputActor } from "./session-input-actor.js";
@@ -185,7 +186,7 @@ export async function persistSessionTranscriptTurn(
   ) {
     throw new Error("Awaited transcript preparation requires an expected session id");
   }
-  if (options.sessionLifecyclePatch || options.sessionTurnMutation || options.initialSessionEntry) {
+  if (options.sessionLifecyclePatch || options.initialSessionEntry) {
     throw new Error("Cannot mutate a session turn without an expected session id");
   }
   const fixedMessages =
@@ -213,7 +214,7 @@ export async function persistSessionTranscriptTurn(
   // rejection. Use the caller's session id (target.sessionId). Mirror-only
   // entries (from scope.sessionStore/scope.sessionEntry) and transcript-only
   // scopes (no entry) keep the legacy append — the guarded transaction
-  // requires a persisted row to validate. (#119221)
+  // requires a persisted row to validate.
   if (
     (target.resolveRuntimeTarget || target.selectedSessionId != null) &&
     target.storePath &&
@@ -369,6 +370,7 @@ async function persistExpectedSessionTranscriptTurn(
       return result;
     }
   }
+  using phase = observeDiagnosticsTimelinePhases("persist.transcript.target");
   const onCommittedSource = captureSessionTranscriptSourcePublication({
     ...scope,
     sessionId: expectedSessionId,
@@ -385,6 +387,7 @@ async function persistExpectedSessionTranscriptTurn(
     sessionKey: ownerScope.sessionKey,
     sessionTarget: ownerScope,
   });
+  phase.mark("persist.transcript.commit");
   const turn = await runWithOwnedSessionTranscriptWrite(
     {
       sessionFile: target.sessionKey,
@@ -420,7 +423,6 @@ async function persistExpectedSessionTranscriptTurn(
           onMessageCommitted: options.onMessageCommitted,
           onCommittedSource,
           sessionLifecyclePatch: options.sessionLifecyclePatch,
-          sessionTurnMutation: options.sessionTurnMutation,
           sessionFile: target.sessionKey!,
           touchSessionEntry: options.touchSessionEntry,
         },
@@ -442,6 +444,7 @@ async function persistExpectedSessionTranscriptTurn(
 
   // The requested key remains the caller's live update route; the resolved
   // target above is the distinct physical SQLite owner.
+  phase.mark("persist.transcript.publication");
   await publishTranscriptTurnUpdate({
     target:
       requestedSessionKey === target.sessionKey
@@ -458,7 +461,6 @@ async function persistExpectedSessionTranscriptTurn(
     scope.sessionStore[target.sessionKey] = turn.sessionEntry;
   }
   return {
-    sessionTurnMutationResult: turn.sessionTurnMutationResult,
     predicateSkipped: turn.predicateSkipped,
     messages: turn.appendedMessages,
     sessionEntry: turn.sessionEntry ?? scope.sessionEntry,

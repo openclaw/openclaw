@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { applyPluginDoctorCompatibilityMigrations } from "./doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import { clearPluginDoctorContractRegistryCache } from "./doctor-contract-registry.test-fixtures.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -12,7 +12,7 @@ afterEach(clearPluginDoctorContractRegistryCache);
 
 it.each([false, true])(
   "preserves uninspected config before a known plugin migration when another path is unavailable=%s",
-  (unavailable) => {
+  async (unavailable) => {
     const stateDir = tempDirs.make("openclaw-doctor-unavailable-path-");
     const pluginRoot = path.join(stateDir, "known-plugin");
     fs.mkdirSync(pluginRoot);
@@ -46,7 +46,8 @@ it.each([false, true])(
     const configPath = path.join(stateDir, "openclaw.json");
     const rawConfig = JSON.stringify(config, null, 2) + "\n";
     fs.writeFileSync(configPath, rawConfig);
-    const result = applyPluginDoctorCompatibilityMigrations(config, {
+    const contracts = await readPluginDoctorContracts({
+      surface: "configRepair",
       config,
       env: {
         ...process.env,
@@ -57,6 +58,7 @@ it.each([false, true])(
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
       },
     });
+    const result = contracts.applyCompatibilityMigrations(config);
 
     if (unavailable) {
       expect(result).toEqual({ config, changes: [] });

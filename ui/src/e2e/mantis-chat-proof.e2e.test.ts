@@ -77,6 +77,7 @@ suite.define(() => {
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
       await page.getByText("Mantis web UI proof is ready.").waitFor({ timeout: 10_000 });
+      await page.getByText("Compacted context", { exact: true }).click();
       await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
       // The working timer starts at the send click; pause first so the elapsed
       // reading is exactly the virtual duration below, not inflated by real time.
@@ -92,15 +93,16 @@ suite.define(() => {
       });
       const params = sendRequest.params as { idempotencyKey?: string };
 
-      await page.getByText("saved 875.3k tokens", { exact: true }).waitFor();
+      await page.getByText("saved 875.3k tokens (97.3%)", { exact: true }).waitFor();
       await page.locator(".chat-working-indicator").waitFor();
       const workingLabel = page.locator(".chat-working-indicator__status > span:first-child");
-      expect(await workingLabel.textContent()).toBe("Waiting for turn to start…");
+      expect(await workingLabel.textContent()).toBe("Working");
+      expect(await workingLabel.getAttribute("class")).toContain("sr-only");
       expect(
         await page
           .locator(".chat-working-indicator__status > span:not(.sr-only)")
           .allTextContents(),
-      ).toEqual(["Waiting for turn to start…", "·"]);
+      ).toEqual([]);
       await expect.poll(() => gateway.getRequests("connect")).toHaveLength(1);
       // Keep each elapsed-time/heartbeat tick, without rendering every frame
       // between the one-second clock readings or suspending pending RPC replies.

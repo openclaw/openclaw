@@ -1,7 +1,5 @@
-import {
-  getPreparedSharedAuthStoreOwnership,
-  prepareSharedAuthStoreOwnership,
-} from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
+import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
 import { capturePreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
@@ -16,7 +14,7 @@ import {
   resolvePreparedModelRuntimeOwnerBySnapshot,
   resolvePublishedOwner,
 } from "./prepared-model-runtime.owner.js";
-import { retainPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
+import { createPreparedModelRuntimeLease } from "./prepared-model-runtime.plugin-lifetime.js";
 import type {
   PreparedModelCatalogRefreshOptions,
   PreparedModelRuntimeInput,
@@ -60,11 +58,10 @@ export function retainPublishedModelRuntimeOwner(
   if (!pluginGeneration) {
     throw new Error("Published model runtime has no plugin generation");
   }
-  return {
-    snapshot: capturePreparedModelRuntimeCatalog(snapshot, snapshot),
+  return createPreparedModelRuntimeLease(
+    capturePreparedModelRuntimeCatalog(snapshot, snapshot),
     pluginGeneration,
-    [Symbol.asyncDispose]: retainPreparedPluginGeneration(pluginGeneration),
-  };
+  );
 }
 
 type PublishedModelRuntimeContext = {

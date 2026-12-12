@@ -89,10 +89,9 @@ it("reports failed edit-dialog preparation and permits a fresh attempt", async (
   }
 });
 
-it("retains the objective while hidden and keeps recovery available after the goal is removed", () => {
+it("retains the objective while hidden and shows Resume progress while pending", () => {
   vi.useFakeTimers();
   const onAction = vi.fn();
-  const onCheck = vi.fn(async () => true);
   const view = createGoalView({ onGoalAction: onAction });
   try {
     expect(view.container.textContent).toContain(goal.objective);
@@ -103,17 +102,12 @@ it("retains the objective while hidden and keeps recovery available after the go
     expect(vi.getTimerCount()).toBe(0);
     expect(view.container.textContent).toContain(goal.objective);
     expect(view.queryByRole("button", { name: "Pause goal" })).toBeNull();
-    view.update({
-      goal: undefined,
-      presented: true,
-      recovery: { pending: false, action: "clear", goalId: goal.id, onCheck },
-    });
-    expect(view.container.textContent).toContain("No goal");
-    view.getByRole("button", { name: "Check outcome" }).click();
-    expect(onCheck).toHaveBeenCalledOnce();
-    view.update({ recovery: { pending: true, action: "clear", goalId: goal.id, onCheck } });
-    expect(view.getByRole("button", { name: "Check outcome" }).hasAttribute("disabled")).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
+    view.update({ presented: true, pending: { goalId: goal.id, action: "resume" } });
+    expect(view.getByRole("status", { name: "Resuming goal…" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Pause goal" })).toBeNull();
+    view.update({ pending: undefined });
+    expect(view.queryByRole("status", { name: "Resuming goal…" })).toBeNull();
+    expect(view.getByRole("button", { name: "Pause goal" })).toBeTruthy();
   } finally {
     view.unmount();
     vi.useRealTimers();
@@ -159,7 +153,7 @@ it.each(["session", "goal", "presentation", "retry"] as const)(
     const callbackFailure = changed === "retry";
     submissionError = callbackFailure
       ? "Goal save failed"
-      : "Goal update is invalid. Check the objective and try again.";
+      : "Couldn’t update the goal. Check the objective and try again.";
     if (callbackFailure) {
       pending.reject(new Error(submissionError));
     } else {

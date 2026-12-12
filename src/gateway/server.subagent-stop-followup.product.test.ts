@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import {
+  isCompletionCheckRequest,
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
@@ -66,7 +67,11 @@ async function startScriptedModel(handle: ModelHandler) {
       try {
         const body = await readRequestText(request);
         responseSequence += 1;
-        if (!(await handle(body, request, response, responseSequence))) {
+        // A completion check after a final reply is not a new delivery; nothing advances.
+        if (
+          isCompletionCheckRequest(body) ||
+          !(await handle(body, request, response, responseSequence))
+        ) {
           writeOpenAiResponsesText(response, {
             text: "NO_REPLY",
             messageId: `fallback_${responseSequence}`,
@@ -379,10 +384,11 @@ async function withProof(
   script: { handle: ModelHandler; release?: () => void },
   label: string,
   run: (client: ProofClient) => Promise<void>,
+  onEvent?: Parameters<Awaited<ReturnType<typeof createSubagentStopFixture>>["start"]>[0],
 ) {
   const model = await startScriptedModel(script.handle);
   const { state, start } = await createSubagentStopFixture(label, model.url);
-  const gateway = await start();
+  const gateway = await start(onEvent);
   await gateway.server.startupSettled;
   try {
     await run(gateway.client);
@@ -408,58 +414,112 @@ afterEach(async () => {
   await resetSubagentRegistryForTests({ persist: false });
 });
 
-it.each(["active", "paused"] as const)(
-  "delivers exactly one kept-child successor after exact-run Stop of an %s source",
-  async (sourceState) => {
-    const script = startRetirementModel(sourceState);
-    const parentRunId = `subagent-stop-followup-parent-${sourceState}`;
-    await withProof(script, `subagent-stop-followup-${sourceState}`, async (client) => {
+it.each([
+  { kind: "duplicate", finding: "The shipment arrives Friday.", expected: undefined },
+  {
+    kind: "correction",
+    finding: "The carrier corrected the arrival date to Monday.",
+    expected: "Correction: The shipment arrives Monday.",
+  },
+])("handles a late successful child with a $kind", async ({ kind, finding, expected }) => {
+  const task = "Hold the original carrier check until the parent has answered.";
+  const initialAnswer = "The shipment arrives Friday.";
+  const release = createDeferred();
+  const spawned = createDeferred<ChildReceipt>();
+  const finalMessages: string[] = [];
+  let parentRequests = 0;
+  const label = `subagent-late-success-${kind}`;
+  const parentRunId = `${label}-parent`;
+  const sessionKey = `agent:main:${parentRunId}`;
+  const handle: ModelHandler = async (body, _request, response, sequence) => {
+    const { spawn, reply } = modelActions(response, sequence);
+    if (!body.includes(parentPrompt)) {
+      if (!body.includes(task)) {
+        return false;
+      }
+      await release.promise;
+      return reply(finding);
+    }
+    if (body.includes("A completed subagent task is ready for parent review.")) {
+      expect(body).toContain(initialAnswer);
+      expect(body).toContain(finding);
+      const offersSilence = body.includes("this result changes nothing they need to know");
+      return reply(expected ?? (offersSilence ? "NO_REPLY" : "The original check also finished."));
+    }
+    if (++parentRequests === 1) {
+      return spawn(task);
+    }
+    const [child] = spawnReceipts(body);
+    if (!child) {
+      throw new Error("Parent did not retain the original child spawn receipt");
+    }
+    spawned.resolve(child);
+    return reply(initialAnswer);
+  };
+
+  await withProof(
+    { handle, release: release.resolve },
+    label,
+    async (client) => {
+      await startParentTurn(client, parentRunId);
+      const child = await spawned.promise;
+      await waitForAgent(client, parentRunId);
+      await vi.waitFor(() => expect(finalMessages).toEqual([initialAnswer]));
+      release.resolve();
+      await waitForAgent(client, child.runId);
+      await waitForRun(child.runId, (row) => row.delivery?.status === "delivered");
+      expect(finalMessages).toEqual(expected ? [initialAnswer, expected] : [initialAnswer]);
+    },
+    (event) => {
+      if (event.event !== "chat") {
+        return;
+      }
+      const payload = event.payload as {
+        sessionKey?: string;
+        state?: string;
+        message?: { content?: Array<{ text?: string }> };
+      };
+      if (payload.sessionKey === sessionKey && payload.state === "final" && payload.message) {
+        finalMessages.push(payload.message.content?.map((part) => part.text ?? "").join("") ?? "");
+      }
+    },
+  );
+});
+
+it.each(["active", "paused", "delete", "stop"] as const)(
+  "delivers exactly one successor after retiring an %s source",
+  async (kind) => {
+    const followup = kind === "active" || kind === "paused";
+    const script = startRetirementModel(kind);
+    const label = `subagent-retirement-${kind}`;
+    const parentRunId = `${label}-parent`;
+    await withProof(script, label, async (client) => {
       await startParentTurn(client, parentRunId);
       const source = await script.source;
-      if (sourceState === "active") {
-        await script.started;
-      } else {
+      await script.started;
+      if (kind === "paused" || kind === "delete") {
         await waitForRun(source.runId, (row) => row.pauseReason === "sessions_yield");
       }
-      script.retire();
-      const { runId: successorRunId } = await script.successor;
-      await waitForAgent(client, successorRunId);
-      script.yieldParent();
+      if (followup) {
+        script.retire();
+      }
+      const successor = await script.successor;
+      await waitForAgent(client, successor.runId);
+      if (kind === "delete") {
+        await deleteChild(client, source.sessionKey);
+        expect(owedControllerInputs(source.runId), "deletion retires its inputs").toEqual([]);
+      }
+      if (followup) {
+        script.yieldParent();
+      } else {
+        script.retire();
+      }
       await waitForAgent(client, parentRunId);
-      await waitForRun(successorRunId, (row) => row.delivery?.status === "delivered");
+      await waitForRun(successor.runId, (row) => row.delivery?.status === "delivered");
       await script.delivered;
       expect(script.counts).toEqual({ delivered: 1, retired: 0 });
-      expect(owedControllerInputs(source.runId), "the stopped source owes nothing").toEqual([]);
-      expect(owedControllerInputs(successorRunId), "the successor delivered once").toEqual([]);
-    });
-  },
-);
-
-it.each(["delete", "stop"] as const)(
-  "retires a %s child without blocking its completed sibling or the parent yield",
-  async (retirement) => {
-    const script = startRetirementModel(retirement);
-    const parentRunId = `subagent-retired-${retirement}-parent`;
-    await withProof(script, `subagent-retired-${retirement}`, async (client) => {
-      await startParentTurn(client, parentRunId);
-      const retired = await script.source;
-      await script.started;
-      if (retirement === "delete") {
-        await waitForRun(retired.runId, (row) => row.pauseReason === "sessions_yield");
-      }
-      const sibling = await script.successor;
-      await waitForAgent(client, sibling.runId);
-      if (retirement === "delete") {
-        await deleteChild(client, retired.sessionKey);
-        expect(owedControllerInputs(retired.runId), "deletion retires its inputs").toEqual([]);
-      }
-      script.retire();
-      await waitForAgent(client, parentRunId);
-      await waitForRun(sibling.runId, (row) => row.delivery?.status === "delivered");
-      await script.delivered;
-      expect(script.counts).toEqual({ delivered: 1, retired: 0 });
-      expect(owedControllerInputs(retired.runId), "the retired child owes nothing").toEqual([]);
-      expect(owedControllerInputs(sibling.runId), "the sibling delivered once").toEqual([]);
+      expect(owedControllerInputs(source.runId), "the retired source owes nothing").toEqual([]);
+      expect(owedControllerInputs(successor.runId), "the successor delivered once").toEqual([]);
     });
   },
 );
@@ -645,6 +705,12 @@ it("confirms a stopped child's kill without losing either of two overlapping con
         confirmations.mock.settledResults.filter((result) => result.type === "rejected"),
         "an overlapping confirmation never loses the kill it confirms",
       ).toEqual([]);
+      // Kill bookkeeping can publish before the cancelled mailbox inputs finish retiring.
+      await Promise.all(
+        children.flatMap((child) =>
+          owedControllerInputs(child.runId).map((input) => input.settlement.promise),
+        ),
+      );
       for (const child of children) {
         expect(owedControllerInputs(child.runId), "the stopped child owes nothing").toEqual([]);
       }

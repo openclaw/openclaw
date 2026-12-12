@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
+import { expect, it } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendSessionTranscriptReport,
   appendTranscriptMessage,
@@ -14,10 +10,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptDisplayDelta } from "../../config/sessions/session-accessor.sqlite-history-events.test-support.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
-import {
-  closeOpenClawAgentDatabasesAsync,
-  closeOpenClawAgentDatabasesForTest,
-} from "../../state/openclaw-agent-db.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
@@ -91,21 +84,19 @@ const processDetails = (
   exitCode,
   exitReason,
 });
-const unknownRead = { toolCallId: "read-1", phase: "end", summary: "Outcome unknown" };
+const unknownRead = { toolCallId: "read-1", phase: "end", unpairedCall: true };
 function expectUnknownRead(entries: Awaited<ReturnType<typeof readTail>>["activity"]) {
   expect(entries).toMatchObject([activity("stored-call", unknownRead)]);
   expect(entries?.[0]?.items[0]).not.toHaveProperty("status");
 }
 
-const tempDirs = createTempDirTracker();
-afterEach(async () => {
-  for (const directory of tempDirs.dirs) {
-    await closeOpenClawAgentDatabasesAsync(directory);
-    closeOpenClawAgentDatabasesForTest(directory);
-  }
-  clearRuntimeConfigSnapshot();
-  tempDirs.cleanup();
-});
+let storePath: string;
+it.aroundEach((runTest) =>
+  withOpenClawTestState({ layout: "state-only", label: "chat-history-delta" }, async (state) => {
+    storePath = path.join(state.sessionsDir(), "sessions.json");
+    await runTest();
+  }),
+);
 const maxBytes = 1_000_000;
 const sessionKey = "agent:main:delta-budget";
 const sessionId = "delta-budget-session";
@@ -120,10 +111,7 @@ async function createTranscript() {
     agentId: "main",
     sessionKey,
     sessionId,
-    storePath: path.join(
-      tempDirs.make("openclaw-delta-budget-"),
-      "agents/main/sessions/sessions.json",
-    ),
+    storePath,
   };
   await replaceSessionEntry(scope, { sessionId, updatedAt: 42 });
   await replaceTranscriptEvents(scope, [{ type: "session", version: 3, id: sessionId }]);
@@ -240,7 +228,7 @@ it.each([false, true])("keeps placeholders until a real result arrives (%s)", as
     const running = { status: "running", sessionId: "job", aggregated: "working" };
     await appendMessage(scope, processResult("poll", running, false, "working"), "actual");
   }
-  const items = resolved ? [] : [{ status: "failed" }];
+  const items = resolved ? [] : [{ unpairedCall: true }];
   expect(await readDelta(scope, cursor)).toMatchObject({
     activity: [
       activity("call", ...items),
@@ -266,7 +254,7 @@ it.each([true, false])("preserves reused call IDs (explicit run ownership: %s)",
     await appendMessage(scope, { ...result, ...ownership }, `${runId}-result`);
   }
   const delta = await readDelta(scope, cursor);
-  const unknownOutcome = { phase: "end", summary: "Outcome unknown" };
+  const unknownOutcome = { phase: "end", unpairedCall: true };
   expect(delta).toMatchObject({
     activity: [
       activity("failed-run-call", scoped ? { status: "failed" } : unknownOutcome),

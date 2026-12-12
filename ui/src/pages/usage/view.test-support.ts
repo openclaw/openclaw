@@ -61,15 +61,19 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
   const props: UsageProps = {
     data: {
       loading: false,
+      manualRefreshPending: false,
+      querySubmitting: false,
       read: null,
       exporting: false,
       error: null,
       partialNotice: null,
       sessions: [],
       creatorOptions: [],
+      filterOptions: undefined,
       totals: null,
       aggregates: null,
       costDaily: [],
+      readChartSnapshot: () => null,
       cacheRefresh: "complete",
       providerUsage: [],
       providerUsageStalled: false,
@@ -81,7 +85,6 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
       scope: "family",
       selectedSessions: [],
       selectedDays: [],
-      selectedHours: [],
       creatorKey: null,
       query: "",
       queryDraft: "",
@@ -92,12 +95,11 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
       dailyChartMode: "total",
       sessionSort: "tokens",
       sessionSortDir: "desc",
-      recentSessions: [],
-      sessionsTab: "all",
       contextExpanded: false,
       headerPinned: false,
     },
     detail: {
+      conversationHref: null,
       context: {
         weight: undefined,
         read: null,
@@ -113,8 +115,6 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
       sessionLogs: null,
       sessionLogsRead: null,
       sessionLogsStatus: { error: null, hasLoaded: false, stale: false, awaitingGateway: false },
-      sessionLogsExpanded: false,
-      logFilters: { roles: [], tools: [], hasTools: false, query: "" },
     },
     callbacks: {
       filters: {
@@ -123,9 +123,7 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
         onRefresh: noop,
         onToggleHeaderPinned: noop,
         onSelectDay: noop,
-        onSelectHour: noop,
         onClearDays: noop,
-        onClearHours: noop,
         onClearSessions: noop,
         onClearFilters: noop,
         onQueryDraftChange: noop,
@@ -135,8 +133,7 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
       display: { onExportJson: noop, onExportCsv: noop, onPageChange: noop, onChange: noop },
       details: {
         onToggleContextExpanded: noop,
-        onToggleSessionLogsExpanded: noop,
-        onLogFiltersChange: noop,
+        onOpenConversation: noop,
         onSelectSession: noop,
         onTimeSeriesModeChange: noop,
         onTimeSeriesBreakdownChange: noop,
@@ -148,6 +145,7 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
   if (props.data.sessions.length && !props.data.overview) {
     props.data.overview = projectUsageData(props.data.sessions, props.filters).overview;
   }
+  props.data.filterOptions ??= props.data.overview?.filterOptions;
   return props;
 }
 
@@ -169,20 +167,26 @@ export function createUsageOverview(
 ): NonNullable<UsageProps["data"]["overview"]> {
   const overview = projectUsageData([]).overview!;
   delete overview.selectedUsageComplete;
-  delete overview.usageReport;
   return Object.assign(overview, overrides);
 }
 
 export function projectUsageData(
   sessions: UsageSessionEntry[],
   filters: Partial<UsageProps["filters"]> = {},
-): Pick<UsageProps["data"], "sessions" | "totals" | "aggregates" | "overview" | "costDaily"> {
+): Pick<
+  UsageProps["data"],
+  "sessions" | "totals" | "aggregates" | "overview" | "costDaily" | "filterOptions"
+> {
   const result = buildUsageOverview({
     rows: sessions,
     options: filters,
     dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
   });
-  return { ...result, costDaily: result.aggregates.costDaily ?? [] };
+  return {
+    ...result,
+    costDaily: result.aggregates.costDaily ?? [],
+    filterOptions: result.overview.filterOptions,
+  };
 }
 
 export const buildAggregatesFromSessions = (

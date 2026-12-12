@@ -26,9 +26,6 @@ const repairIds = doctorIds(
   "auth-profiles structured-health-repairs session-transcripts write-config final-config-validation",
 );
 const repairAnd = (names: string) => new Set([...repairIds, ...doctorIds(names)]);
-const deferredChecks = "hooks-model provider-catalog-projection runtime-tool-schemas"
-  .split(" ")
-  .map((id) => `core/doctor/${id}`);
 const updateBudget = (phase: "validation" | "activation" = "activation") => ({
   agentCount: 1,
   phase,
@@ -74,6 +71,9 @@ vi.mock("./doctor-health-contribution-runners.state.js", async (importOriginal) 
 vi.mock("./doctor-health-contribution-runners.config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-health-contribution-runners.config.js")>()),
   runWriteConfigHealth: async () => observed.events.push("config-write"),
+}));
+vi.mock("./doctor-config-validation-findings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-config-validation-findings.js")>()),
   runFinalConfigValidationHealth: async () => observed.events.push("final-readiness"),
 }));
 
@@ -88,7 +88,9 @@ it.each(["rehearsal", "partial-markers"])(
       OPENCLAW_SERVICE_REPAIR_POLICY: "external",
       ...(mode === "partial-markers" ? { HOME: "/synthetic/operator" } : {}),
     };
-    const advisoryIds = doctorIds("security runtime-tool-schemas provider-catalog-projection");
+    const advisoryIds = doctorIds(
+      "database-engine security runtime-tool-schemas provider-catalog-projection",
+    );
     const retainedIds = repairAnd("skills memory-search auth-profile-migration");
     const priorWarnings = Array.from({ length: 31 }, (_, index) => `Repair warning ${index}`);
     const { contributions, executed } = recordContributions(
@@ -105,9 +107,7 @@ it.each(["rehearsal", "partial-markers"])(
       updateBudget: updateBudget(mode === "rehearsal" ? "validation" : "activation"),
     });
     await runDoctorHealthContributionList(ctx, contributions);
-    expect(new Set(executed)).toEqual(
-      mode === "rehearsal" ? retainedIds : new Set([...retainedIds, ...advisoryIds]),
-    );
+    expect(new Set(executed)).toEqual(retainedIds);
     if (mode === "rehearsal") {
       for (const id of [...advisoryIds, "copied-state rehearsal"]) {
         expect(ctx.runtime.log).toHaveBeenCalledWith(expect.stringContaining(id));
@@ -118,82 +118,49 @@ it.each(["rehearsal", "partial-markers"])(
 );
 
 it.each([
-  { budget: true, marker: "reported-checks", receipt: true },
-  { budget: false, marker: "reported-checks", receipt: true },
-  { budget: true, marker: undefined, receipt: true },
-  { budget: true, marker: "1", receipt: true },
-  { budget: true, marker: "reported-checks", receipt: false },
-])("defers lint only to an owned post-restart receipt: %j", async ({ budget, marker, receipt }) => {
-  const deferredIds = doctorIds("runtime-tool-schemas provider-catalog-projection hooks-model");
-  // Security gates readiness; ingress dead letters has no equivalent post-restart lint.
-  const retainedIds = repairAnd(
-    "session-snapshots workspace-status security channel-ingress-dead-letters",
+  { marker: "reported-checks", receipt: true },
+  { marker: undefined, receipt: true },
+  { marker: "reported-checks", receipt: false },
+  { marker: undefined, receipt: false, ordinary: true },
+])("runs diagnostics only outside update Doctor: %j", async ({ marker, receipt, ordinary }) => {
+  const diagnosticIds = doctorIds(
+    "database-engine runtime-tool-schemas hooks-model session-snapshots workspace-status security channel-ingress-dead-letters claude-cli gateway-daemon host-desktop shell-completion",
   );
-  const { contributions, executed } = recordContributions([deferredIds, retainedIds]);
+  const { contributions, executed } = recordContributions([diagnosticIds, repairIds]);
   const ctx = createDoctorHealthFlowContext({
     env: {
-      ...updateEnv,
+      ...(ordinary ? {} : updateEnv),
       OPENCLAW_UPDATE_PARENT_RUNS_POST_ACTIVATION_INSPECTIONS: marker,
     },
-    updateBudget: budget ? updateBudget() : undefined,
+    updateBudget: ordinary ? undefined : updateBudget(),
   });
-  const deferred = receipt && marker === "reported-checks";
   if (receipt) {
     await captureUpdateDoctorConfigWrites(ctx.configPath, async (capture) => {
       await runDoctorHealthContributionList(ctx, contributions);
-      expect(capture.deferredInspectionCheckIds).toEqual(deferred ? deferredChecks : undefined);
+      expect(capture.deferredInspectionCheckIds).toEqual(marker ? [] : undefined);
     });
   } else {
     await runDoctorHealthContributionList(ctx, contributions);
   }
   expect(new Set(executed)).toEqual(
-    deferred ? retainedIds : new Set([...retainedIds, ...deferredIds]),
+    ordinary ? new Set([...repairIds, ...diagnosticIds]) : repairIds,
   );
   expect(ctx.updateWarnings ?? []).toEqual([]);
-  if (deferred) {
-    expect(ctx.runtime.log).toHaveBeenCalledWith(
-      expect.stringContaining(deferredChecks.join(", ")),
-    );
-  }
 });
 
-it("records only skips preceding a required failure", async () => {
-  const executed: string[] = [];
-  const inspection = (id: string) =>
-    createDoctorHealthContribution(id, id, {
-      updateWork: { kind: "inspection", scope: "run" },
-      healthChecks: { description: id, detect: async () => [] },
-      run: async () => {
-        executed.push(id);
-      },
-    });
-  const contributions = [
-    inspection("doctor:newTarget_inspection"),
-    createDoctorHealthContribution("doctor:required-inspection", "Required inspection", {
-      required: true,
-      updateWork: { kind: "inspection", scope: "run" },
-      run: async () => {
-        throw new Error("Required inspection failed");
-      },
-    }),
-    inspection("doctor:unvisited-inspection"),
-  ];
-  const ctx = createDoctorHealthFlowContext({
-    env: {
-      OPENCLAW_UPDATE_IN_PROGRESS: "1",
-      OPENCLAW_UPDATE_PARENT_RUNS_POST_ACTIVATION_INSPECTIONS: "reported-checks",
-    },
-  });
-  await captureUpdateDoctorConfigWrites(ctx.configPath, async (capture) => {
-    await expect(runDoctorHealthContributionList(ctx, contributions)).rejects.toThrow(
-      "Required inspection failed",
-    );
-    expect(capture.deferredInspectionCheckIds).toEqual(["core/doctor/newTarget_inspection"]);
-  });
-  expect(executed).toEqual([]);
-  expect(ctx.runtime.log).toHaveBeenCalledWith(
-    expect.stringContaining("core/doctor/newTarget_inspection"),
-  );
+it("runs required inspections during update Doctor", async () => {
+  const ctx = createDoctorHealthFlowContext({ env: updateEnv });
+  await expect(
+    runDoctorHealthContributionList(ctx, [
+      createDoctorHealthContribution("doctor:required-inspection", "Required inspection", {
+        required: true,
+        updateWork: { kind: "inspection", scope: "run" },
+        run: async () => {
+          throw new Error("Required inspection failed");
+        },
+      }),
+    ]),
+  ).rejects.toThrow("Required inspection failed");
 });
 
 it.each([
@@ -217,7 +184,10 @@ it.each([
       ...updateEnv,
       OPENCLAW_SERVICE_REPAIR_POLICY: "external",
     };
-    const startedAt = Date.now();
+    // The simulated Doctor clock must not expire real worker settlement deadlines.
+    const startedAt = Date.UTC(2020, 0, 1);
+    Object.assign(observed, { now: startedAt, events: [] });
+    vi.spyOn(Date, "now").mockImplementation(() => observed.now);
     const run = createUpdateRun(
       { trigger: "cli", target: { kind: "package" }, before: { version: "2026.9.4" } },
       { env },
@@ -227,8 +197,6 @@ it.each([
     // Activation has a fresh inspection window even when validation was long ago.
     const doctorStartedAt = startedAt + (phase === "validation" ? 20_000 : 600_000);
     observed.now = doctorStartedAt;
-    observed.events = [];
-    vi.spyOn(Date, "now").mockImplementation(() => observed.now);
     const selected = selectContributions(
       doctorIds("auth-profiles session-transcripts write-config final-config-validation"),
     );

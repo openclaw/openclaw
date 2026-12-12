@@ -18,6 +18,20 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
   resolveConfigSnapshotHash: configMocks.resolveConfigSnapshotHash,
 }));
 
+const restartMocks = vi.hoisted(() => ({
+  scheduleGatewayRestart: vi.fn(() => ({ ok: true, delayMs: 0 })),
+}));
+
+vi.mock("../../infra/restart.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/restart.js")>()),
+  scheduleGatewayRestart: restartMocks.scheduleGatewayRestart,
+}));
+
+vi.mock("../../infra/restart-sentinel.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/restart-sentinel.js")>()),
+  writeRestartSentinel: vi.fn(async () => {}),
+}));
+
 vi.mock("../../secrets/runtime-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../secrets/runtime-state.js")>()),
   getActiveSecretsRuntimeSnapshotState: () => secretsMocks.activeSnapshot,
@@ -26,6 +40,7 @@ vi.mock("../../secrets/runtime-state.js", async (importOriginal) => ({
 import {
   commitGatewayConfigWrite,
   didActiveSharedGatewayAuthChange,
+  resolveGatewayConfigRestartWriteResult,
   shouldAwaitGatewayConfigApplication,
 } from "./config-write-flow.js";
 
@@ -63,6 +78,36 @@ it.each([
         changedPaths: paths,
       }),
     ).toBe(awaited);
+  },
+);
+
+it.each([
+  { mode: "off", path: "gateway.nodes.commands.allow", cli: false, restart: true },
+  { mode: "off", path: "gateway.nodes.commands.allow", cli: true, restart: false },
+  { mode: "hybrid", path: "gateway.port", cli: true, restart: false },
+  { mode: "restart", path: "gateway.port", cli: true, restart: false },
+] as const)(
+  "schedules a direct restart for $path under reload $mode (CLI caller: $cli): $restart",
+  async ({ mode, path, cli, restart }) => {
+    restartMocks.scheduleGatewayRestart.mockClear();
+    const result = await resolveGatewayConfigRestartWriteResult({
+      requestParams: {},
+      kind: "config-patch",
+      mode: "config.patch",
+      configPath: "/tmp/openclaw.json",
+      changedPaths: [path],
+      previousConfig: { gateway: { reload: { mode } } },
+      nextConfig: { gateway: { reload: { mode }, port: 19001 } },
+      client: {
+        connect: {
+          client: cli ? { id: "cli", mode: "cli" } : { id: "openclaw-control-ui", mode: "webchat" },
+        },
+      } as never,
+    });
+    // Hybrid and restart modes leave restart-required changes to the config reloader.
+    expect(result.payload.stats?.requiresRestart).toBe(true);
+    expect(result.restart !== undefined).toBe(restart);
+    expect(restartMocks.scheduleGatewayRestart).toHaveBeenCalledTimes(restart ? 1 : 0);
   },
 );
 
@@ -113,3 +158,32 @@ it.each([
     expect(didActiveSharedGatewayAuthChange({ fallbackPrev, next, fallbackSource })).toBe(expected);
   },
 );
+
+const writeSnapshot = (sourceConfig: OpenClawConfig) =>
+  ({ path: "/tmp/openclaw.json", exists: true, raw: "{}", hash: "h", sourceConfig }) as never;
+
+it("adds the commit's billing-route warnings only to a successful reply", async () => {
+  configMocks.replaceConfigFile.mockResolvedValueOnce({
+    nextConfig: {},
+    persistedHash: "persisted-hash",
+    billingRouteWarnings: ["route moved"],
+  } as never);
+  const respond = vi.fn();
+  const result = await commitGatewayConfigWrite({
+    snapshot: writeSnapshot({}),
+    writeOptions: {},
+    nextConfig: {},
+    respond,
+  });
+  expect(result.billingRouteWarnings).toEqual(["route moved"]);
+  result.reply(false, undefined, { code: "UNAVAILABLE", message: "not applied" });
+  expect(respond).toHaveBeenLastCalledWith(false, undefined, {
+    code: "UNAVAILABLE",
+    message: "not applied",
+  });
+  result.reply(true, { ok: true });
+  expect(respond).toHaveBeenLastCalledWith(true, {
+    ok: true,
+    billingRouteWarnings: ["route moved"],
+  });
+});

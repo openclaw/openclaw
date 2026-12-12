@@ -1,14 +1,54 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
-import { inspectEvidence, withEvidenceFile } from "./evidence-files.js";
+import { inspectEvidence, type OriginalSink } from "./evidence-files.js";
+import type { Evidence } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
 
 // Backslash or any C0 control character.
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
 export type GitChange = { path: string; raw: string | null; fileHash?: string };
-export type GitBatch = { token: string; changes: GitChange[]; actor: string; at: string };
+export type GitBatch = {
+  token: string;
+  changes: GitChange[];
+  actor: string;
+  at: string;
+};
+const ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
+/** Bound original bytes prepared for one atomic bulk publication. */
+export const CLAIM_GROUP_ORIGINAL_BYTES = 16 * 1024 * 1024;
+/** Bound both bytes and row count in the physical vault's pending Git outbox. */
+export const PENDING_ORIGINAL_CHUNKS = 4096;
+type ReadOriginal = (hash: string, sink: OriginalSink) => boolean;
+
+export function assertGitContentPath(file: string) {
+  if (
+    !/^(private|conversations\/[^/]+)\//.test(file) ||
+    file
+      .split("/")
+      .some(
+        (p) =>
+          !p ||
+          [".", "..", ".git", ".knowledge-history"].includes(p.toLowerCase()) ||
+          UNSAFE_PATH_CHARACTER.test(p),
+      )
+  ) {
+    throw new Error("Unsafe Git content path.");
+  }
+}
+
+export function isMediaOriginal(file: Evidence): boolean {
+  return (
+    /^(image|audio|video)\//.test(file.mediaType ?? "") ||
+    /\.(png|jpe?g|gif|webp|mp[34]|mov|wav|ogg|flac)$/i.test(file.filename ?? file.path)
+  );
+}
+
+/** Automatic observation omits large files. Bulk publication rejects oversized groups. */
+export function checkpointOriginal(file: Evidence, size: number): boolean {
+  return size < ORIGINAL_MAX_BYTES && !isMediaOriginal(file);
+}
 export class GitUnavailable extends Error {}
 
 /** Local Git only. Exact blobs, isolated staging, no filters/hooks/signing/remotes.
@@ -28,7 +68,6 @@ export class GitHistory {
     input?: string,
     extra: NodeJS.ProcessEnv = {},
     optional = false,
-    inputFd?: number,
     timeout = 10000,
   ): string {
     const env = Object.fromEntries(
@@ -55,9 +94,6 @@ export class GitHistory {
       {
         cwd: this.root,
         input,
-        ...(inputFd !== undefined
-          ? { stdio: [inputFd, "pipe", "pipe"] satisfies [number, "pipe", "pipe"] }
-          : {}),
         encoding: "utf8",
         timeout,
         maxBuffer: 64 * 1024 * 1024,
@@ -86,7 +122,6 @@ export class GitHistory {
     input?: string,
     extra?: NodeJS.ProcessEnv,
     optional = false,
-    inputFd?: number,
     timeout?: number,
   ) {
     return this.command(
@@ -94,12 +129,10 @@ export class GitHistory {
       input,
       extra,
       optional,
-      inputFd,
       timeout,
     );
   }
   private repository() {
-    this.command(["--version"]);
     void new PublicationFiles(this.root); // Reject redirected vault roots before Git touches them.
     let stat: fs.Stats | undefined;
     try {
@@ -177,63 +210,80 @@ export class GitHistory {
     }
     return entries;
   }
-  /** Stage a batch in a constant number of Git processes, whatever its size:
-   * exact content blobs are written by one `hash-object --stdin-paths`, and
-   * every index entry is applied by one `update-index` per kind. Retained
-   * originals keep their verified per-file path (they are few and large). */
-  private apply(changes: GitChange[], index: string, scratch: string) {
+  /** Hash the exact journal bytes and verified originals together in a private staging directory. */
+  private apply(changes: GitChange[], index: string, scratch: string, readOriginal?: ReadOriginal) {
     const budget = (n: number) => 10000 + 20 * n;
     const oids = new Map<GitChange, string>();
-    const contents = changes.filter((c) => !c.fileHash && c.raw !== null);
-    if (contents.length) {
-      // Exact bytes go through scratch files; paths in the vault could change underneath.
-      const files = contents.map((c, i) => {
-        const file = path.join(scratch, `blob-${i}`);
-        fs.writeFileSync(file, c.raw!, { mode: 0o600 });
-        return file;
-      });
+    const staged = new Map<string, GitChange>();
+    let stagedBytes = 0;
+    const writeBlobs = () => {
+      const files = [...staged.keys()];
+      const written = this.git(
+        ["hash-object", "-w", "--no-filters", "--stdin-paths"],
+        files.join("\n") + "\n",
+        undefined,
+        false,
+        budget(files.length),
+      ).split("\n");
+      if (written.length !== files.length) {
+        throw new Error("Local Git checkpoint failed; blob count mismatch.");
+      }
+      for (const [i, file] of files.entries()) {
+        oids.set(staged.get(file)!, written[i]!);
+        fs.unlinkSync(file);
+      }
+      staged.clear();
+      stagedBytes = 0;
+    };
+    for (const change of changes) {
+      if (!change.fileHash && change.raw === null) {
+        continue;
+      }
+      let fd: number | undefined;
+      const sink: OriginalSink = {
+        start: (size) => {
+          if (size > ORIGINAL_MAX_BYTES) {
+            throw new Error("File exceeds the Git checkpoint scratch limit.");
+          }
+          if (staged.size && stagedBytes + size > ORIGINAL_MAX_BYTES) {
+            writeBlobs();
+          }
+          const file = path.join(scratch, `blob-${staged.size}`);
+          fd = fs.openSync(file, "wx", 0o600);
+          staged.set(file, change);
+          stagedBytes += size;
+        },
+        write(bytes) {
+          fs.writeFileSync(fd!, bytes);
+        },
+      };
       try {
-        const written = this.git(
-          ["hash-object", "-w", "--no-filters", "--stdin-paths"],
-          files.join("\n") + "\n",
-          undefined,
-          false,
-          undefined,
-          budget(files.length),
-        ).split("\n");
-        if (written.length !== contents.length) {
-          throw new Error("Local Git checkpoint failed; blob count mismatch.");
+        if (change.fileHash) {
+          const at = change.path.indexOf("/artifacts/");
+          if (at < 0) {
+            throw new Error("File-backed Git changes must be source artifacts");
+          }
+          if (!readOriginal?.(change.fileHash, sink)) {
+            inspectEvidence(
+              path.join(this.root, change.path.slice(0, at)),
+              { path: change.path.slice(at + 1), sha256: change.fileHash },
+              0,
+              sink,
+            );
+          }
+        } else {
+          const raw = change.raw!;
+          sink.start(Buffer.byteLength(raw));
+          fs.writeFileSync(fd!, raw);
         }
-        contents.forEach((c, i) => oids.set(c, written[i]!));
       } finally {
-        for (const file of files) {
-          fs.rmSync(file, { force: true });
+        if (fd !== undefined) {
+          fs.closeSync(fd);
         }
       }
     }
-    for (const change of changes) {
-      if (!change.fileHash) {
-        continue;
-      }
-      const at = change.path.indexOf("/artifacts/");
-      if (at < 0) {
-        throw new Error("File-backed Git changes must be source artifacts");
-      }
-      const root = path.join(this.root, change.path.slice(0, at)),
-        relative = change.path.slice(at + 1);
-      oids.set(
-        change,
-        withEvidenceFile(root, relative, (fd) => {
-          inspectEvidence(root, { path: relative, sha256: change.fileHash! });
-          return this.git(
-            ["hash-object", "-w", "--stdin", "--no-filters"],
-            undefined,
-            undefined,
-            false,
-            fd,
-          );
-        }),
-      );
+    if (staged.size) {
+      writeBlobs();
     }
     // Paths were validated in checkpoint(): no control characters, so tab/newline framing is safe.
     const removals = changes.filter((c) => !c.fileHash && c.raw === null).map((c) => c.path);
@@ -243,7 +293,6 @@ export class GitHistory {
         removals.join("\0") + "\0",
         { GIT_INDEX_FILE: index },
         false,
-        undefined,
         budget(removals.length),
       );
     }
@@ -256,14 +305,20 @@ export class GitHistory {
         additions.join("\n") + "\n",
         { GIT_INDEX_FILE: index },
         false,
-        undefined,
         budget(additions.length),
       );
     }
+    return new Map(changes.map((c) => [c.path, oids.has(c) ? `100644 ${oids.get(c)}` : undefined]));
   }
   /** Synchronize only unstaged paths; retain all pre-existing staged content.
    * A crash before this cosmetic step can be retried from the checkpoint ref. */
-  private synchronizeIndex(changes: GitChange[], parent: string, temporary: string) {
+  private synchronizeIndex(
+    changes: GitChange[],
+    parent: string,
+    commit: string,
+    committed: ReadonlyMap<string, string | undefined>,
+    temporary: string,
+  ) {
     const index = path.join(this.gitDir, "index"),
       lock = index + ".lock";
     const fd = fs.openSync(lock, "wx", 0o600);
@@ -281,8 +336,20 @@ export class GitHistory {
       const before = parent
         ? this.entries(["ls-tree", "-r", "-z", parent])
         : new Map<string, string>();
-      const unchanged = changes.filter((c) => staged.get(c.path) === before.get(c.path));
-      this.apply(unchanged, temporary, path.dirname(temporary));
+      // The checkpoint already owns the exact blobs, including on replay. Reuse
+      // that tree instead of writing and hashing the batch a second time.
+      const entries = changes
+        .filter((c) => staged.get(c.path) === before.get(c.path))
+        .map((c) => `${committed.get(c.path) ?? `0 ${"0".repeat(commit.length)}`}\t${c.path}`);
+      if (entries.length) {
+        this.git(
+          ["update-index", "--index-info"],
+          entries.join("\n") + "\n",
+          { GIT_INDEX_FILE: temporary },
+          false,
+          10000 + 20 * entries.length,
+        );
+      }
       fs.writeFileSync(fd, fs.readFileSync(temporary));
       fs.fsyncSync(fd);
       fs.renameSync(lock, index);
@@ -294,21 +361,13 @@ export class GitHistory {
       }
     }
   }
-  checkpoint(batch: GitBatch, hook: (stage: string) => void = () => {}): string {
+  checkpoint(
+    batch: GitBatch,
+    hook: (stage: string) => void = () => {},
+    readOriginal?: ReadOriginal,
+  ): string {
     for (const c of batch.changes) {
-      if (
-        !/^(private|conversations\/[^/]+)\//.test(c.path) ||
-        c.path
-          .split("/")
-          .some(
-            (p) =>
-              !p ||
-              [".", "..", ".git", ".knowledge-history"].includes(p.toLowerCase()) ||
-              UNSAFE_PATH_CHARACTER.test(p),
-          )
-      ) {
-        throw new Error("Unsafe Git content path.");
-      }
+      assertGitContentPath(c.path);
     }
     if (!/^[a-f0-9]{64}$/.test(batch.token)) {
       throw new Error("Unsafe Git checkpoint token.");
@@ -322,6 +381,7 @@ export class GitHistory {
     const temporary = fs.mkdtempSync(path.join(this.gitDir, "knowledge-index-"));
     try {
       let parent: string;
+      let committed: ReadonlyMap<string, string | undefined>;
       if (commit) {
         parent = this.git(
           ["rev-parse", "--verify", "--quiet", `${commit}^`],
@@ -329,6 +389,7 @@ export class GitHistory {
           undefined,
           true,
         );
+        committed = this.entries(["ls-tree", "-r", "-z", commit]);
       } else {
         const branch = this.git(["symbolic-ref", "--quiet", "HEAD"], undefined, undefined, true);
         if (!branch.startsWith("refs/heads/")) {
@@ -337,7 +398,7 @@ export class GitHistory {
         parent = this.git(["rev-parse", "--verify", "--quiet", "HEAD"], undefined, undefined, true);
         const index = path.join(temporary, "commit");
         this.git(["read-tree", parent || "--empty"], undefined, { GIT_INDEX_FILE: index });
-        this.apply(batch.changes, index, temporary);
+        committed = this.apply(batch.changes, index, temporary, readOriginal);
         const tree = this.git(["write-tree"], undefined, { GIT_INDEX_FILE: index });
         commit = this.git(
           ["commit-tree", tree, ...(parent ? ["-p", parent] : [])],
@@ -361,7 +422,13 @@ export class GitHistory {
       }
       // Do not adjust the index against a branch that has since moved.
       if (this.git(["rev-parse", "--verify", "HEAD"]) === commit) {
-        this.synchronizeIndex(batch.changes, parent, path.join(temporary, "working"));
+        this.synchronizeIndex(
+          batch.changes,
+          parent,
+          commit,
+          committed,
+          path.join(temporary, "working"),
+        );
       }
       return commit;
     } finally {

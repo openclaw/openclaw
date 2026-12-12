@@ -3,14 +3,17 @@ import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runt
 import { expect, it, vi } from "vitest";
 import * as processRunner from "./crabbox-process.js";
 import { crabboxState, openWarmImageStore } from "./crabbox-state.test-support.js";
-import { pause, warmRecord } from "./crabbox-warm-scenarios.test-support.js";
+import {
+  pause,
+  warmAllocation,
+  warmImage,
+  warmRecord,
+} from "./crabbox-warm-scenarios.test-support.js";
 import { resolveCrabboxProvisionProfile } from "./crabbox-worker-profile.js";
 import { commandResult } from "./crabbox-worker-provider.test-support.js";
 import type { CrabboxWarmImagePolicy } from "./crabbox-worker-warm-image-policy.js";
-import {
-  recoverCrabboxWarmImageCapture,
-  type WarmProfileRecord,
-} from "./crabbox-worker-warm-image-store.js";
+import type { WarmProfileRecord } from "./crabbox-worker-warm-image-records.js";
+import { recoverCrabboxWarmImageCapture } from "./crabbox-worker-warm-image-store.js";
 import * as warmImageStore from "./crabbox-worker-warm-image-store.js";
 import { createCrabboxWarmImageManager } from "./crabbox-worker-warm-image.js";
 import {
@@ -69,7 +72,13 @@ function fixture(
     return commandResult();
   });
   const manager = () =>
-    createCrabboxWarmImageManager({ state: crabboxState, warn, policy, prepareCapture });
+    createCrabboxWarmImageManager({
+      state: crabboxState,
+      warn,
+      policy,
+      prepareCapture,
+      isLeaseActive: () => false,
+    });
   const context = (id: string, projectKey?: string) => ({
     binary: "crabbox",
     id,
@@ -105,6 +114,39 @@ const checkpointChoice = { kind: "checkpoint", checkpointId: CHECKPOINT_ID };
 const runtime = <T extends Allocation>(source: T, digest: string) => ({
   ...source,
   nodeRuntimeIdentity: { ...NODE_RUNTIME_IDENTITY, nodeBootstrapSha256: digest.repeat(64) },
+});
+
+it("retains runtimes across records and refuses an incomplete lease or checkpoint inventory", async () => {
+  const { owner } = fixture();
+  const store = openWarmImageStore();
+  const id = (digit: string) => ({
+    ...NODE_RUNTIME_IDENTITY,
+    nodeBootstrapSha256: digit.repeat(64),
+  });
+  store.register(
+    "source",
+    warmRecord({ image: warmImage("source", { runtimeIdentity: id("a") }) }),
+  );
+  const other = warmRecord({
+    image: warmImage("other", { runtimeIdentity: id("b") }),
+    previous: warmImage("previous", { runtimeIdentity: id("c") }),
+    allocations: {
+      held: warmAllocation(
+        { kind: "checkpoint", checkpointId: "previous" },
+        { runtimeIdentity: id("d") },
+      ),
+    },
+  });
+  store.register("other", other);
+  expect(new Set((await owner.checkpointRuntimes("source"))?.retained)).toEqual(
+    new Set(["a", "b", "c", "d"].map((d) => d.repeat(64))),
+  );
+  const orphan = structuredClone(other);
+  delete orphan.previous;
+  store.register("other", orphan);
+  expect((await owner.checkpointRuntimes("source"))?.retained).toBeUndefined();
+  store.register("other", { ...other, image: warmImage("unattested") });
+  expect((await owner.checkpointRuntimes("source"))?.retained).toBeUndefined();
 });
 
 async function reopen(manager: () => Owner) {
@@ -288,10 +330,10 @@ it("reports cold preparation before warmup and snapshot reuse before fork, retai
     statuses.push(status);
     expect(calls.some((argv) => argv[1] === "warmup" || argv[2] === "fork")).toBe(false);
   };
-  const expectStart = async (active: Owner, allocation: Allocation, status: unknown) => {
+  const expectStart = async (active: Owner, allocation: Allocation, status: object) => {
     calls.length = statuses.length = 0;
     await active.allocate({ ...allocation, prepareProject: true, reportStartStatus });
-    expect(statuses).toEqual([status]);
+    expect(statuses).toEqual([{ ...status, startupPhase: "allocating" }]);
   };
   const cold = (reason: string) => ({ mode: "cold", reason, phase: "preparing" });
   await expectStart(owner, source, cold("no-snapshot-yet"));
@@ -316,7 +358,12 @@ it.each([
     profile: resolveCrabboxProvisionProfile(profile, undefined).profile,
     reportStartStatus,
   });
-  expect(reportStartStatus).toHaveBeenCalledWith({ mode: "cold", reason, phase: "provisioning" });
+  expect(reportStartStatus).toHaveBeenCalledWith({
+    mode: "cold",
+    reason,
+    phase: "provisioning",
+    startupPhase: "allocating",
+  });
 });
 
 it("leaves unrelated expired generations for maintenance during allocation", async () => {

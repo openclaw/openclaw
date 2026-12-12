@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { GatewayAgentRow } from "../api/types.ts";
+import { nativeRuntime } from "../test-helpers/chat-model.ts";
 import { modelSessionList } from "./chat-runtime-fixtures.test-support.ts";
 import {
   controlUiSessionPath,
@@ -17,13 +18,7 @@ suite.define(() => {
     (required) =>
       suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
         const sessionKey = "agent:main:worker-inference";
-        const runtime = {
-          id: "openclaw",
-          source: "model",
-          cloudPlacementSupported: true,
-          cloudPlacementExecutionMode: "worker-turn",
-          devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
-        } satisfies NonNullable<GatewayAgentRow["agentRuntime"]>;
+        const runtime = nativeRuntime() satisfies NonNullable<GatewayAgentRow["agentRuntime"]>;
         const profile = {
           id: "studio-device",
           providerId: "device",
@@ -121,7 +116,7 @@ suite.define(() => {
         const transcript = page.locator(".chat-thread-inner");
         await page.goto(suite.server.baseUrl + "new");
         if (required) {
-          await page.getByText("OpenClaw worker", { exact: true }).waitFor();
+          await page.getByText("Cloud device", { exact: true }).waitFor();
           expect(await where.count()).toBe(0);
           expect(await page.locator("#new-session-project-trigger").count()).toBe(0);
         } else {
@@ -147,6 +142,8 @@ suite.define(() => {
         if (required) {
           await gateway.waitForRequest("sessions.describe");
           expect(await gateway.getRequests("sessions.dispatch")).toHaveLength(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await gateway.resolveDeferred("sessions.describe");
         } else {
           const dispatch = await gateway.waitForRequest("sessions.dispatch");
           expect(dispatch.params).toEqual({
@@ -155,14 +152,15 @@ suite.define(() => {
             profileId: "studio-device",
           });
         }
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        await gateway.resolveDeferred(required ? "sessions.describe" : "sessions.dispatch");
         expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
           sessionKey,
           sessionId: "worker-session",
           expectedLeafEntryId: null,
           message: "Inspect the worker workspace",
         });
+        if (!required) {
+          await gateway.resolveDeferred("sessions.dispatch");
+        }
         await page.waitForURL((url) => url.pathname === controlUiSessionPath(sessionKey));
         // The URL can publish while the Chat module is still loading. Deliver
         // the synthetic terminal event only after its route and startup consumer exist.

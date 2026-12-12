@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 export const TALK_READY_HISTORY_MESSAGE = {
   role: "assistant",
   content: "Talk history is ready.",
+  __openclaw: { id: "talk-ready" },
 };
 
 export async function waitForTalkReady(page: Page): Promise<void> {
@@ -24,7 +25,7 @@ export async function dispatchOpenAiTalkEvent(page: Page, event: unknown) {
   }, event);
 }
 
-type TalkMediaFixtureProfile = "talk" | "video-native" | "video-blocked";
+type TalkMediaFixtureProfile = "talk" | "dictation" | "video-native" | "video-blocked";
 
 function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
   type InputProcessor = {
@@ -92,7 +93,7 @@ function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
       return nativeGetUserMedia(constraints);
     },
   });
-  if (profile === "talk") {
+  if (profile === "talk" || profile === "dictation") {
     Object.defineProperty(navigator.mediaDevices, "enumerateDevices", {
       configurable: true,
       value: async () => [
@@ -127,10 +128,17 @@ function installTalkMediaBrowserFixture(profile: TalkMediaFixtureProfile) {
       };
     }
 
-    createScriptProcessor() {
-      const processor = { connect() {}, disconnect() {}, onaudioprocess: null };
+    createScriptProcessor(bufferSize: number) {
+      const processor: InputProcessor = { onaudioprocess: null };
       state.inputProcessor = processor;
-      return processor;
+      if (profile === "dictation") {
+        queueMicrotask(() =>
+          processor.onaudioprocess?.({
+            inputBuffer: { getChannelData: () => new Float32Array(bufferSize) },
+          }),
+        );
+      }
+      return Object.assign(processor, { connect() {}, disconnect() {} });
     }
 
     createGain() {
@@ -368,8 +376,11 @@ export function videoTalkCatalog(activeProvider: "google" | "openai") {
   };
 }
 
-export async function installTalkBrowserFixtures(page: Page) {
-  await page.addInitScript<TalkMediaFixtureProfile>(installTalkMediaBrowserFixture, "talk");
+export async function installTalkBrowserFixtures(
+  page: Page,
+  profile: "talk" | "dictation" = "talk",
+) {
+  await page.addInitScript<TalkMediaFixtureProfile>(installTalkMediaBrowserFixture, profile);
 }
 
 async function installWebRtcSdpResponseFixture(page: Page, fixture: WebRtcSdpResponseFixture) {
@@ -515,7 +526,7 @@ export async function captureWebRtcSdpAlertProof(
 ) {
   const artifactDir = path.join(owner.artifactDir, "webrtc-sdp");
   await page
-    .locator('.agent-chat__talk-status[role="alert"]')
+    .locator('.agent-chat__composer-alert[role="alert"]')
     .screenshot({ path: path.join(artifactDir, fileName) });
 }
 

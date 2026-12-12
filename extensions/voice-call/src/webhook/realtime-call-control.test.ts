@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type {
   RealtimeVoiceBridge,
@@ -15,7 +16,7 @@ import { sendCarrierStart } from "./realtime-handler.lifecycle.test-helpers.js";
 async function openCall(call: CallRecord, handler: RealtimeCallHandler) {
   const stream = handler.issueStreamSession({
     providerName: "twilio",
-    callId: call.callId,
+    callId: expectDefined(call.providerCallId, "test call provider ID"),
     direction: call.direction,
   });
   const server = await startUpgradeWsServer({
@@ -172,6 +173,56 @@ it("keeps the call alive during sustained caller speech and ends after silence",
   await vi.advanceTimersByTimeAsync(1);
   expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
 });
+it.each([
+  ["silence", undefined, 0],
+  ["line click", undefined, 1],
+  ["playback echo", undefined, 2],
+  ["caller speech then silence", undefined, 4],
+  ["configured timeout", 1_000, 0],
+] as const)(
+  "ends an unanswered outbound call despite continuous silent media (%s)",
+  async (_scenario, idleHangupMs, loudFrames) => {
+    const close = vi.fn();
+    const { ws, endCall, request, handler } = await connectCall("CA-unanswered", {
+      call: outbound({}),
+      idleHangupMs,
+      bridge: { close },
+    });
+    request.onTranscript?.("assistant", "Hello, is anyone there?", true);
+    request.onAudio(Buffer.alloc(160, 0x00));
+    await vi.advanceTimersByTimeAsync(0);
+    await sendFrames(ws, loudFrames);
+    const timeoutMs = idleHangupMs ?? 30_000;
+    for (let elapsed = 0; elapsed < timeoutMs - 1_000; elapsed += 1_000) {
+      await sendFrames(ws, 1, 0xff);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    await sendFrames(ws, 1, 0xff);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(endCall).not.toHaveBeenCalled();
+    const closed = waitForClose(ws);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
+    await closed;
+    expect(close).toHaveBeenCalledOnce();
+    expect(handler.speak("call-1", "Too late").success).toBe(false);
+  },
+);
+it.each(["extended outbound", "inbound"])(
+  "keeps an %s call connected through the default outbound silence window",
+  async (kind) => {
+    const { ws, request, endCall } = await connectCall("CA-not-unanswered", {
+      call: kind === "inbound" ? makeCall("CA-inbound") : outbound({}),
+      idleHangupMs: kind === "inbound" ? undefined : 60_000,
+    });
+    request.onTranscript?.("assistant", "Hello", true);
+    for (let elapsed = 0; elapsed < 31_000; elapsed += 1_000) {
+      await sendFrames(ws, 1, 0xff);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(endCall).not.toHaveBeenCalled();
+  },
+);
 it.each([false, true])(
   "preserves outbound greeting timing (native consult=%s)",
   async (nativeConsult) => {
@@ -181,17 +232,17 @@ it.each([false, true])(
     });
     request.onReady?.();
     if (nativeConsult) {
-      expect(request.instructions).toContain(`Answer: ${JSON.stringify(opening)}`);
-      expect(request.instructions).toContain("Then stop and listen.");
+      expect(request.instructions).toContain(JSON.stringify(opening));
       expect(triggerGreeting).not.toHaveBeenCalled();
       request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
       await vi.advanceTimersByTimeAsync(3_000);
       expect(triggerGreeting).not.toHaveBeenCalled();
     } else {
       expect(request.instructions).toBe("Be helpful.");
-      expect(triggerGreeting).toHaveBeenCalledExactlyOnceWith(
-        `Be helpful.\n\nStart the call by greeting the caller naturally. Include this greeting in your first spoken reply: "${opening}"`,
-      );
+      expect(triggerGreeting).toHaveBeenCalledOnce();
+      const greeting = triggerGreeting.mock.calls[0]?.[0];
+      expect(greeting).toMatch(/^Be helpful\.\n\n/);
+      expect(greeting).toContain(JSON.stringify(opening));
     }
   },
 );

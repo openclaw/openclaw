@@ -28,8 +28,10 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
   deliveryState: CronResolvedDeliveryState;
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
   activeJobMarker?: CronActiveJobMarker;
+  onceIntervalChangeId?: string;
   runReceipt?: CronRunReceiptHandle;
   runReceiptContext?: OpenClawStateWorkerContext;
+  executionSettlement?: Promise<unknown>;
   request?: {
     executionJob: CronJob;
     preserveCadence: boolean;
@@ -63,7 +65,22 @@ export type IsolatedAgentSetupTimeoutResult = {
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
 };
 
+/** How a fired condition waits for a run slot: what cancels the wait, and who pauses its budget. */
+export type ConditionFiredWait = {
+  signal?: AbortSignal;
+  onWait?: (waiting: boolean) => void;
+};
+
+export type CronProviderRunSlot = {
+  tryStart: (provider: string) => boolean;
+  wait: (provider: string, signal: AbortSignal) => Promise<void>;
+};
+
+/** `stopped`: the wait ended without a slot, so the payload must not start. */
+export type ConditionFiredRunSlot = "taken" | "stopped";
+
 export type ExecuteJobCoreOptions = {
+  manualRun?: boolean;
   /** Queue admission supplies this fact so receipt I/O cannot reorder payload starts. */
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;
@@ -73,6 +90,10 @@ export type ExecuteJobCoreOptions = {
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
+  onReplyCommitted?: (result: CronJobExecutionResult) => void;
+  /** The condition fired; resolves once the run holds a run slot or must stop without one. */
+  onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;
+  providerRunSlot?: CronProviderRunSlot;
   executionIdentity?: import("./state.js").CronExecutionIdentityAdmission;
   /** Revalidates live Gateway admission after awaited planning and before effects. */
   assertRunCurrent?: () => Promise<void>;
@@ -113,6 +134,7 @@ export async function resolveMainSessionCronDeliveryContext(
       agentId,
       sessionKey: targetSessionKey,
       storePath,
+      projection: "list",
     });
     return deliveryContextFromSession(sessionEntry);
   } catch {
