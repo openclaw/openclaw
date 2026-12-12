@@ -385,7 +385,24 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       if (revoke) {
         const profileId = removedProfiles[0]!;
         const credential = store.profiles[profileId];
-        const revokeGrant = listLoadedAuthMethods(provider).find((method) => method.revoke)?.revoke;
+        let revokeGrant = listLoadedAuthMethods(provider).find((method) => method.revoke)?.revoke;
+        if (!revokeGrant) {
+          const [{ resolveOwningPluginIdsForProvider }, { resolvePluginProvidersCore }] =
+            await Promise.all([
+              import("../../plugins/providers.js"),
+              import("../../plugins/providers.runtime.js"),
+            ]);
+          const onlyPluginIds = resolveOwningPluginIdsForProvider({ provider, config: cfg });
+          if (onlyPluginIds && onlyPluginIds.length > 0) {
+            const providerId = normalizeProviderId(provider);
+            revokeGrant = resolvePluginProvidersCore({
+              config: cfg,
+              onlyPluginIds: [...onlyPluginIds],
+            })
+              .find((entry) => normalizeProviderId(entry.id) === providerId)
+              ?.auth?.find((method) => method.revoke)?.revoke;
+          }
+        }
         if (credential?.type !== "oauth" || !revokeGrant) {
           respondError(
             respond,

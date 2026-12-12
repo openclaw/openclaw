@@ -10,6 +10,7 @@
   "providerNames": {
     "kilocode": "Kilo Gateway"
   },
+  "autoEnableWhenConfiguredProviders": ["kilocode"],
   "modelPricing": {
     "providers": {
       "kilocode": {
