@@ -115,6 +115,30 @@ const serverNoticeScenarios = [
 ];
 
 suite.define(() => {
+  it("preserves the reader's choice when a system event group leaves the virtual window", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const earlier = Array.from({ length: 24 }, (_, index) =>
+        message(index % 2 ? "assistant" : "user", `Earlier message ${index}`, `earlier-${index}`),
+      );
+      await installMockGateway(page, { historyMessages: [...earlier, ...history] });
+      await page.goto(suite.server.baseUrl + "chat");
+      const disclosure = page.locator(".chat-system-events");
+      const summary = disclosure.locator("summary");
+      const warning = disclosure.getByText(warningText, { exact: true });
+      const thread = page.locator(".chat-thread");
+      for (const open of [true, false]) {
+        await summary.click();
+        await expect.poll(() => warning.isVisible()).toBe(open);
+        await page.getByText(answerText, { exact: true }).click();
+        await thread.evaluate((element) => (element.scrollTop = 0));
+        await disclosure.waitFor({ state: "detached" });
+        await thread.evaluate((element) => (element.scrollTop = element.scrollHeight));
+        await summary.waitFor();
+        expect(await warning.isVisible()).toBe(open);
+      }
+    });
+  });
+
   it.each([false, true])(
     "appends events without losing disclosure state (grouped=%s)",
     async (grouped) => {

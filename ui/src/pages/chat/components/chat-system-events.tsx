@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { SystemEventGroup, SystemEventItem } from "../../../lib/chat/chat-types.ts";
@@ -20,13 +20,17 @@ function SystemEvent(props: { item: SystemEventItem }) {
   );
 }
 
-export function ChatSystemEvents(props: { item: SystemEventGroup }) {
-  const [expanded, setExpanded] = createSignal(false);
+export function ChatSystemEvents(props: {
+  item: SystemEventGroup;
+  expanded: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   return (
     <details
       class="chat-system-events"
       data-chat-row-key={props.item.key}
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
+      open={props.expanded}
+      onToggle={(event) => props.onOpenChange(event.currentTarget.open)}
     >
       <summary class="chat-system-events__summary">
         <span class="chat-system-events__line" aria-hidden="true" />
@@ -45,7 +49,7 @@ export function ChatSystemEvents(props: { item: SystemEventGroup }) {
         </span>
         <span class="chat-system-events__line" aria-hidden="true" />
       </summary>
-      <Show when={expanded()}>
+      <Show when={props.expanded}>
         <div class="chat-system-events__body">
           <For each={props.item.events} keyed={(event) => event.key}>
             {(event) => <SystemEvent item={event()} />}

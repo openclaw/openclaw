@@ -22,6 +22,7 @@ import {
   getExplicitToolExpansion,
   getExpandedToolCards,
   getExpandedUserMessages,
+  setExpansionState,
   syncToolCardExpansionState,
   toggleExpansionState,
 } from "../chat-thread.ts";
@@ -629,7 +630,12 @@ export function projectChatTranscript(
   );
   const renderItem = guardChatRenderItems(renderDependencies, (item) => {
     if (item.kind === "system-event-group") {
-      return { kind: "system-events", item };
+      return {
+        kind: "system-events",
+        item,
+        expanded: expandedToolCards.get(item.key) ?? false,
+        onOpenChange: (open) => setExpansionState(expandedToolCards, item.key, open),
+      };
     }
     if (item.kind === "group") {
       return { kind: "group", group: item, options: renderGroupOptions(item) };
