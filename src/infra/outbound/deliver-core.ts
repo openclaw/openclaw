@@ -8,6 +8,10 @@ import { renderPresentationForDelivery } from "../../channels/plugins/outbound/p
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
+import {
+  isRetryableDeliveryNotSentError,
+  resolveDeliveryNotSentRetryability,
+} from "../delivery-recovery.shared.js";
 import { diagnosticErrorCategory } from "../diagnostic-error-metadata.js";
 import {
   emitInternalDiagnosticEvent as emitDiagnosticEvent,
@@ -30,8 +34,6 @@ import {
   resolveChannelHandlerParams,
 } from "./deliver-payload.js";
 import {
-  isPlatformMessageNotDispatchedError,
-  isPlatformMessageRejectedError,
   OutboundDeliveryError,
   type OutboundDeliveryResult,
   type OutboundPayloadDeliveryKind,
@@ -75,12 +77,14 @@ export async function deliverOutboundPayloadsCore(
   const abortSignal = params.abortSignal;
   const results: OutboundDeliveryResult[] = [];
   const reportedResults = new Map<number, string>();
+  let mediaPlacement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder> | undefined;
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
   } = { placement: createDeliveryPlacementEvidenceRecorder() };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
+    mediaPlacement?.observe(delivery);
     if (resolveReceiptSourceId(delivery) !== undefined) {
       return true;
     }
@@ -355,6 +359,7 @@ export async function deliverOutboundPayloadsCore(
     // A rejected adapter has no final return; never match its progress or
     // suppression disposition to a later logical payload.
     reportedResults.clear();
+    mediaPlacement = undefined;
     payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder() };
     const payloadIndex = preparedEntry.sourceIndex;
     activeSourceIndex = payloadIndex;
@@ -543,12 +548,13 @@ export async function deliverOutboundPayloadsCore(
           consumeReplyTo: applyReplyToConsumption,
         });
         const sendMedia = deliveryHandler.sendFormattedMedia ?? deliveryHandler.sendMedia;
-        if (mediaUnits.length > 1 && originalMediaCount === mediaUnits.length) {
+        if (originalMediaCount === mediaUnits.length) {
           mediaResults = [];
         }
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
+          mediaPlacement = mediaResults ? createDeliveryPlacementEvidenceRecorder() : undefined;
           let delivery: OutboundDeliveryResult;
           try {
             delivery = await sendMedia(
@@ -557,12 +563,15 @@ export async function deliverOutboundPayloadsCore(
               withPreparedTarget(unit.overrides),
             );
           } catch (error) {
-            const refused =
-              results.length === resultIndex && isPlatformMessageNotDispatchedError(error);
-            if (refused && isPlatformMessageRejectedError(error)) {
-              mediaResults?.push("rejected");
-            } else if (!refused) {
-              mediaResults?.push(results.slice(resultIndex));
+            if (mediaPlacement && mediaResults) {
+              if (
+                results.length === resultIndex &&
+                resolveDeliveryNotSentRetryability(error) === false
+              ) {
+                mediaResults.push("rejected");
+              } else if (results.length > resultIndex || !isRetryableDeliveryNotSentError(error)) {
+                mediaResults.push(mediaPlacement.snapshot());
+              }
             }
             throw error;
           }
@@ -571,7 +580,7 @@ export async function deliverOutboundPayloadsCore(
           mediaResults?.push(
             !recorded && delivery.outcome === "not_sent" && results.length === resultIndex
               ? undefined
-              : results.slice(resultIndex),
+              : mediaPlacement?.snapshot(),
           );
           if (recorded) {
             mediaMessageIds.first ??= delivery.messageId;

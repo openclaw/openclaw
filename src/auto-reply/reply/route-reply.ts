@@ -2,10 +2,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveEffectiveMessagesConfig } from "../../agents/identity.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import {
-  createMessageReceiptFromOutboundResults,
-  listMessageReceiptSourceTargets,
-} from "../../channels/message/receipt.js";
+import { listMessageReceiptSourceTargets } from "../../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../../channels/message/reply-transform.js";
 import type { MessageReceipt } from "../../channels/message/types.js";
 import { getBundledChannelPlugin } from "../../channels/plugins/bundled.js";
@@ -356,6 +353,7 @@ async function routeReplyOperation(
   });
 
   let mediaResults: readonly MediaSendResult[] | undefined;
+  let textOnly = false;
   const receiptRoute = (receipt?: MessageReceipt) => {
     const recipients = listMessageReceiptSourceTargets(receipt);
     const thread = receipt?.threadId ?? resolvedThreadId ?? undefined;
@@ -373,18 +371,32 @@ async function routeReplyOperation(
     if (!params.onFinalDelivery) {
       return;
     }
-    if (mediaResults) {
-      const mediaRoutes = mediaResults.map((results) =>
-        results === "rejected"
-          ? results
-          : results && receiptRoute(createMessageReceiptFromOutboundResults({ results })),
-      );
+    if (mediaResults?.length) {
+      const mediaRoutes = mediaResults.map((placement) => {
+        if (!placement || placement === "rejected") {
+          return placement;
+        }
+        if (
+          placement.invalid ||
+          placement.targets.length > 1 ||
+          placement.threads.length > 1 ||
+          placement.channels.some((channel) => channel !== channelId)
+        ) {
+          return undefined;
+        }
+        return {
+          channel: channelId,
+          to: placement.targets[0] ?? to,
+          accountId,
+          threadId: placement.threads[0] ?? resolvedThreadId ?? undefined,
+        };
+      });
       params.onFinalDelivery({ status, mediaRoutes });
       return;
     }
     const route = receiptRoute(receipt);
     if (route) {
-      params.onFinalDelivery({ status, route });
+      params.onFinalDelivery({ status, route, ...(textOnly ? { textOnly: true as const } : {}) });
     }
   };
 
@@ -458,9 +470,13 @@ async function routeReplyOperation(
             mediaResults = mediaResultsByOutcome.get(outcome);
           }
         : undefined,
-      onDeliveredPayload: deliveredPayloads
-        ? (delivered: NormalizedOutboundPayload) => deliveredPayloads.push(delivered)
-        : undefined,
+      onDeliveredPayload:
+        deliveredPayloads || params.onFinalDelivery
+          ? (delivered: NormalizedOutboundPayload) => {
+              deliveredPayloads?.push(delivered);
+              textOnly = mediaUrls.length > 0 && delivered.mediaUrls.length === 0;
+            }
+          : undefined,
     } satisfies Omit<Parameters<typeof sendDurableMessageBatchCore>[0], "payloads">;
     const send =
       operation.kind === "prepared"
@@ -503,6 +519,9 @@ async function routeReplyOperation(
       const queueCustody = isOutboundDeliveryError(send.error)
         ? send.error.queueCustody
         : undefined;
+      if (queueCustody === "held" && !ambiguous && !mediaResults?.includes("rejected")) {
+        mediaResults = undefined;
+      }
       if (findPlatformMessageRejectedError(send.error) && !mediaResults) {
         params.onFinalDelivery?.({ status: "rejected" });
       } else if (ambiguous || queueCustody === "held" || mediaResults?.includes("rejected")) {
