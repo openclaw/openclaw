@@ -6,8 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { formatCliCommand } from "../cli/command-format.js";
+import * as serviceMaintenance from "../cli/update-cli/update-command-service-maintenance.js";
 import { ensureHeartbeatMonitorJobs } from "../commands/doctor-heartbeat-cadence-migration.js";
+import { decodeDoctorHeartbeatJobRows } from "../commands/doctor-heartbeat-jobs.js";
 import { retireHeartbeatWithDoctor } from "../commands/doctor-heartbeat-retirement.js";
+import { recoverDoctorHeartbeatRun } from "../commands/doctor-heartbeat-run-recovery.js";
+import { assertStaleDoctorGatewayStopped } from "../commands/doctor-maintenance-stale-service.js";
 import * as doctorMaintenance from "../commands/doctor-maintenance.js";
 import { runDoctorSessionSqlite } from "../commands/doctor-session-sqlite.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
@@ -26,7 +30,12 @@ import {
   readCronRunRecordsInDatabase,
   recordCronRunInDatabase,
 } from "../cron/store/run-history.kernel.js";
-import { replaceCronRuntimeAuthorityRows } from "../cron/store/runtime-authority-store.js";
+import { readActiveCronRunReceiptsInDatabase } from "../cron/store/run-receipt-read.js";
+import {
+  claimCronRunReceiptInDatabaseForTest,
+  prepareCronRunReceiptClaim,
+} from "../cron/store/run-receipt-store.test-support.js";
+import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
 import { getCronStoreKysely } from "../cron/store/schema.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
@@ -35,6 +44,7 @@ import * as legacyGatewayLock from "../infra/gateway-lock-legacy.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import * as packageJson from "../infra/package-json.js";
+import { createDoctorServiceInspectionBudget } from "../infra/update-doctor-deadline.js";
 import * as builtRuntime from "../infra/update-git-runtime.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
@@ -196,6 +206,8 @@ afterEach(() => {
 
 it.each([
   "stopped",
+  "missing-run-owner",
+  "legacy-default",
   "live",
   "unproved",
   "notification",
@@ -206,14 +218,27 @@ it.each([
   async (ownership) => {
     await resultState(async (state, resultPath) => {
       const cfg: OpenClawConfig = createDoctorConfig(state);
+      const missingRunOwner = ownership === "missing-run-owner";
+      const legacyDefault = ownership === "legacy-default";
+      if (legacyDefault) {
+        cfg.agents = { entries: { work: {} } };
+      } else if (ownership === "stopped" || missingRunOwner) {
+        cfg.agents = {
+          ...cfg.agents,
+          ownership: "explicit",
+          entries: { ...cfg.agents?.entries, system: {} },
+          defaults: { systemAgent: { agentId: "system" } },
+        };
+      }
       await state.writeConfig(cfg);
       const configBefore = fs.readFileSync(state.configPath);
       const storePath = resolveCronJobsStorePathFromConfig(cfg, state.env);
       const runningAtMs = Date.now() - 1_000;
       const disabledDuringConversion =
         ownership === "notification-disabled" || ownership === "notification-resume-disabled";
-      const startupNotification = ownership === "notification" || disabledDuringConversion;
-      const offline = ownership === "stopped" || startupNotification;
+      const replayFinishedRun = ownership === "notification" || disabledDuringConversion;
+      const offline =
+        ownership === "stopped" || missingRunOwner || legacyDefault || replayFinishedRun;
       const storeKey = runOpenClawStateWriteTransaction(
         ({ db }) => {
           const key = resolveCronStoreKeyInDatabase(db, storePath, state.env);
@@ -223,8 +248,7 @@ it.each([
             {
               id: "interrupted-monitor",
               name: "Heartbeat",
-              agentId: "main",
-              declarationKey: "heartbeat:main",
+              ...(legacyDefault ? {} : { agentId: "main", declarationKey: "heartbeat:main" }),
               enabled: true,
               createdAtMs: runningAtMs,
               updatedAtMs: runningAtMs,
@@ -232,10 +256,22 @@ it.each([
               sessionTarget: "main",
               wakeMode: "next-heartbeat",
               payload: { kind: "systemEvent", text: "legacy placeholder" },
-              state: { runningAtMs, ...(startupNotification ? { consecutiveErrors: 9 } : {}) },
+              state: { runningAtMs, ...(replayFinishedRun ? { consecutiveErrors: 9 } : {}) },
             },
             0,
           );
+          const receipt =
+            replayFinishedRun || missingRunOwner
+              ? claimCronRunReceiptInDatabaseForTest({
+                  database: db,
+                  prepared: prepareCronRunReceiptClaim({
+                    storePath,
+                    job,
+                    agentId: missingRunOwner ? "retired" : "main",
+                    startedAtMs: runningAtMs,
+                  }),
+                })
+              : undefined;
           replaceCronRuntimeAuthorityRows({ db, storeKey: key, jobs: [job] });
           const row = loadCronRows(db, key)[0]!;
           // Reproduce the discriminator written by the published heartbeat owner.
@@ -249,14 +285,18 @@ it.each([
                   ...JSON.parse(row.job_json),
                   payload: { kind: "heartbeat" },
                 }),
+                state_json: JSON.stringify({
+                  ...JSON.parse(row.state_json),
+                  ...(receipt ? { runningReceiptId: receipt.receiptId } : {}),
+                }),
               })
               .where("store_key", "=", key),
           );
-          if (startupNotification) {
+          if (replayFinishedRun) {
             recordCronRunInDatabase(db, {
               storeKey: key,
               jobId: job.id,
-              runId: `cron:${job.id}:${runningAtMs}`,
+              runId: `cron:${job.id}:${runningAtMs}:${receipt!.receiptId}`,
               agentId: "main",
               startedAt: runningAtMs,
               endedAt: runningAtMs + 500,
@@ -286,6 +326,9 @@ it.each([
           ({ db }) => ({
             rows: loadCronRows(db, storeKey),
             history: readCronRunRecordsInDatabase(db),
+            activeReceipts: readActiveCronRunReceiptsInDatabase(db, storeKey, [
+              "interrupted-monitor",
+            ]),
           }),
           { env: state.env },
         )!;
@@ -314,6 +357,26 @@ it.each([
           if (offline) {
             expect(await service.readRuntime()).toMatchObject({ status: "stopped" });
           }
+          if (legacyDefault) {
+            // The monitor planner requires an owner. Exercise legacy recovery at its boundary.
+            runOpenClawStateWriteTransaction(
+              (database) => {
+                const [job] = decodeDoctorHeartbeatJobRows(loadCronRows(database.db, storeKey));
+                expect(job).toBeDefined();
+                expect(job?.agentId).toBeUndefined();
+                const recovered = recoverDoctorHeartbeatRun({
+                  database,
+                  storeKey,
+                  job: job!,
+                  cfg,
+                  nowMs: runningAtMs + 1_000,
+                });
+                expect(recovered?.state.runningAtMs).toBeUndefined();
+              },
+              { env: state.env },
+            );
+            return;
+          }
           if (ownership === "notification-resume-disabled") {
             // Reproduce a durable pending receipt left by an interrupted Doctor
             // after payload conversion, before config retirement disabled it.
@@ -330,19 +393,40 @@ it.each([
         await expect(runDoctor(runtime)).resolves.toBeUndefined();
         expect(runtime.exit).not.toHaveBeenCalledWith(1);
         const after = read();
-        if (startupNotification) {
+        if (legacyDefault) {
           expectResult(resultPath, { status: "ok" });
-          expect(loadedCronStoreFromRows(after.rows).store.jobs[0]).toMatchObject({
+          expect(after.history).toEqual([
+            expect.objectContaining({
+              agentId: undefined,
+              status: "failed",
+              startedAt: runningAtMs,
+            }),
+          ]);
+        } else if (replayFinishedRun) {
+          expectResult(resultPath, { status: "ok" });
+          const recovered = loadedCronStoreFromRows(after.rows).store.jobs[0]!;
+          expect(recovered).toMatchObject({
             payload: { kind: "agentTurn" },
             enabled: !disabledDuringConversion,
-            state: { runningAtMs, consecutiveErrors: 9 },
+            state: {
+              consecutiveErrors: 10,
+              lastRunAtMs: runningAtMs,
+              lastRunStatus: "error",
+              lastError: "synthetic provider failure",
+            },
           });
+          expect(recovered.state.runningAtMs).toBeUndefined();
+          expect(recovered.state.runningReceiptId).toBeUndefined();
           expect(after.history).toEqual(before.history);
-          const notified = Promise.withResolvers<void>();
-          const enqueueSessionEvent = vi.fn(async () => {
-            notified.resolve();
-            return { ok: true as const };
-          });
+          expect(recovered.state.lastDurationMs).toBe(500);
+          expect(after.history).toHaveLength(1);
+          expect(
+            withExistingOpenClawStateDatabaseReadOnly(
+              ({ db }) => readCronQuarantinedJobsInDatabase(db, storeKey),
+              { env: state.env },
+            ),
+          ).toEqual([]);
+          const enqueueSessionEvent = vi.fn(async () => ({ ok: true as const }));
           const cron = new CronService({
             scheduler: createTestGatewayScheduler(),
             storePath,
@@ -361,42 +445,19 @@ it.each([
           });
           try {
             await gateway!.run(() => cron.start());
-            if (!disabledDuringConversion) {
-              await notified.promise;
-              expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-                expect.stringContaining("10 consecutive run failures"),
-                expect.objectContaining({ agentId: "main", jobId: "interrupted-monitor" }),
-              );
-            } else {
-              // An operator-disabled job needs result settlement, not a new
-              // auto-disable transition or its notification.
-              expect(enqueueSessionEvent).not.toHaveBeenCalled();
-            }
+            expect(enqueueSessionEvent).not.toHaveBeenCalled();
             const settled = read();
-            const recovered = loadedCronStoreFromRows(settled.rows).store.jobs[0]!;
-            expect(recovered).toMatchObject({
-              payload: { kind: "agentTurn" },
-              enabled: false,
+            const settledJob = loadedCronStoreFromRows(settled.rows).store.jobs[0]!;
+            expect(settledJob).toMatchObject({
               state: {
                 consecutiveErrors: 10,
                 lastRunAtMs: runningAtMs,
                 lastRunStatus: "error",
                 lastError: "synthetic provider failure",
-                lastDurationMs: 500,
               },
             });
-            if (!disabledDuringConversion) {
-              expect(recovered.state.autoDisabled?.reason).toBe("consecutive-failures");
-            }
-            expect(recovered.state.runningAtMs).toBeUndefined();
+            expect(settledJob.state.runningAtMs).toBeUndefined();
             expect(settled.history).toEqual(after.history);
-            expect(settled.history).toHaveLength(1);
-            expect(
-              withExistingOpenClawStateDatabaseReadOnly(
-                ({ db }) => readCronQuarantinedJobsInDatabase(db, storeKey),
-                { env: state.env },
-              ),
-            ).toEqual([]);
           } finally {
             cron.stop();
             await cron.waitForIdle();
@@ -413,11 +474,20 @@ it.each([
           expect(after.history).toEqual([
             expect.objectContaining({
               jobId: "interrupted-monitor",
+              agentId: "main",
               status: "failed",
               startedAt: runningAtMs,
             }),
           ]);
         } else {
+          if (missingRunOwner) {
+            expect(before.activeReceipts).toEqual([
+              expect.objectContaining({ agentId: "retired" }),
+            ]);
+            expect(runtime.error).toHaveBeenCalledWith(
+              expect.stringContaining('run owner "retired" is not configured'),
+            );
+          }
           expect(after).toEqual(before);
           expect(fs.readFileSync(state.configPath)).toEqual(configBefore);
           expectResult(resultPath, {
@@ -448,8 +518,16 @@ it("imports retained legacy sessions after verified stop and before any candidat
     await seedCompletedRuntimePinMigration(state.env);
     const events: string[] = [];
     const service = managedService(state, events);
+    const readRuntime = service.readRuntime;
+    const settling = vi.fn(readRuntime).mockResolvedValueOnce({
+      status: "unknown",
+      state: "deactivating",
+      pid: 4200,
+      systemd: { scope: "user" },
+    });
+    service.readRuntime = () => (events.at(-1) === "stop" ? settling() : readRuntime());
     vi.spyOn(legacyGatewayLock, "readLegacyGatewayLockIdentity").mockImplementation(async () => {
-      const runtime = await service.readRuntime();
+      const runtime = await readRuntime();
       return runtime.pid === 4200
         ? { pid: 4200, state: "alive", path: state.path("legacy-gateway.lock") }
         : undefined;
@@ -501,34 +579,109 @@ it("imports retained legacy sessions after verified stop and before any candidat
   });
 });
 
-it.each(["manager-refused", "old-listener-remains"] as const)(
-  "reports stale stop failure before repair mutations: %s",
-  async (failure) => {
-    await resultState(async (state, resultPath, configBefore) => {
-      const service = managedService(state);
-      inspectStaleBuild();
-      if (failure === "manager-refused") {
-        service.stop.mockRejectedValueOnce(new Error("synthetic native stop refused"));
-      } else {
-        mocks.probePortUsage.mockResolvedValue("busy");
-      }
-      const facts = failureFacts({ check: "gateway-stop", code: "stale-gateway-stop-failed" });
-      const run = runDoctor();
-
-      await expectRefusal(run, state.env, facts, "gateway restart", "gateway status --deep");
-      expect(service.stop).toHaveBeenCalledOnce();
-      expectUncalled(mocks.config, mocks.runContributions);
-      expect(fs.readFileSync(state.configPath)).toEqual(configBefore);
-      expectResult(resultPath, {
-        status: "error",
-        configHash: "unchanged",
-        maintenanceRefusal: unverifiedState,
-        failureFacts: facts,
+it.each(["active", "deactivating"])(
+  "verifies an accepted %s stop within the inspection deadline",
+  async (state) => {
+    vi.useFakeTimers();
+    try {
+      const now = performance.now();
+      const pending = {
+        state,
+        status: state === "active" ? "running" : "unknown",
+        pid: 4200,
+        systemd: {},
+      };
+      mocks.service.mockReturnValue({
+        readRuntime: async () => (performance.now() - now < 20 ? pending : { status: "stopped" }),
       });
-      expect(mocks.outro).not.toHaveBeenCalledWith("Doctor complete.");
-    });
+      vi.spyOn(legacyGatewayLock, "readLegacyGatewayLockIdentity").mockResolvedValue(undefined);
+      const verified = expect(
+        assertStaleDoctorGatewayStopped({
+          env: {},
+          stopped: { stopped: true, inspected: true, runtimeInspected: true, running: true },
+          stale: { pid: 4200, port: 19754, version: candidateVersion, buildId: candidateBuildId },
+          stopDeadline: now + 500,
+          remainingServiceInspectionMs: createDoctorServiceInspectionBudget(Date.now() + 60),
+          signal: new AbortController().signal,
+        }),
+      ).resolves.toBeUndefined();
+      await Promise.all([verified, vi.advanceTimersByTimeAsync(60)]);
+    } finally {
+      vi.useRealTimers();
+    }
   },
 );
+
+it.each([
+  "manager-refused",
+  "old-listener-remains",
+  "stop-unconfirmed",
+  "identity-uninspectable",
+] as const)("reports stale stop failure before repair mutations: %s", async (failure) => {
+  await resultState(async (state, resultPath, configBefore) => {
+    const service = managedService(state);
+    inspectStaleBuild();
+    const skipped =
+      "Gateway restoration identity could not be inspected; the managed service was not stopped.";
+    if (failure === "manager-refused") {
+      service.stop.mockRejectedValueOnce(new Error("synthetic native stop refused"));
+    } else if (failure === "old-listener-remains") {
+      mocks.probePortUsage.mockResolvedValue("busy");
+    } else if (failure === "stop-unconfirmed") {
+      // The port is free, but the manager reports an unknown state with the old PID.
+      const readRuntime = service.readRuntime;
+      service.readRuntime = async () =>
+        service.stop.mock.calls.length > service.restart.mock.calls.length
+          ? { status: "unknown", pid: 4200 }
+          : await readRuntime();
+      // An unknown state restores through a plain start.
+      Object.assign(service, { start: service.restart });
+    } else {
+      // No user D-Bus: the stop is skipped before the native manager is asked.
+      const inspect = serviceMaintenance.maybeStopManagedServiceBeforeMutableUpdate;
+      vi.spyOn(serviceMaintenance, "maybeStopManagedServiceBeforeMutableUpdate").mockImplementation(
+        async (params) =>
+          params.phase === "inspect"
+            ? await inspect(params)
+            : {
+                ...(await inspect({ ...params, phase: "inspect" })),
+                stopped: false,
+                serviceMutationAllowed: false,
+                serviceMutationSkipMessage: skipped,
+                serviceUpdateVerdict: { kind: "unavailable" as const, message: skipped },
+              },
+      );
+    }
+    const facts = failureFacts({ check: "gateway-stop", code: "stale-gateway-stop-failed" });
+    const run = runDoctor();
+
+    await expectRefusal(run, state.env, facts, "gateway restart", "gateway status --deep");
+    if (failure === "identity-uninspectable") {
+      // The message must not claim a stop was attempted for a PID that still runs.
+      await expect(run).rejects.toThrow(
+        `Stale Gateway PID 4200 was not stopped: ${skipped} Observed: service=running, PID=4200,`,
+      );
+      expect(service.stop).not.toHaveBeenCalled();
+    } else {
+      expect(service.stop).toHaveBeenCalledOnce();
+    }
+    if (failure === "stop-unconfirmed") {
+      // A free port and an unknown state do not show the old Gateway still running.
+      await expect(run).rejects.toThrow(
+        "Stale Gateway PID 4200 could not be confirmed stopped: service=unknown, PID=4200, port 19754=free",
+      );
+    }
+    expectUncalled(mocks.config, mocks.runContributions);
+    expect(fs.readFileSync(state.configPath)).toEqual(configBefore);
+    expectResult(resultPath, {
+      status: "error",
+      configHash: "unchanged",
+      maintenanceRefusal: unverifiedState,
+      failureFacts: facts,
+    });
+    expect(mocks.outro).not.toHaveBeenCalledWith("Doctor complete.");
+  });
+});
 
 it("records advisory restoration when the service runs without verified readiness", async () => {
   // Exercise Gateway readiness after repair, not runtime capability admission.

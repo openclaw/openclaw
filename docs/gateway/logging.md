@@ -61,10 +61,23 @@ of all workers. Startup logging never requests new worker samples.
 - Configure the log file path and level via `~/.openclaw/openclaw.json`: `logging.file`, `logging.level`.
 - The file format is one JSON object per line.
 
+Update and config previews print their diagnostics to the terminal without
+writing file logs. CLI argument and Gateway startup refusal messages also stay
+visible on the terminal.
+
 Default-directory safety checks, file writes, and rotation run in a lazily started worker, preserving queued record
 order without blocking the Gateway main thread on filesystem checks. Normal
 shutdown drains queued writes; forced process exit retains a synchronous rescue
 for records that have not started writing.
+
+If a group- or world-writable ancestor without the sticky bit blocks both log directories,
+the dropped-record warning identifies the ancestor. Its owner can remove group and other
+write access (`chmod go-w`) for a private directory, or set the sticky bit (`chmod +t`)
+for an intentionally shared temp directory. No change to the log file is needed.
+
+If initial directory preparation fails, later records retry it. Once the path is
+repaired, writing resumes without a restart. Records dropped during the failure
+are not replayed.
 
 Silent logging does not prepare a file. Requests that report or tail the log path
 wait for its directory to pass the same ownership, permission, and ancestor checks
@@ -164,9 +177,11 @@ their structured file-log record, with cause and error-code details when
 available. Long summaries are truncated. The record retains its write timing
 and store fields.
 
-### Slow SQLite transcript hydration
+### Slow SQLite transcript hydration and appends
 
-Slow `sessions.transcript-hydration.*` read transactions and
+Slow transcript, session metadata, trajectory, audit writer, and knowledge transactions
+(`session.transcript.*`, `sessions.transcript-*`, `session.metadata.*`, `trajectory.*`,
+`audit.writer.*`, and `knowledge.*`), `session context snapshot read`, and
 `session.lifecycle.delete` include native statement attribution on the existing
 slow-hold warning. `statementExecutionMs` sums native execution calls;
 `callbackOtherMs` is the remaining callback wall time, including JavaScript,
@@ -182,6 +197,11 @@ an overflow group, reports omitted-group count, and identifies the globally
 slowest statement separately. Statement IDs hash normalized SQL; no SQL text or
 bindings are logged. `rows` counts returned rows (`get`/`all`) or consumed iterator
 rows, including early close; it is not the number of rows SQLite scanned.
+`changes` sums the native rows-affected count from successful `run` calls, including
+zero-row writes. It counts executed changes, even if the transaction later rolls
+back; it excludes trigger and foreign-key cascade effects. Reads keep `rows` and
+do not gain `changes`; writes using `RETURNING` through a read method report only
+returned rows. No additional query is issued to obtain these counts.
 
 ### SQLite snapshot cleanup
 
@@ -326,6 +346,10 @@ the CLI and Control UI), console output, diagnostic/support bundles, and remote
 or OTLP export. Each output redacts independently; direct reads of the file do
 not. Protect raw log files like the agent/state databases and review them before
 sharing.
+
+The built-in bare Telegram-token detector preserves the account/resource portion
+of recognized AWS ARNs. This is not a general redaction exemption:
+configured regexes and explicitly registered secret values still mask matching ARNs.
 
 Tool arguments, tool results, and session transcripts are not secret-masked.
 This includes source-code output and direct reads of `.env` files. Tool payloads

@@ -10,8 +10,9 @@ import type {
 } from "../config/sessions/session-sharing-authority.types.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import type {
-  PersistedUserTurnMessage,
+  CreateUserTurnTranscriptRecorderParams,
   UserTurnTranscriptAdmissionReceipt,
   UserTurnTranscriptRecorder,
 } from "./user-turn-transcript.types.js";
@@ -33,11 +34,16 @@ export type UserTurnPromptReactionSource = Readonly<{
 }>;
 
 type AdmissionOwner = {
+  /** An unstaged Gateway ACK already accepted the input; later persistence isn't another input. */
+  markInputAccepted: () => void;
   onCollectedInputPersisted?: (approved: PersistedUserTurnMessage, unchanged: boolean) => void;
   onOriginalInputCommitted?: (anchor: TranscriptEntryAnchor) => void;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
   ) => PreparedSessionMentionInvitation | undefined;
+  /** Producer input before transcript hooks, not an execution grant. */
+  inputProvenance?: PersistedUserTurnMessage["provenance"];
+  inputSenderIsOwner?: boolean;
   requesterOrigin: () => RequesterOrigin | undefined;
   promptReactionSource?: UserTurnPromptReactionSource;
   pendingInput: () => SessionPendingInputReceipt | undefined;
@@ -49,6 +55,9 @@ type AdmissionOwner = {
   invalidateSubmittedText: () => void;
   blocked: () => boolean;
   sentToProvider: () => boolean;
+  /** The dispatching harness's declaration; after a `captures` dispatch a late capture throws. */
+  promptProjection?: "captures" | "external";
+  declarePromptProjection: (kind: "captures" | "external" | undefined) => void;
   refresh: (
     admission: UserTurnTranscriptAdmissionReceipt,
     message: PersistedUserTurnMessage,
@@ -81,9 +90,22 @@ const admissionOwners = new WeakMap<UserTurnTranscriptRecorder, AdmissionOwner>(
 
 export function registerUserTurnTranscriptAdmissionOwner(
   recorder: UserTurnTranscriptRecorder,
-  owner: Omit<AdmissionOwner, "captureSubmittedText" | "invalidateSubmittedText">,
+  source: Pick<CreateUserTurnTranscriptRecorderParams, "message" | "input">,
+  owner: Omit<
+    AdmissionOwner,
+    | "inputProvenance"
+    | "inputSenderIsOwner"
+    | "captureSubmittedText"
+    | "invalidateSubmittedText"
+    | "declarePromptProjection"
+  >,
 ): AdmissionOwner {
   const registered = Object.assign(owner, {
+    inputProvenance:
+      !source.message && source.input?.provenance
+        ? structuredClone(source.input.provenance)
+        : undefined,
+    inputSenderIsOwner: !source.message ? source.input?.senderIsOwner : undefined,
     captureSubmittedText(message: PersistedUserTurnMessage | undefined) {
       if (!message || owner.pendingInput() || owner.receipt()) {
         return;
@@ -99,6 +121,12 @@ export function registerUserTurnTranscriptAdmissionOwner(
     invalidateSubmittedText() {
       delete owner.submittedText;
     },
+    // Bound per harness attempt; the first provider dispatch keeps its value.
+    declarePromptProjection(kind: "captures" | "external" | undefined) {
+      if (!owner.sentToProvider()) {
+        owner.promptProjection = kind;
+      }
+    },
   });
   admissionOwners.set(recorder, registered);
   return registered;
@@ -108,6 +136,17 @@ export function getUserTurnTranscriptAdmissionOwner(
   recorder: UserTurnTranscriptRecorder,
 ): AdmissionOwner | undefined {
   return admissionOwners.get(recorder);
+}
+
+export function isDispatchedUserTurnFallback(attempt: {
+  fallbackActive?: boolean;
+  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
+}): boolean {
+  return (
+    attempt.fallbackActive === true &&
+    attempt.userTurnTranscriptRecorder !== undefined &&
+    admissionOwners.get(attempt.userTurnTranscriptRecorder)?.sentToProvider() === true
+  );
 }
 
 // Invitation plans travel with the exact host-owned guard, never SDK append options.

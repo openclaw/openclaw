@@ -1,9 +1,7 @@
 import { readPersistedMediaFacts } from "../media/media-facts.js";
+import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import { notifyCollectedInputPersisted } from "./user-turn-transcript-admission.js";
-import type {
-  PersistedUserTurnMessage,
-  UserTurnTranscriptRecorder,
-} from "./user-turn-transcript.types.js";
+import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 export function createUserTurnPersistedNotifier(params: {
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];

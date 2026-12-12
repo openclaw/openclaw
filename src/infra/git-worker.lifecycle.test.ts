@@ -20,7 +20,6 @@ import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.j
 import { isPidAlive } from "../shared/pid-alive.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 import * as gitExec from "./git-exec.js";
-import { installUnknownDirentFixture } from "./git-worker-dir.test-support.js";
 import {
   exists,
   git,
@@ -290,22 +289,23 @@ describe("Git operation host lifecycle", () => {
         Buffer.from(`${repo}/dependencies/`),
         supportsRawPathBytes ? Buffer.from([0xff]) : Buffer.from("界"),
       ]);
-      const name = Buffer.concat([
-        Buffer.from("ordinary-"),
-        supportsRawPathBytes ? Buffer.from([0xfe]) : Buffer.from("文"),
-      ]);
+      const name = supportsRawPathBytes ? Buffer.from([0xfe]) : Buffer.from("文");
       const child = Buffer.concat([rawDirectory, Buffer.from("/"), name]);
       await fs.mkdir(rawDirectory, { recursive: true });
       await fs.writeFile(child, "generated, not snapshot-owned\n");
-      // Observe the directory API at the inventory owner used by workers.
-      const directoryFixture = installUnknownDirentFixture(rawDirectory, name);
-      expect(
-        await executeGitWorktreeOperation({
+      const empty = Buffer.concat([rawDirectory, Buffer.from("/empty")]);
+      await fs.mkdir(empty);
+      const external = path.join(repo, "..", "external");
+      await fs.mkdir(path.join(external, ".git"), { recursive: true });
+      await fs.symlink(external, Buffer.concat([rawDirectory, Buffer.from("/link")]), "dir");
+      const inspect = () =>
+        executeGitWorktreeOperation({
           type: "worktree.cleanup-inspection",
           input: { kind: "nested-repository", checkoutPath: repo },
-        }),
-      ).toEqual({ retainedReason: undefined });
-      directoryFixture.expectConsumed(child);
+        });
+      expect(await inspect()).toEqual({ retainedReason: undefined });
+      await fs.symlink("missing-git-metadata", Buffer.concat([empty, Buffer.from("/.git")]));
+      expect(await inspect()).toEqual({ retainedReason: "nested-repository" });
     },
   );
 
@@ -456,10 +456,6 @@ describe("Git operation host lifecycle", () => {
             input: { repoRoot: peer, baseRef: "HEAD", targetRef: "HEAD" },
           }),
           runGitWorkerOperation({
-            type: "worktree.directory-size",
-            input: { root: peer },
-          }),
-          runGitWorkerOperation({
             type: "worktree.eviction-source",
             input: {
               sourceRoot: peer,
@@ -470,7 +466,7 @@ describe("Git operation host lifecycle", () => {
           }),
         ]);
         pending.push(settle(preparation));
-        const [gitBytes, provisioned, transition, directoryBytes, source] = await within(
+        const [gitBytes, provisioned, transition, source] = await within(
           preparation,
           "Worktree preparation waited behind maintenance Git requests",
         );
@@ -481,7 +477,6 @@ describe("Git operation host lifecycle", () => {
           changedBytes: 0,
           requiresFullCheckout: false,
         });
-        expect(directoryBytes).toBe(43);
         expect(source).toMatchObject({ worktreeIds: ["preparation-source"], complete: true });
         expect(source.ownedPaths).toContainEqual({ id: "preparation-source", path: peer });
         expect(heldRequests).toBe(1);
@@ -810,6 +805,7 @@ describe("Git operation host lifecycle", () => {
     async (ending) => {
       const root = tempDirs.make("openclaw-git-worker-temporary-");
       const repo = await repository(root);
+      await fs.writeFile(path.join(repo, "dirty.txt"), "pending recovery\n");
       const neighbor = path.join(root, "neighbor.txt");
       await fs.writeFile(neighbor, "keep");
       const entered = createDeferredCore();

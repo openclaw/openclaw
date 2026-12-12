@@ -4,13 +4,15 @@ import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gat
 import type {
   PersistedUserTurnMessage,
   UserTurnInput,
-} from "../../sessions/user-turn-transcript.types.js";
+} from "../../sessions/user-turn-input.types.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import {
   buildDashboardSessionTitleSource,
   isDashboardSessionTitleCandidate,
   maybeGenerateDashboardSessionTitle,
 } from "../dashboard-session-title.js";
+import type { CreatedGatewaySession } from "../session-create-service.types.js";
+import { sessionTitleRequests, hasExplicitSessionName } from "../session-title-state.js";
 import { formatForLog } from "../ws-log.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
@@ -34,6 +36,26 @@ type DashboardSessionTitleRequest = {
   inputFinished?: Promise<unknown>;
 };
 
+export function holdCreatedDashboardSessionTitle(
+  holds: DisposableStack,
+  created: CreatedGatewaySession,
+  source: string,
+) {
+  if (
+    !hasExplicitSessionName(created.entry) &&
+    isDashboardSessionTitleCandidate({ sessionKey: created.key, userMessage: source })
+  ) {
+    holds.defer(
+      sessionTitleRequests.holdCreation({
+        storePath: created.storePath,
+        sessionKey: created.key,
+        sessionId: created.entry.sessionId,
+        lifecycleRevision: created.entry.lifecycleRevision,
+      }),
+    );
+  }
+}
+
 /** Prepare the existing title scheduler to wait for approved user input. */
 export function makeApprovedChatDashboardSessionTitleRequest(
   params: StartChatDispatchParams,
@@ -45,7 +67,7 @@ export function makeApprovedChatDashboardSessionTitleRequest(
     agentId: session.agentId,
     cfg: session.cfg,
     context,
-    entry: session.entry,
+    entry: params.titleEntry,
     request,
     sessionKey: session.sessionKey,
     storePath: session.storePath,
@@ -119,7 +141,7 @@ export function scheduleChatDashboardSessionTitle(
             request: {
               ...params.request,
               rawMessage: approvedText,
-              // Media facts are restored after hooks and do not approve attachment contents.
+              // Restored media metadata does not approve attachment contents for naming.
               normalizedAttachments: [],
             },
           },
@@ -161,7 +183,7 @@ export function scheduleChatDashboardSessionTitle(
       ...(retryAfter ? { retryAfter } : {}),
       onFallback: () =>
         params.context.logGateway.warn(
-          "dashboard session title generation exhausted; using a crustacean fallback name",
+          "session title generation exhausted; no model title generated",
         ),
       onTitleStateChanged: () =>
         emitSessionTitleChanged(params.context, {

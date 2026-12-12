@@ -61,6 +61,7 @@ import {
 } from "./package-manager-exec-wrapper.js";
 import {
   advancePosixInlineOptionScan,
+  createPosixShellOptionNormalizer,
   POSIX_INLINE_COMMAND_FLAGS,
   isDirectShellPositionalCarrierCommand,
   isPowerShellInlineFileCommandFlag,
@@ -266,17 +267,13 @@ const MAX_PACKAGE_MANAGER_EXEC_UNWRAP_DEPTH = 6;
 type PackageManagerTrustTarget =
   | { kind: "blocked" }
   | { kind: "not-package-manager"; argv: string[] }
-  | { kind: "package-manager"; argv: string[] };
-
-// Package-manager exec keeps the outer argv for process launch, but durable
-// approval matching must use the inner trust target so stale outer-wrapper
-// allow-always entries cannot authorize a different wrapped payload.
+  | { kind: "package-manager"; argv: string[]; payloadArgv: string[] };
 function resolvePackageManagerTrustTargetArgv(
   argv: string[],
   platform: NodeJS.Platform = process.platform,
 ): PackageManagerTrustTarget {
   let current = argv;
-  let sawPackageManagerExec = false;
+  let packageManagerArgv: string[] | undefined;
   for (let depth = 0; depth < MAX_PACKAGE_MANAGER_EXEC_UNWRAP_DEPTH; depth += 1) {
     const dispatchPlan = resolveDispatchWrapperTrustPlan(current, undefined, platform);
     if (dispatchPlan.policyBlocked) {
@@ -294,35 +291,22 @@ function resolvePackageManagerTrustTargetArgv(
       return { kind: "blocked" };
     }
     if (packageManagerExec.kind !== "unwrapped") {
-      return sawPackageManagerExec
-        ? { kind: "package-manager", argv: current }
-        : { kind: "not-package-manager", argv: current };
+      if (!packageManagerArgv) {
+        return { kind: "not-package-manager", argv: current };
+      }
+      const payloadPlan = resolveExecWrapperTrustPlan(current, undefined, platform);
+      if (
+        payloadPlan.policyBlocked ||
+        (payloadPlan.shellWrapperExecutable && payloadPlan.shellInlineCommand)
+      ) {
+        return { kind: "blocked" };
+      }
+      return { kind: "package-manager", argv: packageManagerArgv, payloadArgv: payloadPlan.argv };
     }
-    sawPackageManagerExec = true;
+    packageManagerArgv ??= current;
     current = packageManagerExec.argv;
   }
   return { kind: "blocked" };
-}
-
-function resolvePackageManagerAllowlistTargetArgv(
-  argv: string[],
-  platform: NodeJS.Platform = process.platform,
-): string[] | null | undefined {
-  const packageManagerTarget = resolvePackageManagerTrustTargetArgv(argv, platform);
-  if (packageManagerTarget.kind === "blocked") {
-    return null;
-  }
-  if (packageManagerTarget.kind !== "package-manager") {
-    return undefined;
-  }
-  const trustPlan = resolveExecWrapperTrustPlan(packageManagerTarget.argv, undefined, platform);
-  if (
-    trustPlan.policyBlocked ||
-    (trustPlan.shellWrapperExecutable && trustPlan.shellInlineCommand)
-  ) {
-    return null;
-  }
-  return trustPlan.argv;
 }
 
 function executableResolutionsReferToSameTarget(
@@ -421,36 +405,27 @@ async function resolveSegmentAllowlistMatch(params: {
     params.segment.resolution?.effectiveArgv && params.segment.resolution.effectiveArgv.length > 0
       ? params.segment.resolution.effectiveArgv
       : params.segment.argv;
-  const packageManagerTargetArgv = resolvePackageManagerAllowlistTargetArgv(
-    effectiveArgv,
-    (params.context.platform ?? undefined) as NodeJS.Platform | undefined,
-  );
-  if (packageManagerTargetArgv === null) {
+  if (
+    resolvePackageManagerTrustTargetArgv(
+      effectiveArgv,
+      (params.context.platform ?? undefined) as NodeJS.Platform | undefined,
+    ).kind === "blocked"
+  ) {
     return { effectiveArgv, inlineCommand: null, match: null };
   }
-  const matchArgv = packageManagerTargetArgv ?? effectiveArgv;
-  const matchResolution =
-    matchArgv === effectiveArgv
-      ? params.segment.resolution
-      : await resolveCommandResolutionFromArgv(
-          matchArgv,
-          params.context.cwd,
-          params.context.env,
-          (params.context.platform ?? undefined) as NodeJS.Platform | undefined,
-        );
+  const resolution = params.segment.resolution;
   const allowlistSegment =
-    matchArgv === params.segment.argv
+    effectiveArgv === params.segment.argv
       ? params.segment
-      : { ...params.segment, argv: matchArgv, resolution: matchResolution };
-  const executableResolution = resolvePolicyTargetResolution(matchResolution);
-  const executionResolution = resolveExecutionTargetResolution(params.segment.resolution);
-  const candidatePath = resolvePolicyTargetCandidatePath(matchResolution, params.context.cwd);
-  const trustPath = await resolvePolicyTargetTrustPath(matchResolution, params.context.cwd);
+      : { ...params.segment, argv: effectiveArgv };
+  const executableResolution = resolvePolicyTargetResolution(resolution);
+  const executionResolution = resolveExecutionTargetResolution(resolution);
+  const candidatePath = resolvePolicyTargetCandidatePath(resolution, params.context.cwd);
+  const trustPath = await resolvePolicyTargetTrustPath(resolution, params.context.cwd);
   const candidateResolution =
     candidatePath && executableResolution
       ? { ...executableResolution, resolvedPath: candidatePath, resolvedRealPath: trustPath }
       : executableResolution;
-  const matchExecutionResolution = resolveExecutionTargetResolution(matchResolution);
   const inlineCommand = extractBindableShellWrapperInlineCommand(allowlistSegment.argv);
   const opaquePosixShellWrapper = isOpaquePosixShellWrapperSegment(allowlistSegment);
   const powerShellFileScriptArgv = resolvePowerShellFileScriptArgv({
@@ -462,14 +437,14 @@ async function resolveSegmentAllowlistMatch(params: {
     inlineCommand !== null && isDirectShellPositionalCarrierCommand(inlineCommand);
   const allowlistTargetIsExecutionTarget = executableResolutionsReferToSameTarget(
     executableResolution,
-    matchExecutionResolution ?? executionResolution,
+    executionResolution,
   );
   let executableMatch = isPositionalCarrierInvocation
     ? null
     : matchAllowlist(
         params.context.allowlist,
         candidateResolution,
-        matchArgv,
+        effectiveArgv,
         params.context.platform,
         params.context.cwd,
       );
@@ -478,7 +453,7 @@ async function resolveSegmentAllowlistMatch(params: {
   const isBareWildcardMatch = executableMatch?.pattern?.trim() === "*" && !hasBoundArgPattern;
   const requiresBoundArgPattern =
     allowlistTargetIsExecutionTarget &&
-    (inlineCommand !== null || (isShellWrapperInvocation && matchArgv.length > 1));
+    (inlineCommand !== null || (isShellWrapperInvocation && effectiveArgv.length > 1));
   if (requiresBoundArgPattern && !hasBoundArgPattern && !isBareWildcardMatch) {
     executableMatch = null;
   }
@@ -532,7 +507,7 @@ async function resolveSegmentAllowlistMatch(params: {
     ? (powerShellFileScriptArgv ??
       resolveShellWrapperScriptArgv({
         shellScriptCandidatePath,
-        effectiveArgv: matchArgv,
+        effectiveArgv,
         cwd: params.context.cwd,
       }))
     : null;
@@ -803,10 +778,7 @@ function resolveShellWrapperScriptCandidatePath(params: {
   segment: ExecCommandSegment;
   cwd?: string;
 }): string | undefined {
-  if (!isShellWrapperSegment(params.segment)) {
-    return undefined;
-  }
-  if (isOpaquePosixShellWrapperSegment(params.segment)) {
+  if (!isShellWrapperSegment(params.segment) || isOpaquePosixShellWrapperSegment(params.segment)) {
     return undefined;
   }
 
@@ -818,10 +790,11 @@ function resolveShellWrapperScriptCandidatePath(params: {
   const wrapperName = normalizeExecutableToken(argv[0] ?? "");
   const isPowerShell = POWERSHELL_WRAPPERS.has(wrapperName);
   const supportsPosixPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(wrapperName);
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
 
   let idx = 1;
   while (idx < argv.length) {
-    const token = argv[idx]?.trim() ?? "";
+    const token = normalizeOption(argv[idx]?.trim() ?? "", idx);
     if (!token) {
       idx += 1;
       continue;
@@ -842,11 +815,14 @@ function resolveShellWrapperScriptCandidatePath(params: {
     if (hasDisqualifyingShellWrapperScriptOption(token)) {
       return undefined;
     }
-    if (SHELL_WRAPPER_OPTIONS_WITH_VALUE.has(token)) {
-      idx += 2;
-      continue;
+    // fish runs `+x` as the script and `-f`/`-o` take attached values; do not model its options.
+    if (wrapperName === "fish" && (token.startsWith("-") || token.startsWith("+"))) {
+      return undefined;
     }
-    if (isPowerShell && POWERSHELL_OPTIONS_WITH_VALUE_RE.test(token)) {
+    if (
+      isPowerShell &&
+      (SHELL_WRAPPER_OPTIONS_WITH_VALUE.has(token) || POWERSHELL_OPTIONS_WITH_VALUE_RE.test(token))
+    ) {
       idx += 2;
       continue;
     }
@@ -854,7 +830,7 @@ function resolveShellWrapperScriptCandidatePath(params: {
       !isPowerShell &&
       (token.startsWith("-") || (supportsPosixPlusOptions && token.startsWith("+")))
     ) {
-      idx += advancePosixInlineOptionScan(token);
+      idx += advancePosixInlineOptionScan(token, wrapperName);
       continue;
     }
     if (token.startsWith("-") || token.startsWith("+")) {
@@ -1032,9 +1008,16 @@ async function collectAllowAlwaysPatterns(
   if (!candidatePath) {
     return;
   }
-  if (isInterpreterLikeAllowlistPattern(candidatePath)) {
-    const effectiveArgv = segment.resolution?.effectiveArgv ?? segment.argv;
-    if (params.strictInlineEval !== true || detectInlineEvalArgv(effectiveArgv) !== null) {
+  const payloadArgv =
+    packageManagerTarget.kind === "package-manager" ? packageManagerTarget.payloadArgv : undefined;
+  const interpreterPath = payloadArgv?.[0] ?? candidatePath;
+  if (isInterpreterLikeAllowlistPattern(interpreterPath)) {
+    const effectiveArgv = payloadArgv ?? segment.resolution?.effectiveArgv ?? segment.argv;
+    const strictInlineEval = params.strictInlineEval === true;
+    if (
+      (!strictInlineEval && normalizeExecutableToken(interpreterPath) !== "git") ||
+      (strictInlineEval && detectInlineEvalArgv(effectiveArgv) !== null)
+    ) {
       return;
     }
   }
@@ -1170,5 +1153,3 @@ export async function evaluateShellAllowlistWithAuthorization(
     context: allowlistContext,
   });
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

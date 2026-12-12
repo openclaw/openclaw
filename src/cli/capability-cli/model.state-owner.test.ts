@@ -43,7 +43,13 @@ it("runs infer model run through the Gateway that owns the shared credentials", 
 
   expect(local.admitted).not.toHaveBeenCalled();
   expect(fixture.transport.request).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ method: "agent", expectFinal: true, localPortOverride: 18789 }),
+    expect.objectContaining({
+      method: "agent",
+      expectFinal: true,
+      timeoutMs: 120_000,
+      caps: ["model-run-output"],
+      localPortOverride: 18789,
+    }),
   );
   expect(agentRequests).toEqual([
     expect.objectContaining({
@@ -65,5 +71,26 @@ it("refuses an explicit --local run while the Gateway owns the shared credential
     message: expect.stringContaining("Omit --local to run it through the Gateway."),
   });
   expect(local.admitted).not.toHaveBeenCalled();
+  expect(fixture.transport.request).not.toHaveBeenCalled();
+});
+
+it("does not attribute an older Gateway's answer to the requested account", async () => {
+  await runModel("--model", "fixture/oauth-model@fixture:check");
+  const receipt = JSON.parse(fixture.output);
+  expect(receipt.requestedAuthProfileIdHash).toMatch(/^sha256:/);
+  expect(receipt).not.toHaveProperty("authProfileIdHash");
+});
+
+it("refuses infer model auth logout while the Gateway owns the shared credentials", async () => {
+  const command = new Command();
+  registerModelCapabilityCommands(command);
+  await expect(
+    command.parseAsync(["model", "auth", "logout", "--provider", "fixture", "--json"], {
+      from: "user",
+    }),
+  ).rejects.toMatchObject({
+    code: "OWNER_UNAVAILABLE",
+    message: expect.stringContaining("This command is offline-only."),
+  });
   expect(fixture.transport.request).not.toHaveBeenCalled();
 });

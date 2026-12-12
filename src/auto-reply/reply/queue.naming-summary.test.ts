@@ -60,6 +60,6 @@ it("notifies overflow source observers with only the committed summary and its m
     expect(message?.content).not.toContain("Private original request");
     expect(message?.["__openclaw"]?.media).toEqual([]);
   } finally {
-    clearFollowupQueue(q.key);
+    clearFollowupQueue(q.key, "reset");
   }
 });

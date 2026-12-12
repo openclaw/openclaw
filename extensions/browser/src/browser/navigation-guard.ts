@@ -56,6 +56,11 @@ export type BrowserNavigationPolicyOptions = {
   assertNavigationCurrent?: () => void;
   /** Operator's Control UI request opening a new tab; never set for agent or CLI callers. */
   allowOperatorPages?: true;
+  /**
+   * Policy without this invocation's grants. The tab keeps it for documents the
+   * page requests after the invocation ends.
+   */
+  standingSsrfPolicy?: SsrFPolicy;
 };
 
 /** Describes whether the browser itself is routing page traffic through a proxy. */
@@ -72,12 +77,13 @@ export function withBrowserNavigationPolicy(
   ssrfPolicy?: SsrFPolicy,
   opts?: Pick<
     BrowserNavigationPolicyOptions,
-    "browserProxyMode" | "assertNavigationCurrent" | "allowOperatorPages"
+    "browserProxyMode" | "assertNavigationCurrent" | "allowOperatorPages" | "standingSsrfPolicy"
   >,
 ): BrowserNavigationPolicyOptions {
   return {
     ...(ssrfPolicy ? { ssrfPolicy } : {}),
     ...(opts?.allowOperatorPages ? { allowOperatorPages: true } : {}),
+    ...(opts?.standingSsrfPolicy ? { standingSsrfPolicy: opts.standingSsrfPolicy } : {}),
     ...(opts?.assertNavigationCurrent
       ? { assertNavigationCurrent: opts.assertNavigationCurrent }
       : {}),
@@ -212,6 +218,32 @@ export async function assertBrowserNavigationResultAllowed(
   ) {
     await assertBrowserNavigationAllowed(opts);
   }
+}
+
+/**
+ * Assert that every frame a page-wide read can reach is policy-allowed. A read
+ * returns the content of each frame, not only the tab's own document, so the
+ * tab URL alone does not authorize it. Frames sharing a host share one check.
+ */
+export async function assertBrowserFramesAllowed(
+  opts: {
+    urls: Iterable<string>;
+    lookupFn?: LookupFn;
+    signal?: AbortSignal;
+  } & BrowserNavigationPolicyOptions,
+): Promise<void> {
+  const { urls, ...policy } = opts;
+  const byHost = new Map<string, string>();
+  for (const url of urls) {
+    const parsed = URL.parse(url.trim());
+    byHost.set(
+      parsed && NETWORK_NAVIGATION_PROTOCOLS.has(parsed.protocol) ? parsed.host : url,
+      url,
+    );
+  }
+  await Promise.all(
+    [...byHost.values()].map((url) => assertBrowserNavigationResultAllowed({ url, ...policy })),
+  );
 }
 
 /** Assert that every URL in a browser redirect chain is policy-allowed. */

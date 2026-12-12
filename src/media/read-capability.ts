@@ -1,10 +1,9 @@
 import path from "node:path";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import {
-  resolveEffectiveToolPolicy,
-  resolveGroupToolPolicy,
-} from "../agents/agent-tools.policy.js";
+import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { resolvePathFromInput } from "../agents/path-policy.js";
+import type { RequesterOrigin } from "../agents/requester-origin.js";
+import { resolveRequesterConversationToolPolicy } from "../agents/requester-tool-policy.js";
 import { resolveManagedMediaRoot } from "../agents/sandbox-paths.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { resolveEffectiveToolFsRootExpansionAllowed } from "../agents/tool-fs-policy.js";
@@ -16,7 +15,11 @@ import type { OpenResult } from "../infra/fs-safe.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveConfigDir } from "../utils.js";
 import { createBoundedOutboundMediaReadFile, readOutboundMediaFile } from "./bounded-read-file.js";
-import type { OutboundMediaAccess, OutboundMediaReadFile } from "./load-options.js";
+import {
+  resolveOutboundMediaAccessForConfig,
+  type OutboundMediaAccess,
+  type OutboundMediaReadFile,
+} from "./load-options.js";
 import { openLocalMediaFile, readLocalMediaFile } from "./local-media-access.js";
 import {
   getAgentScopedMediaLocalRoots,
@@ -32,7 +35,7 @@ export type HostOutboundMediaAccess = OutboundMediaAccess & {
 type OutboundHostMediaPolicyContext = {
   sessionKey?: string;
   messageProvider?: string;
-  groupId?: string | null;
+  requesterOrigin?: RequesterOrigin;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -84,9 +87,12 @@ type AgentScopedOutboundMediaAccessParams = {
   /** False when local execution paths belong to another host. */
   allowHostWorkspace?: boolean;
   mediaAccess?: OutboundMediaAccess;
+  localRoots?: readonly string[];
   /** Workspace-bounded transport reader; sender policy remains owned by this resolver. */
   workspaceMediaAccess?: OutboundMediaAccess;
   mediaReadFile?: OutboundMediaReadFile;
+  /** Native reads must also stay in this source's admitted workspace. */
+  sourceRoot?: string;
 } & OutboundHostMediaPolicyContext;
 
 /** Resolves roots and optional host read capability for outbound media in an agent context. */
@@ -108,35 +114,52 @@ function resolveAgentScopedMediaAccess(
   includeHostOpener: boolean,
 ): HostOutboundMediaAccess {
   if (params.allowHostWorkspace === false) {
-    return { localRoots: getManagedMediaLocalRoots(params.mediaSources) };
+    return {
+      ...resolveOutboundMediaAccessForConfig(params.cfg),
+      localRoots: getManagedMediaLocalRoots(params.mediaSources),
+    };
+  }
+  if (params.mediaAccess) {
+    return {
+      ...resolveOutboundMediaAccessForConfig(params.cfg),
+      ...params.mediaAccess,
+      localRoots: Array.from(
+        new Set([
+          ...(params.mediaAccess.localRoots ?? []),
+          ...getManagedMediaLocalRoots(params.mediaSources),
+        ]),
+      ),
+    };
   }
   const resolvedWorkspaceDir =
     params.workspaceDir ??
-    params.mediaAccess?.workspaceDir ??
     params.workspaceMediaAccess?.workspaceDir ??
     (params.agentId ? resolveAgentWorkspaceDir(params.cfg, params.agentId) : undefined);
-  const groupPolicy = resolveGroupToolPolicy({
+  const requesterPolicyParams = {
     config: params.cfg,
+    agentId: params.agentId,
+    requesterOrigin: params.requesterOrigin,
     sessionKey: params.sessionKey,
     messageProvider: params.messageProvider,
-    groupId: params.groupId,
+    accountId: params.accountId,
     groupChannel: params.groupChannel,
     groupSpace: params.groupSpace,
-    accountId: params.accountId,
     senderId: params.requesterSenderId,
     senderName: params.requesterSenderName,
     senderUsername: params.requesterSenderUsername,
     senderE164: params.requesterSenderE164,
-  });
+  };
+  const requester = params.requesterOrigin ?? requesterPolicyParams;
+  const groupPolicy = resolveRequesterConversationToolPolicy(requesterPolicyParams);
   const senderPolicy = resolveSenderToolPolicy({
     config: params.cfg,
     agentId: params.agentId,
-    sessionKey: params.sessionKey,
-    messageProvider: params.messageProvider,
-    senderId: params.requesterSenderId,
-    senderName: params.requesterSenderName,
-    senderUsername: params.requesterSenderUsername,
-    senderE164: params.requesterSenderE164,
+    sessionKey: requester.sessionKey,
+    messageProvider: requester.messageProvider ?? undefined,
+    senderId: requester.senderId,
+    senderName: requester.senderName,
+    senderUsername: requester.senderUsername,
+    senderE164: requester.senderE164,
   });
   const { globalPolicy, agentPolicy } = resolveEffectiveToolPolicy({
     config: params.cfg,
@@ -156,7 +179,7 @@ function resolveAgentScopedMediaAccess(
     : undefined;
   const managedLocalRoots = getManagedMediaLocalRoots(params.mediaSources);
   const configuredHostLocalRoots =
-    params.mediaAccess?.localRoots ??
+    params.localRoots ??
     (registeredMedia
       ? getAgentScopedMediaLocalRoots(params.cfg, params.agentId, params.sessionWorkspaceDir)
       : getAgentScopedMediaLocalRootsForSources({
@@ -192,7 +215,7 @@ function resolveAgentScopedMediaAccess(
     mediaReadAllowed && !registeredMedia
       ? appendWorkspaceDirToLocalRoots(baseLocalRoots, resolvedWorkspaceDir)
       : baseLocalRoots;
-  let hostReadFile = params.mediaAccess?.readFile ?? params.mediaReadFile;
+  let hostReadFile = params.mediaReadFile;
   if (!hostReadFile && mediaReadAllowed && resolveEffectiveToolFsRootExpansionAllowed(params)) {
     const workspaceRoot = resolveWorkspaceRoot(resolvedWorkspaceDir);
     hostReadFile = createBoundedOutboundMediaReadFile(async (filePath, options) => {
@@ -200,6 +223,7 @@ function resolveAgentScopedMediaAccess(
       return await readLocalMediaFile(resolvedPath, localRoots, {
         maxBytes: options?.maxBytes ?? Number.MAX_SAFE_INTEGER,
         excludedRoots: registeredRoots,
+        sourceRoot: params.sourceRoot,
       });
     });
   }
@@ -223,6 +247,7 @@ function resolveAgentScopedMediaAccess(
       return await readLocalMediaFile(filePath, localRoots, {
         maxBytes,
         excludedRoots: registeredRoots,
+        sourceRoot: params.sourceRoot,
       });
     });
   };
@@ -244,6 +269,7 @@ function resolveAgentScopedMediaAccess(
     ? createWorkspaceAwareMediaReadFile(params.workspaceMediaAccess, registeredReadFile)
     : undefined;
   const mediaAccess: OutboundMediaAccess = {
+    ...resolveOutboundMediaAccessForConfig(params.cfg),
     ...(localRoots.length ? { localRoots } : {}),
     ...(readFile ? { readFile } : {}),
     ...(resolvedWorkspaceDir ? { workspaceDir: resolvedWorkspaceDir } : {}),
@@ -256,9 +282,7 @@ function resolveAgentScopedMediaAccess(
     // copy must never read a stale local mirror of a sandbox or remotely owned workspace.
     if (
       (mediaReadAllowed &&
-        (workspaceOwnsMediaPath(params.workspaceMediaAccess, filePath) ||
-          params.mediaAccess?.readFile ||
-          params.mediaReadFile)) ||
+        (workspaceOwnsMediaPath(params.workspaceMediaAccess, filePath) || params.mediaReadFile)) ||
       (registeredMedia &&
         registeredRoots.some((root) => isPathInside(root, path.resolve(filePath))))
     ) {
@@ -267,6 +291,7 @@ function resolveAgentScopedMediaAccess(
     return await openLocalMediaFile(filePath, localRoots, {
       ...options,
       excludedRoots: registeredRoots,
+      sourceRoot: params.sourceRoot,
     });
   };
   return { ...mediaAccess, openFile };

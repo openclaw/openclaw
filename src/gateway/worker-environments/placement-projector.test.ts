@@ -50,7 +50,7 @@ type Environment = NonNullable<
     Parameters<typeof createWorkerPlacementRunnerAvailabilityReader>[0]["environments"]["get"]
   >
 >;
-function environmentFixture(overrides: Partial<Environment> = {}): Environment {
+function environmentFixture(overrides: Partial<Environment>): Environment {
   return {
     environmentId: "environment-1",
     providerId: "crabbox",

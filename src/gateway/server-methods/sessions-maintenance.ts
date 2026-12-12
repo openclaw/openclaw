@@ -32,12 +32,19 @@ function createSessionStorageHandler(
       signal,
       hasCurrentClientAuthority,
     }) => {
-      const agents = await getSessionColdStorageStatus(context.getRuntimeConfig());
+      const cfg = context.getRuntimeConfig();
+      const agents = await getSessionColdStorageStatus(cfg);
+      const sessionMaintenanceWarnings =
+        method === "sessions.storage.status" && cfg.session?.maintenance?.mode === "warn"
+          ? await import("../../config/sessions/session-maintenance-warnings.js").then(
+              ({ readSessionMaintenanceWarnings }) => readSessionMaintenanceWarnings(cfg, signal),
+            )
+          : undefined;
       signal?.throwIfAborted();
       sessionMutationCommitGuard?.();
       sessionMutationAuthorization?.assertCurrent();
       if (hasCurrentClientAuthority?.() === false) {
-        throw new Error("Transcript maintenance requester is no longer authorized");
+        throw new Error("Chat history maintenance requester is no longer authorized");
       }
       if (method === "sessions.storage.run") {
         requestGatewaySessionColdStorageMaintenance(context.getRuntimeConfig);
@@ -46,6 +53,7 @@ function createSessionStorageHandler(
         true,
         {
           agents,
+          ...(sessionMaintenanceWarnings?.length ? { sessionMaintenanceWarnings } : {}),
           maintenance: getSessionColdStorageMaintenanceStatus(context.getRuntimeConfig),
         },
         undefined,

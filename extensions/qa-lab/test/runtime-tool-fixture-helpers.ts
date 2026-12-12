@@ -68,6 +68,7 @@ function runRuntimeToolFixtureWithDeps(
   env: QaSuiteRuntimeEnv,
   config: RuntimeToolFixtureConfig,
   deps: RuntimeToolFixtureDeps,
+  onSessionKeys?: Parameters<typeof runRuntimeToolFixture>[2],
 ) {
   vi.spyOn(suiteRuntimeAgentSession, "createSession").mockImplementation(deps.createSession);
   vi.spyOn(suiteRuntimeAgentSession, "readEffectiveTools").mockImplementation(
@@ -83,7 +84,7 @@ function runRuntimeToolFixtureWithDeps(
       await deps.ensureImageGenerationConfigured(envArg);
     },
   );
-  return runRuntimeToolFixture(env, config);
+  return runRuntimeToolFixture(env, config, onSessionKeys);
 }
 
 function transcriptToolCall(
@@ -126,6 +127,7 @@ function runLiveRuntimeToolFixture(
     config?: RuntimeToolFixtureConfig;
     tools?: Iterable<string>;
     runAgentPrompt?: RuntimeToolFixtureDeps["runAgentPrompt"];
+    onSessionKeys?: Parameters<typeof runRuntimeToolFixture>[2];
   } = {},
 ) {
   const toolName = params.toolName ?? "read";
@@ -136,6 +138,7 @@ function runLiveRuntimeToolFixture(
       tools: params.tools ?? [toolName],
       runAgentPrompt: params.runAgentPrompt,
     }),
+    params.onSessionKeys,
   );
 }
 
@@ -234,11 +237,12 @@ async function runMockRuntimeToolFixture(params: {
   tools?: Iterable<string>;
   runAgentPrompt?: RuntimeToolFixtureDeps["runAgentPrompt"];
   forceCodex?: boolean;
+  onSessionKeys?: Parameters<typeof runRuntimeToolFixture>[2];
 }) {
   const toolName = params.toolName ?? "read";
   const env = params.env ?? (await makeEnv({ mock: { baseUrl: MOCK_BASE_URL } }));
   if (params.forceCodex) {
-    env.gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME = "codex";
+    env.runtimeId = "codex";
   }
   return runRuntimeToolFixtureWithDeps(
     env,
@@ -252,6 +256,7 @@ async function runMockRuntimeToolFixture(params: {
       fetchJson: mockRequestLog(params.requests),
       runAgentPrompt: params.runAgentPrompt,
     }),
+    params.onSessionKeys,
   );
 }
 
@@ -325,7 +330,10 @@ export function writeToolSearchDiscoveryEvidence(
   toolName: string,
   phase: "happy" | "failure",
   targetCallId = `call-${toolName}-${phase}`,
-  options?: { callStatus?: string | null },
+  options?: {
+    callStatus?: string | null;
+    catalog?: { toolIds?: string[]; runId?: string; seq?: number };
+  },
 ) {
   const sessionKey = `agent:qa:runtime-tool:${toolName}:${phase}`;
   const sessionId = sessionKey.replace(/[^a-z0-9]+/giu, "-");
@@ -334,6 +342,41 @@ export function writeToolSearchDiscoveryEvidence(
     OPENCLAW_STATE_DIR: path.join(env.gateway.tempRoot, "state"),
   };
   const storePath = resolveStorePath(undefined, { agentId: "qa", env: sessionEnv });
+  if (options?.catalog) {
+    const common = {
+      traceSchema: "openclaw-trajectory" as const,
+      schemaVersion: 1 as const,
+      traceId: sessionId,
+      source: "runtime" as const,
+      ts: new Date().toISOString(),
+      sessionId,
+      sessionKey,
+      runId: `run-${phase}`,
+    };
+    const events = [
+      {
+        ...common,
+        type: "tool.search.result",
+        seq: options.catalog.seq ?? 1,
+        runId: options.catalog.runId ?? common.runId,
+        data: {
+          parentToolCallId: `search-${phase}`,
+          toolIds: options.catalog.toolIds ?? [`openclaw:core:${toolName}`],
+        },
+      },
+      {
+        ...common,
+        type: "tool.call",
+        seq: 2,
+        data: { toolCallId: targetCallId, name: toolName },
+      },
+    ].toSorted((left, right) => left.seq - right.seq);
+    appendSqliteTrajectoryRuntimeEvents(
+      { agentId: "qa", env: sessionEnv, sessionId, storePath },
+      events,
+    );
+    return;
+  }
   appendSqliteTrajectoryRuntimeEvents({ agentId: "qa", env: sessionEnv, sessionId, storePath }, [
     {
       traceSchema: "openclaw-trajectory",

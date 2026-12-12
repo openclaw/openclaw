@@ -7,21 +7,13 @@ import {
   Virtualizer,
   type VirtualItem,
 } from "@tanstack/virtual-core";
-import {
-  Errored,
-  For,
-  Loading,
-  Show,
-  createMemo,
-  createSignal,
-  isPending,
-  latest,
-  onSettled,
-} from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
-import { PanelRefreshStatus } from "../../components/solid/panel-refresh-status.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerDashboardsEnglish } from "../../i18n/locales/en-dashboards.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -47,13 +39,15 @@ import type {
   DashboardGalleryHandlers,
   DashboardsRouteData,
 } from "./gallery-filters.ts";
+import { dashboardTrackLayout } from "./gallery-layout.ts";
+import type { DashboardReturnEntry, DashboardReturnRequest } from "./gallery-return.ts";
 
 registerDashboardsEnglish();
 
 function dashboardAuthors(data: DashboardsRouteData): DashboardAuthorOption[] {
   const authors = new Map<string, DashboardAuthorOption>();
   for (const row of data.result?.sessions ?? []) {
-    const author = dashboardAuthor(row, data.fallbackAgentId);
+    const author = dashboardAuthor(row, data.fallbackAgentId, data.agents);
     const known = authors.get(author.id);
     authors.set(author.id, known ? { ...known, count: known.count + 1 } : { ...author, count: 1 });
   }
@@ -61,10 +55,10 @@ function dashboardAuthors(data: DashboardsRouteData): DashboardAuthorOption[] {
 }
 
 function visibleDashboardRows(data: DashboardsRouteData, filters: DashboardGalleryFilters) {
-  const query = filters.query.trim().toLocaleLowerCase().normalize("NFC");
+  const query = foldSearchCase(filters.query.trim().toLocaleLowerCase()).normalize("NFC");
   return (data.result?.sessions ?? [])
     .filter((row) => {
-      const author = dashboardAuthor(row, data.fallbackAgentId);
+      const author = dashboardAuthor(row, data.fallbackAgentId, data.agents);
       if (filters.ownerIds.length > 0 && !filters.ownerIds.includes(author.id)) {
         return false;
       }
@@ -75,7 +69,11 @@ function visibleDashboardRows(data: DashboardsRouteData, filters: DashboardGalle
           author.label,
           row.lastMessagePreview,
           row.key,
-        ].some((value) => value?.toLocaleLowerCase().normalize("NFC").includes(query))
+        ].some((value) =>
+          foldSearchCase(value?.toLocaleLowerCase() ?? "")
+            .normalize("NFC")
+            .includes(query),
+        )
       );
     })
     .toSorted((left, right) =>
@@ -91,11 +89,14 @@ function DashboardGrid(props: {
   data: DashboardsRouteData;
   groups: ReturnType<typeof dashboardGroups>;
   view: DashboardGalleryFilters["view"];
+  returnEntry?: DashboardReturnRequest;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
   let gallery!: HTMLDivElement;
   let scroller: HTMLElement | null = null;
+  let alignedReturn: DashboardReturnEntry | undefined;
+  let restoredLink: HTMLAnchorElement | undefined;
   const grids = new Map<string, HTMLDivElement>();
   const headings = new Map<string, HTMLHeadingElement>();
   const content = new Map<string, HTMLElement>();
@@ -111,61 +112,29 @@ function DashboardGrid(props: {
     props.groups.reduce((count, group) => count + group.rows.length, 0),
   );
   const windowed = createMemo(() => rowCount() > 60 && view().available);
-  const layout = createMemo(() => {
-    const tracks: Array<{
-      key: string;
-      heading: boolean;
-      gap: number;
-    }> = [];
-    const rowTracks: number[] = [];
-    const indexes = new Map<string, { track: number; column: number; position: number }>();
-    let position = 0;
-    const groups = props.groups.map((group, groupIndex) => {
-      const start = tracks.length;
-      if (group.label) {
-        tracks.push({
-          key: `heading:${group.key}`,
-          heading: true,
-          gap: groupIndex > 0 ? metrics().groupGap : 0,
-        });
-      }
-      const bodyStart = tracks.length;
-      for (let index = 0; index < group.rows.length; index += metrics().columns) {
-        const rows = group.rows.slice(index, index + metrics().columns);
-        const track = tracks.length;
-        rowTracks.push(track);
-        for (const [column, row] of rows.entries()) {
-          indexes.set(row.key, { track, column, position: position++ });
-        }
-        tracks.push({
-          key: `${props.view}:${metrics().columns}:${group.key}:${rows[0]!.key}`,
-          heading: false,
-          gap: index + metrics().columns < group.rows.length ? metrics().gap : 0,
-        });
-      }
-      return { ...group, start, bodyStart, end: tracks.length - 1, groupIndex };
-    });
-    return {
-      tracks,
-      rowTracks,
-      indexes,
-      groups,
-      getItemKey: (index: number) => tracks[index]!.key,
-    };
-  });
+  const layout = createMemo(() => dashboardTrackLayout(props.groups, props.view, metrics()));
   // Pin endpoints and neighboring dashboard tracks globally, including across group headings.
-  const pinned = () => {
-    const { rowTracks, indexes } = layout();
-    const result = new Set<number>([rowTracks[0]!, rowTracks.at(-1)!]);
+  const positioned = () => windowed() && view().measurements.length > 0;
+  const pinned = createMemo(() => {
+    const { indexes, tracks, groups } = layout();
+    const result = new Set<number>([groups[0]!.bodyStart, tracks.length - 1]);
+    const returnTrack = indexes.get(props.returnEntry?.key ?? "")?.track;
+    if (returnTrack !== undefined) {
+      result.add(returnTrack);
+    }
     const track = indexes.get(focused() ?? "")?.track;
     if (track !== undefined) {
-      const index = rowTracks.indexOf(track);
-      for (const neighbor of rowTracks.slice(Math.max(0, index - 1), index + 2)) {
-        result.add(neighbor);
+      result.add(track);
+      for (const step of [-1, 1]) {
+        const adjacent = track + step;
+        const neighbor = tracks[adjacent]?.rowOffset === null ? adjacent + step : adjacent;
+        if (tracks[neighbor]) {
+          result.add(neighbor);
+        }
       }
     }
     return result;
-  };
+  });
   const publish = () => {
     const tracks = virtualizer.getVirtualItems();
     const measurements = virtualizer.measurementsCache;
@@ -189,7 +158,7 @@ function DashboardGrid(props: {
     getScrollElement: () => scroller,
     estimateSize: (index) => {
       const track = layout().tracks[index]!;
-      return (track.heading ? 30 : props.view === "list" ? 64 : 320) + track.gap;
+      return (track.rowOffset === null ? 30 : props.view === "list" ? 64 : 320) + track.gap;
     },
     observeElementRect,
     observeElementOffset,
@@ -205,9 +174,11 @@ function DashboardGrid(props: {
     () => ({
       layout: layout(),
       view: props.view,
-      focused: focused(),
+      pinned: pinned(),
       windowed: windowed(),
+      positioned: positioned(),
       metrics: metrics(),
+      returnEntry: props.returnEntry,
     }),
     (next) => {
       const firstGrid = grids.values().next().value;
@@ -232,6 +203,28 @@ function DashboardGrid(props: {
           viewport.getBoundingClientRect().top +
           viewport.scrollTop
         : 0;
+      const restore = next.returnEntry;
+      const returnLink = restore && content.get(restore.key);
+      const returnScroll =
+        viewport &&
+        returnLink instanceof HTMLAnchorElement &&
+        restore &&
+        (!next.windowed || next.positioned)
+          ? {
+              link: returnLink,
+              top: Math.max(
+                0,
+                Math.min(
+                  viewport.scrollTop +
+                    returnLink.getBoundingClientRect().top -
+                    viewport.getBoundingClientRect().top -
+                    restore.top,
+                  viewport.scrollHeight - viewport.clientHeight,
+                ),
+              ),
+              focus: restore.focus,
+            }
+          : undefined;
       const heights = new Map<number, number>();
       for (const group of next.layout.groups) {
         const heading = headings.get(group.key);
@@ -257,7 +250,6 @@ function DashboardGrid(props: {
           heights.set(index.track, Math.max(heights.get(index.track) ?? 0, height));
         }
       }
-      const staticPinnedTracks = pinned();
       return () => {
         scroller = viewport;
         virtualizer.setOptions({
@@ -268,7 +260,7 @@ function DashboardGrid(props: {
           gap: 0,
           scrollMargin: margin,
           rangeExtractor: (range) =>
-            [...new Set([...defaultRangeExtractor(range), ...staticPinnedTracks])].toSorted(
+            [...new Set([...defaultRangeExtractor(range), ...next.pinned])].toSorted(
               (a, b) => a - b,
             ),
         });
@@ -280,6 +272,42 @@ function DashboardGrid(props: {
           }
         }
         publish();
+        if (restore === null) {
+          if (restoredLink && restoredLink.ownerDocument.activeElement === restoredLink) {
+            restoredLink.blur();
+          }
+          props.handlers.onReturnComplete?.(null, "restored");
+        } else if (returnScroll && viewport && returnScroll.link.isConnected) {
+          const document = viewport.ownerDocument;
+          const active = document.activeElement;
+          const carriedFocus = active === restoredLink ? restoredLink : undefined;
+          const canRestore =
+            active === document.body || active === returnScroll.link || carriedFocus !== undefined;
+          if (canRestore) {
+            if (Math.abs(viewport.scrollTop - returnScroll.top) > 1) {
+              alignedReturn = undefined;
+              viewport.scrollTop = returnScroll.top;
+              measure();
+              return;
+            }
+            if (alignedReturn !== restore) {
+              alignedReturn = restore;
+              measure();
+              return;
+            }
+            if (returnScroll.focus && active !== returnScroll.link) {
+              returnScroll.link.focus({ preventScroll: true });
+              if (document.activeElement === returnScroll.link) {
+                restoredLink = returnScroll.link;
+              }
+            } else if (!returnScroll.focus) {
+              carriedFocus?.blur();
+            }
+          }
+          props.handlers.onReturnComplete?.(restore, canRestore ? "restored" : "blocked");
+        } else if (restore && !next.layout.indexes.has(restore.key)) {
+          props.handlers.onReturnComplete?.(restore, "unavailable");
+        }
       };
     },
     {
@@ -293,23 +321,45 @@ function DashboardGrid(props: {
       fonts: true,
     },
   );
-  const positioned = () => windowed() && view().measurements.length > 0;
   const visible = createMemo(() => {
+    const { groups, tracks } = layout();
     if (!windowed()) {
-      return layout().groups;
+      return groups;
     }
-    const selected =
-      view().tracks.length > 0
-        ? new Set([...view().tracks.map((track) => track.index), ...pinned()])
-        : null;
-    return layout().groups.flatMap((group) => {
-      const rows = group.rows.filter((row) => {
-        const index = layout().indexes.get(row.key)!;
-        // Before measurement, bound cards rather than tracks containing several cards.
-        return selected ? selected.has(index.track) : index.position < 12;
-      });
-      return rows.length > 0 || selected?.has(group.start) ? [{ ...group, rows }] : [];
-    });
+    const visibleGroups: typeof groups = [];
+    if (!view().tracks.length) {
+      // Before measurement, bound cards rather than tracks containing several cards.
+      let remaining = 12;
+      for (const group of groups) {
+        const rows = group.rows.slice(0, remaining);
+        visibleGroups.push({ ...group, rows });
+        remaining -= rows.length;
+        if (!remaining) {
+          break;
+        }
+      }
+      return visibleGroups;
+    }
+    const selected = new Set([...view().tracks.map((track) => track.index), ...pinned()]);
+    for (const index of [...selected].toSorted((a, b) => a - b)) {
+      // The measured range may still refer to the previous, larger layout.
+      const track = tracks[index];
+      if (!track) {
+        continue;
+      }
+      const group = groups[track.groupIndex]!;
+      let visibleGroup = visibleGroups.at(-1);
+      if (visibleGroup?.groupIndex !== track.groupIndex) {
+        visibleGroup = { ...group, rows: [] };
+        visibleGroups.push(visibleGroup);
+      }
+      if (track.rowOffset !== null) {
+        visibleGroup.rows.push(
+          ...group.rows.slice(track.rowOffset, track.rowOffset + metrics().columns),
+        );
+      }
+    }
+    return visibleGroups;
   });
   function CardSlot(card: { row: DashboardRow; bodyStart: number }) {
     let element: HTMLElement;
@@ -428,6 +478,20 @@ function DashboardGrid(props: {
   return (
     <div
       ref={(element) => (gallery = element)}
+      onFocusOut={(event) => {
+        if (!restoredLink || event.target !== restoredLink) {
+          return;
+        }
+        const document = restoredLink.ownerDocument;
+        if (
+          event.relatedTarget !== null ||
+          document.hasFocus() ||
+          document.activeElement !== restoredLink ||
+          !restoredLink.isConnected
+        ) {
+          restoredLink = undefined;
+        }
+      }}
       style={positioned() ? { position: "relative", height: `${view().height}px` } : undefined}
     >
       <For each={visible()} keyed={(group) => group.key}>
@@ -437,9 +501,102 @@ function DashboardGrid(props: {
   );
 }
 
+/** A sample dashboard drawn with the app's own surfaces and accent; decorative only. */
+function DashboardSample() {
+  const tile = (value: string, change?: string) => (
+    <div class="dashboards-sample__tile">
+      <i />
+      <b>{value}</b>
+      <Show when={change}>
+        <small>{change}</small>
+      </Show>
+    </div>
+  );
+  return (
+    <div class="dashboards-sample" aria-hidden="true">
+      {tile("98.2%", "+1.4")}
+      {tile("41m", "−6m")}
+      {tile("12", "+3")}
+      <div class="dashboards-sample__tile dashboards-sample__tile--wide">
+        <i />
+        <svg viewBox="0 0 200 84" preserveAspectRatio="none">
+          <path
+            class="dashboards-sample__line"
+            d="M0 62 C22 58 30 40 50 44 S82 66 104 48 S140 14 160 22 S188 30 200 12"
+          />
+          <path
+            class="dashboards-sample__line dashboards-sample__line--muted"
+            d="M0 70 C30 68 44 60 70 62 S120 72 150 58 S184 52 200 46"
+          />
+        </svg>
+      </div>
+      <div class="dashboards-sample__tile">
+        <i />
+        <div class="dashboards-sample__bars">
+          <For each={[38, 62, 48, 84, 56, 70]}>
+            {(height, index) => (
+              <span
+                class={{ "dashboards-sample__bar--accent": index() === 3 }}
+                style={{ height: `${height}%` }}
+              />
+            )}
+          </For>
+        </div>
+      </div>
+      <div class="dashboards-sample__tile dashboards-sample__tile--wide">
+        <i />
+        <div class="dashboards-sample__lines">
+          <span />
+          <span />
+          <span />
+        </div>
+      </div>
+      {tile("7")}
+    </div>
+  );
+}
+
+function DashboardsEmpty(props: {
+  handlers: DashboardGalleryHandlers;
+  returnEntry?: DashboardReturnRequest;
+}) {
+  onSettled(() => props.handlers.onReturnComplete?.(props.returnEntry, "unavailable"));
+  return (
+    <section class="dashboards-empty" data-dashboards-empty>
+      <DashboardSample />
+      <div class="dashboards-empty__copy" role="status">
+        <h2>{t("dashboardsPage.emptyTitle")}</h2>
+        <p>{t("dashboardsPage.emptyDescription")}</p>
+      </div>
+      <button
+        type="button"
+        class="btn primary dashboards-empty__action"
+        onClick={() => props.handlers.onNavigate?.("new-session")}
+      >
+        <Icon name="plus" />
+        {t("dashboardsPage.newSession")}
+      </button>
+    </section>
+  );
+}
+
+function DashboardNoResults(props: { onReturnComplete: () => void }) {
+  onSettled(() => props.onReturnComplete());
+  return (
+    <div class="dashboards-no-results" data-dashboards-no-results>
+      <span aria-hidden="true">
+        <Icon name="search" />
+      </span>
+      <strong>{t("dashboardsPage.noResultsTitle")}</strong>
+      <span>{t("dashboardsPage.noResultsDescription")}</span>
+    </div>
+  );
+}
+
 function DashboardList(props: {
   data: DashboardsRouteData;
   filters: DashboardGalleryFilters;
+  returnEntry?: DashboardReturnRequest;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
@@ -450,12 +607,7 @@ function DashboardList(props: {
     <Show when={!(props.data.error && !props.data.result)}>
       <Show
         when={rows().length > 0}
-        fallback={
-          <section class="card stack" data-dashboards-empty role="status">
-            <div class="list-title">{t("dashboardsPage.emptyTitle")}</div>
-            <div class="card-sub">{t("dashboardsPage.emptyDescription")}</div>
-          </section>
-        }
+        fallback={<DashboardsEmpty handlers={props.handlers} returnEntry={props.returnEntry} />}
       >
         <section class="dashboards-gallery" aria-label={t("tabs.dashboards")}>
           <DashboardAuthorChip
@@ -467,13 +619,11 @@ function DashboardList(props: {
           <Show
             when={visibleRows().length > 0}
             fallback={
-              <div class="dashboards-no-results" data-dashboards-no-results>
-                <span aria-hidden="true">
-                  <Icon name="search" />
-                </span>
-                <strong>{t("dashboardsPage.noResultsTitle")}</strong>
-                <span>{t("dashboardsPage.noResultsDescription")}</span>
-              </div>
+              <DashboardNoResults
+                onReturnComplete={() =>
+                  props.handlers.onReturnComplete?.(props.returnEntry, "unavailable")
+                }
+              />
             }
           >
             <DashboardGrid
@@ -485,6 +635,7 @@ function DashboardList(props: {
                 props.gatewaySnapshot?.selfUser?.id,
               )}
               view={props.filters.view}
+              returnEntry={props.returnEntry}
               handlers={props.handlers}
               gatewaySnapshot={props.gatewaySnapshot}
             />
@@ -550,15 +701,12 @@ function DashboardGallerySkeleton(props: { view: DashboardGalleryFilters["view"]
 
 export function DashboardsView(props: {
   data?: DashboardsRouteData;
-  readReady: () => void;
+  onRetry?: () => void;
   filters: DashboardGalleryFilters;
+  returnEntry?: DashboardReturnRequest;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
 }) {
-  const readiness = () => {
-    latest(props.readReady);
-    return null;
-  };
   return (
     <>
       <HubPageHeader
@@ -587,45 +735,42 @@ export function DashboardsView(props: {
         }
       />
       <SettingsWorkspace>
-        <Loading
-          on={!props.data?.result && !props.data?.error}
-          fallback={<DashboardGallerySkeleton view={props.filters.view} />}
-        >
-          <Show
-            when={!props.data?.result && isPending(props.readReady)}
-            fallback={
-              <Errored
-                fallback={(error) => (
-                  <PanelRefreshStatus
-                    status={{
-                      error: formatUiError(error()),
-                      hasLoaded: Boolean(props.data?.result),
-                      stale: Boolean(props.data?.result),
-                      awaitingGateway: false,
-                    }}
-                    errorMessage={t("dashboardsPage.loadError", {
-                      error: formatUiError(error()),
-                    })}
-                  />
-                )}
-              >
-                {readiness()}
-              </Errored>
-            }
-          >
+        <SettingsPage wide>
+          <Show when={!props.data?.result && !props.data?.error}>
             <DashboardGallerySkeleton view={props.filters.view} />
+          </Show>
+          <Show when={props.data?.error}>
+            {(error) => (
+              <InlineAlert
+                tone="danger"
+                action={
+                  props.onRetry && (
+                    <button type="button" class="btn btn--sm" onClick={() => props.onRetry?.()}>
+                      {t("common.retry")}
+                    </button>
+                  )
+                }
+              >
+                <span>{formatUiError(t("dashboardsPage.loadError", { error: error() }))}</span>
+                <Show when={props.data?.result}>
+                  <br />
+                  <strong>{t("common.staleData")}</strong>
+                </Show>
+              </InlineAlert>
+            )}
           </Show>
           <Show when={props.data?.result ? props.data : undefined}>
             {(data) => (
               <DashboardList
                 data={data()}
                 filters={props.filters}
+                returnEntry={props.returnEntry}
                 handlers={props.handlers}
                 gatewaySnapshot={props.gatewaySnapshot}
               />
             )}
           </Show>
-        </Loading>
+        </SettingsPage>
       </SettingsWorkspace>
     </>
   );

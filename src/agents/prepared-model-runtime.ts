@@ -2,9 +2,9 @@
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { materializeErrorStack, throwSettledAggregate } from "../infra/error-graph-internal.js";
-import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { registerRuntimeAuthProfileStoreMutationListener } from "./auth-profiles/runtime-snapshots.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -38,6 +38,7 @@ import {
   publishPreparedModelRuntimeOwnerBatch,
   publishModelRuntimeSnapshot,
   resolveConfiguredOwner,
+  resolvePublishedOwner,
   isPreparedModelRuntimeGatewayLifecycleActive,
   setPreparedModelRuntimeGatewayLifecycleActive,
   readPublishedModelRuntimeSnapshot,
@@ -257,9 +258,20 @@ export function getPreparedInboundPluginRegistry(input: PreparedModelRuntimeInpu
     : undefined;
 }
 
-/** Reads the owner-held publication barrier without starting catalog acquisition. */
-export function getPendingPreparedModelRuntimeReplacement(): Promise<void> | undefined {
-  return getBlockingReplacement()?.promise;
+/** Reads replacement or selected-owner publication without starting catalog acquisition. */
+export function getPendingPreparedModelRuntimeReplacement(
+  rawInput?: PreparedModelRuntimeInput,
+): Promise<void> | undefined {
+  const replacement = getBlockingReplacement(rawInput)?.promise;
+  if (replacement || !rawInput) {
+    return replacement;
+  }
+  return resolvePublishedOwner(owners, normalizePreparedModelRuntimeInput(rawInput), {
+    allowConfiguredWorkspaceFallback:
+      rawInput.workspaceDir === undefined ||
+      rawInput.agentId === undefined ||
+      rawInput.runtimePluginSelections === undefined,
+  })?.pending?.then(() => undefined);
 }
 
 /** Fence new execution while plugin work drains, without withdrawing the active catalog. */
@@ -365,6 +377,8 @@ const preparedModelRuntimeLeaseContext = {
   getBuildTimeoutMs: () => modelRuntimeBuildTimeoutMs,
   getGatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive,
   getPendingReplacement: getAdmissionReplacement,
+  ensureReady: (params: { agentId: string; abortSignal?: AbortSignal }) =>
+    ensureGatewayPreparedModelRuntimeReady(params),
 };
 const publishedModelRuntime = createPublishedModelRuntimeAccess(
   preparedModelRuntimeLeaseContext,
@@ -719,8 +733,8 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
     });
   };
   // Wait for plugin replacement without occupying its queue. Publication owns its reads
-  // and must outlive the auth emitter's temporary SQLite reader scope.
-  const publication = readOnlyWorkerScope.exit(() =>
+  // and must outlive the auth emitter's temporary SQLite and plugin invocation scopes.
+  const publication = runInDetachedAsyncContext(() =>
     modelRuntimeDrain.runAfter(publicationQueue, publish),
   );
   notifyPreparedModelRuntimePublication({ phase: "invalidated" });

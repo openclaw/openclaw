@@ -5,15 +5,18 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeServerName, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW } from "./sandbox-tool-policy.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import {
   attachToolAllowlistIntersection,
   expandToolGroups,
+  isToolExecutionAllowlist,
   normalizeToolList,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "./tool-policy-shared.js";
 export {
   attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
   couldNormalizeToolNamePrefixToAllowedTool,
   expandToolGroups,
   normalizeToolList,
@@ -32,7 +35,10 @@ export type ToolPolicyLike = {
 /** Plugin-owned tool group expansion state. */
 export type PluginToolGroups = {
   all: string[];
+  /** Claimed owners still match deny entries. */
   byPlugin: Map<string, string[]>;
+  /** Only verified owners can grant plugin-scoped access. */
+  allowByPlugin: Map<string, string[]>;
 };
 
 /** Analysis of an allowlist after matching core and plugin tool ids. */
@@ -67,15 +73,17 @@ export function expandShippedCoreToolPolicyNames(list: string[] | undefined): st
     return undefined;
   }
   const expandNames = (entries: string[]) =>
-    uniqueStrings(
-      entries.flatMap((entry) => {
-        const normalized = normalizeToolPolicyName(entry);
-        return [
-          SHIPPED_CORE_POLICY_RENAMES.get(normalized) ?? normalized,
-          ...(SHIPPED_PLUGIN_POLICY_FAMILY_CORE_TOOLS.get(normalized) ?? []),
-        ];
-      }),
-    );
+    isToolExecutionAllowlist(entries)
+      ? entries
+      : uniqueStrings(
+          entries.flatMap((entry) => {
+            const normalized = normalizeToolPolicyName(entry);
+            return [
+              SHIPPED_CORE_POLICY_RENAMES.get(normalized) ?? normalized,
+              ...(SHIPPED_PLUGIN_POLICY_FAMILY_CORE_TOOLS.get(normalized) ?? []),
+            ];
+          }),
+        );
   const expanded = expandNames(list);
   const restrictions = readToolAllowlistIntersection(list);
   return restrictions
@@ -87,6 +95,9 @@ export function expandShippedCoreToolPolicyNames(list: string[] | undefined): st
 export function hasRestrictiveAllowPolicy(policy?: { allow?: string[] }): boolean {
   if (!policy?.allow) {
     return false;
+  }
+  if (isToolExecutionAllowlist(policy.allow)) {
+    return true;
   }
   const restrictions = readToolAllowlistIntersection(policy.allow);
   if (restrictions) {
@@ -108,7 +119,7 @@ export function toolPolicyRestrictsTools(policy?: ToolPolicyLike): boolean {
   if (!policy) {
     return false;
   }
-  if (expandToolGroups(policy.deny).length > 0) {
+  if (isToolExecutionAllowlist(policy.allow) || expandToolGroups(policy.deny).length > 0) {
     return true;
   }
   const restrictions = policy.allow && readToolAllowlistIntersection(policy.allow);
@@ -123,7 +134,7 @@ export function replaceWithEffectiveToolAllowlist(
   tools: ReadonlyArray<{ name: string }>,
 ): void {
   target.length = 0;
-  for (const name of uniqueStrings(normalizeToolList(tools.map((tool) => tool.name)))) {
+  for (const name of uniqueStrings(normalizeToolList(tools.flatMap(toolPolicyNames)))) {
     target.push(name);
   }
 }
@@ -158,40 +169,51 @@ export function collectExplicitDenylist(policies: Array<ToolPolicyLike | undefin
 
 export function buildPluginToolGroups<T extends { name: string }>(params: {
   tools: T[];
-  toolMeta: (tool: T) => { pluginId: string } | undefined;
+  toolMeta: (tool: T) => { pluginId: string; ownerUnverified?: boolean } | undefined;
 }): PluginToolGroups {
   const all: string[] = [];
   const byPlugin = new Map<string, string[]>();
+  const allowByPlugin = new Map<string, string[]>();
   for (const tool of params.tools) {
     const meta = params.toolMeta(tool);
     if (!meta) {
       continue;
     }
-    const name = normalizeToolPolicyName(tool.name);
-    all.push(name);
+    const names = toolPolicyNames(tool).map(normalizeToolPolicyName);
+    all.push(...names);
     const pluginId = normalizeOptionalLowercaseString(meta.pluginId);
     if (!pluginId) {
       continue;
     }
     const list = byPlugin.get(pluginId) ?? [];
-    list.push(name);
+    list.push(...names);
     byPlugin.set(pluginId, list);
+    if (!meta.ownerUnverified) {
+      const allowed = allowByPlugin.get(pluginId) ?? [];
+      allowed.push(...names);
+      allowByPlugin.set(pluginId, allowed);
+    }
   }
-  return { all, byPlugin };
+  return { all, byPlugin, allowByPlugin };
 }
 
 /** Expands group:plugins and plugin-id entries into concrete plugin tool names. */
 function expandPluginGroups(
   list: string[] | undefined,
   groups: PluginToolGroups,
+  mode: "allow" | "deny",
 ): string[] | undefined {
+  if (isToolExecutionAllowlist(list)) {
+    return list;
+  }
   const renamed = expandShippedCoreToolPolicyNames(list);
   if (!renamed || renamed.length === 0) {
     return renamed;
   }
   const expanded: string[] = [];
+  const byPlugin = mode === "allow" ? groups.allowByPlugin : groups.byPlugin;
   for (const entry of renamed) {
-    const tools = entry === "group:plugins" ? groups.all : groups.byPlugin.get(entry);
+    const tools = entry === "group:plugins" ? groups.all : byPlugin.get(entry);
     expanded.push(...(tools?.length ? tools : [entry]));
   }
   return uniqueStrings(expanded);
@@ -205,17 +227,19 @@ export function expandPolicyWithPluginGroups(
   if (!policy) {
     return undefined;
   }
-  const allow = expandPluginGroups(policy.allow, groups);
+  const allow = expandPluginGroups(policy.allow, groups, "allow");
   const restrictions = policy.allow && readToolAllowlistIntersection(policy.allow);
   return {
     allow:
       allow && restrictions
         ? attachToolAllowlistIntersection(
             allow,
-            restrictions.map((restriction) => expandPluginGroups(restriction, groups) ?? []),
+            restrictions.map(
+              (restriction) => expandPluginGroups(restriction, groups, "allow") ?? [],
+            ),
           )
         : allow,
-    deny: expandPluginGroups(policy.deny, groups),
+    deny: expandPluginGroups(policy.deny, groups, "deny"),
   };
 }
 
@@ -299,9 +323,16 @@ export function analyzeAllowlistByToolType(
 
 export function mergeAlsoAllowPolicy<TPolicy extends { allow?: string[] }>(
   policy: TPolicy | undefined,
-  alsoAllow?: string[],
+  alsoAllow?: readonly string[],
 ): TPolicy | undefined {
-  if (!policy?.allow || !alsoAllow?.length) {
+  // An empty allowlist already permits every tool; extras would turn it into a restriction.
+  if (!policy?.allow?.length || !alsoAllow?.length) {
+    return policy;
+  }
+  if (
+    isToolExecutionAllowlist(policy.allow) ||
+    readToolAllowlistIntersection(policy.allow)?.some(isToolExecutionAllowlist)
+  ) {
     return policy;
   }
   return { ...policy, allow: uniqueStrings([...policy.allow, ...alsoAllow]) };

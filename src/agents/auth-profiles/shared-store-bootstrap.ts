@@ -11,7 +11,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
-import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import {
   prepareSqliteReadOnlyLocation,
   prepareSqliteReadOnlyLocationSync,
@@ -32,10 +32,10 @@ import { listLegacyAuthProfileSources } from "./legacy-source-files.js";
 import {
   noteCommittedSharedAuthStoreOwnership,
   resolveSharedAuthStorePath,
+  SHARED_AUTH_STORE_STATE_KEY,
 } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "./sqlite-json.js";
 import type { SharedAuthStoreOwnership } from "./types.js";
 
 const PRIMARY_ROW_KEY = "primary";
@@ -170,9 +170,6 @@ export function readSharedAuthLegacyRowsFromDatabase(
 /** Released synchronous auth-store writes prepare fresh ownership before their transaction. */
 function inspectNativeSharedAuthLegacyRows(sourcePath: string): SharedAuthLegacyRows {
   const postgres = agentEngineInput() !== undefined;
-  if (postgres) {
-    assertEngineStoreExecutionAllowed();
-  }
   if (inspectSharedAuthLegacySourceFile(sourcePath).status === "missing") {
     return { store: null, state: null };
   }
@@ -206,9 +203,6 @@ export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
   const postgres = agentEngineInput() !== undefined;
-  if (postgres) {
-    assertEngineStoreExecutionAllowed();
-  }
   if (inspectSharedAuthLegacySourceFile(sourcePath).status === "missing") {
     return { store: null, state: null };
   }
@@ -243,6 +237,9 @@ function inspectSharedAuthLegacyRowsAtLocation(
   readLocation: string,
   postgres: boolean,
 ): SharedAuthLegacyRows {
+  if (postgres) {
+    assertEngineStoreExecutionAllowed();
+  }
   let anchor: DatabaseSync;
   try {
     anchor = openNodeSqliteDatabase(readLocation, { readOnly: !postgres });
@@ -252,10 +249,16 @@ function inspectSharedAuthLegacyRowsAtLocation(
   let database: EngineConnection = anchor;
   try {
     if (postgres) {
-      database = openAgentEngineStore(anchor, undefined, sourcePath, true, (connection, error) => {
-        database = connection;
-        throw error;
-      });
+      database = openAgentEngineStore(
+        anchor,
+        undefined,
+        sourcePath,
+        "inspect",
+        (connection, error) => {
+          database = connection;
+          throw error;
+        },
+      );
     }
     return readSharedAuthLegacyRowsFromDatabase(database);
   } catch (error) {

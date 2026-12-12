@@ -24,18 +24,23 @@ run already ended, the correction is dropped. Reviews run when a trigger is due:
 ```
 
 - `everyMinutes` (default `20`): review after this many minutes of work in a run,
-  checked when a tool starts. `0` turns it off.
+  scheduled while that run is active. `0` turns it off.
 - `everyToolCalls` (default `0`, off): also review after this many tool calls.
 - `reviewInstructions`: optional guidance that replaces the built-in definition
   of "off course". Changes apply to the next review.
 
+The timer is armed when Advisor first observes an admitted run event. It does not
+need another tool event to become due. Each review attempt, including a failed
+one, starts a new interval; short runs do not accumulate time across turns.
+This can use more model calls during event-free active work than event-only checks.
+
 A due review waits until every running tool call has its result, so the fork never
-sees a missing or synthetic tool outcome. Only the main agent's user-triggered runs
-are reviewed; subagent sessions are not, because the main agent sees their results
-and can redirect them. A later review in the same run is told the correction it
-already gave and does not repeat it. Each conversation has at most one review
-in flight; the run ending or a new user message cancels it. Gateway info logs
-record review token usage, whether a correction was steered, and each cancelled
-review with its reason and running time.
+sees a missing or synthetic tool outcome. User-triggered runs are reviewed,
+including subagent runs (also those a cron run spawns), each in its own session.
+A later review in the same run is told the correction it already gave and does
+not repeat it. Each conversation has at most one review in flight; the run
+ending or a new user message cancels it. Gateway info logs record review token
+usage, whether a correction was steered, and each cancelled review with its
+reason and running time.
 
 Docs: https://docs.openclaw.ai/plugins/reference/advisor

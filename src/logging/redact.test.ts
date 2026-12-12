@@ -536,6 +536,7 @@ describe("redactSensitiveText", () => {
       JSON.stringify({
         Authorization: "opaque-credential-1234567890abcdef",
         "Proxy-Authorization": "opaque-credential-1234567890abcdef",
+        "X-OpenClaw-Gateway-Authorization": "opaque-credential-1234567890abcdef",
       }),
     );
     expect(redactSensitiveText(opaque)).toBe(
@@ -543,6 +544,7 @@ describe("redactSensitiveText", () => {
         JSON.stringify({
           Authorization: "opaque…cdef",
           "Proxy-Authorization": "opaque…cdef",
+          "X-OpenClaw-Gateway-Authorization": "opaque…cdef",
         }),
       ),
     );
@@ -700,6 +702,10 @@ describe("redactSecrets", () => {
         expected: { cause: { code: "EAI_AGAIN", cause: { code: "EAI_AGAIN" } } },
       },
       { input: { Cause: { CODE: "EAI_AGAIN" } }, expected: { Cause: { CODE: "EAI_AGAIN" } } },
+      {
+        input: { cause: { code: "UND_ERR_BODY_TIMEOUT" } },
+        expected: { cause: { code: "UND_ERR_BODY_TIMEOUT" } },
+      },
       { input: { cause: { code: "p4Q6x7J9" } }, expected: { cause: { code: "***" } } },
       {
         input: { cause: { code: "CERT_REVOKED-secret" } },

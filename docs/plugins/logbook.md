@@ -172,8 +172,12 @@ and clamped to the supported range.
 Without `nodeId`, Logbook prefers a connected app node exposing
 `screen.snapshot`, then falls back to a headless node exposing
 `logbook.snapshot`. In an unpinned setup, a failed node rotates behind other
-eligible nodes. The dashboard pause toggle is session-only and resets when the
-plugin reloads or the Gateway restarts; use `captureEnabled: false` for a persistent stop.
+eligible nodes. **Pause capture** stops new capture attempts, not analysis of
+queued snapshots or captures already in progress. Pending changes show
+**Pausing capture** or **Resuming capture**, rather than claiming the change is complete. The pause is shared by clients
+of this Gateway’s Logbook service and resets when the plugin reloads or the Gateway
+restarts. Use `captureEnabled: false` to keep new captures off across restarts;
+this also leaves queued analysis available.
 
 ### Vision model selection
 
@@ -196,7 +200,9 @@ explicit Logbook `visionModel` still applies.
 - **Ask your day**: natural-language questions answered from the tracked
   timeline ("when did I review the gateway PR?").
 - **Analyze now**: closes the current capture window immediately instead of
-  waiting for the analysis interval.
+  waiting for the analysis interval. It works on queued activity regardless of
+  which date you are viewing. If the request fails, the reason stays visible
+  until a retry starts successfully or you leave and reopen Logbook.
 
 ## Gateway methods
 

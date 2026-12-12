@@ -69,7 +69,7 @@ async function updateSnapshot(view: OpenClawBoardView, overrides: Partial<BoardS
 }
 
 async function mount(
-  applyOps = vi.fn(async () => undefined),
+  applyOps = vi.fn(async (): Promise<void> => undefined),
   parent: HTMLElement = document.body,
 ): Promise<OpenClawBoardView> {
   const view = document.createElement("openclaw-board-view");
@@ -139,7 +139,7 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     view.callbacks = { ...view.callbacks!, selectTab: (tabId) => (view.activeTabId = tabId) };
     await view.updateComplete;
     const track = view.querySelector<HTMLElement>(".board-tabs__track")!;
-    expect(track.scrollWidth).toBeGreaterThan(track.clientWidth);
+    await vi.waitFor(() => expect(track.scrollWidth).toBe(track.clientWidth));
     const trigger = view.querySelector<HTMLButtonElement>(".board-tabs__overflow-trigger")!;
     await page.elementLocator(trigger).click();
     await page.getByRole("menuitem", { name: "Research area 8", exact: true }).click();
@@ -163,6 +163,34 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
       expect(restored).not.toBe(track);
       expectSelectedTabVisible(view, restored);
     });
+  });
+
+  it("refits dashboard tabs when the board lane or labels change", async () => {
+    const view = await mount();
+    view.style.width = "1000px";
+    const short = tabs(9, (index) => `Region ${index + 1}`);
+    view.activeTabId = "tab-0";
+    await updateSnapshot(view, { tabs: short });
+    const labels = () => [...view.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent);
+    const allLabels = short.map((tab) => tab.title);
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels));
+
+    view.style.width = "260px";
+    await vi.waitFor(() => expect(labels().length).toBeLessThan(6));
+    view.style.width = "1000px";
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels));
+
+    const long = { ...short[1]!, title: "A very long dashboard tab title. ".repeat(12).trim() };
+    await updateSnapshot(view, { tabs: [short[0]!, long, ...short.slice(2)] });
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels.filter((_, index) => index !== 1)));
+    view.querySelector<HTMLButtonElement>(".board-tabs__overflow-trigger")!.focus();
+    await updateSnapshot(view, { tabs: short.filter((_, index) => index !== 1) });
+    await vi.waitFor(() => {
+      expect(view.querySelector(".board-tabs__overflow-trigger")).toBeNull();
+      expect(document.activeElement).toBe(view.querySelector('[aria-selected="true"]'));
+    });
+    await updateSnapshot(view, { tabs: short });
+    await vi.waitFor(() => expect(labels()).toEqual(allLabels));
   });
 
   it.each(["switch", "move"])("retains loaded widget state during %s", async (action) => {
@@ -274,8 +302,9 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     },
   );
 
-  it("moves a narrow card onto the visible target's logical position", async () => {
-    const applyOps = vi.fn(async () => undefined);
+  it("holds a narrow card at its drop target until a newer snapshot arrives", async () => {
+    const saving = createDeferred();
+    const applyOps = vi.fn(() => saving.promise);
     const view = await mount(applyOps);
     view.style.width = "354px";
     const cards = [...view.querySelectorAll<HTMLElement>(".board-widget")];
@@ -287,6 +316,15 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     await vi.waitFor(() =>
       expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_move", name: "second", position: 0 }]),
     );
+    const firstIsAbove = () =>
+      cards[0]!.getBoundingClientRect().top < cards[1]!.getBoundingClientRect().top;
+    await vi.waitFor(() => expect(firstIsAbove()).toBe(false));
+    expect(view.querySelector(".board-widget--dragging")).toBeNull();
+    await updateSnapshot(view, { revision: 2 });
+    expect(firstIsAbove()).toBe(true);
+    saving.resolve();
+    await settle(view);
+    expect(firstIsAbove()).toBe(true);
   });
 
   // Chrome must stay revealed while focus is anywhere inside the cell (menu
@@ -472,6 +510,53 @@ describe.skipIf(!hasBrowserLayout)("openclaw-board-view browser layout", () => {
     finishDocumentAnimations();
     expect(getComputedStyle(second).borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
   });
+
+  it.each([
+    { width: 480, height: 634 },
+    { width: 354, height: 178 },
+  ])(
+    "fits a page dashboard inside a $width×$height side panel across expansion",
+    async ({ width, height }) => {
+      const host = document.createElement("div");
+      host.className = "sidebar-region sidebar-region--open";
+      host.style.width = `${width}px`;
+      const panel = document.createElement("div");
+      panel.dataset.region = "side";
+      const parent = document.createElement("div");
+      parent.className = "board-session-surface__board";
+      parent.style.height = `${height}px`;
+      panel.append(parent);
+      host.append(panel);
+      document.body.append(host);
+      const view = await mount(undefined, parent);
+      view.pageWidgetName = "first";
+      await updateSnapshot(view, {
+        tabs: [source.tabs[0]!],
+        widgets: [{ ...source.widgets[0]!, sizeW: 12, sizeH: 20, presentation: "full-bleed" }],
+      });
+      const frame = view.querySelector("iframe")!;
+
+      for (const expanded of [false, true, false]) {
+        host.classList.toggle("sidebar-region--expanded", expanded);
+        await vi.waitFor(() => {
+          const available = parent.getBoundingClientRect();
+          const bounds = frame.getBoundingClientRect();
+          expect(bounds.height).toBeGreaterThan(0);
+          expect(bounds.top).toBeGreaterThanOrEqual(available.top - 1);
+          expect(bounds.bottom).toBeLessThanOrEqual(available.bottom + 1);
+          expect(view.scrollHeight).toBeLessThanOrEqual(view.clientHeight + 1);
+        });
+        expect(view.querySelector("iframe")).toBe(frame);
+      }
+
+      // An ordinary grid still uses its saved rows rather than clipping its cards.
+      view.pageWidgetName = "";
+      await settle(view);
+      expect(view.scrollHeight).toBeGreaterThan(view.clientHeight);
+      expect(frame.getBoundingClientRect().height).toBeGreaterThan(height);
+      expect(view.querySelector("iframe")).toBe(frame);
+    },
+  );
 
   it.each(
     (["card", "full-bleed", "frameless"] as const).flatMap((presentation) => [
