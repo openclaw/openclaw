@@ -125,6 +125,10 @@ describe("gateway startup log", () => {
         expect(info).toHaveBeenCalledWith(
           "Older local CLI/SDK versions can bypass Gateway state mutation routing. Use matching CLI/SDK and Gateway versions; direct state writes from another process while this Gateway owns state are unsupported.",
         );
+        if (version === VERSION) {
+          expect(warn).not.toHaveBeenCalled();
+          return;
+        }
         expect(warn).toHaveBeenCalledExactlyOnceWith(
           expect.stringContaining(
             `PATH CLI ${version} at ${root} differs from this Gateway ${VERSION} at `,

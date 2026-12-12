@@ -167,6 +167,13 @@ it("separates document epochs and meeting sessions", async () => {
   expect(page.read(false, "session-1").sessionMatched).toBe(false);
 });
 
+it("keeps reading captions after Meet rewrites the tab to /meet/<code>", async () => {
+  const page = createCaptionPage([caption()], "https://meet.google.com/meet/abc-defg-hij?hl=en");
+  await page.poll();
+  expect(page.read()).toMatchObject({ urlMatched: true, sessionMatched: true });
+  expect(pending(page).text).toBe(words);
+});
+
 it("keeps own-echo authority sticky until a DOM row changes speaker", async () => {
   const parent = new CaptionNode("");
   const row = new CaptionNode(`Alice\n${words}`, {}, parent);
