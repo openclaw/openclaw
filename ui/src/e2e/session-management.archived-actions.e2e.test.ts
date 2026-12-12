@@ -156,9 +156,8 @@ suite.define(() => {
           },
         },
       });
-      const publicationLabel = viewport.label === "mobile" ? "Publish PR" : "Create PR";
       const publication = await openChatPublication(activePane);
-      await ui.button(publication, publicationLabel, false).waitFor();
+      await ui.button(publication, "Create PR", false).waitFor();
       await closeChatDetails(activePane);
 
       await userBubble.click({ button: "right" });

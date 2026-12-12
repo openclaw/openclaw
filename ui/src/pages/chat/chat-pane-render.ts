@@ -590,7 +590,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
 
       githubPublication: presentedPublication(
         this.publication.binding?.view(),
-        this.visibleSessionPullRequests,
+        // Hiding the merged PR must not revive its receipt as an unmatched row.
+        this.sessionPullRequests,
         this.sessionPullRequestsBranch,
       ),
       ...sessionWorkspaceFileLinkProps(state, selectedSession, composerControls?.permissionPicker),

@@ -132,8 +132,9 @@ suite.define(() => {
       await page.locator('[data-chat-model-select="true"]').click();
       await revealChatModelOption(page, "openai/startup-model");
       await page.keyboard.press("Escape");
-      await openChatPublication(page);
-      await page.getByRole("menuitemradio", { name: "@system-bot", exact: true }).waitFor();
+      const publication = await openChatPublication(page);
+      await publication.getByRole("button", { name: /^Publication account:/ }).click();
+      await page.getByRole("menuitemradio", { name: /^@system-bot · / }).waitFor();
       await page.keyboard.press("Escape");
       await page.locator(".sidebar-issues-button:visible").click();
       await page.locator('[data-mention-id="startup-mention"]').waitFor();
