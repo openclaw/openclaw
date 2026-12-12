@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-client/src/protocol-request.js";
 import { resolveSessionStoreEntryCore } from "../config/sessions/store-entry.js";
 import { mergeSessionEntry, type SessionEntry } from "../config/sessions/types.js";
 import { clearInternalHooks } from "../hooks/internal-hooks.js";
@@ -9,6 +10,7 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { MODEL_SELECTION_LOCKED_MESSAGE } from "../sessions/model-overrides.js";
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import {
   addSession,
@@ -22,6 +24,7 @@ import {
   expectSpawnedSessionLookupCalls,
   fixedStoreConfig,
 } from "./openclaw-tools.session-status.test-support.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const loadSessionStoreMock = vi.fn();
 const updateSessionStoreMock = vi.fn();
@@ -567,6 +570,37 @@ describe("session_status tool", () => {
     expect(agentToolGatewayCallMock).not.toHaveBeenCalledWith(
       expect.objectContaining({ method: "sessions.describe" }),
     );
+  });
+
+  it.each([
+    new GatewayProtocolRequestTimeoutError({
+      method: "sessions.describe",
+      timeoutMs: 1000,
+      requestSent: true,
+    }),
+    new Error("gateway timeout after 1000ms"),
+  ])("keeps status only when the timed-out activity read is optional (%s)", async (timeout) => {
+    installSameAgentVisibility("agent");
+    const read = () =>
+      status({ sessionKey: childKey }, mainKey, { callGateway: agentToolGatewayCallMock });
+    agentToolGatewayCallMock
+      .mockResolvedValueOnce({ session: { sessionId: "s-child" } })
+      .mockRejectedValue(timeout);
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "viewer",
+      scopes: ["operator.read"],
+    });
+    await expect(
+      withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: mainKey, operatorAuthority },
+        read,
+      ),
+    ).rejects.toBe(timeout);
+    const result = read();
+    await expect(result).resolves.toMatchObject({
+      details: { ok: true, sessionKey: childKey, statusText: expect.stringContaining("Model:") },
+    });
+    expect((await result).details).not.toHaveProperty("backgroundProcessCount");
   });
 
   it("rejects activity for a replacement session returned by a successful describe", async () => {

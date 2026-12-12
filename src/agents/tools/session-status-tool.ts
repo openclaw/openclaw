@@ -1,4 +1,5 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import type {
   ElevatedLevel,
   ReasoningLevel,
@@ -13,6 +14,7 @@ import {
   type SessionActivityFields,
 } from "../../gateway/session-utils-core.js";
 import type { GatewaySessionRow } from "../../gateway/session-utils.types.js";
+import { isGatewayTransportTimeoutError } from "../../gateway/transport-error.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
   buildAgentMainSessionKey,
@@ -546,11 +548,25 @@ export function createSessionStatusTool(opts?: {
         ) {
           return undefined;
         }
-        const described = await gatewayCall<{ session: GatewaySessionRow | null }>({
-          method: "sessions.describe",
-          params: { key: scopedResolved.key, agentId },
-        });
-        operatorSelection.assertCurrent();
+        let described: { session: GatewaySessionRow | null };
+        try {
+          described = await gatewayCall({
+            method: "sessions.describe",
+            params: { key: scopedResolved.key, agentId },
+          });
+        } catch (error) {
+          if (
+            !operatorSelection.operatorAuthority &&
+            ((error instanceof GatewayProtocolRequestTimeoutError &&
+              error.method === "sessions.describe") ||
+              isGatewayTransportTimeoutError(error))
+          ) {
+            return undefined;
+          }
+          throw error;
+        } finally {
+          operatorSelection.assertCurrent();
+        }
         if (described.session?.sessionId !== scopedResolved.entry.sessionId) {
           throw new Error(`Session not visible from session tools: ${requestedKeyInput}`);
         }
