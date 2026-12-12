@@ -63,7 +63,7 @@ const warn = () =>
   logWarn(
     "exec: durable process observation or persistence failed; inspect process status and the systemd user manager or launchd.",
   );
-const sessions = () => listExecSessionsForCancellation().filter((session) => session.durable);
+const sessions = () => listExecSessionsForCancellation(false).filter((session) => session.durable);
 async function removeDurableRecord(
   record: DurableProcessRecord,
   persistence: ReturnType<typeof createDurableProcessStore>,

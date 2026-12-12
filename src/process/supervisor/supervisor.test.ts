@@ -940,7 +940,7 @@ it("keeps retained grace with its owner while a later hard budget and memory for
   const budget = { deadline: performance.now() + 1_000, warn: vi.fn() };
   runWithProcessCleanupBudget(budget, () => run.cancel());
   expect(observedBudgets.at(-1)).toBe(budget);
-  expect(adapter.killMock.mock.calls).toEqual([["SIGTERM"], ["SIGTERM"]]);
+  expect(adapter.killMock.mock.calls).toEqual([["SIGTERM"], ["SIGTERM"], ["SIGTERM"]]);
   run.cancel("memory-limit");
   expect(adapter.killMock.mock.calls.at(-1)).toEqual(["SIGKILL"]);
   extinction.resolve();

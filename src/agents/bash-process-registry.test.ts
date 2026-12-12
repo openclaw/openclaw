@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import { runRetentionNodeScript } from "../../test/helpers/run-node-script.js";
 import {
   captureExecRequestOwners,
   withExecRequestOwners,
@@ -14,6 +14,7 @@ import {
   drainAgentExecProcesses,
   stopSessionExecProcesses,
 } from "./bash-process-control.js";
+import * as registry from "./bash-process-registry.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
   acknowledgeNotifyOnExitFrom,
@@ -36,6 +37,7 @@ import {
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { agentProcessTestEntrypoints } from "./process-runtime.test-support.js";
 import { createSessionSlug } from "./session-slug.js";
 
 const drainSession = (session: ProcessSession) => prepareSessionPoll(session, undefined);
@@ -48,15 +50,8 @@ vi.mock("../infra/secure-random.js", () => ({ generateSecureInt: randomMocks.gen
 it("releases unrelated backing storage from live, finished, and staged output", async ({
   signal,
 }) => {
-  const result = await runNodeScript(
-    [
-      "--expose-gc",
-      "--import",
-      "./scripts/tsx.mjs",
-      fileURLToPath(new URL("./bash-process-registry.retention.test-support.ts", import.meta.url)),
-    ],
-    process.env,
-    undefined,
+  const result = await runRetentionNodeScript(
+    agentProcessTestEntrypoints.processRegistryRetention,
     { cwd: fileURLToPath(new URL("../../", import.meta.url)), signal },
   );
   expect(result.error).toBeUndefined();
@@ -517,6 +512,71 @@ it.each(["uncertain", "rejected"] as const)(
   },
 );
 
+it("retires naturally confirmed cleanup without enumerating process output registries", async () => {
+  vi.useFakeTimers();
+  const extinction = createDeferred<ProcessExtinctionResult>();
+  const session = makeSession({ id: "natural-cleanup" });
+  adoptExecSurvivors(session, [], {
+    runId: session.id,
+    startedAtMs: Date.now(),
+    activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+    wait: vi.fn<ManagedRun["wait"]>(),
+    cancel: vi.fn(),
+    waitForExtinction: () => extinction.promise,
+  });
+  markExited(session, 0, null, "completed");
+  using running = vi.spyOn(registry, "listRunningSessions");
+  using finished = vi.spyOn(registry, "listFinishedSessions");
+  extinction.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(session.requestCleanup!.active).toBe(false);
+  expect(running).not.toHaveBeenCalled();
+  expect(finished).not.toHaveBeenCalled();
+  expect(
+    listExecSessionsForCancellation().find((entry) => entry.id === session.id)?.requestCleanup
+      ?.active,
+  ).toBe(false);
+});
+
+it("a recovered cleanup does not clear another retained owner's failure", async () => {
+  const identity = { runId: "two-cleanups", sessionId: "two-cleanups" };
+  await withExecRequestTurn({ identity }, async () => {
+    const owners = captureExecRequestOwners(identity)!;
+    const cleanups = [0, 1].map((index) => {
+      const extinction = createDeferred<ProcessExtinctionResult>();
+      let uncertain = true;
+      const session = makeSession({ id: `cleanup-${index}` });
+      Object.assign(session, withExecRequestOwners({}, owners));
+      adoptExecSurvivors(session, [], {
+        runId: session.id,
+        startedAtMs: Date.now(),
+        activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+        wait: vi.fn<ManagedRun["wait"]>(),
+        cancel: () => {},
+        waitForStop: async () =>
+          uncertain ? { status: "uncertain", reason: "denied" } : { status: "stopped" },
+        waitForExtinction: () => extinction.promise,
+      });
+      markExited(session, 0, null, "completed");
+      return {
+        cleanup: session.requestCleanup!,
+        recover: () => {
+          uncertain = false;
+        },
+        extinction,
+      };
+    });
+    await Promise.all(cleanups.map(({ cleanup }) => cleanup.stop()));
+    cleanups[0].recover();
+    await cleanups[0].cleanup.stop();
+    expect(owners[0].cleanupUncertain).toBe(true);
+    cleanups[1].recover();
+    await cleanups[1].cleanup.stop();
+    expect(owners[0].cleanupUncertain).toBe(false);
+    cleanups.forEach(({ extinction }) => extinction.resolve());
+  });
+});
+
 it.each(["extinct", "lost"] as const)(
   "settles an uncertain retained Stop attempt before the owner becomes %s",
   async (terminal) => {
@@ -569,7 +629,10 @@ it.each(["extinct", "lost"] as const)(
     expect(session.requestCleanup!.active).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(getFinishedSession(session.id)).toBeUndefined();
-    expect(listExecSessionsForCancellation()).toContain(session);
+    const retained = listExecSessionsForCancellation().find((entry) => entry.id === session.id);
+    expect(retained?.requestCleanup).toBe(session.requestCleanup);
+    expect(retained).not.toHaveProperty("output");
+    expect(retained).not.toHaveProperty("pendingOutput");
     await expect(stopSessionExecProcesses([session.id], () => {})).rejects.toThrow(
       "cleanup is still draining",
     );
@@ -580,7 +643,7 @@ it.each(["extinct", "lost"] as const)(
     }
     await vi.advanceTimersByTimeAsync(0);
     expect(session.requestCleanup!.active).toBe(false);
-    expect(owners![0]!.cleanupUncertain).toBe(true);
+    expect(owners![0]!.cleanupUncertain).toBe(terminal === "lost");
     expect(listExecSessionsForCancellation()).not.toContain(session);
   },
 );

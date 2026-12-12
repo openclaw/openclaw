@@ -59,7 +59,8 @@ export function runServiceChildGroupAnchor(): void {
   let descendantsReaped = false;
   let retainedOwner = false;
   const reservations = new Map<number, ProcessSignalReservation>();
-  const stopAttempt = createDeferredCore<StopOutcome>();
+  let stopAttempt: ReturnType<typeof createDeferredCore<StopOutcome>> | undefined;
+  let cleanupFailed = false;
   let parentLineageClosed = false;
   let state: AnchorState = "starting";
   let sequence = 0;
@@ -160,7 +161,7 @@ export function runServiceChildGroupAnchor(): void {
         retirementReady.promise,
         delay(Math.max(0, deadline - monotonicNow())).then(() => false),
       ]);
-      stopAttempt.resolve(
+      stopAttempt?.resolve(
         acknowledged
           ? { status: "stopped" }
           : { status: "uncertain", reason: "Command cleanup acknowledgement unavailable" },
@@ -233,7 +234,7 @@ export function runServiceChildGroupAnchor(): void {
 
   const stopTarget = (target: ReleasedProcess): Promise<StopOutcome> => {
     if (state === "closing") {
-      return stopAttempt.promise;
+      return (stopAttempt ??= createDeferredCore<StopOutcome>()).promise;
     }
     const reservation = reservations.get(target.pid);
     if (
@@ -265,7 +266,7 @@ export function runServiceChildGroupAnchor(): void {
 
   const reportUnconfirmedStop = async (reason: string) => {
     const outcome: StopOutcome = { status: "uncertain", reason };
-    stopAttempt.resolve(outcome);
+    stopAttempt?.resolve(outcome);
     await send({ type: "stop-result", outcome });
   };
 
@@ -288,11 +289,17 @@ export function runServiceChildGroupAnchor(): void {
         groupStop?.force();
         forceCleanupRequested.resolve();
       }
-      return;
+      if (!cleanupFailed) {
+        return;
+      }
+    }
+    cleanupFailed = false;
+    if (start.retainOwnerOnRootExit) {
+      stopAttempt = createDeferredCore<StopOutcome>();
     }
     state = "closing";
     wakeRetirement?.();
-    forceCleanup = force;
+    forceCleanup ||= force;
     if (!command) {
       await reportStartupFailure("command startup cancelled before spawn", true);
       return;
@@ -329,14 +336,22 @@ export function runServiceChildGroupAnchor(): void {
           "Target cleanup could not be confirmed before stopping the remaining command processes",
         );
       }
-      for (;;) {
-        if (
-          forceCleanup ||
-          (await Promise.all(unconfirmed.map(isSameLiveProcess))).every((live) => live === false)
-        ) {
-          break;
-        }
-        await Promise.race([delay(100, true), forceCleanupRequested.promise]);
+      if (unconfirmed.length > 0) {
+        await Promise.race([
+          (async () => {
+            while (
+              !(await Promise.all(unconfirmed.map(isSameLiveProcess))).every(
+                (live) => live === false,
+              )
+            ) {
+              if (forceCleanup) {
+                return;
+              }
+              await delay(100, true);
+            }
+          })(),
+          forceCleanupRequested.promise,
+        ]);
       }
     }
     const deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS;
@@ -398,6 +413,7 @@ export function runServiceChildGroupAnchor(): void {
       } catch (error) {
         // Failed native custody remains owned and unknown. Transport closure must
         // not turn a denied signal or failed durable write into a closing receipt.
+        cleanupFailed = true;
         await reportUnconfirmedStop(error instanceof Error ? error.message : String(error));
         await send({
           type: "result-error",

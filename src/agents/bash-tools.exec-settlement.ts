@@ -1,4 +1,7 @@
-import { readExecRequestOwners } from "../infra/exec-request-context.js";
+import {
+  readExecRequestOwners,
+  setExecRequestCleanupUncertain,
+} from "../infra/exec-request-context.js";
 import {
   markExited,
   settleExecSessionFinalization,
@@ -82,9 +85,11 @@ export async function settleExecProcessExit({
       delete session.notifyOnExitEmptySuccess;
       if (session.finalizationFailed || session.cleanupUncertain) {
         // Publish before releasing waiters; output eviction must not erase the verdict.
-        for (const owner of readExecRequestOwners(session) ?? []) {
-          owner.cleanupUncertain = true;
-        }
+        setExecRequestCleanupUncertain(
+          readExecRequestOwners(session),
+          session.finalizationFailed ? {} : (session.requestCleanup ?? {}),
+          true,
+        );
       }
       settleExecSessionFinalization(session);
     }
