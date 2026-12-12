@@ -38,7 +38,7 @@ import {
   resolveTaskScriptPath,
 } from "./schtasks-layout.js";
 import {
-  findInstalledGatewayChildPid,
+  findInstalledGatewayPids,
   findInstalledProcessPid,
   isNodeHostArgv,
   readWindowsProcessSnapshot,
@@ -406,26 +406,20 @@ export async function resolveFallbackRuntime(
   const shouldInspectProcess = process.platform === "win32" && Boolean(installedArguments?.length);
   const snapshot = shouldInspectProcess ? readWindowsProcessSnapshot() : null;
   // Stop the restart owner and its tree; status must still identify the serving child.
-  const supervisorPid =
-    mode === "terminate" && snapshot && installedArguments
-      ? findInstalledProcessPid(
-          snapshot,
-          port,
-          [...installedArguments, WINDOWS_TASK_SUPERVISOR_FLAG],
-          () => true,
-        )
+  const gw =
+    snapshot && installedArguments
+      ? findInstalledGatewayPids(snapshot, port, installedArguments)
       : null;
-  const processPid =
-    supervisorPid ??
-    (snapshot && installedArguments
-      ? findInstalledGatewayChildPid(snapshot, port, installedArguments)
-      : null);
+  const processPid = (mode === "terminate" ? gw?.supervisorPid : null) ?? gw?.childPid;
   if (processPid) {
     return {
       status: "running",
       pid: processPid,
       detail: `Startup-folder login item installed; matching gateway process detected for port ${port}.`,
     };
+  }
+  if (gw?.supervisorPid) {
+    return unknownRuntime(`gateway supervisor is active without a child for port ${port}.`);
   }
   // Control must match persisted argv; a same-port gateway may belong to another checkout.
   const requireCommandOwnership = mode !== "observe" && process.platform === "win32";

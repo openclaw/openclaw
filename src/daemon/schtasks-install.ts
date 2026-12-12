@@ -37,7 +37,7 @@ import {
   shouldUseHiddenWindowsTaskLauncher,
 } from "./schtasks-layout.js";
 import {
-  findInstalledProcessPid,
+  findInstalledGatewayChildPid,
   readWindowsProcessSnapshot,
 } from "./schtasks-process-snapshot.js";
 import {
@@ -682,12 +682,7 @@ async function assertReplacementPortAvailable(params: {
   if (process.platform === "win32") {
     const snapshot = readWindowsProcessSnapshot();
     if (snapshot) {
-      const replacementPid = findInstalledProcessPid(
-        snapshot,
-        port,
-        params.programArguments,
-        () => true,
-      );
+      const replacementPid = findInstalledGatewayChildPid(snapshot, port, params.programArguments);
       if (replacementPid) {
         allowedPids.add(replacementPid);
       }

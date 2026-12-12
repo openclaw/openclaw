@@ -177,3 +177,39 @@ export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string)
   }
   return null;
 }
+
+export function resolveVerifiedGitReleaseLauncher(ep: string): string[] | null {
+  const abs = path.isAbsolute(ep) || path.win32.isAbsolute(ep);
+  const direct = abs && path.win32.basename(ep).toLowerCase() === GIT_RELEASE_LAUNCHER;
+  const fwd = abs && !direct ? resolveGitReleaseEntrypointForForwardingTree(ep) : null;
+  const base = fwd ? path.resolve(fwd, "../../..", GIT_RELEASE_LAUNCHER) : null;
+  const launcher = direct ? ep : fwd && (resolveGitReleaseLauncherForEntrypoint(fwd) ?? base);
+  if (!launcher) {
+    return null;
+  }
+  const prefix = path.dirname(launcher);
+  try {
+    const tf = path.join(prefix, "releases", GIT_RELEASE_TRIAL);
+    const raw: unknown = fs.existsSync(tf) ? JSON.parse(fs.readFileSync(tf, "utf8")) : undefined;
+    const badObj = raw !== undefined && (!raw || typeof raw !== "object" || Array.isArray(raw));
+    const t = raw && !badObj ? (raw as Record<string, unknown>) : null;
+    const p = t?.v === 2 ? t.phase : null;
+    const k = p === "rolled-back" ? "previous" : p === "committed" || p === "trial" ? "target" : "";
+    const rel = k ? t?.[k] : undefined;
+    const badV2 = t?.v === 2 && !k && p !== "pending" && p !== "restoring";
+    if (!fs.lstatSync(launcher).isFile() || badObj || badV2 || (k && typeof rel !== "string")) {
+      return [];
+    }
+    const exp = typeof rel === "string" ? fs.realpathSync.native(path.resolve(prefix, rel)) : null;
+    const slot = servingGitReleaseSlot(prefix);
+    const sel = readPackageReleaseSlotSync(slot);
+    const st = !sel && k === "previous" && exp ? fs.lstatSync(slot) : null;
+    const rb = Boolean(st?.isSymbolicLink() && st.uid === fs.statSync(prefix).uid);
+    const root = sel?.releaseRoot ?? (rb && fs.realpathSync.native(slot) === exp ? exp : null);
+    return root && (!exp || root === exp) && fs.statSync(path.join(root, "dist/index.js")).isFile()
+      ? [...new Set([slot, sel?.slot ?? slot, root])].map((d) => path.join(d, "dist/index.js"))
+      : [];
+  } catch {
+    return [];
+  }
+}
