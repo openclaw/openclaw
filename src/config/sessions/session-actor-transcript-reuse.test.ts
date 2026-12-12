@@ -322,6 +322,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           expect(summary?.snapshot.activeLeafEntryId).toBe("next-answer");
           expect(summary?.page.events).toContainEqual({
             event: expect.objectContaining({ id: "next-question", message: captured }),
+            seq: 3,
           });
           expect(summary?.page.events.at(-1)?.event).toMatchObject({
             id: "next-answer",
