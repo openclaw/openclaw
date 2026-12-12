@@ -12,7 +12,11 @@ import {
   identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
-import type { AdmittedWebInboundMessage, WhatsAppGroupText } from "../../inbound/types.js";
+import type {
+  AdmittedWebInboundMessage,
+  WhatsAppGroupText,
+  groupText,
+} from "../../inbound/types.js";
 
 export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
@@ -70,13 +74,17 @@ export function groupHistoryScope(
         { once: true },
       );
       return (entry: HistoryEntry) => {
-        const row = sources.get(entry);
-        if (row?.batchedMessages && row.id !== entry.messageId) {
-          entry.messageId = row.id;
-          entry.timestamp = row.timestamp;
+        const source = sources.get(entry);
+        if (!source) {
+          return entry.body;
+        }
+        entry.structuredContext = source.structuredContext;
+        if (source.batchedMessages && source.id !== entry.messageId) {
+          entry.messageId = source.id;
+          entry.timestamp = source.timestamp;
           delete entry.media;
         }
-        return row?.body ?? entry.body;
+        return source.body;
       };
     },
   };
@@ -103,7 +111,7 @@ export function editGroupHistory(
   authDir: string | undefined,
   sender: Parameters<typeof identitiesOverlap>[1],
   messageId: string,
-  body: string | null,
+  replacement: ReturnType<typeof groupText> | null,
 ) {
   const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
   const owner = historyOwners.get(histories);
@@ -120,15 +128,15 @@ export function editGroupHistory(
     if (!matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
       continue;
     }
-    if (body !== null) {
-      editGroupHistoryEntry(row, messageId, body);
+    if (replacement !== null) {
+      editGroupHistoryEntry(row, messageId, replacement);
     } else {
       const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
       if (row.id === messageId) {
         delete row.media;
       }
       row.batchedMessages = siblings;
-      row.body = siblings.map((part) => part.body).join("\n");
+      Object.assign(row, joinGroupText(siblings));
       const last = siblings.at(-1);
       if (last) {
         row.id = last.id;
@@ -150,17 +158,28 @@ export function editGroupHistory(
   return edited;
 }
 
-function editGroupHistoryEntry(entry: GroupHistoryEntry, messageId: string, body: string): void {
+function joinGroupText(parts: WhatsAppGroupText[]) {
+  return {
+    body: parts.map((part) => part.body).join("\n"),
+    structuredContext: parts.flatMap((part) => part.structuredContext ?? []),
+  };
+}
+
+function editGroupHistoryEntry(
+  entry: GroupHistoryEntry,
+  messageId: string,
+  replacement: ReturnType<typeof groupText>,
+): void {
   if (!entry.batchedMessages) {
-    entry.body = body;
-  } else {
-    for (const part of entry.batchedMessages) {
-      if (part.id === messageId) {
-        part.body = body;
-      }
-    }
-    entry.body = entry.batchedMessages.map((part) => part.body).join("\n");
+    Object.assign(entry, replacement);
+    return;
   }
+  for (const part of entry.batchedMessages) {
+    if (part.id === messageId) {
+      Object.assign(part, replacement);
+    }
+  }
+  Object.assign(entry, joinGroupText(entry.batchedMessages));
 }
 
 export function snapshotGroupHistory(
@@ -183,7 +202,7 @@ export function snapshotGroupHistory(
       ? entries.with(rowIndex, {
           ...row,
           ...lastSibling,
-          body: siblings.map((part) => part.body).join("\n"),
+          ...joinGroupText(siblings),
           batchedMessages: siblings,
         })
       : entries.toSpliced(rowIndex, 1);
