@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SecretsStoreListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import * as questionDispatch from "../../agents/harness/gateway-question-dispatch.js";
 import type { GatewayQuestionCall } from "../../agents/tools/gateway-question-lifecycle.js";
@@ -6,6 +7,8 @@ import * as gatewayTransport from "../../agents/tools/gateway.js";
 import { createSecretsTool } from "../../agents/tools/secrets-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import { acquireGatewayLock } from "../../infra/gateway-lock.js";
+import { captureGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as secretRuntime from "../../secrets/runtime.js";
 import * as secretStore from "../../secrets/store/secret-store.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -95,6 +98,95 @@ function claimRun(name: string) {
 }
 
 describe("secret store mutation lifecycle", () => {
+  it("binds host edits to the listed owner and row without replacing the protected value", async () => {
+    await withState(async (state) => {
+      const lock = await acquireGatewayLock({ allowInTests: true, timeoutMs: 0 });
+      const owner = captureGatewayStateOwner(state.statePath("state", "openclaw.sqlite"));
+      expect(owner?.role).toBe("gateway");
+      const ownerId = owner?.ownerId;
+      if (!ownerId || !lock) {
+        throw new Error("Test Gateway did not acquire state custody");
+      }
+      const name = "PARTNER_KEY";
+      const value = "synthetic-partner-key\nsecond-line";
+      handlers = createSecretsHandlers({
+        getSecretsStoreOwnerId: owner.currentOwnerId,
+        reloadSecrets,
+        resolveSecrets,
+        storeWriteService,
+      });
+      try {
+        await secretStore.writeSecretStoreEntry({
+          scope,
+          name,
+          value,
+          kind: "secret",
+          allowedHosts: ["old.example.test"],
+          updatedBy: "test",
+        });
+        const [listed, inventory] = await invoke("secrets.store.list", {});
+        expect(listed).toBe(true);
+        expect(inventory).toMatchObject({ ownerId });
+        const { entries } = inventory as SecretsStoreListResult;
+        const entry = entries.find((item) => item.name === name);
+        if (entry?.kind !== "secret") {
+          throw new Error("Test secret was missing from the inventory");
+        }
+        expect(entry).not.toHaveProperty("value");
+        const expectedEntry = {
+          createdAtMs: entry.createdAtMs,
+          updatedAtMs: entry.updatedAtMs,
+          allowedHosts: entry.allowedHosts ?? [],
+        };
+        const edit = {
+          name,
+          expectedOwnerId: ownerId,
+          expectedEntry,
+          allowedHosts: ["new.example.test"],
+        };
+        expect(
+          await invoke("secrets.store.allowedHosts", { ...edit, expectedOwnerId: "retired-owner" }),
+        ).toMatchObject([false, undefined, { details: { reason: "STATE_OWNER_CHANGED" } }]);
+
+        // A different policy with identical timestamps is still stale.
+        expect(
+          await invoke("secrets.store.allowedHosts", {
+            ...edit,
+            expectedEntry: { ...expectedEntry, allowedHosts: [] },
+          }),
+        ).toMatchObject([
+          false,
+          undefined,
+          { code: "INVALID_REQUEST", message: expect.stringContaining("changed") },
+        ]);
+        expect(await invoke("secrets.store.allowedHosts", edit)).toEqual([
+          true,
+          { ok: true, reloaded: false },
+        ]);
+        expect(await readSecret(name)).toEqual({ ok: true, value });
+        expect((await invoke("secrets.store.list", {}))[1]).toMatchObject({
+          entries: [{ name, kind: "secret", allowedHosts: ["new.example.test"] }],
+        });
+        expect(
+          await invoke("secrets.store.allowedHosts", { ...edit, allowedHosts: [] }),
+        ).toMatchObject([
+          false,
+          undefined,
+          { code: "INVALID_REQUEST", message: expect.stringContaining("changed") },
+        ]);
+        await secretStore.deleteSecretStoreEntry({ scope, name });
+        expect(await invoke("secrets.store.allowedHosts", edit)).toMatchObject([
+          false,
+          undefined,
+          { code: "INVALID_REQUEST" },
+        ]);
+      } finally {
+        await lock.release();
+      }
+      expect(owner.currentOwnerId()).toBeUndefined();
+    });
+  });
+
   it("rejects sentinel writes without replacing credentials", async () => {
     await withState(async () => {
       const name = "OPENCLAW_GATEWAY_TOKEN";

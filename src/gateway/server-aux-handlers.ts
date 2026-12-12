@@ -69,6 +69,7 @@ type ApprovalPayload =
 export function createGatewayAuxHandlers(
   params: GatewaySecretsReloaderParams & {
     scheduler: GatewayScheduler;
+    getSecretsStoreOwnerId?: () => string | undefined;
     log: {
       warn?: (message: string) => void;
       error?: (message: string) => void;
@@ -388,6 +389,7 @@ export function createGatewayAuxHandlers(
         loadSecretStoreWriteService(),
       ]);
       return createSecretsHandlers({
+        getSecretsStoreOwnerId: params.getSecretsStoreOwnerId,
         reloadSecrets,
         storeWriteService,
         log: params.log,

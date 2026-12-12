@@ -70,6 +70,8 @@ export type GatewayServerOptions = {
     import("../infra/gateway-lock.js").GatewayLockHandle,
     "assertDatabaseAccess" | "markListening"
   >;
+  /** Internal, in-memory owner projection captured at Gateway startup. */
+  getSecretsStoreOwnerId?: () => string | undefined;
   /** Internal, closure-bound host authority. Direct servers have no native lifecycle owner. */
   hostLifecycle?: GatewayHostLifecycle;
   /** Internal startup ownership; direct callers own their awaited startup work. */

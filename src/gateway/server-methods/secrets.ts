@@ -171,6 +171,7 @@ function invalidSecretsResolveField(
 }
 
 export function createSecretsHandlers(params: {
+  getSecretsStoreOwnerId?: () => string | undefined;
   reloadSecrets: SecretStoreReload;
   storeWriteService: SecretStoreWriteService;
   resolveSecrets: (
@@ -348,11 +349,11 @@ export function createSecretsHandlers(params: {
         const { respond } = options;
         const { assertCurrent } = readGatewayRequestMutationAuthority(options);
         try {
-          const result = {
-            entries: (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
-              toProtocolStoreEntry,
-            ),
-          };
+          const entries = (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
+            toProtocolStoreEntry,
+          );
+          const ownerId = params.getSecretsStoreOwnerId?.();
+          const result = { entries, ...(ownerId ? { ownerId } : {}) };
           assertCurrent();
           if (!validateSecretsStoreListResult(result)) {
             throw new Error("secrets.store.list returned invalid payload.");
@@ -414,6 +415,7 @@ export function createSecretsHandlers(params: {
               scope: teamScope,
               name: requestParams.name,
               allowedHosts: requestParams.allowedHosts,
+              expectedEntry: requestParams.expectedEntry,
               updatedBy: params.storeWriteService.resolveUpdatedBy(client),
               assertCurrent,
             }),
