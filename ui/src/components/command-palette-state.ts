@@ -145,7 +145,7 @@ export class CommandPaletteState {
   private catalogItems: readonly CommandPaletteItem[] = [];
   private readonly catalogEntries = new Map<CommandPaletteCatalogSource, CommandPaletteItem[]>();
   private readonly catalogFailures = new Set<CommandPaletteCatalogSource>();
-  private sessionSearchRead: { promise: Promise<void> } | undefined;
+  private sessionSearchRead: { promise: Promise<void>; archivedOnly?: boolean } | undefined;
   private sessionSearchFailed = false;
   private sessionSearchPartial = false;
   private sessionSearchIndexing = false;
@@ -628,7 +628,7 @@ export class CommandPaletteState {
       this.sessionSearchIndexing = transcriptResult?.indexing === true;
       const matches = { visibleRows, visibleKeys, transcriptResult, search };
       this.sessionItems = buildCommandPaletteSessionItems(matches);
-      void reads.archived.then((archived) => {
+      const archivedTitles = reads.archived.then((archived) => {
         if (isCurrent() && archived?.sessions.length) {
           this.sessionItems = buildCommandPaletteSessionItems({
             ...matches,
@@ -637,6 +637,7 @@ export class CommandPaletteState {
           this.changed();
         }
       });
+      this.sessionSearchRead = { promise: archivedTitles, archivedOnly: true };
     } catch {
       // Keep search failures visible rather than presenting a successful empty result.
       if (isCurrent()) {

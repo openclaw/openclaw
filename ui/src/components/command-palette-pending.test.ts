@@ -145,6 +145,40 @@ describe("CommandPalette pending searches", () => {
     );
     expect(empty.textContent).toContain("to compose a new session.");
     expect(empty.querySelector("button")).toBeNull();
+
+    setInputValue(paletteInput(palette), "zzanotherquery");
+    await palette.updateComplete;
+    expect(query(".cmd-palette__no-results")).toBeNull();
+  });
+
+  it("waits for archived titles in All and Sessions but not Messages", async () => {
+    const archived = createDeferred<SessionsListResult>();
+    const match = createSessionResult("agent:main:archived", "Muvana Way");
+    const empty = { ...match, count: 0, sessions: [] };
+    const { context, palette, query, queryAll } = await mountSearch();
+    context.sessions.list = async (options) =>
+      options?.archivedFilter === "archived" ? archived.promise : empty;
+
+    await searchPalette(palette, "muvana");
+    const results = query('[role="listbox"]')!;
+    expect(query(".cmd-palette__no-results")).toBeNull();
+    expect(results.getAttribute("aria-busy")).toBe("true");
+    expect(palette.textContent).toContain("Searching sessions");
+
+    const filters = [...queryAll<HTMLButtonElement>(".cmd-palette__filter")];
+    filters.find((button) => button.textContent?.startsWith("Messages"))!.click();
+    await palette.updateComplete;
+    expect(query(".cmd-palette__no-results")).not.toBeNull();
+    filters.find((button) => button.textContent?.startsWith("Sessions"))!.click();
+    await palette.updateComplete;
+    expect(query(".cmd-palette__no-results")).toBeNull();
+
+    archived.resolve(match);
+    await settlePalette(palette, 0);
+    expect(results.getAttribute("aria-busy")).toBe("false");
+    expect(findPaletteOption(palette, "Muvana Way")).toBeDefined();
+    pressKey(paletteInput(palette), "Enter");
+    expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith("agent:main:archived");
   });
 
   it.each(["plugins", "models"])(
