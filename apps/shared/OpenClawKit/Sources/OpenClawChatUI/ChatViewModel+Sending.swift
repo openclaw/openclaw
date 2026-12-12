@@ -523,8 +523,11 @@ extension OpenClawChatViewModel {
             self.isApplyingRecalledInput = true
             self.input = draft.input
             self.isApplyingRecalledInput = false
-        } else {
-            self.input = OpenClawChatComposerDraft.appending(self.input, to: draft.input)
+        } else if !draft.input.isEmpty {
+            self.editComposerDraft { current in
+                current.utf8.elementsEqual(draft.input.utf8)
+                    ? current : OpenClawChatComposerDraft.appending(current, to: draft.input)
+            }
         }
     }
 
