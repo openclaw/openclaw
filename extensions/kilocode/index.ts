@@ -106,6 +106,7 @@ export default defineSingleProviderPluginEntry({
             ...(login.email ? { email: login.email } : {}),
             ...(login.displayName ? { displayName: login.displayName } : {}),
             credentialExtra,
+            ...(ctx.credentialOnly ? {} : { configPatch: applyKilocodeConfig(ctx.config) }),
             notes,
           });
           if (ctx.credentialOnly) {

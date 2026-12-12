@@ -1218,7 +1218,25 @@ describe("plugin wiring", () => {
     expect(result.profiles[0]!.credential).not.toHaveProperty("organizationId");
     expectDocumentedOAuthCredential(result.profiles[0]!.credential);
     expect(result.profiles[0]!.credential).not.toHaveProperty("profileAccess");
+    expect(result.configPatch).toBeUndefined();
     expect(JSON.stringify(result)).not.toContain("profile-access");
+  });
+
+  it("seeds the Kilo provider preset in replace mode during full OAuth onboarding", async () => {
+    mockLoopbackServer();
+    reply(issuedTokens());
+    reply(profilePayload());
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({ config: { models: { mode: "replace" } } });
+    const result = await method.run(ctx);
+    expect(result.profiles).toHaveLength(1);
+    expect(
+      result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
+    ).toEqual(["kilo-auto/balanced"]);
+    expect(result.configPatch?.agents?.defaults?.models?.["kilocode/kilo-auto/balanced"]).toEqual({
+      alias: "Kilo Gateway",
+    });
   });
 
   it("does not match an Organization credential to a Personal credential with the same subject", async () => {
