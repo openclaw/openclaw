@@ -66,7 +66,11 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
     : path.join(runningRoot, ".openclaw-launcher");
   if (gitDir) {
     const existing = await fs.readFile(marker, "utf8").catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) throw error;
+      if (!hasErrnoCode(error, "ENOENT")) {
+        throw new Error(`Could not read checkout forwarding marker ${marker}: ${String(error)}`, {
+          cause: error,
+        });
+      }
       return "";
     });
     const selected = existing.trim();
@@ -76,12 +80,15 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
       selected !== launcher &&
       (
         await fs.stat(selected).catch((error: unknown) => {
-          if (!hasErrnoCode(error, "ENOENT")) throw error;
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
           return null;
         })
       )?.isFile()
-    )
+    ) {
       return;
+    }
   }
   await fs.writeFile(marker, `${launcher}\n`);
 }

@@ -88,8 +88,9 @@ export async function forwardToReleaseLauncher(rootUrl) {
               { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000 },
             ).trim(),
           );
-        if (existsSync(path.join(selected, ".git")) && common(root) === common(selected))
+        if (existsSync(path.join(selected, ".git")) && common(root) === common(selected)) {
           return false;
+        }
       } catch {}
     }
   }
