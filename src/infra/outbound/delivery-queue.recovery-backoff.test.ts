@@ -49,7 +49,7 @@ describe("outbound delivery recovery retry backoff", () => {
     const recover = () =>
       recoverPendingDeliveries({ deliver, log: createRecoveryLog(), cfg: {}, stateDir });
 
-    expect(await recover()).toMatchObject({ failed: 0, recovered: 0 });
+    expect(await recover()).toMatchObject({ failed: 0, recovered: 0, deferredBackoff: 1 });
     expect(deliver).toHaveBeenCalledOnce();
     expect(await loadPendingDeliveries(stateDir)).toEqual([
       { ...before, connectionRetryAt: now + 30_000 },

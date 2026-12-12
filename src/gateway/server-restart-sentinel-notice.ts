@@ -246,6 +246,7 @@ async function enqueueRestartSentinelNoticeClaimed(
   await preparationOwner.markPrepared();
   const queued = await stageAndEnqueueOutboundDelivery(delivery, preparedBatch, {
     getStablePreparation: preparationOwner.current,
+    countOfflineAttempts: true,
   });
   if (!queued?.created) {
     throw new Error("Restart sentinel notice could not acquire durable queue custody");
