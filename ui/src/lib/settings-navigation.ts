@@ -119,11 +119,19 @@ export function settingsSearchTitleRank(titles: readonly string[], query: string
 }
 
 export function settingsSearchTextMatches(value: string, query: string): boolean {
-  const candidate = normalizeSettingsSearchText(value);
+  return matchesSettingsQuery(value, normalizeSettingsSearchText(query));
+}
+
+export function createSettingsSearchTextMatcher(query: string): (value: string) => boolean {
   const normalizedQuery = normalizeSettingsSearchText(query);
+  return (value) => matchesSettingsQuery(value, normalizedQuery);
+}
+
+function matchesSettingsQuery(value: string, normalizedQuery: string): boolean {
   if (!normalizedQuery) {
     return false;
   }
+  const candidate = normalizeSettingsSearchText(value);
   if (normalizedQuery.length > 2) {
     return candidate.includes(normalizedQuery);
   }

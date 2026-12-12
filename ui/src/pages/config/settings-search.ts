@@ -17,7 +17,7 @@ import { t } from "../../i18n/index.ts";
 import { registerProfileEnglish } from "../../i18n/locales/en-profile.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { schemaType, type JsonSchema } from "../../lib/config-form-utils.ts";
-import { settingsSearchTextMatches } from "../../lib/settings-navigation.ts";
+import { createSettingsSearchTextMatcher } from "../../lib/settings-navigation.ts";
 import { PLUGIN_SETTINGS_VISIBLE_KEYS } from "../plugins/settings-model.ts";
 import {
   configPageForSection,
@@ -85,6 +85,7 @@ export function findSettingsSearchBlocks(params: {
     return [];
   }
   const criteria = parseConfigSearchQuery(params.query);
+  const textMatcher = createSettingsSearchTextMatcher(criteria.text);
   const matches: SettingsSearchBlock[] =
     criteria.tags.length === 0 && criteria.text
       ? STATIC_SETTINGS_BLOCKS.filter(
@@ -126,7 +127,7 @@ export function findSettingsSearchBlocks(params: {
               },
             );
           })
-          .filter((block) => settingsSearchTextMatches(block.searchText, criteria.text))
+          .filter((block) => textMatcher(block.searchText))
       : [];
   const schema = isRecord(params.schema) ? (params.schema as JsonSchema) : null;
   if (!schema || schemaType(schema) !== "object" || !schema.properties) {
@@ -188,7 +189,7 @@ export function findSettingsSearchBlocks(params: {
           criteria,
           label: meta?.label,
           description: meta?.description,
-          textMatcher: settingsSearchTextMatches,
+          textMatcher,
         }),
       );
     const matchesCommon = matchesTier(tierSplit.common);
