@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
-import { CommandProcessCleanupError, recordCommandProcessFailure } from "../process/exec-result.js";
+import {
+  CommandProcessCleanupError,
+  readCommandProcessFailure,
+  recordCommandProcessFailure,
+} from "../process/exec-result.js";
 import { createCommandResult } from "../test-utils/process-result.js";
 import { createAbortError } from "./abort-signal.js";
 import { readGitTargetSchemaVersions } from "./update-runner-git-schema.js";
@@ -64,4 +68,24 @@ it("keeps ordinary launch and malformed-manifest failures unreadable", async () 
       runCommand: async () => createCommandResult({ stdout: "{" }),
     }),
   ).resolves.toMatchObject({ status: "unreadable" });
+});
+
+it("preserves a resolved native signal instead of reporting a stale manifest", async () => {
+  const failure = await readGitTargetSchemaVersions({
+    root: "/checkout",
+    revision: "a".repeat(40),
+    timeoutMs: 1000,
+    runCommand: async (_argv, options) => {
+      expect(options.terminateOnOutputLimit).toBe(true);
+      return createCommandResult({
+        code: null,
+        signal: "SIGTERM",
+        killed: true,
+        termination: "signal",
+        stdout: "private-placeholder",
+      });
+    },
+  }).catch((error: unknown) => error);
+  expect(readCommandProcessFailure(failure)?.termination).toBe("signal");
+  expect(String(failure)).not.toContain("private-placeholder");
 });

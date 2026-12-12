@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { resolveStatusRegistryUpdateChannel } from "../../commands/status.update.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as updateCheck from "../../infra/update-check.js";
+import { readCommandProcessFailure } from "../../process/exec-result.js";
 import * as processExec from "../../process/exec.js";
 import { createCommandResult } from "../../test-utils/process-result.js";
 import * as installationIdentity from "../../update/installation-identity.js";
@@ -394,6 +395,35 @@ it.each(["sha1", "sha256"] as const)(
         } finally {
           probe.mockRestore();
         }
+      }
+    }
+    if (format === "sha1") {
+      const execute = gitExec.executeGitCommand;
+      const probe = vi
+        .spyOn(gitExec, "executeGitCommand")
+        .mockImplementation((commandRoot, args, options) =>
+          args.includes("--show-object-format")
+            ? Promise.resolve({
+                ...createCommandResult({
+                  code: null,
+                  termination: "signal",
+                  signal: "SIGTERM",
+                  killed: true,
+                }),
+                timeoutMs: options?.timeoutMs ?? 5000,
+              })
+            : execute(commandRoot, args, options),
+        );
+      try {
+        for (const dryRun of [true, false]) {
+          const failure = await prepareUpdateCommand({ sha, dryRun, restart: false }).catch(
+            (error: unknown) => error,
+          );
+          expect(readCommandProcessFailure(failure)?.termination).toBe("signal");
+          expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+        }
+      } finally {
+        probe.mockRestore();
       }
     }
     if (format === "sha256") {

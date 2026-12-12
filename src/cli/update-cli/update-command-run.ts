@@ -29,7 +29,7 @@ import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { normalizeUpdateFailureResult } from "../../infra/update-failure-result.js";
 import {
-  assertCompleteGitMetadata,
+  assertCompleteGitCommand,
   readGitObjectIdLength,
 } from "../../infra/update-git-metadata.js";
 import {
@@ -587,7 +587,7 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
         operation: "update.inspect",
         terminateOnOutputLimit: true,
       });
-      assertCompleteGitMetadata(result);
+      assertCompleteGitCommand(result);
       return result.code === 0 ? result.stdout.trim() : null;
     });
     if (length === null) {

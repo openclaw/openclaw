@@ -20,8 +20,7 @@ import { normalizeLegacyDotBetaVersion } from "./semver.js";
 import { DEV_BRANCH, isBetaTag, isStableTag, type UpdateChannel } from "./update-channels.js";
 import { isFullGitObjectId, type DevUpdateTarget } from "./update-dev-target.js";
 import {
-  assertCompleteGitMetadata,
-  assertGitCommandNotSignaled,
+  assertCompleteGitCommand,
   settleGitReadPreparations,
   isUnsetGitConfigRead,
   readGitRefFetchTarget,
@@ -161,8 +160,7 @@ export async function withGitTargetInspectionRoot<T>(
       terminateOnOutputLimit: true,
       ...options,
     });
-    assertGitCommandNotSignaled(result);
-    assertCompleteGitMetadata(result);
+    assertCompleteGitCommand(result);
     if (
       result.code !== 0 &&
       !(allowMissing && (args[0] === "config" ? isUnsetGitConfigRead(result) : result.code === 1))
@@ -878,8 +876,7 @@ export async function readGitTargetCommit(params: {
     .catch((error: unknown) => preserveGitInspectionFailure(error, params.signal));
   params.signal?.throwIfAborted();
   if (result) {
-    assertGitCommandNotSignaled(result);
-    assertCompleteGitMetadata(result);
+    assertCompleteGitCommand(result);
   }
   const object = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (commit|tree|blob|tag)\r?\n?$/u.exec(
     result?.stdout ?? "",
@@ -924,8 +921,7 @@ export async function readGitRemoteChannelTarget(params: {
     .catch((error: unknown) => preserveGitInspectionFailure(error, params.signal));
   params.signal?.throwIfAborted();
   if (result) {
-    assertGitCommandNotSignaled(result);
-    assertCompleteGitMetadata(result);
+    assertCompleteGitCommand(result);
   }
   const revisions = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
   if (!revisions) {
@@ -974,8 +970,7 @@ export async function readPreferredGitChannelTarget(params: {
       env: { ...options.env, GIT_OPTIONAL_LOCKS: "0" },
     });
     params.signal?.throwIfAborted();
-    assertGitCommandNotSignaled(result);
-    assertCompleteGitMetadata(result);
+    assertCompleteGitCommand(result);
     return result;
   };
   const source = await readGitReleaseSource({

@@ -9,6 +9,7 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { isAbortError } from "./abort-signal.js";
+import { assertCompleteGitCommand } from "./update-git-metadata.js";
 import type { CommandRunner } from "./update-runner-types.js";
 
 type GitTargetSchemaMetadata =
@@ -37,10 +38,12 @@ export async function readGitTargetSchemaVersions(params: {
       {
         cwd: params.root,
         timeoutMs: params.timeoutMs,
+        terminateOnOutputLimit: true,
         ...(params.signal ? { signal: params.signal } : {}),
       },
     );
     params.signal?.throwIfAborted();
+    assertCompleteGitCommand(result);
   } catch (error) {
     if (
       hasCommandProcessCleanupError(error) ||

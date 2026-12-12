@@ -3,7 +3,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { CommandProcessCleanupError, readCommandProcessFailure } from "../process/exec-result.js";
 import { createCommandResult } from "../test-utils/process-result.js";
 import { readGitUpdateFetchTarget, readGitRefFetchTarget } from "./update-git-metadata.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
@@ -160,11 +160,14 @@ it.each([false, true])(
   async (reportFailure) => {
     const failure = new Error("classifier failed");
     const reporting = new Error("completion failed");
-    const complete = vi.fn(async () => {
-      if (reportFailure) {
-        throw reporting;
-      }
-    });
+    const complete = vi.fn<NonNullable<NonNullable<RunStepOptions["progress"]>["onStepComplete"]>>(
+      async () => {
+        if (reportFailure) {
+          throw reporting;
+        }
+      },
+    );
+    const results: UpdateStepResult[] = [];
     const outcome = runClassifiedGitStep(
       {
         name: "metadata",
@@ -173,6 +176,7 @@ it.each([false, true])(
         timeoutMs: 1000,
         runCommand: async () => createCommandResult({ stdout: "origin\n" }),
         progress: { onStepComplete: complete },
+        results,
         stepIndex: 0,
         totalSteps: 1,
       },
@@ -186,6 +190,13 @@ it.each([false, true])(
       await expect(outcome).rejects.toBe(failure);
     }
     expect(complete).toHaveBeenCalledOnce();
+    const completion = complete.mock.calls[0]?.[0];
+    expect(completion).toMatchObject({
+      exitCode: 0,
+      failureFacts: [{ message: "classifier failed" }],
+    });
+    expect(completion && isFailedUpdateStep(completion)).toBe(true);
+    expect(results[0]?.failureFacts).toEqual(completion?.failureFacts);
   },
 );
 
@@ -273,3 +284,40 @@ it("records an unset upstream config key as a completed read, not a failing chec
   expect(reads.filter(isFailedUpdateStep)).toEqual([]);
   expect(reads.flatMap((step) => step.failureFacts ?? [])).toEqual([]);
 });
+
+it.each(["remote", "config"])(
+  "preserves a resolved native signal before %s metadata classification",
+  async (command) => {
+    const classify = vi.fn();
+    const complete =
+      vi.fn<NonNullable<NonNullable<RunStepOptions["progress"]>["onStepComplete"]>>();
+    const result = runGitMetadataStep(
+      {
+        name: "metadata",
+        argv: ["git", command],
+        cwd: "/fixture",
+        timeoutMs: 1000,
+        runCommand: async () =>
+          createCommandResult({
+            code: null,
+            signal: "SIGTERM",
+            killed: true,
+            termination: "signal",
+            stdout: "private-placeholder",
+          }),
+        progress: { onStepComplete: complete },
+        stepIndex: 0,
+        totalSteps: 1,
+      },
+      classify,
+    ).catch((error: unknown) => error);
+    const failure = await result;
+    expect(readCommandProcessFailure(failure)?.termination).toBe("signal");
+    expect(String(failure)).not.toContain("private-placeholder");
+    expect(classify).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledOnce();
+    expect(complete.mock.calls[0]?.[0] && isFailedUpdateStep(complete.mock.calls[0]![0])).toBe(
+      true,
+    );
+  },
+);

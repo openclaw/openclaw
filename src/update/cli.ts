@@ -364,9 +364,19 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     resolveTargetKind("git", opts.channel) === "package" &&
     admittedInstallKind === "git";
   // The Gateway pin schema requires an upstream; pins without one prepare locally.
-  const upstreamRef = opts.sha
-    ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
-    : undefined;
+  let upstreamRef: string | null | undefined;
+  if (opts.sha) {
+    const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
+    if (status.error || status.installKind !== "git" || !status.git) {
+      throw new UpdatePreMutationError(
+        "git-target-lookup-failed",
+        status.error?.message ??
+          "Git update discovery could not verify the checkout. Retry the update from the intended checkout.",
+      );
+    }
+    // An explicit pin may use unreadable channel identity, but never failed install discovery.
+    upstreamRef = status.git.upstream;
+  }
   const prepareLocally = Boolean(
     opts.gitTag ||
     opts.tag ||
@@ -733,11 +743,15 @@ async function requestGatewayUpdate(
       return null;
     }
     if (!mayHaveDispatched && opts.channel && !consentRetry) {
+      let restorationFailure: { cause: unknown } | undefined;
       try {
         await restoreUpdateChannel({ previous: opts.storedChannel, written: opts.channel });
       } catch (restoreError) {
+        restorationFailure = { cause: restoreError };
+      }
+      if (restorationFailure) {
         throw new AggregateError(
-          [error, restoreError],
+          [error, restorationFailure.cause],
           "The Gateway update was not dispatched and its provisional channel could not be restored.",
           { cause: error },
         );

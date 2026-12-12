@@ -4,7 +4,8 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { ignoreMissingPath } from "./errno.js";
 import { normalizeGitPathForFilesystem } from "./git-exec.js";
 import { gitCommandName } from "./git-network-retry.js";
-import { assertCompleteGitMetadata, isUnsetGitConfigRead } from "./update-git-metadata.js";
+import { createUpdateErrorFact } from "./update-failure-facts.js";
+import { assertCompleteGitCommand, isUnsetGitConfigRead } from "./update-git-metadata.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import { reportUpdateStepCompletion, runStep } from "./update-runner-command.js";
 import {
@@ -29,7 +30,8 @@ export function runGitMetadataStep<T>(
         ...args[1],
         terminateOnOutputLimit: true,
       });
-      assertCompleteGitMetadata(result);
+      options.signal?.throwIfAborted();
+      assertCompleteGitCommand(result);
       stdout = result.stdout;
       return result;
     },
@@ -172,6 +174,14 @@ export async function runClassifiedGitStep<T>(
     });
     classified = classify(result);
   } catch (error) {
+    if (result) {
+      // Native exit status remains intact; failure facts record the classifier's refusal.
+      result.failureFacts = [
+        createUpdateErrorFact(options.name, error, options.env),
+        ...(result.failureFacts ?? []),
+      ].slice(0, 5);
+      delete result.advisory;
+    }
     // Command and classification failures still owe the completion already recorded by runStep.
     if (completed) {
       await reportUpdateStepCompletion(

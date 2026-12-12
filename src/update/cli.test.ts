@@ -15,6 +15,7 @@ import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js"
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as gatewayCall from "../gateway/call.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import * as startupInstallStatus from "../infra/update-install-status.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
@@ -352,6 +353,46 @@ it.each([
   expect(mutateConfig).not.toHaveBeenCalled();
   expect(process.exitCode).toBe(0);
 });
+
+it.each(["failed", "unknown", "missing-git"] as const)(
+  "refuses unsuccessful pin discovery (%s) before local fallback",
+  async (mode) => {
+    vi.spyOn(startupInstallStatus, "resolveStartupInstallStatus").mockResolvedValue({
+      root,
+      status: {
+        root,
+        installKind: mode === "unknown" ? "unknown" : "git",
+        packageManager: "pnpm",
+        ...(mode === "missing-git"
+          ? {}
+          : {
+              git: {
+                root,
+                branch: null,
+                tag: null,
+                sha: null,
+                upstream: null,
+                ahead: null,
+                behind: null,
+                dirty: false,
+                fetchOk: false,
+              },
+            }),
+        ...(mode === "failed"
+          ? { error: { status: "failed", message: "Git discovery unavailable" } }
+          : {}),
+      },
+      installReceipt: null,
+    });
+    await expect(
+      runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, sha: "a".repeat(40) }),
+    ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+    expect(prepared).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(createRun).not.toHaveBeenCalled();
+    expect(mutateConfig).not.toHaveBeenCalled();
+  },
+);
 
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {
   const events: string[] = [];

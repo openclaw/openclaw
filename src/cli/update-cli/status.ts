@@ -217,7 +217,15 @@ async function inspectUpdateStatus(
   );
   // Target eligibility must not wait for history or Gateway enrichment; share
   // this selected-release observation with the later resident status projection.
-  const selectedReleasePromise = inspect("resident release", readSelectedUpdateRelease, undefined);
+  let selectedReleaseFailed = false;
+  const selectedReleasePromise = inspect(
+    "resident release",
+    readSelectedUpdateRelease,
+    undefined,
+    () => {
+      selectedReleaseFailed = true;
+    },
+  );
   const channelContext = root
     ? await inspect(
         "serving installation",
@@ -304,6 +312,7 @@ async function inspectUpdateStatus(
   const preferredTarget =
     update.installKind === "git" &&
     !update.error &&
+    !selectedReleaseFailed &&
     git &&
     currentSha &&
     git.dirty === false &&

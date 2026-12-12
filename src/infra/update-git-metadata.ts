@@ -120,6 +120,14 @@ export function assertCompleteGitMetadata(
   }
 }
 
+/** Full native results preserve control failure before metadata completeness is classified. */
+export function assertCompleteGitCommand(
+  result: Parameters<typeof assertGitCommandNotSignaled>[0],
+): void {
+  assertGitCommandNotSignaled(result);
+  assertCompleteGitMetadata(result);
+}
+
 /** Git config uses a complete, empty exit 1 to report an unset key. */
 export function isUnsetGitConfigRead(
   result: Pick<
@@ -170,8 +178,7 @@ export async function resolveGitReleaseCheckout(
       }
       throw unavailable(error);
     });
-    assertGitCommandNotSignaled(result);
-    assertCompleteGitMetadata(result);
+    assertCompleteGitCommand(result);
     if (result.code !== 0) {
       throw unavailable();
     }

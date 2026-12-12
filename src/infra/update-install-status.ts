@@ -1,6 +1,11 @@
 import type { UpdateScheduleState } from "../../packages/gateway-protocol/src/index.js";
 import { resolveGatewayStartupTiming } from "../commands/gateway-startup-timing.js";
+import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
 import { VERSION } from "../version.js";
+import { isAbortError } from "./abort-signal.js";
 import { sleepWithAbort } from "./backoff.js";
 import { formatErrorMessage } from "./errors.js";
 import { gitCommitPrefixesMatch } from "./git-commit.js";
@@ -62,6 +67,13 @@ export async function resolveStartupInstallStatus(
         return { root, status, installReceipt };
       }
     } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
+      signal.throwIfAborted();
+      if (isAbortError(error) || readCommandProcessFailure(error)?.termination === "signal") {
+        throw error;
+      }
       if (!timedOut) {
         throw error;
       }

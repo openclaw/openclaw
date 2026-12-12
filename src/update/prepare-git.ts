@@ -12,6 +12,7 @@ import {
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
+import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import {
   prepareCandidateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
@@ -130,9 +131,9 @@ export async function prepareGit(params: {
       onStepStart: async ({ name: stepName }) => {
         await params.onStep?.(stepName, "in_progress");
       },
-      onStepComplete: async ({ name: stepName, exitCode }) => {
-        if (exitCode === 0) {
-          await params.onStep?.(stepName, "completed");
+      onStepComplete: async (completed) => {
+        if (!isFailedUpdateStep(completed)) {
+          await params.onStep?.(completed.name, "completed");
         }
       },
     },

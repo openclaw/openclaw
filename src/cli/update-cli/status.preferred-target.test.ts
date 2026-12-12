@@ -12,6 +12,7 @@ import * as installationIdentity from "../../update/installation-identity.js";
 import { writeLauncher } from "../../update/launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import * as shared from "./shared.js";
+import * as releaseInspection from "./status-releases.js";
 import { updateStatusCommand } from "./status.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
 
@@ -238,6 +239,33 @@ it.each(["checkout", "linked", "bare"] as const)(
       expect(unreadableSelection).not.toHaveProperty("update.git.preferredTarget");
     } finally {
       await fs.rm(selected, { recursive: true, force: true });
+    }
+    const selectedFailure = vi
+      .spyOn(releaseInspection, "readSelectedUpdateRelease")
+      .mockRejectedValue(new Error("Selected release inspection failed"));
+    const selectionCommands = vi.spyOn(processExec, "runCommandWithTimeout");
+    try {
+      const unavailable = await read({ update: { channel: "stable" } });
+      expect(unavailable).toMatchObject({
+        update: { git: { root: serving, sha, dirty: false } },
+        availability: { available: false },
+        inspectionErrors: expect.arrayContaining([
+          {
+            section: "resident release",
+            message: expect.stringContaining("Selected release inspection failed"),
+          },
+        ]),
+      });
+      expect(unavailable).not.toHaveProperty("update.git.preferredTarget");
+      expect(
+        selectionCommands.mock.calls.filter(([argv]) => argv.includes("ls-remote")),
+      ).toHaveLength(0);
+      expect(await read({ update: { channel: "stable" } }, false)).toContain(
+        "Selected release inspection failed",
+      );
+    } finally {
+      selectedFailure.mockRestore();
+      selectionCommands.mockRestore();
     }
     await expectTarget("stable", "v2026.9.2", nextSha);
     const servingBranch = await git(serving, "rev-parse", "--abbrev-ref", "HEAD");
