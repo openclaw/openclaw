@@ -4,11 +4,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveGatewayService, restoreAppGatewayLauncher } from "../daemon/service.js";
+import { isMissingPathError } from "../infra/errno.js";
+import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
+import { writeLauncher } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, runCheckRelease } from "./run.js";
 import {
   acquireUpdateLock,
@@ -41,10 +45,24 @@ export async function publishAppRelease(
     let release = path.join(prefix, "releases", buildId, "openclaw");
     const target = path.relative(prefix, release);
     const inFlight = await readTrial(prefix);
-    const restoreLauncher = () =>
-      owner === "macos-app" && restoreAppGatewayLauncher(env, { serviceRuntime });
-    // An interrupted handoff resumes its own trial; an unstarted trial for another build is replaced.
-    if (inFlight?.target === target && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
+    const restoreLauncher = async () => {
+      if (owner !== "macos-app") {
+        return;
+      }
+      const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+      if (await fs.lstat(launcher).then(() => false, isMissingPathError)) {
+        await writeLauncher(prefix);
+      }
+      await restoreAppGatewayLauncher(env, { serviceRuntime });
+    };
+    const slot = path.join(prefix, "openclaw");
+    if (
+      inFlight?.target === target &&
+      (["pending", "trial", "restoring"].includes(inFlight.phase) ||
+        (owner === "macos-app" &&
+          inFlight.phase === "committed" &&
+          readPackageReleaseSlotSync(slot)?.releaseId === buildId))
+    ) {
       await restoreLauncher();
       return inFlight;
     }
@@ -53,7 +71,7 @@ export async function publishAppRelease(
     }
     // Before conversion the service names its release; afterwards the launcher slot does.
     const serving =
-      (await fs.realpath(path.join(prefix, "openclaw")).catch(() => null)) ??
+      (await fs.realpath(slot).catch(() => null)) ??
       (await summarizeGatewayServiceLayout(await resolveGatewayService().readCommand(env)))
         ?.packageRootReal;
     if (!serving) {

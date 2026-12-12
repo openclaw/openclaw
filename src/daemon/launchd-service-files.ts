@@ -701,11 +701,7 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
     return undefined;
   }
   const agent = await captureManagedGatewayLaunchAgent(env, false);
-  if (!agent || !agent.packagedRoot) {
-    return undefined;
-  }
-  const { readInstallOwner } = await import("../infra/install-owner.js");
-  if ((await readInstallOwner(agent.packagedRoot))?.owner !== "macos-app") {
+  if (!agent || (agent.resident && (!serviceRuntime || agent.runtime === serviceRuntime))) {
     return undefined;
   }
   const { resolveStateDir } = await import("../config/paths.js");
@@ -715,8 +711,20 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
     ...mergeGatewayServiceEnv(env, agent.command),
     OPENCLAW_LAUNCHD_LABEL: agent.label,
   };
-  const state = await fs.realpath(resolveStateDir(env));
   const serviceStateDir = resolveStateDir(serviceEnv);
+  const packageRoot =
+    agent.packagedRoot ?? path.join(path.dirname(agent.runtime), "../lib/node_modules/openclaw");
+  const appBun =
+    serviceRuntime &&
+    (await resolveAppServiceBun(serviceRuntime, agent.runtime, packageRoot, serviceStateDir));
+  if (agent.resident && !appBun) {
+    return undefined;
+  }
+  const { readInstallOwner } = await import("../infra/install-owner.js");
+  if ((await readInstallOwner(packageRoot))?.owner !== "macos-app") {
+    return undefined;
+  }
+  const state = await fs.realpath(resolveStateDir(env));
   const serviceState = await fs.realpath(serviceStateDir);
   if (serviceState !== state || !isPathInside(state, await fs.realpath(agent.oldEntry))) {
     throw new Error(
@@ -725,14 +733,6 @@ export async function prepareAppLauncherRepair(env: GatewayServiceEnv, serviceRu
   }
   const programArguments = agent.argv.with(agent.gateway - 1, launcher);
   const repaired = { ...agent.command, programArguments };
-  const appBun =
-    serviceRuntime &&
-    (await resolveAppServiceBun(
-      serviceRuntime,
-      agent.runtime,
-      agent.packagedRoot,
-      serviceStateDir,
-    ));
   return async (stdout?: GatewayServiceInstallArgs["stdout"]) => {
     const { readDaemonRuntimePin, commitDaemonRuntimePin } = await import("./runtime-pin-state.js");
     const scope = { kind: "gateway", env: serviceEnv } as const;

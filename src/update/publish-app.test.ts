@@ -43,7 +43,8 @@ vi.mock("../infra/install-owner.js", async (importOriginal) => ({
 }));
 vi.mock("../infra/update-git-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-git-runtime.js")>()),
-  readBuiltGatewayBuildId: async () => mocks.buildId,
+  readBuiltGatewayBuildId: async (root: string) =>
+    root === mocks.root ? mocks.buildId : "old-build",
 }));
 vi.mock("./run.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./run.js")>()),
@@ -337,18 +338,32 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
   },
 );
 
-it.runIf(process.platform === "darwin")(
-  "moves the app's per-build Bun and its pin to the stable service executable",
-  async () => {
-    const { env, trial, launcher, direct, plistPath, stateDir, savedScope, writeCommand } =
+it.runIf(process.platform === "darwin").each(["pending", "committed"] as const)(
+  "restores the stable Bun and launcher without replacing the %s trial",
+  async (phase) => {
+    const { env, prefix, trial, launcher, direct, plistPath, stateDir, savedScope, writeCommand } =
       await seedDirectAppGateway();
-    const previous = path.join(stateDir, "runtime", mocks.buildId, "bin", "bun");
+    const receipt = { ...trial, phase };
+    await writeTrial(receipt, prefix);
+    const committed = phase === "committed";
+    if (committed) {
+      await switchLink(trial.target, prefix);
+    } else {
+      await fs.unlink(launcher);
+    }
+    const previous = path.join(
+      stateDir,
+      "runtime",
+      committed ? "old-build" : mocks.buildId,
+      "bin",
+      "bun",
+    );
     const stable = path.join(stateDir, "runtime", "service", "bun");
     for (const executable of [previous, stable]) {
       await fs.mkdir(path.dirname(executable), { recursive: true });
       await fs.writeFile(executable, "", { mode: 0o755 });
     }
-    const programArguments = [previous, "--no-install", direct, "gateway"];
+    const programArguments = [previous, "--no-install", committed ? launcher : direct, "gateway"];
     await writeCommand(programArguments);
     await withDaemonRuntimePinMigration(savedScope.env, () => {
       commitDaemonRuntimePin(
@@ -360,7 +375,9 @@ it.runIf(process.platform === "darwin")(
         { programArguments },
       );
     });
-    await expect(publishAppRelease(env, stable)).resolves.toEqual(trial);
+    await expect(publishAppRelease(env, stable)).resolves.toEqual(receipt);
+    expect(await readTrial(prefix)).toEqual(receipt);
+    await fs.access(launcher);
     const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);
     expect(saved?.programArguments).toEqual([stable, "--no-install", launcher, "gateway"]);
     expect(readDaemonRuntimePin(savedScope, saved).pin).toEqual({ runtime: "bun", path: stable });
