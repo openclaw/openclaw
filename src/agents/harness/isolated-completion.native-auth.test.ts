@@ -245,7 +245,9 @@ describe("runIsolatedCompletion native authorization", () => {
             model: "gpt-5.5",
             authProfileId: profileId,
             outputTextPolicy: "strict-visible",
-            streamParams: { maxTokens: 4_096, temperature: 0.2 },
+            answerTokenBudget: 4_096,
+            streamParamsMode: "preferred",
+            streamParams: { temperature: 0.2 },
           }),
         ),
       );
@@ -261,6 +263,7 @@ describe("runIsolatedCompletion native authorization", () => {
       expect.objectContaining({
         authorization: expect.objectContaining({ owner: route.owner }),
         outputTextPolicy: "strict-visible",
+        streamParamsMode: "preferred",
         streamParams: { maxTokens: route.owner === "harness" ? 1_024 : 4_096, temperature: 0.2 },
       }),
     );

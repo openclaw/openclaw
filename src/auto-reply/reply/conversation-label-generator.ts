@@ -204,6 +204,7 @@ async function runLabelAttempts(
         thinkLevel: "off",
         answerTokenBudget: 4_096,
         // Match the other utility tasks; servers otherwise sample titles at their own default.
+        streamParamsMode: "preferred",
         streamParams: { temperature: 0.2 },
       });
       assertCurrent();

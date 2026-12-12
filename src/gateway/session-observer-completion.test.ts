@@ -297,7 +297,12 @@ it("publishes a digest from a utility model that answers after 15s", async () =>
   expect(completeModel).toHaveBeenCalledOnce();
   await advance(15_000);
 
-  expect(completeModel.mock.calls[0]?.[0].abortSignal?.aborted).toBe(false);
+  expect(completeModel.mock.calls[0]?.[0]).toMatchObject({
+    abortSignal: { aborted: false },
+    answerTokenBudget: 300,
+    streamParamsMode: "preferred",
+    streamParams: { temperature: 0.2 },
+  });
   expectBroadcast(harness, { headline: "Working", health: "on-track" });
 });
 

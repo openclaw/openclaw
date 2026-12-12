@@ -622,6 +622,7 @@ async function runIsolatedCompletionOwned(
                         ? prepareIsolatedHostAuthorization(harness, authorization)
                         : authorization,
                     ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
+                    streamParamsMode: request.streamParamsMode,
                     streamParams: resolveIsolatedStreamParams(request, completionModel),
                   }),
                 (completion) => completion.assistant,

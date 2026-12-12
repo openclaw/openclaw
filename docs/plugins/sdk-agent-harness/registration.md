@@ -163,6 +163,12 @@ route and scoped profiles, or the harness's native account when the plan leaves
 auth to the harness. The harness must not switch routes, reuse a native thread,
 attach tools, invoke agent lifecycle hooks, or deliver output.
 
+Sampling limits are required by default. With `streamParamsMode: "preferred"`,
+the caller accepts native defaults when its selected route cannot apply the
+requested sampling. Codex uses this for observer assessments, activity recaps,
+and generated titles on native subscription routes without an eligible relay.
+This does not make a prepared API-key endpoint or credential optional.
+
 To report the same execution route in utility-model settings, a harness may add
 `resolveIsolatedCompletionRuntime({ authorizationOwner })`, where the owner is
 `"host"` or `"harness"`. Return `"openclaw"` when that authorization owner uses the
