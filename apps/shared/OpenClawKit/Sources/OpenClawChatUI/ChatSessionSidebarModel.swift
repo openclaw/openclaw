@@ -166,15 +166,31 @@ public enum ChatSessionSidebarModel {
         }
     }
 
+    private static func moreRecent(_ lhs: Node, _ rhs: Node) -> Bool {
+        let left = self.activityTimestamp(for: lhs.session) ?? 0
+        let right = self.activityTimestamp(for: rhs.session) ?? 0
+        return left == right ? lhs.id.utf16.lexicographicallyPrecedes(rhs.id.utf16) : left > right
+    }
+
+    public static func recentRoots(in sections: [Section], limit: Int) -> [Node] {
+        guard limit > 0 else { return [] }
+        var positions: [(section: Int, node: Int)] = []
+        for section in sections.indices {
+            for node in sections[section].nodes.indices {
+                positions.append((section, node))
+            }
+        }
+        positions.sort { lhs, rhs in
+            self.moreRecent(sections[lhs.section].nodes[lhs.node], sections[rhs.section].nodes[rhs.node])
+        }
+        return positions.prefix(limit).map { sections[$0.section].nodes[$0.node] }
+    }
+
     /// Rows with a parent's sub-sessions left out unless `showsChildren` says they are open.
     public static func rows(
         _ nodes: [Node], depth: Int = 0, byConversationActivity: Bool = false, showsChildren: (Node) -> Bool) -> [Row]
     {
-        let siblings = byConversationActivity ? nodes.sorted { lhs, rhs in
-            let left = self.activityTimestamp(for: lhs.session) ?? 0
-            let right = self.activityTimestamp(for: rhs.session) ?? 0
-            return left == right ? lhs.id.utf16.lexicographicallyPrecedes(rhs.id.utf16) : left > right
-        } : nodes
+        let siblings = byConversationActivity ? nodes.sorted(by: self.moreRecent) : nodes
         return siblings.flatMap { node in
             [Row(node: node, depth: depth)] + (showsChildren(node)
                 ? self.rows(
