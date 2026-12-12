@@ -10,12 +10,14 @@ description: "Writing/changing/reviewing/sweeping tests: reject duplicate or imp
 
 ## Authoring gate
 
-Name the observable contract and a regression that breaks it. Extend existing coverage first. If a helper passes with a broken caller, test the caller. Test real boundaries instead of adding exports, flags, wrappers or injection hooks without production callers.
+A new function alone needs no new test. Name a credible failure existing coverage misses. Extend an existing test first. Skip runtime assertions that only repeat a type guarantee.
+
+If a helper passes with a broken caller, test the caller. If a test needs many internal mocks, try the next public interface or reconsider the design before adding scaffolding. Avoid test-only exports, flags, wrappers and injection hooks.
 
 - Use [boundary and cost guide](../../../docs/help/testing/writing-tests.md).
 - Regressions must fail pre-fix for intended reason, pass after repair; report
   unavailable baseline proof.
-- Behavior-preserving refactors should not break test.
+- If a refactor breaks a test, check for a real behavior change first. If the contract still holds, fix the test rather than preserving the old implementation.
 
 ## Junk patterns
 
