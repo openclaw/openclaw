@@ -5,11 +5,7 @@ description: "Diagnose OpenClaw CI queues and runner capacity, or tune workflow 
 
 # OpenClaw CI Limits
 
-Use this skill for CI capacity changes, not ordinary test failure triage. The
-goal is to keep OpenClaw fast while distinguishing runner registration, runner
-availability, provider control-plane health, and downstream queue drains.
-
-Read [backend selection](references/backend.md) and
+For CI capacity, not ordinary test failures. Read [backend selection](references/backend.md) and
 [investigation](references/investigation.md) before changing capacity. Confirm
 the actual runner and bottleneck before applying provider-specific limits.
 
@@ -22,20 +18,7 @@ the actual runner and bottleneck before applying provider-specific limits.
   remain blocking. Use `docs/ci/scope-and-routing/selection.md` and the current
   manifest for exact event, owner, and release-fallback selection; do not restore
   deferred lanes while tuning capacity. Android screenshots remain release-only.
-- Do not assume the scarce resource. Prove whether pressure is runner
-  registrations, eligible runner availability, Blacksmith capacity/control
-  plane, workflow dependencies, test runtime, or a downstream queue writer.
-- GitHub runner registrations for `openclaw` currently report a 10,000 per
-  5-minute bucket in `actions_runner_registration`. Verify the live bucket
-  before each tuning pass because GitHub can change it. The `openclaw`
-  organization shares one bucket.
-- Core REST quota does not draw down this bucket. Check
-  `actions_runner_registration` separately; core quota can be healthy while
-  runner registration is throttled.
-- Use about 60% of the live bucket as the operating target. With the current
-  10,000-registration bucket, keep planned Blacksmith burst load under 6,000
-  registrations per 5 minutes and leave the rest for other repos, retries, and
-  burst overlap.
+- Verify the live `openclaw` organization-wide `actions_runner_registration` bucket separately from core REST quota. Apply the [registration budget](references/investigation.md#registration-budget-math) before editing.
 - Jobs that route, notify, summarize, choose shards, or run short CodeQL quality
   scans should stay on GitHub-hosted runners unless measured evidence says
   Blacksmith is required.
@@ -49,9 +32,7 @@ the actual runner and bottleneck before applying provider-specific limits.
   comparison showing lower total billed cost. Low CPU use alone does not prove
   a memory-heavy job can move down. Preserve resource-based worker limits.
 - Routine OpenClaw Testboxes use the 4-class with a 60-minute total-job
-  default, including hydration. Keep the 15-minute idle ceiling. Shorter
-  deadlines are welcome for known short commands; do not request four hours
-  automatically or upsize only to obtain more time. Select
+  default, including hydration. Shorter deadlines are optional for known short jobs; never request four hours automatically or upsize for time. Select
   `.github/workflows/ci-check-high-memory-testbox.yml` explicitly only for a
   named memory-heavy command; see `docs/reference/test/remote-proof.md`.
   That workflow has at most four concurrent leases inside the shared 32-slot
@@ -106,10 +87,7 @@ Read [Safe Levers](references/investigation.md#safe-levers).
 
 ## Current OpenClaw Knobs
 
-These are intentionally guarded by the `ci-workflow-guards`,
-`ci-workflow-planning`, and `ci-workflow-evidence` tests under `test/scripts/`:
-
-Use the surface table above. When changing one knob, update `docs/ci.md` and the guard test in the same PR.
+Update `docs/ci.md` and the relevant `test/scripts/` guard (`ci-workflow-guards`, `ci-workflow-planning`, or `ci-workflow-evidence`) in the same PR.
 
 ## Provider Outage Circuit Breaker
 
