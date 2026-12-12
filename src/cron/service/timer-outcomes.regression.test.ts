@@ -7,9 +7,12 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { FailoverError } from "../../agents/failover/error.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
+import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import * as schedule from "../schedule.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
@@ -399,6 +402,34 @@ it.each([
   expect(job.state.consecutiveErrors).toBe(1);
   expect(job.state.nextRunAtMs).toBe(startedAt + retryMs);
   expect(deferredNotifications.some((notice) => notice.kind === "failure-alert")).toBe(alert);
+});
+
+it.each([true, false])("schedules a skipped one-shot with a saved provider reset: %s", (saved) => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+  });
+  const resetAt = startedAt + 15 * 60_000;
+  const attempt = {
+    provider: "example",
+    model: "chat",
+    reason: "rate_limit" as const,
+    code: MODEL_FALLBACK_SKIPPED_CODE,
+    error: "Provider is in cooldown (rate_limit)",
+    ...(saved ? { rateLimitResetAt: resetAt } : {}),
+  };
+  const error = new FailoverError(attempt.error, {
+    ...attempt,
+    attempts: [attempt],
+    soonestCooldownExpiry: resetAt,
+  });
+  apply({
+    status: "error",
+    error: error.message,
+    errorClassification: { kind: "reason", reason: error.reason },
+    rateLimitResetAt: resolveCronRateLimitResetAt(error),
+  });
+  expect(job.state.nextRunAtMs).toBe(saved ? resetAt : startedAt + 30_010);
+  expect(job.state.consecutiveErrors).toBe(1);
 });
 
 it("moves a quick retry to a reset just past its backoff instead of the next daily slot", () => {
