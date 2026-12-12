@@ -772,6 +772,87 @@ function holdInstall() {
   return { waitForStart, release };
 }
 
+it("prepares the exact non-default commit after a source-only chat starts", async ({ signal }) => {
+  const warmed = prewarmFixture();
+  mocks.install.mockResolvedValueOnce({ installed: false, reason: "fixture install failed" });
+  await warmed.seed(signal);
+  const service = new ManagedWorktreeService({ getConfig: () => warmed.config });
+  const start = async (name: string) => {
+    const agentId = "main";
+    const sessionKey = `agent:${agentId}:dashboard:${name}`;
+    const worktree = await service.create({
+      repoRoot: source,
+      name: `${path.basename(warmed.state).toLowerCase()}-${name}`,
+      baseRef: sourceCommit,
+      ownerKind: "session",
+      ownerId: sessionKey,
+      provisionIgnoredFiles: false,
+      signal,
+    });
+    await replaceSessionEntry(
+      { agentId, sessionKey },
+      {
+        sessionId: randomUUID(),
+        updatedAt: 1,
+        worktree: {
+          id: worktree.id,
+          branch: worktree.branch,
+          repoRoot: source,
+        },
+      },
+    );
+    return await prepareLocalSandboxWorkspace({
+      cfg: warmed.config,
+      agentId,
+      sessionKey,
+      workspaceDir: worktree.path,
+      sandbox,
+      signal,
+    });
+  };
+  let install: ReturnType<typeof holdInstall> | undefined;
+  let preparation: Promise<void> | undefined;
+  try {
+    using first = await start("first");
+    assert(first);
+    await expectMissing(first.workspaceDir, dependencyFile);
+    expect(mocks.install).not.toHaveBeenCalled();
+    await prewarmLocalWorkspaceTemplates({
+      getConfig: () => warmed.config,
+      signal,
+      shouldDefer: async () => true,
+    });
+    expect(mocks.install).not.toHaveBeenCalled();
+
+    let failedCommit: string | undefined;
+    mocks.install.mockImplementationOnce(async ({ directory }) => {
+      failedCommit = await git(directory, "rev-parse", "HEAD");
+      throw new Error("temporary install failure");
+    });
+    await warmed.prepare(signal);
+    expect(failedCommit).toBe(sourceCommit);
+
+    install = holdInstall();
+    preparation = warmed.prepare(signal);
+    await withinTest(install.waitForStart(preparation), signal);
+    using concurrent = await start("concurrent");
+    assert(concurrent);
+    await expectMissing(concurrent.workspaceDir, dependencyFile);
+    install.release.resolve();
+    await preparation;
+
+    using next = await start("next");
+    assert(next);
+    expect(await git(next.workspaceDir, "rev-parse", "HEAD")).toBe(sourceCommit);
+    expect(await read(next.workspaceDir, dependencyFile)).toBe(firstLock);
+    await expectMissing(first.workspaceDir, dependencyFile);
+  } finally {
+    install?.release.resolve();
+    await preparation;
+    clearRuntimeConfigSnapshot();
+  }
+});
+
 it("starts sandbox chats from ready dependencies while the default branch advances during a build", async ({
   signal,
 }) => {
@@ -791,6 +872,9 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
   };
   const worktrees: string[] = [];
   const chats: Promise<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>[] = [];
+  const measurement = process.env.OPENCLAW_SANDBOX_TEMPLATE_BENCH === "1";
+  const attributes = ".git/info/attributes";
+  const filterConfig = "filter.template-fixture.clean";
   await warmed.seed(signal);
   const { waitForStart, release } = holdInstall();
   let preparation: Promise<void> | undefined;
@@ -846,8 +930,16 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
     const [edited, , withUntrackedPackage, withEditedLockfile] = sessions;
     assert(edited && withUntrackedPackage && withEditedLockfile);
     await write(edited.canonical, "source.ts", "local edit\n");
-    const measurement = process.env.OPENCLAW_SANDBOX_TEMPLATE_BENCH === "1";
     if (!measurement) {
+      const filter = path.join(warmed.state, "filter.cjs");
+      await write(
+        warmed.state,
+        "filter.cjs",
+        `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(path.join(warmed.state, "filter-ran"))}, "ran"); process.stdout.write(fs.readFileSync(0));`,
+      );
+      await write(source, attributes, "pnpm-lock.yaml filter=template-fixture\n");
+      await git(source, "config", filterConfig, `node "${filter}"`);
+      await fs.utimes(path.join(edited.canonical, "pnpm-lock.yaml"), 1, 1);
       await write(
         withUntrackedPackage.canonical,
         "packages/new/package.json",
@@ -898,6 +990,7 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
       return;
     }
     expect(mocks.install).toHaveBeenCalledOnce();
+    await expectMissing(warmed.state, "filter-ran");
     for (const [index, projection] of projections.entries()) {
       const session = sessions[index];
       assert(projection && session);
@@ -927,6 +1020,10 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
       }
     }
     await preparation;
+    if (!measurement) {
+      await fs.rm(path.join(source, attributes), { force: true });
+      await worktreeGit.runGit(source, ["config", "--unset", filterConfig]);
+    }
     await git(remote, "update-ref", "refs/heads/main", prior);
     for (const canonical of worktrees) {
       await git(source, "worktree", "remove", "--force", canonical);
