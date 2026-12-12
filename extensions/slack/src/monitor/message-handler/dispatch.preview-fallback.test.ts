@@ -1784,14 +1784,26 @@ it("settles a failed native progress rotation before starting the queued turn", 
   expectMockCallArgFields(stopSlackStreamMock, 1, { session: secondSession });
 });
 
-it.each([false, true])(
-  "completes a native Slack progress plan without final text (closeout rejected: %s)",
-  async (rejected) => {
+it.each([
+  { rejected: false, pending: false },
+  { rejected: true, pending: false },
+  { rejected: true, pending: true },
+])(
+  "closes a native Slack progress plan without final text (rejected: $rejected, pending: $pending)",
+  async ({ rejected, pending }) => {
+    const title = pending ? "Waiting for results" : "No final reply";
     if (rejected) {
       stopSlackStreamMock.mockRejectedValueOnce(new TooLongError("", "msg_too_long"));
     }
     await dispatchNativeProgressScenario(
-      [{ kind: "concurrent_items", progressTexts: ["tool one", "tool two", "tool three"] }],
+      [
+        { kind: "concurrent_items", progressTexts: ["tool one", "tool two", "tool three"] },
+        checkpoint(async () => {
+          if (pending) {
+            capturedReplyOptions?.onReplyPending?.();
+          }
+        }),
+      ],
       { finalPayload: null },
     );
     expectNativeProgressStart([
@@ -1803,17 +1815,34 @@ it.each([false, true])(
     expectNoCalls(appendSlackStreamMock, deliverRepliesMock);
     expectMockCallArgFields(stopSlackStreamMock, 0, {
       chunks: [
-        taskUpdate(contentTaskId("item"), "tool one", "complete"),
-        taskUpdate(contentTaskId("item"), "tool two", "complete"),
-        taskUpdate(contentTaskId("item"), "tool three", "complete"),
+        planUpdate(title),
+        taskUpdate(contentTaskId("item"), "tool one", pending ? "pending" : "complete"),
+        taskUpdate(contentTaskId("item"), "tool two", pending ? "pending" : "complete"),
+        taskUpdate(contentTaskId("item"), "tool three", pending ? "pending" : "complete"),
       ],
     });
     expect(stopSlackStreamMock).toHaveBeenCalledTimes(rejected ? 2 : 1);
     if (rejected) {
-      expectMockCallArgFields(stopSlackStreamMock, 1, { chunks: undefined });
+      expectMockCallArgFields(stopSlackStreamMock, 1, { chunks: [planUpdate(title)] });
     }
   },
 );
+
+it("reports the unanswered outcome once in the thread when even the title cannot fit", async () => {
+  stopSlackStreamMock
+    .mockRejectedValueOnce(new TooLongError("", "msg_too_long"))
+    .mockRejectedValueOnce(new TooLongError("", "msg_too_long"));
+  await dispatchNativeProgressScenario(
+    [{ kind: "concurrent_items", progressTexts: ["tool one", "tool two"] }],
+    { finalPayload: null },
+  );
+  expectMockCallArgFields(stopSlackStreamMock, 2, { chunks: undefined });
+  expect(deliverRepliesMock).toHaveBeenCalledTimes(1);
+  expect(delivered()).toMatchObject({
+    replies: [{ text: "No final reply" }],
+    replyThreadTs: THREAD_TS,
+  });
+});
 
 it("re-arms an isolated progress draft on an assistant boundary after final delivery", async () => {
   const draftStream = useDraftStream(true);

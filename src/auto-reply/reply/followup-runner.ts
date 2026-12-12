@@ -198,9 +198,11 @@ export function createFollowupRunner(
       );
     };
     let visibleReplySent = false;
+    let terminalReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
-    const onObservedReplyDelivery = async () => {
+    const onObservedReplyDelivery = async (terminal = true) => {
+      terminalReplySent ||= terminal;
       if (visibleReplySent) {
         return;
       }
@@ -640,6 +642,7 @@ export function createFollowupRunner(
           await settleQueuedFollowupPresentation(
             defaults.opts?.onQueuedFollowupSettled,
             completion.kind,
+            terminalReplySent,
           );
         }
       } finally {

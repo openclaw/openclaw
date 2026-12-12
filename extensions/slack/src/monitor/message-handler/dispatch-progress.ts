@@ -130,7 +130,7 @@ export function createSlackProgressRuntime(runtimeParams: {
   let cardPostRequested = false;
   // Terminal status of the turn's final payload; completion retries and
   // queued rotation must not repaint an errored turn as complete.
-  let nativeProgressTerminalStatus: "complete" | "error" = "complete";
+  let nativeProgressTerminalStatus: "complete" | "error" | "waiting" | "silent" = "silent";
   // Native streaming appends; overlapping updates would re-append identical
   // narration/chunks because delta state commits only after network success.
   const nativeStreamOrder = createSlackNativeStreamOrder();
@@ -282,15 +282,12 @@ export function createSlackProgressRuntime(runtimeParams: {
     await draftStream?.dropDetachedMessages();
   };
 
-  const appendNativeProgressCompletion = async (isError: boolean) => {
+  const appendNativeProgressCompletion = async () => {
     const session = delivery.streamSession;
-    if (isError) {
-      nativeProgressTerminalStatus = "error";
-    }
     if (!session || delivery.streamFailed || nativeStream.completionSent) {
       return;
     }
-    const chunks = buildNativeProgressCompletionChunks(isError ? "error" : "complete");
+    const chunks = buildNativeProgressCompletionChunks(nativeProgressTerminalStatus);
     const narrationUpdate = nativeStream.resolveNarrationUpdate(
       resolveNativeProgressNarration(progressDraft.getSnapshot(), {
         commentaryRows: !previewToolProgressEnabled,
@@ -347,6 +344,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     resolveSummaryActivity,
     getSnapshot: () => withCommentaryNotes(progressDraft.getSnapshot()),
     resolveTitle: resolveNativeProgressTitle,
+    answerStatus: () => nativeProgressTerminalStatus,
     resolveSessionLinks: () => progressCard.resolveSessionLinks(),
     onRolled: (throughCard) => reasoningCards.rollover(throughCard),
     pendingRows: () => reasoningCards.pendingRows(),
@@ -356,16 +354,22 @@ export function createSlackProgressRuntime(runtimeParams: {
     markPendingPlaced: (lineIds) => reasoningCards.markPlaced(lineIds),
   });
   const buildNativeProgressCompletionChunks = nativeStream.buildCompletionChunks;
-  const terminalChunks = (outcome?: AgentRunTerminalOutcome) =>
-    nativeStream.completionSent
-      ? undefined
-      : buildNativeProgressCompletionChunks(
-          outcome === "failed"
-            ? "error"
-            : outcome === "aborted"
-              ? "stopped"
-              : nativeProgressTerminalStatus,
-        );
+  const terminalChunks = (outcome?: AgentRunTerminalOutcome, delivered = false) => {
+    if (nativeStream.completionSent) {
+      return undefined;
+    }
+    if (outcome === "failed" || nativeProgressTerminalStatus === "error") {
+      return buildNativeProgressCompletionChunks("error");
+    }
+    if (outcome === "aborted") {
+      return buildNativeProgressCompletionChunks("stopped");
+    }
+    return buildNativeProgressCompletionChunks(
+      delivered && nativeProgressTerminalStatus === "silent"
+        ? "complete"
+        : nativeProgressTerminalStatus,
+    );
+  };
 
   // Rows still queued when the turn ends go out through the chain, budgeted
   // and rolling as needed, before any closeout. `Now` runs inside the chain
@@ -640,12 +644,17 @@ export function createSlackProgressRuntime(runtimeParams: {
     // Optional progress may still be buffered locally. Join its stream so
     // final delivery cannot leave a second message to be flushed by stop.
     const canFinishInStream = delivery.canFinishNativeFinal(payload, streamReady);
+    if (payload.isError) {
+      nativeProgressTerminalStatus = "error";
+    } else if (nativeProgressTerminalStatus === "silent") {
+      nativeProgressTerminalStatus = "complete";
+    }
     if (canFinishInStream) {
       await nativeStream.prepareForAnswer(payload);
       progressDraft.markFinalReplyStarted();
       // Flush the terminal task row before buffering the answer so Slack
       // preserves narration -> plan -> final answer ordering.
-      await appendNativeProgressCompletion(false);
+      await appendNativeProgressCompletion();
       return await delivery.deliverWithStreaming({
         payload,
         kind,
@@ -659,7 +668,7 @@ export function createSlackProgressRuntime(runtimeParams: {
       kind,
       forcedThreadTs: finalThreadTs,
     });
-    await appendNativeProgressCompletion(payload.isError === true);
+    await appendNativeProgressCompletion();
     return result;
   };
 
@@ -767,7 +776,7 @@ export function createSlackProgressRuntime(runtimeParams: {
       await dropDetachedProgressCards();
     }
     resetProgressTurnState();
-    nativeProgressTerminalStatus = "complete";
+    nativeProgressTerminalStatus = "silent";
     nativeUpdatesStopped = false;
     nativeUpdates.resetThrottleWindow();
     progressCard.reset();
@@ -815,12 +824,12 @@ export function createSlackProgressRuntime(runtimeParams: {
   const onQueuedFollowupSettled: GetReplyOptions["onQueuedFollowupSettled"] =
     !draftStream && !useNativeProgressStreaming
       ? undefined
-      : async (outcome) => {
+      : async (outcome, delivered) => {
           if (useNativeProgressStreaming) {
             progressDraft.markFinalReplyStarted();
             await cancelNativeUpdates();
             await drainNativeProgressBeforeClose();
-            await finishNativeProgressTurn(terminalChunks(outcome));
+            await finishNativeProgressTurn(terminalChunks(outcome, delivered));
             return;
           }
           if (!useDraftProgressCard) {
@@ -852,6 +861,11 @@ export function createSlackProgressRuntime(runtimeParams: {
     },
     markNativeProgressCompletionSent() {
       nativeStream.completionSent = true;
+    },
+    onReplyPending: () => {
+      if (nativeProgressTerminalStatus === "silent") {
+        nativeProgressTerminalStatus = "waiting";
+      }
     },
     get nativeProgressTerminalStatus() {
       return nativeProgressTerminalStatus;

@@ -97,6 +97,7 @@ export function createSlackNativeProgressStream(params: {
     snapshot: ChannelProgressDraftCompositorSnapshot,
     completed?: boolean,
   ) => string | undefined;
+  answerStatus: () => SlackProgressFinalStatus;
   resolveSessionLinks: () => readonly SlackProgressSessionLink[];
   /** Cards through `throughCard` are on a finished message. */
   onRolled: (throughCard: number) => void;
@@ -340,7 +341,7 @@ export function createSlackNativeProgressStream(params: {
     reserveText?: string;
     /** Rows to hold room for that follow the opening (queued cards). */
     reserveFor?: AnyChunk[];
-    finalStatus?: "complete" | "error";
+    finalStatus?: SlackProgressFinalStatus;
   }): Promise<{
     accepted: boolean;
     textSent: boolean;
@@ -658,7 +659,8 @@ export function createSlackNativeProgressStream(params: {
     }
     const draft = params.getSnapshot();
     const previous = snapshot;
-    const completion = completionSent ? undefined : buildCompletionChunks("complete");
+    const finalStatus = params.answerStatus();
+    const completion = completionSent ? undefined : buildCompletionChunks(finalStatus);
     const size = delivery.streamLedger.size;
     const reason = rejected ? "msg_too_long" : delivery.streamLedger.expiring ? "age" : "budget";
     const sealed = await delivery.sealStream(completion);
@@ -683,10 +685,10 @@ export function createSlackNativeProgressStream(params: {
         chunks: buildCurrentMessageChunks({
           draft,
           completed: true,
-          finalInProgressStatus: "complete",
+          finalInProgressStatus: finalStatus,
         }),
         ...(narrationUpdate.delta ? { text: narrationUpdate.delta } : {}),
-        finalStatus: "complete",
+        finalStatus,
       });
       if (!opened.accepted) {
         return false;
@@ -865,7 +867,7 @@ export function createSlackNativeProgressStream(params: {
       const answerFits = () =>
         planSlackStreamUpdateFit(delivery.streamLedger, {
           text: answer,
-          chunks: buildCompletionChunks("complete"),
+          chunks: buildCompletionChunks(params.answerStatus()),
         }).fits;
       // Queued cards go out first, whatever the answer needs; otherwise the
       // closeout and the answer share the message when they fit.

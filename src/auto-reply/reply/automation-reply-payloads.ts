@@ -26,6 +26,9 @@ export function resolveAutomationReplyState(
   const authoredSilence =
     successfulTerminal && result.meta?.terminalReply?.disposition === "silent";
   const pendingContinuation = hasPendingAutomationContinuation(result.meta);
+  if (successfulTerminal && pendingContinuation) {
+    opts?.onReplyPending?.();
+  }
   const automationNoChange =
     successfulTerminal &&
     !pendingContinuation &&

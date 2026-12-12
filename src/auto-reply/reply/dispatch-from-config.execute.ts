@@ -263,7 +263,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
               onAssistantMessageStart: wrapProgressCallback(
                 params.replyOptions?.onAssistantMessageStart,
               ),
-              onQueuedFollowupSettled: async (outcome) => {
+              onQueuedFollowupSettled: async (outcome, delivered) => {
                 // Retained block callbacks only enqueue; cleanup must join their
                 // delivery even when this dispatch has already returned.
                 try {
@@ -285,7 +285,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                   }
                   throw error;
                 }
-                await params.replyOptions?.onQueuedFollowupSettled?.(outcome);
+                await params.replyOptions?.onQueuedFollowupSettled?.(outcome, delivered);
               },
               onBlockReplyQueued: wrapProgressCallback(params.replyOptions?.onBlockReplyQueued),
               onToolStart: wrapProgressCallback(params.replyOptions?.onToolStart, {
