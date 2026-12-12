@@ -9,7 +9,10 @@ import {
   collectSqliteSchemaIssues,
   createSqliteTableContractReader,
 } from "../../src/infra/sqlite-schema-contract.js";
-import { fingerprintSqliteSchemaCatalog } from "../../src/infra/sqlite-schema-fingerprint.js";
+import {
+  canonicalSqliteTable,
+  fingerprintSqliteSchemaCatalog,
+} from "../../src/infra/sqlite-schema-fingerprint.js";
 import { extractSqliteTableSchema } from "../../src/infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../src/state/openclaw-agent-db-contract.js";
 import { getOpenClawAgentMigrationSchema } from "../../src/state/openclaw-agent-schema-history.js";
@@ -49,17 +52,42 @@ describe("generated SQLite schema catalogs", () => {
       const fingerprint = readGeneratedSqliteFingerprint(sql);
       // Native per-object PRAGMAs are independent of the batched runtime reader.
       const nativeCatalog = readNativeCatalog(database);
-      expect(generated).toEqual(nativeCatalog);
+      expect(generated).toEqual({
+        ...nativeCatalog,
+        tables: nativeCatalog.tables.map(canonicalSqliteTable),
+      });
       expect(
         createSqliteTableContractReader(database).readCatalog(
           nativeCatalog.views.map((view) => view.name),
           nativeCatalog.tables.map((table) => table.name),
         ),
-      ).toEqual(generated);
+      ).toEqual(nativeCatalog);
       expect(fingerprintSqliteSchemaCatalog(nativeCatalog)).toBe(fingerprint?.fingerprint);
       expect(collectSqliteSchemaIssues(database, sql)).toEqual([]);
     },
   );
+
+  it("keeps the FTS5 fingerprint stable across SQLite versions without hiding visible column drift", () => {
+    const database = createDatabase();
+    database.exec("CREATE VIRTUAL TABLE search USING fts5(body)");
+    const catalog = readNativeCatalog(database);
+    const fingerprint = (name: string, type: string) =>
+      fingerprintSqliteSchemaCatalog({
+        ...catalog,
+        tables: catalog.tables.map((table) =>
+          table.name === "search"
+            ? {
+                ...table,
+                columns: table.columns.map((column) =>
+                  column.name === name ? { ...column, type } : column,
+                ),
+              }
+            : table,
+        ),
+      });
+    expect(fingerprint("search", "BLOB")).toBe(fingerprint("search", ""));
+    expect(fingerprint("body", "BLOB")).not.toBe(fingerprint("body", ""));
+  });
 
   it("covers expected definitions for fresh stores and every supported upgrade start", () => {
     const registeredSql = new Set(inputs.map(({ sql }) => sql));
