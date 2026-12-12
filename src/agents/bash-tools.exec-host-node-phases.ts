@@ -387,7 +387,8 @@ export async function analyzeNodeApprovalRequirement(params: {
       cwd,
       env: analysisEnv,
       platform: params.target.platform,
-      remoteAbsolutePaths: true,
+      remoteAbsolutePaths:
+        params.hostSecurity === "full" && params.prepared.execPolicy?.security === "allowlist",
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
     });
   const baseAllowlistEval = await evaluateCommand(approvalCommand, approvalCwd);
