@@ -294,7 +294,11 @@ extension OpenClawChatViewModel {
                     }
                 }
             }
-            self.flushOutboxIfNeeded()
+            if self.reconciledOutboxBranchScopes.isSuperset(of: grouped.keys) {
+                self.flushOutboxIfNeeded()
+            } else if self.healthOK, self.hasCurrentSessionMetadata, !self.isTransportDetached {
+                self.scheduleOutboxRetry(afterAttempts: 1)
+            }
         }
     }
 
