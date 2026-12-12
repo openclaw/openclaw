@@ -1,7 +1,9 @@
+import { ErrorCodes, GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
 import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   fetchChildSessionRows,
@@ -19,6 +21,16 @@ import {
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
 
 const MAX_SESSION_LINEAGE_DEPTH = 16;
+
+export type RejectedLineageTarget = { key: string; agentId: string | null };
+
+export function sessionLineageFailure(error: unknown): "rejected" | "retryable" {
+  return error instanceof GatewayProtocolRequestError &&
+    !error.retryable &&
+    (error.gatewayCode === ErrorCodes.INVALID_REQUEST || isGatewayAccessDeniedError(error))
+    ? "rejected"
+    : "retryable";
+}
 
 type SessionLineageObservation =
   | { source: "observed"; row: GatewaySessionRow }
@@ -75,14 +87,14 @@ export async function fetchSessionLineage(params: {
 }): Promise<{
   rowsByParent: Record<string, GatewaySessionRow[]>;
   topmostRow: GatewaySessionRow | null;
-  lookupFailed: boolean;
+  lookupFailure?: "retryable" | RejectedLineageTarget;
   selectedObservation?: SessionLineageObservation;
 } | null> {
   const rowsByParent: Record<string, GatewaySessionRow[]> = {};
   let currentKey = params.sessionKey;
   let currentAgentId = parseAgentSessionKey(currentKey)?.agentId ?? null;
   let topmostRow: GatewaySessionRow | null = null;
-  let lookupFailed = false;
+  let lookupFailure: "retryable" | RejectedLineageTarget | undefined;
   let selectedObservation: SessionLineageObservation | undefined;
   const visited = new Set<string>();
   let knownRows: Map<string, GatewaySessionRow> | undefined;
@@ -160,10 +172,13 @@ export async function fetchSessionLineage(params: {
         currentAgentId;
       currentKey = parentKey;
     }
-  } catch {
-    lookupFailed = true;
+  } catch (error) {
+    lookupFailure =
+      sessionLineageFailure(error) === "rejected"
+        ? { key: currentKey, agentId: currentAgentId }
+        : "retryable";
   }
-  return { rowsByParent, topmostRow, lookupFailed, selectedObservation };
+  return { rowsByParent, topmostRow, lookupFailure, selectedObservation };
 }
 
 function mergeChildSessionRows(
@@ -699,7 +714,7 @@ export function publishActiveSessionLineage(
         owner.context?.sessions.reconcile(row, defaults, options) ?? false);
     publishActiveSessionRow(owner, selectedRow, reconcile, inheritRow, isCurrent);
   } else {
-    owner.activeSessionLineageSelectedRow = lineage.lookupFailed ? previousSelectedRow : null;
+    owner.activeSessionLineageSelectedRow = lineage.lookupFailure ? previousSelectedRow : null;
   }
 }
 
