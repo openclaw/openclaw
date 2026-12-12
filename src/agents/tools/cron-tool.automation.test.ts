@@ -87,6 +87,23 @@ describe("automation invocation tools", () => {
     expect(allowedPart).toContain("next_check");
   });
 
+  it("self-scope refusal omits every invocation-only action when no invocation is active", async () => {
+    const tool = createTestCronTool({ runId, selfRemoveOnlyJobId: jobId });
+    let message = "";
+    try {
+      await tool.execute("add-refusal", { action: "add" });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    const allowedPart = message.split(" Allowed actions: ")[1]?.split(" (")[0] ?? "";
+    for (const action of ["next_check", "scratch_get", "scratch_set", "record_result"]) {
+      expect(message).not.toContain(action);
+    }
+    expect(allowedPart).toContain("status");
+    expect(allowedPart).toContain("list");
+    expect(message).not.toContain("next_check requires pacing");
+  });
+
   it.each(["inactive", "active", "paced"] as const)(
     "describes available invocation actions for a %s automation",
     (state) => {
