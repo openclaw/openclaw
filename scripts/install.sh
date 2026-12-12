@@ -4061,8 +4061,10 @@ prepare_stopped_git_gateway() {
             const fs = require("node:fs"), path = require("node:path");
             const [owner, revision, prefix, status] = process.argv.slice(1);
             const read = file => fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
-            const args = read(status)?.service?.command?.programArguments;
-            if (!args?.includes(path.join(prefix, "openclaw-launcher.mjs"))) {
+            const command = read(status)?.service?.command;
+            const script = command?.programArguments?.find(arg => path.basename(arg) === "openclaw-launcher.mjs");
+            const entry = script && path.resolve("/", command.workingDirectory || ".", script);
+            if (!entry || entry !== path.join(prefix, "openclaw-launcher.mjs")) {
                 console.log("pinned");
                 process.exit(0);
             }
@@ -4071,8 +4073,14 @@ prepare_stopped_git_gateway() {
             function matches() {
                 const trial = read(path.join(prefix, "releases/.trial"));
                 if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") return selected === revision;
-                if (trial.phase !== "pending" || !trial.buildId || !trial.target) return false;
-                const next = build(path.resolve(prefix, trial.target));
+                if (!trial.buildId || !trial.target) return false;
+                let base = prefix;
+                if (!trial.phase && trial.pending && trial.previous) {
+                    if (!fs.existsSync(path.join(prefix, "openclaw"))) base = path.join(prefix, "lib/node_modules");
+                    const link = fs.readlinkSync(path.join(base, "openclaw"));
+                    if (path.resolve(base, link) !== path.resolve(base, trial.previous)) return false;
+                } else if (trial.phase !== "pending") return false;
+                const next = build(path.resolve(base, trial.target));
                 return next?.commit === revision && next.buildId === trial.buildId;
             }
             if (!matches()) {
