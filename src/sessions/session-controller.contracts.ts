@@ -474,7 +474,7 @@ export type SessionEffectRef = {
   readonly released: Promise<void>;
   run: <T>(run: () => Promise<T>) => Promise<T>;
 };
-export type SessionEffectProducer =
+type SessionEffectProducer =
   | "agent-command"
   | "agent-rpc"
   | "agent-session-maintenance"

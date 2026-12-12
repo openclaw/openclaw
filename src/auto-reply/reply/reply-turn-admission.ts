@@ -226,7 +226,8 @@ export async function admitReplyTurn(
       try {
         const storePath = params.storePath;
         let operation: ReplyOperation | undefined;
-        let inspectAwaitedOperation: ReturnType<typeof bindReplyAdmissionRelease> | undefined;
+        let inspectAwaitedOperation: ReturnType<typeof bindReplyAdmissionRelease> | undefined =
+          undefined;
         let admittedSessionEntry: InternalSessionEntry | undefined;
         let interruptedBeforeOperation = false;
         const admission = storePath
