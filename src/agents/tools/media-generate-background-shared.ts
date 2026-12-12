@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import { formatErrorMessage as formatToolErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { computeBackoffSchedule, sleepWithAbort } from "@openclaw/retry";
+import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   composePreparedOnlySessionSource,
@@ -42,6 +44,7 @@ import type { AgentGeneratedAttachment } from "../generated-attachments.js";
 import {
   clearGeneratedMediaTaskActivity,
   createMediaGenerationOperation,
+  findMediaGenerationOperation,
   isMediaGenerationOperationCurrent,
   registerGeneratedMediaTaskActivity,
   updateMediaGenerationOperation,
@@ -92,6 +95,7 @@ type CreateMediaGenerationTaskRunParams = {
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
   inputProvenance?: InputProvenance;
+  inboundEventKind?: InboundEventKind;
   prompt: string;
   providerId?: string;
   deliveryMode?: "review";
@@ -285,6 +289,36 @@ async function createMediaGenerationTaskRun(
     const deliveryQueueContext = requesterTranscript
       ? captureOpenClawStateWorkerContext()
       : undefined;
+    const input = params.inputProvenance;
+    let requestedThreadOrigin =
+      params.inboundEventKind === "user_request" && input?.kind === "external_user"
+        ? params.requesterOrigin
+        : undefined;
+    if (
+      requesterTranscript &&
+      input?.kind === "inter_session" &&
+      input.sourceTool === params.toolName &&
+      input.sourceSessionKey?.startsWith(params.toolName + ":")
+    ) {
+      const source = findMediaGenerationOperation(
+        input.sourceSessionKey.slice(params.toolName.length + 1),
+      );
+      if (
+        source?.requesterSessionKey === sessionKey &&
+        source.requesterAgentId === params.requesterAgentId &&
+        source.requesterStorePath === requesterTranscript.storePath &&
+        matchesSessionGeneration(
+          {
+            exact: "transcript",
+            sessionId: source.requesterSessionId,
+            lifecycleRevision: source.requesterLifecycleRevision,
+          },
+          entry,
+        )
+      ) {
+        requestedThreadOrigin = source.boundReplyOrigin;
+      }
+    }
     const task = createMediaGenerationOperation({
       taskId: runId,
       status: "running",
@@ -306,6 +340,7 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
+      requestedThreadOrigin,
       detach,
       deliveryMode: params.deliveryMode,
       deliveryQueueContext,

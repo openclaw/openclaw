@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
@@ -53,6 +54,7 @@ export type MediaGenerateToolOptions = {
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
   inputProvenance?: InputProvenance;
+  inboundEventKind?: InboundEventKind;
   workspaceDir?: string;
   spawnWorkspaceDir?: string;
   skillsSnapshot?: SkillSnapshot;
@@ -277,6 +279,7 @@ export async function prepareMediaGenerationTask<
   return runMediaGenerationTask({
     ...prepared.params,
     inputProvenance: options?.inputProvenance,
+    inboundEventKind: options?.inboundEventKind,
     requesterRunSessionKey: options?.requesterRunSessionKey,
     generationLabel: params.generationLabel,
     resources,
@@ -295,6 +298,7 @@ export async function runMediaGenerationTask(params: {
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
   inputProvenance?: InputProvenance;
+  inboundEventKind?: InboundEventKind;
   prompt: string;
   requestKey: string;
   deliveryMode?: "review";
@@ -346,6 +350,7 @@ export async function runMediaGenerationTask(params: {
       requesterAgentId: params.requesterAgentId,
       requesterOrigin: params.requesterOrigin,
       inputProvenance: params.inputProvenance ?? { kind: "external_user" },
+      inboundEventKind: params.inboundEventKind,
       prompt: params.prompt,
       providerId: params.providerId,
       deliveryMode: params.deliveryMode,

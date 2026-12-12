@@ -128,7 +128,7 @@ function resolveBoundConversationOrigin(params: {
   bindingConversation: ConversationRef & { parentConversationId?: string };
   requesterConversation?: ConversationRef;
   requesterOrigin?: DeliveryContext;
-}): DeliveryContext {
+}) {
   const conversation = params.bindingConversation;
   const conversationId = conversation.conversationId?.trim() ?? "";
   const parentConversationId = conversation.parentConversationId?.trim() ?? "";
@@ -138,19 +138,48 @@ function resolveBoundConversationOrigin(params: {
   const inferredThreadId =
     boundTarget?.threadId ??
     (parentConversationId && parentConversationId !== conversationId ? conversationId : undefined);
-  const to =
-    requesterTo &&
-    conversationId &&
-    requesterConversationId &&
-    conversationId === requesterConversationId
-      ? requesterTo
-      : boundTarget?.to;
+  const matchesRequester = Boolean(conversationId && conversationId === requesterConversationId);
   return {
-    channel: conversation.channel,
-    accountId: conversation.accountId,
-    to,
-    threadId: inferredThreadId,
+    matchesRequester,
+    origin: mergeAnnounceDeliveryContext(
+      {
+        channel: conversation.channel,
+        accountId: conversation.accountId,
+        to: requesterTo && matchesRequester ? requesterTo : boundTarget?.to,
+        threadId: inferredThreadId,
+      },
+      params.requesterOrigin,
+    ),
   };
+}
+
+export async function resolveBoundCompletionOrigin(
+  targetSessionKeys: readonly string[],
+  requesterOrigin?: DeliveryContext,
+) {
+  const channel = requesterOrigin?.channel;
+  const to = requesterOrigin?.to;
+  const accountId = normalizeAccountId(requesterOrigin?.accountId);
+  const conversationId =
+    stringifyRouteThreadId(requesterOrigin?.threadId) ||
+    resolveConversationIdFromTargets([to]) ||
+    "";
+  const requesterConversation: ConversationRef | undefined =
+    channel && conversationId ? { channel, accountId, conversationId } : undefined;
+  for (const targetSessionKey of targetSessionKeys) {
+    const binding = await resolveBoundDeliveryDestination({
+      targetSessionKey,
+      requester: requesterConversation,
+    });
+    if (binding) {
+      return resolveBoundConversationOrigin({
+        bindingConversation: binding.conversation,
+        requesterConversation,
+        requesterOrigin,
+      });
+    }
+  }
+  return undefined;
 }
 
 /** Resolve the bound or hook-provided external origin for a completed subagent. */
@@ -163,32 +192,13 @@ export async function resolveSubagentCompletionOrigin(params: {
   expectsCompletionMessage: boolean;
 }): Promise<DeliveryContext | undefined> {
   const requesterOrigin = normalizeDeliveryContext(params.requesterOrigin);
-  const channel = requesterOrigin?.channel;
-  const to = requesterOrigin?.to;
-  const accountId = normalizeAccountId(requesterOrigin?.accountId);
-  const conversationId =
-    stringifyRouteThreadId(requesterOrigin?.threadId) ||
-    resolveConversationIdFromTargets([to]) ||
-    "";
-  const requesterConversation: ConversationRef | undefined =
-    channel && conversationId ? { channel, accountId, conversationId } : undefined;
-  for (const targetSessionKey of [params.requesterSessionKey, params.childSessionKey]) {
-    const binding = await resolveBoundDeliveryDestination({
-      targetSessionKey,
-      requester: requesterConversation,
-    });
-    if (binding) {
-      return mergeAnnounceDeliveryContext(
-        resolveBoundConversationOrigin({
-          bindingConversation: binding.conversation,
-          requesterConversation,
-          requesterOrigin,
-        }),
-        requesterOrigin,
-      );
-    }
+  const boundOrigin = await resolveBoundCompletionOrigin(
+    [params.requesterSessionKey, params.childSessionKey],
+    requesterOrigin,
+  );
+  if (boundOrigin) {
+    return boundOrigin.origin;
   }
-
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("subagent_delivery_target")) {
     return requesterOrigin;
