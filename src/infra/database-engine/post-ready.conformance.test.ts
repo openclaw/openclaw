@@ -42,6 +42,7 @@ import { readTranscriptStatsFromDatabase } from "../../config/sessions/session-a
 import { replaceSqliteTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { readTranscriptReportNavigation } from "../../config/sessions/session-transcript-report-read.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
@@ -499,6 +500,29 @@ conformance("transcript report navigation", (_fixture, engine) => {
         kind: "value",
         value: { eventCount: 2, sizeBytes: bytes(kept) + bytes(tail) + 2 },
       });
+    });
+  });
+
+  it("keeps the active branch across bounded report reads up to the transcript fence", () => {
+    const scope = scopeFor("report-pages");
+    const body = "x".repeat(1024 * 1024);
+    const events = [
+      { type: "session", id: scope.sessionId, version: CURRENT_SESSION_VERSION },
+      message("root", null, "user", body),
+      message("middle", "root", "assistant", body),
+      message("tail", "middle", "user", "Next turn"),
+      message("later", "tail", "assistant", "Outside the fence"),
+    ];
+    withTranscript(scope, events, (database) => {
+      const { db } = database;
+      using query = isPostgresSqlConnection(db) ? vi.spyOn(db, "query") : undefined;
+      const branch = readTranscriptReportNavigation(database, scope.sessionId, 4).facts();
+      expect(branch.path.map((entry) => entry.id)).toEqual(["root", "middle", "tail"]);
+      if (query) {
+        expect(
+          query.mock.results.map((result) => result.type === "return" && result.value.rows.length),
+        ).toEqual([3, 1]);
+      }
     });
   });
 

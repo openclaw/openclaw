@@ -23,7 +23,7 @@ type DeferredTranscriptRows = {
 };
 
 /** Payload text from one read transaction; `resumeAfterSeq` is set when the budget ended it. */
-type TranscriptPayloadSlice = { payloads: Array<string | undefined>; resumeAfterSeq?: number };
+type TranscriptPayloadSlice<T> = { payloads: T[]; resumeAfterSeq?: number };
 
 type TranscriptExportSliceParams<Snapshot> = {
   sessionId: string;
@@ -162,55 +162,65 @@ function readTranscriptPayloadSlice(
   sessionId: string,
   { throughSeq }: { throughSeq: number },
   afterSeq: number | undefined,
-): TranscriptPayloadSlice {
-  return readHotSessionTranscriptSnapshot(database, sessionId, "events", () => {
-    const slice: TranscriptPayloadSlice = { payloads: [] };
-    let bytes = 0;
-    const postgres = isPostgresSqlConnection(database.db);
-    const db = getSessionKysely(database.db);
-    const range = db
-      .selectFrom("transcript_events")
-      .where("session_id", "=", sessionId)
-      .where("seq", "<=", throughSeq)
-      .$if(afterSeq !== undefined, (query) => query.where("seq", ">", afterSeq!))
-      .orderBy("seq", "asc");
-    const payloadBytes = transcriptEventReadBytesSql();
-    let rows = range
-      .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
-      .select(payloadBytes.as("payload_bytes"));
-    if (postgres) {
-      // Size the page before fetching payloads. The row that crosses the budget still belongs to it.
-      const candidates = range
-        .select("seq")
-        .select(
-          /* kysely-allow-raw: the window frame excludes the current row from the slice budget. */
-          sql<number>`coalesce(sum(${payloadBytes}) over (order by seq rows between unbounded preceding and 1 preceding), 0)`.as(
-            "bytes_before",
-          ),
-        )
-        .limit(POSTGRES_TRANSCRIPT_SLICE_ROWS)
-        .as("candidates");
-      const lastSeq = db
-        .selectFrom(candidates)
-        .select((eb) => eb.fn.max("seq").as("last_seq"))
-        .where("bytes_before", "<", TRANSCRIPT_PAYLOAD_SLICE_BYTES);
-      rows = rows.where("seq", "<=", lastSeq);
+): TranscriptPayloadSlice<string | undefined> {
+  return readHotSessionTranscriptSnapshot(database, sessionId, "events", () =>
+    readTranscriptPayloadPage(database, sessionId, afterSeq, throughSeq, (_seq, text) => text),
+  );
+}
+
+export function readTranscriptPayloadPage<T>(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  afterSeq: number | undefined,
+  throughSeq: number | undefined,
+  project: (seq: number, text: string) => T,
+): TranscriptPayloadSlice<T> {
+  const slice: TranscriptPayloadSlice<T> = { payloads: [] };
+  let bytes = 0;
+  const postgres = isPostgresSqlConnection(database.db);
+  const db = getSessionKysely(database.db);
+  const range = db
+    .selectFrom("transcript_events")
+    .where("session_id", "=", sessionId)
+    .$if(throughSeq !== undefined, (query) => query.where("seq", "<=", throughSeq!))
+    .$if(afterSeq !== undefined, (query) => query.where("seq", ">", afterSeq!))
+    .orderBy("seq", "asc");
+  const payloadBytes = transcriptEventReadBytesSql();
+  let rows = range
+    .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+    .select(payloadBytes.as("payload_bytes"));
+  if (postgres) {
+    // Size the page before fetching payloads. The row that crosses the budget still belongs to it.
+    const candidates = range
+      .select("seq")
+      .select(
+        /* kysely-allow-raw: the window frame excludes the current row from the slice budget. */
+        sql<number>`coalesce(sum(${payloadBytes}) over (order by seq rows between unbounded preceding and 1 preceding), 0)`.as(
+          "bytes_before",
+        ),
+      )
+      .limit(POSTGRES_TRANSCRIPT_SLICE_ROWS)
+      .as("candidates");
+    const lastSeq = db
+      .selectFrom(candidates)
+      .select((eb) => eb.fn.max("seq").as("last_seq"))
+      .where("bytes_before", "<", TRANSCRIPT_PAYLOAD_SLICE_BYTES);
+    rows = rows.where("seq", "<=", lastSeq);
+  }
+  for (const row of iterateSqliteQuerySync(database.db, rows)) {
+    slice.payloads.push(project(row.seq, readTranscriptPayload(row)));
+    bytes += row.payload_bytes;
+    if (
+      bytes >= TRANSCRIPT_PAYLOAD_SLICE_BYTES ||
+      (postgres &&
+        slice.payloads.length === POSTGRES_TRANSCRIPT_SLICE_ROWS &&
+        (throughSeq === undefined || row.seq < throughSeq))
+    ) {
+      slice.resumeAfterSeq = row.seq;
+      break;
     }
-    for (const row of iterateSqliteQuerySync(database.db, rows)) {
-      slice.payloads.push(readTranscriptPayload(row));
-      bytes += row.payload_bytes;
-      if (
-        bytes >= TRANSCRIPT_PAYLOAD_SLICE_BYTES ||
-        (postgres &&
-          slice.payloads.length === POSTGRES_TRANSCRIPT_SLICE_ROWS &&
-          row.seq < throughSeq)
-      ) {
-        slice.resumeAfterSeq = row.seq;
-        break;
-      }
-    }
-    return slice;
-  });
+  }
+  return slice;
 }
 
 function isSameTranscriptContextVersion(

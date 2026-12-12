@@ -5,8 +5,9 @@ import {
   iterateSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
-import type { EngineConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { readTranscriptPayloadPage } from "./session-accessor.sqlite-export-slices.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import {
   assertCurrentSessionTranscriptHeader,
@@ -20,12 +21,28 @@ import {
 import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
-export function readTranscriptReportNavigation(
+function* readReportRows(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   beforeEventSeq?: number,
 ) {
-  const rows = iterateSqliteQuerySync(
+  if (isPostgresSqlConnection(database.db)) {
+    const throughSeq = beforeEventSeq === undefined ? undefined : beforeEventSeq - 1;
+    let afterSeq: number | undefined;
+    do {
+      const page = readTranscriptPayloadPage(
+        database,
+        sessionId,
+        afterSeq,
+        throughSeq,
+        (seq, text) => ({ seq, event_json: text, report_json: null }),
+      );
+      yield* page.payloads;
+      afterSeq = page.resumeAfterSeq;
+    } while (afterSeq !== undefined);
+    return;
+  }
+  yield* iterateSqliteQuerySync(
     database.db,
     getSessionKysely(database.db)
       .selectFrom("transcript_events")
@@ -38,6 +55,13 @@ export function readTranscriptReportNavigation(
       .$if(beforeEventSeq !== undefined, (query) => query.where("seq", "<", beforeEventSeq!))
       .orderBy("seq", "asc"),
   );
+}
+
+export function readTranscriptReportNavigation(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  beforeEventSeq?: number,
+) {
   function compressedFacts(reportJson: string | null): SessionTranscriptReportFacts {
     const facts =
       reportJson === null ? undefined : decodeSessionTranscriptReportFacts(JSON.parse(reportJson));
@@ -50,7 +74,7 @@ export function readTranscriptReportNavigation(
   let header: ReturnType<typeof findSessionTranscriptHeader>;
   const navigation = new TranscriptReportNavigation(
     (function* () {
-      for (const row of rows) {
+      for (const row of readReportRows(database, sessionId, beforeEventSeq)) {
         hasRows = true;
         if (row.event_json === null) {
           yield { seq: row.seq, facts: compressedFacts(row.report_json) };
