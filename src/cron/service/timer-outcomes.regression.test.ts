@@ -639,6 +639,35 @@ it.each([
   expect(nextJob.state.nextRunAtMs).toBe(now);
 });
 
+it("backs off a recurring requester-bound command after a nonzero exit", async () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    payload: { kind: "command", argv: [process.execPath, "-e", "process.exit(1)"] },
+    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    state: { consecutiveErrors: 9 },
+  });
+  const result = await runCronCommandJob({ job });
+  expect(result.error).toContain("command exited with code 1");
+  apply(result);
+  expect(job.enabled).toBe(true);
+  expect(job.state.consecutiveErrors).toBe(10);
+  expect(job.state.nextRunAtMs).toBe(startedAt + 10 + 3_600_000);
+});
+
+it("stops a recurring command when cleanup is uncertain despite a recorded exit", () => {
+  const { job, apply } = outcomeFixture(startedAt, {
+    payload: { kind: "command", argv: [process.execPath, "-e", "process.exit(1)"] },
+    operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    state: { nextRunAtMs: startedAt + 60_000 },
+  });
+  apply({
+    status: "error",
+    errorClassification: { kind: "permanent" },
+    failureNotificationDetail: { kind: "command-exit", exitCode: 1 },
+  });
+  expect(job.enabled).toBe(false);
+  expect(job.state.nextRunAtMs).toBeUndefined();
+});
+
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt + 60_000).toISOString() },

@@ -584,6 +584,18 @@ it.each([
   }
 });
 
+it("keeps a nonzero exit terminal when command cleanup is uncertain", async () => {
+  const runCommand = mockUncertainCleanupAfter({ code: 1, termination: "exit" });
+  try {
+    const job = makeCommandJob({ argv: [process.execPath, "-e", "process.exit(1)"] });
+    const result = await runCronCommandJob({ job });
+    expect(result.failureNotificationDetail).toEqual({ kind: "command-exit", exitCode: 1 });
+    expect(result.errorClassification).toEqual({ kind: "permanent" });
+  } finally {
+    runCommand.mockRestore();
+  }
+});
+
 it.each(["missing", "transient"])("classifies %s command start failures", async (mode) => {
   const runCommand =
     mode === "transient"
