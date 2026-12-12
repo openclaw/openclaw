@@ -286,10 +286,16 @@ describe("handleFastCommand", () => {
         initialSessionEntry: structuredClone(target),
       });
       setTarget(params, target);
-      await replaceSessionEntry({ storePath: params.storePath, sessionKey: params.sessionKey }, target);
+      await replaceSessionEntry(
+        { storePath: params.storePath, sessionKey: params.sessionKey },
+        target,
+      );
 
       expect((await handleFastCommand(params, true))?.reply?.text).toBe("⚙️ Fast mode enabled.");
-      const saved = loadSessionEntry({ storePath: params.storePath, sessionKey: params.sessionKey });
+      const saved = loadSessionEntry({
+        storePath: params.storePath,
+        sessionKey: params.sessionKey,
+      });
       expect([saved?.fastMode, saved?.fastModeDeclined]).toEqual([true, undefined]);
     });
   });

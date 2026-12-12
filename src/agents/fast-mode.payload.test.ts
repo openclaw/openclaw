@@ -217,5 +217,10 @@ it("stops requesting Fast for the model whose provider declined it in this sessi
       model: "claude-opus-5-5",
       sessionEntry,
     }),
-  ).toMatchObject({ mode: false, enabled: false, source: "session", declinedReason: "extra_usage_disabled" });
+  ).toMatchObject({
+    mode: false,
+    enabled: false,
+    source: "session",
+    declinedReason: "extra_usage_disabled",
+  });
 });

@@ -617,13 +617,13 @@ export function resolveChatFastModeSelectState(input: {
     hint: declinedHint
       ? declinedHint
       : observation
-      ? observation.responseTier
-        ? t("chat.modelControls.tierDowngrade", {
-            requested: label,
-            served: observation.responseTier,
-          })
-        : t("chat.modelControls.tierRejected", { requested: label })
-      : undefined,
+        ? observation.responseTier
+          ? t("chat.modelControls.tierDowngrade", {
+              requested: label,
+              served: observation.responseTier,
+            })
+          : t("chat.modelControls.tierRejected", { requested: label })
+        : undefined,
     nextValue,
     supported,
     ultrafastSupported: ultrafastUnavailable ? false : ultrafastOffered || undefined,
