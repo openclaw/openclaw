@@ -813,6 +813,27 @@ describe("skills-clawhub", () => {
     expect(origin.sourceUrl).toBeUndefined();
   });
 
+  it("reports a missing GitHub skill directory without its extraction path", async () => {
+    const commit = "b".repeat(40);
+    hub.mockGitHubInstallResolution({
+      slug: "aiq-deploy",
+      repo: "NVIDIA/skills",
+      path: "skills/missing",
+      commit,
+      contentHash: "hash-aiq-deploy",
+      sourceUrl: `https://github.com/NVIDIA/skills/tree/${commit}/skills/missing`,
+    });
+    mocks.extract.mockImplementationOnce(async (params) =>
+      params.onExtracted(path.join(workspaceDir, "extracted-skill")),
+    );
+    expect(await install("aiq-deploy")).toMatchObject({
+      ok: false,
+      error:
+        "ClawHub skill source directory is missing. Check the skill reference or choose another version.",
+    });
+    expect(mocks.install).not.toHaveBeenCalled();
+  });
+
   it("installs GitHub-backed ClawHub skills from the pinned resolver source path", async () => {
     const commit = "b".repeat(40);
     const paddedCommit = `  ${commit.toUpperCase()}\n`;

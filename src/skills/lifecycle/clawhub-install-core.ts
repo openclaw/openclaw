@@ -25,7 +25,7 @@ import {
   type ClawHubSkillDetail,
   type ClawHubSkillInstallResolutionResponse,
 } from "../../infra/clawhub-skills.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import type { PackageDirInstallTransaction } from "../../infra/install-package-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -55,7 +55,14 @@ const log = createSubsystemLogger("skills");
 
 async function prepareClawHubSkillRoot(rootDir: string): Promise<string> {
   const canonical = path.join(rootDir, "SKILL.md");
-  const entries = await fs.readdir(rootDir);
+  const entries = await fs.readdir(rootDir).catch((error: unknown) => {
+    if (isMissingPathError(error)) {
+      throw new Error(
+        "ClawHub skill source directory is missing. Check the skill reference or choose another version.",
+      );
+    }
+    throw error;
+  });
   const singular = entries.filter((name) => name.toLowerCase() === "skill.md");
   const marker = CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find((name) => entries.includes(name));
   if (singular.length > 1 || (marker === "skills.md" && singular.length > 0)) {
