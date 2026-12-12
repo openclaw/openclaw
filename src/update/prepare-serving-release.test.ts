@@ -764,6 +764,12 @@ describe("preparing the selected Git release", () => {
         scenario !== "keep",
       );
       const launcher = path.join(fixture.prefix, "openclaw-launcher.mjs");
+      const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
+      const otherLauncher = path.join(root, "other-launcher.mjs");
+      if (scenario === "cancel") {
+        await fs.writeFile(otherLauncher, "");
+        await fs.writeFile(marker, otherLauncher + "\n");
+      }
       if (deferred) {
         await fs.writeFile(launcher, "// legacy launcher");
         await fs.writeFile(
@@ -866,6 +872,10 @@ describe("preparing the selected Git release", () => {
         expect(await fs.readFile(launcher, "utf8")).not.toBe("// legacy launcher");
       }
       if (scenario === "cancel" || scenario === "cancel-canonical") {
+        if (scenario === "cancel") {
+          expect((await fs.readFile(marker, "utf8")).trim()).toBe(otherLauncher);
+          await fs.writeFile(marker, launcher + "\n");
+        }
         await fs.writeFile(
           path.join(fallback, "dist", "entry.js"),
           'console.log("rebuilt-release");\n',

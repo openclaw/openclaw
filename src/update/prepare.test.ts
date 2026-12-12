@@ -1060,6 +1060,27 @@ if (process.argv[2] !== 'install') {
           } finally {
             await stopChildProcess(gateway, 5_000);
           }
+          const committed = await readTrial(prefix);
+          expect(committed?.phase).toBe("committed");
+          if (committed) {
+            await writeTrial(
+              {
+                ...committed,
+                phase: "pending",
+                previous: committed.target,
+                createdAt: 0,
+                attempts: 0,
+              },
+              prefix,
+            );
+            expect(
+              (
+                await exec(node, [path.join(frontend, "openclaw.mjs"), "update", "--sha", "HEAD"], {
+                  env,
+                })
+              ).stdout.trim(),
+            ).toBe("package runtime");
+          }
           return;
         }
         vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 // Runs this install's release launcher instead of this tree, once an update has converted the
 // install to releases. The update leaves `.openclaw-launcher` (Git: `.git/openclaw-launcher`)
 // beside this tree, naming the launcher. Service definitions, PATH shims and scripts written
@@ -66,15 +67,29 @@ export async function forwardToReleaseLauncher(rootUrl) {
   if (!launcher || root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
     return false;
   }
-  if (existsSync(path.join(root, ".git"))) {
+  if (
+    existsSync(path.join(root, ".git")) &&
+    process.argv.slice(2).some((arg) => arg === "--sha" || arg.startsWith("--sha="))
+  ) {
     let pending = false;
     try {
       pending =
         JSON.parse(readFileSync(path.join(path.dirname(launcher), "releases", ".trial"), "utf8"))
           ?.phase === "pending";
     } catch {}
-    if (pending && (await import("./cli-root-options.mjs")).isUpdateCommandArgv(process.argv))
-      return false;
+    if (pending && (await import("./cli-root-options.mjs")).isUpdateCommandArgv(process.argv)) {
+      try {
+        const common = (checkout) =>
+          realpathSync(
+            execFileSync(
+              "git",
+              ["-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+              { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000 },
+            ).trim(),
+          );
+        if (common(root) === common(path.join(path.dirname(launcher), "openclaw"))) return false;
+      } catch {}
+    }
   }
   process.env[FORWARDED_ENV] = "1";
   // The launcher reads process.argv; argv[1] names it so its own classification applies.

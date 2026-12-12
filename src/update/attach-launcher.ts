@@ -2,6 +2,7 @@
 // launcher, whose next start switches to the pending trial.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { hasErrnoCode } from "../infra/errno.js";
 import { gitReleaseSlot } from "../infra/git-release-paths.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
@@ -63,5 +64,19 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
   const marker = gitDir?.isDirectory()
     ? path.join(runningRoot, ".git", "openclaw-launcher")
     : path.join(runningRoot, ".openclaw-launcher");
+  if (gitDir) {
+    const existing = await fs.readFile(marker, "utf8").catch((error: unknown) => {
+      if (!hasErrnoCode(error, "ENOENT")) throw error;
+      return "";
+    });
+    const selected = existing.trim();
+    if (
+      selected &&
+      path.isAbsolute(selected) &&
+      selected !== launcher &&
+      (await fs.stat(selected).catch(() => null))?.isFile()
+    )
+      return;
+  }
   await fs.writeFile(marker, `${launcher}\n`);
 }
