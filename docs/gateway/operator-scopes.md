@@ -49,6 +49,14 @@ display and policy values (appearance, session keys, agent models and tool polic
 MCP server names and origins, plugin activation) in `config` and `runtimeConfig`,
 with `raw` and `parsed` set to `null`.
 
+Read-only diagnostic and configuration responses can include host filesystem
+paths: `system.info` returns disk mount paths and the state-directory disk path,
+`tts.status` returns its preferences path, `logs.tail` returns the log file path,
+and `config.get` includes configured agent workspace paths. For `system.info`,
+readers receive the same disk fields as administrators. These paths are diagnostic
+information within the Gateway's [operator trust boundary](/gateway/security/trust-model),
+not permission to read arbitrary files or change configuration.
+
 `operator.cron` allows a fresh authenticated conversation turn to create automations
 and manage jobs owned by that conversation and account. It does not make the
 requester a Gateway owner. Combine it with `operator.sessions.write` when the
