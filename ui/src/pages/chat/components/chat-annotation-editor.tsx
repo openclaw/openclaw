@@ -17,7 +17,7 @@ import {
   mountChatSelectionPopup,
   positionChatSelectionPopup,
 } from "./chat-selection-popup-view.tsx";
-import { isChatSelectionPopupElement, removeChatSelectionPopup } from "./chat-selection-popup.tsx";
+import { removeChatSelectionPopup } from "./chat-selection-popup.tsx";
 
 export function showChatAnnotationEditor(options: {
   paneId: string;
@@ -54,15 +54,17 @@ export function showChatAnnotationEditor(options: {
       removeChatSelectionPopup();
     }
   };
+  const position = () =>
+    positionChatSelectionPopup(
+      popup,
+      options.anchorElement?.getClientRects()[0] ?? options.anchorRect,
+    );
   const resizeInput = () => {
     const scrollTop = input.scrollTop;
     input.style.height = "auto";
     input.style.height = `${input.scrollHeight}px`;
     input.scrollTop = scrollTop;
-    positionChatSelectionPopup(
-      popup,
-      options.anchorElement?.getBoundingClientRect() ?? options.anchorRect,
-    );
+    position();
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (
@@ -187,6 +189,11 @@ export function showChatAnnotationEditor(options: {
     options.onCancel,
     () => input.value === originalComment,
   );
+  if (options.anchorElement) {
+    const observer = new MutationObserver(position);
+    observer.observe(options.anchorElement, { attributes: true });
+    listen(signal, "abort", () => observer.disconnect(), { once: true });
+  }
   // Resolve text only when this lazy editor opens, not on the chat boot path.
   const anchor = options.selectionAnchor;
   const sourceRange = anchor?.bubbles
@@ -206,12 +213,5 @@ export function showChatAnnotationEditor(options: {
   }
   input.focus({ preventScroll: true });
   input.setSelectionRange(input.value.length, input.value.length);
-  return () => {
-    if (isChatSelectionPopupElement(popup)) {
-      positionChatSelectionPopup(
-        popup,
-        options.anchorElement?.getBoundingClientRect() ?? options.anchorRect,
-      );
-    }
-  };
+  return true;
 }
