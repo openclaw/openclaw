@@ -225,6 +225,7 @@ it.for(ROWS)("who can stop $name", async (row, { signal }) => {
     {
       cronEnabled: true,
       carolRole: "creator", // uncapped non-admin writers, so a member's goal turn may spawn a child
+      invitedScopes: ["operator.read", "operator.write"],
       tools: {
         allow: ["sessions_spawn", "sessions_yield"],
         toolSearch: false,

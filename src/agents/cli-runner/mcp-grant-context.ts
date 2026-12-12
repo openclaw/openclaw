@@ -178,6 +178,7 @@ export function buildCliMcpGrantContext(params: {
     resolveGatewayMessageChannel(params.run.messageChannel ?? params.run.messageProvider) ??
     (isToolPolicyMessageProvider(policyProvider) ? policyProvider : undefined);
   const currentChannelId = normalizeOptionalString(params.run.currentChannelId);
+  const nativeChannelId = normalizeOptionalString(params.run.chatId);
   const grantedToolsAllow = params.run.cliToolAvailability?.openClaw;
   const delegationCapability = readCliMcpDelegationCapability(params.run);
   const factoryInputProvenance =
@@ -258,6 +259,7 @@ export function buildCliMcpGrantContext(params: {
     gatewayUiCommandTarget: params.run.gatewayUiCommandTarget,
     ...(params.run.pinnedWidgetAuthoring === true ? { pinnedWidgetAuthoring: true } : {}),
     currentChannelId,
+    ...(nativeChannelId ? { nativeChannelId } : {}),
     currentThreadTs: normalizeOptionalString(params.run.currentThreadTs),
     currentMessageId:
       params.run.currentMessageId == null
