@@ -47,9 +47,9 @@ function extractUserText(message: Record<string, unknown>): string | undefined {
 }
 
 /** Projects text after model-context selection, or applies ordinary display visibility. */
-export function projectSessionDisplayText(
+export function projectSessionDisplayMessage(
   message: unknown,
-  options: Pick<SessionDisplayProjectionOptions, "view" | "flattenMarkdown"> = {},
+  options: SessionDisplayProjectionOptions = {},
 ): {
   role: "user" | "assistant";
   text: string;
@@ -89,18 +89,6 @@ export function projectSessionDisplayText(
   if (!text) {
     return null;
   }
-  return { role, text };
-}
-
-export function projectSessionDisplayMessage(
-  message: unknown,
-  options: SessionDisplayProjectionOptions = {},
-) {
-  const projected = projectSessionDisplayText(message, options);
-  if (!projected) {
-    return null;
-  }
-  const { role, text } = projected;
   const requestedMaxChars = options.maxChars ?? SESSION_LAST_MESSAGE_PREVIEW_DEFAULT_CHARS;
   const limit = Math.min(
     SESSION_DISPLAY_PROJECTION_MAX_CHARS,

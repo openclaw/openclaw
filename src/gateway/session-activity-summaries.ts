@@ -335,6 +335,7 @@ export function createSessionActivitySummaries(deps: {
       });
       authority = recapAuthority;
       const source = await readActivitySummarySource({
+        cfg: deps.getConfig(),
         scope: { ...scope(state), sessionId: state.sessionId },
         previous: readSessionActivitySummary(state.entry),
         assertCurrent,

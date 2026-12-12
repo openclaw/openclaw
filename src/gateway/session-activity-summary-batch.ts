@@ -1,11 +1,15 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   SessionActivitySummaryBatchInput,
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
-import { projectSessionDisplayText } from "./session-display-projection.js";
+import { isAssistantTextContentBlockType } from "../shared/chat-message-content.js";
+import { projectChatDisplayMessage } from "./chat-display-projection.core.js";
+import { extractProjectedText } from "./chat-display-projection.helpers.js";
+import { projectTranscriptEntryMessage } from "./session-transcript-entry-message.js";
+import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 
 type Batch = NonNullable<SessionActivitySummaryBatchResult>;
 
@@ -19,7 +23,8 @@ export function selectActivitySummaryBatch(params: {
   watermark: Batch["watermark"];
   isOnActivePath: (entryId: string) => boolean;
   hasOversizedMessages: () => boolean;
-  messages: (start: number, end: number) => Iterable<unknown>;
+  subagentCoordination?: SubagentCoordinationDisplayResolver;
+  messages: (start: number, end: number) => Iterable<{ event: unknown; seq: number } | undefined>;
 }): Batch {
   const { snapshot, watermark } = params;
   let previous = params.previous;
@@ -35,16 +40,33 @@ export function selectActivitySummaryBatch(params: {
   const notes: string[] = [];
   let omitted = false;
   const collect = (start: number, end: number) => {
-    for (const event of params.messages(start, end)) {
-      if (event === undefined) {
+    for (const row of params.messages(start, end)) {
+      if (row === undefined) {
         omitted = true;
         continue;
       }
-      const message = projectSessionDisplayText(isRecord(event) ? event.message : undefined);
-      if (!message) {
+      const message = projectChatDisplayMessage(projectTranscriptEntryMessage(row.event, row.seq), {
+        includeCommentaryFallbacks: true,
+        subagentCoordination: params.subagentCoordination,
+        resolveCronJobName: () => undefined,
+        maxChars: ACTIVITY_SUMMARY_MAX_BYTES,
+      });
+      if (message?.role !== "user" && message?.role !== "assistant") {
         continue;
       }
-      const cleaned = message.text.replace(/\s+/gu, " ");
+      const content = message.content ?? message.text;
+      const cleaned = extractProjectedText(
+        Array.isArray(content)
+          ? content.filter((block) =>
+              isAssistantTextContentBlockType(asOptionalRecord(block)?.type),
+            )
+          : content,
+      )
+        .replace(/\s+/gu, " ")
+        .trim();
+      if (!cleaned) {
+        continue;
+      }
       const excerpt =
         cleaned.length <= 800
           ? cleaned

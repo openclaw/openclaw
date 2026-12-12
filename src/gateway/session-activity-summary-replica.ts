@@ -5,6 +5,7 @@ import type {
 } from "../config/sessions/activity-summary-source.types.js";
 import { readSessionActorCompleteTranscriptFromReplica } from "../config/sessions/session-actor-replica.js";
 import { hasTranscriptMessage } from "../config/sessions/session-transcript-projection-append.js";
+import { isSubagentCoordinationHistoryInput } from "./chat-display-projection.history.js";
 import {
   ACTIVITY_SUMMARY_MAX_BYTES,
   selectActivitySummaryBatch,
@@ -26,9 +27,17 @@ export function readActivitySummaryBatchFromReplica(
   if (!current) {
     return undefined;
   }
-  const messages = current.rows.filter(
-    ({ event }) => isRecord(event) && event.type !== "session" && hasTranscriptMessage(event),
-  );
+  const messages: (typeof current.rows)[number][] = [];
+  for (const row of current.rows) {
+    const { event } = row;
+    if (!isRecord(event) || event.type === "session" || !hasTranscriptMessage(event)) {
+      continue;
+    }
+    if (isRecord(event.message) && isSubagentCoordinationHistoryInput(event.message, () => true)) {
+      return undefined;
+    }
+    messages.push(row);
+  }
   const isOversized = ({ event, serializedBytes }: (typeof messages)[number]) =>
     serializedBytes > ACTIVITY_SUMMARY_MAX_BYTES &&
     isRecord(event) &&
@@ -50,7 +59,7 @@ export function readActivitySummaryBatchFromReplica(
     *messages(start, end) {
       for (let position = end - 1; position >= start; position--) {
         const row = messages[position]!;
-        yield isOversized(row) ? undefined : row.event;
+        yield isOversized(row) ? undefined : { event: row.event, seq: position + 1 };
       }
     },
   });

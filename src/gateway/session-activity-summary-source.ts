@@ -9,11 +9,13 @@ import {
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { resolveSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import { startSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { readActivitySummaryBatchFromReplica } from "./session-activity-summary-replica.js";
 
 export async function readActivitySummarySource(
   params: SessionActivitySummaryBatchInput & {
+    cfg?: OpenClawConfig;
     assertCurrent: () => void;
   },
 ) {
@@ -35,27 +37,49 @@ export async function readActivitySummarySource(
     await import("../config/sessions/session-cold-storage-read.js");
   const { withSessionHistoryWorkerDatabase } =
     await import("../config/sessions/session-transcript-worker-runtime.js");
+  const { captureOpenClawStateWorkerContext } =
+    await import("../state/openclaw-state-worker-context.js");
+  const { prepareGatewaySessionStoreReadSourcesAsync } =
+    await import("./session-utils-store-sources.js");
+  const env = scope.env ?? process.env;
+  const state = captureOpenClawStateWorkerContext({ env });
+  const { request: sourceDiscovery } = await prepareGatewaySessionStoreReadSourcesAsync({
+    cfg: params.cfg ?? {},
+    currentSource: { agentId: options.agentId, path: scope.storePath },
+    env,
+    registryPath: state.admission.databasePath,
+  });
+  const assertCurrent = () => {
+    params.assertCurrent();
+    state.maintenanceScope?.assertAdmission();
+    state.admission.assertCurrent();
+  };
+  assertCurrent();
   return withSessionHistoryWorkerDatabase(options, async (owner) => {
     const read = async () => {
-      params.assertCurrent();
+      assertCurrent();
       const source = await owner.readActivitySummarySource({
+        history: {
+          stateDatabase: { path: state.admission.databasePath, environment: state.environment },
+          sourceDiscovery,
+        },
         scope,
         previous: params.previous,
         admission,
       });
-      params.assertCurrent();
+      assertCurrent();
       return source;
     };
     for (let retry = false; ; retry = true) {
       try {
         return await readRestoredSessionTranscript(scope, read, {
-          assertCurrent: params.assertCurrent,
+          assertCurrent,
         });
       } catch (error) {
         if (retry || !(error instanceof SessionTranscriptProjectionUnavailableError)) {
           throw error;
         }
-        params.assertCurrent();
+        assertCurrent();
         startSessionTranscriptIndexReconcile({
           ...options,
           preferredSessionId: resolved.sessionId,

@@ -1,6 +1,8 @@
+import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
 import type { SessionActivitySummary } from "./activity-summary.js";
 
 export type SessionActivitySummaryBatchInput = {
+  history?: Pick<PreparedSessionHistoryReadTarget, "stateDatabase" | "sourceDiscovery">;
   scope: {
     agentId?: string;
     sessionId: string;

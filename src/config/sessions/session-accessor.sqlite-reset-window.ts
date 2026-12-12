@@ -609,7 +609,7 @@ export function* iterateRecentVisibleMessagesByRole(
       );
       for (const row of iterateSqliteQuerySync(database.db, query)) {
         assertTranscriptNavigationValid(row.navigation_valid);
-        yield row.oversized ? undefined : parseActiveTranscriptMessageRow(row, projection).event;
+        yield row.oversized ? undefined : parseActiveTranscriptMessageRow(row, projection);
       }
     }
   }
