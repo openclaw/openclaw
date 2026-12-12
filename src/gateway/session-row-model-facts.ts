@@ -16,6 +16,7 @@ import {
 } from "../infra/agent-run-registry.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { normalizeSessionSearchLiteral } from "../shared/session-search-text.js";
 import { resolveActiveFallbackState } from "../status/fallback-notice-state.js";
@@ -46,7 +47,7 @@ export function prepareSessionRowModelSearch(
     rows: Iterable<
       Pick<
         Parameters<typeof readSessionRowModelFacts>[0],
-        "agentId" | "entry" | "preparedAcpMeta" | "preparedRuntimeOwnership"
+        "agentId" | "key" | "entry" | "preparedAcpMeta" | "preparedRuntimeOwnership"
       > & {
         storedEntry?: SessionEntry;
         materialized?: {
@@ -152,9 +153,13 @@ export function prepareSessionRowModelSearch(
       row.preparedRuntimeOwnership?.modelRef?.model,
     );
     runtime(row.preparedAcpMeta?.backend);
+    const acpRuntimeModel = readAcpRuntimeModel(row.key, row.preparedAcpMeta);
+    add(acpRuntimeModel);
     const source = row.materialized?.source;
     ref(source?.selectedModel?.provider, source?.selectedModel?.model);
-    ref(source?.rowModelIdentity.provider, source?.rowModelIdentity.model);
+    if (source?.selectedModel || source?.rowModelIdentity.model !== acpRuntimeModel) {
+      ref(source?.rowModelIdentity.provider, source?.rowModelIdentity.model);
+    }
     if (source) {
       runtime(source.thinkingProjection.agentRuntime.id);
       add(formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime));
@@ -289,6 +294,10 @@ export function prepareSessionRowModelSearch(
 
 const NO_ROW_MODEL_IDENTITY: { provider?: string; model?: string } = {};
 
+function readAcpRuntimeModel(key: string, acpMeta: SessionEntry["acp"] | null | undefined) {
+  return isAcpSessionKey(key) ? acpMeta?.runtimeOptions?.model?.trim() || undefined : undefined;
+}
+
 type SessionRowModelInputs = {
   cfg: OpenClawConfig;
   key: string;
@@ -343,6 +352,7 @@ export function readSessionRowModelFacts(
     agentId,
     rowContext,
     preparedRuntimeOwnership: params.preparedRuntimeOwnership,
+    acpOwned: isAcpSessionKey(key),
     allowPluginNormalization: !lightweight,
     manifestPlugins: metadataSnapshot === null ? [] : metadataSnapshot,
   });
@@ -354,9 +364,10 @@ export function readSessionRowModelFacts(
     preparedAcpMeta: params.preparedAcpMeta,
   };
   if (!selectedModel) {
+    const acpRuntimeModel = readAcpRuntimeModel(key, params.preparedAcpMeta);
     return {
       selectedModel,
-      rowModelIdentity: NO_ROW_MODEL_IDENTITY,
+      rowModelIdentity: acpRuntimeModel ? { model: acpRuntimeModel } : NO_ROW_MODEL_IDENTITY,
       thinkingProjection:
         purpose === "search"
           ? resolveGatewaySessionUnconfiguredRuntimeProjection(runtimeInput)

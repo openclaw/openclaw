@@ -15,6 +15,7 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { sessionActivityTimestamp } from "../shared/session-activity-timestamp.js";
 import { formatGoalSummary } from "../shared/session-goal-display.js";
@@ -97,6 +98,7 @@ export type SessionListFilterParams = {
   getTarget: SessionListTargetLookup;
   getModelFacts?: SessionListModelFactsLookup;
   modelSearchMayMatch?: (search: string) => boolean;
+  disclosesModel?: (provider: unknown, model: unknown) => boolean;
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
   opts: SessionsListParams;
   now: number;
@@ -386,7 +388,7 @@ export function filterSessionEntries(
           return false;
         }
         // Derived model aliases are not agent-key matches.
-        if (!searchAgentKey) {
+        if (!searchAgentKey && !isAcpSessionKey(storeKey)) {
           const subagentRun = getRowContext().subagentRuns.getSessionDisplayFacts(storeKey);
           // These are exactly the persisted inputs consumed by the identity resolver.
           const modelKey = JSON.stringify([
@@ -417,6 +419,7 @@ export function filterSessionEntries(
         }
         const source = expectDefined(params.getModelFacts, "prepared search row model facts")(key);
         if (!searchAgentKey) {
+          const acpRuntimeIdentity = !source.selectedModel && isAcpSessionKey(storeKey);
           const modelKey = JSON.stringify([
             "prepared",
             agentId,
@@ -424,9 +427,19 @@ export function filterSessionEntries(
             source.selectedModel?.model,
             source.rowModelIdentity.provider,
             source.rowModelIdentity.model,
+            acpRuntimeIdentity,
           ]);
           if (
-            matchesModelRefs(modelKey, () => [source.selectedModel ?? {}, source.rowModelIdentity])
+            matchesModelRefs(modelKey, () => [
+              source.selectedModel ?? {},
+              acpRuntimeIdentity &&
+              params.disclosesModel?.(
+                source.rowModelIdentity.provider,
+                source.rowModelIdentity.model,
+              ) === false
+                ? {}
+                : source.rowModelIdentity,
+            ])
           ) {
             return true;
           }

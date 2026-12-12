@@ -14,6 +14,7 @@ import {
 import type { ProviderNormalizeModelIdContext } from "../plugins/provider-runtime.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import * as searchCase from "../shared/search-case.js";
 import { formatGoalSummary } from "../shared/session-goal-display.js";
@@ -87,7 +88,7 @@ function searchFixture(
         cfg: params.cfg,
         modelCatalog: params.modelCatalog,
         rowContext,
-        rows: rows.map(([key]) => ({ ...targets.get(key)!, ...extraFacts?.(key) })),
+        rows: rows.map(([key]) => ({ key, ...targets.get(key)!, ...extraFacts?.(key) })),
       })(search),
     ...overrides,
   };
@@ -336,6 +337,57 @@ test("native models and prepared runtime labels outside the catalog retain their
   expect(policies).not.toHaveBeenCalled();
 });
 
+test("model search finds ACP children by their own model, not the native default or a hidden ACP model", () => {
+  const acpMeta = (model: string) => ({
+    backend: "acpx",
+    agent: "antigravity",
+    runtimeSessionName: model,
+    mode: "oneshot" as const,
+    state: "idle" as const,
+    lastActivityAt: now,
+    runtimeOptions: { model },
+  });
+  const rows: [string, SessionEntry][] = [
+    ["agent:main:subagent:native", { sessionId: "native", updatedAt: now }],
+    ["agent:main:acp:closed", { sessionId: "closed", updatedAt: now - 1 }],
+    ["agent:main:acp:child", { sessionId: "child", updatedAt: now - 2 }],
+    ["agent:main:bound", { sessionId: "bound", updatedAt: now - 3 }],
+    [
+      "agent:main:selected",
+      {
+        sessionId: "selected",
+        updatedAt: now - 4,
+        providerOverride: "anthropic",
+        modelOverride: "claude-sonnet-4",
+      },
+    ],
+  ];
+  const { params } = searchFixture(
+    rows,
+    { cfg: { agents: { defaults: { model: "openai/gpt-4.1" }, entries: { main: {} } } } },
+    (key) => ({
+      preparedAcpMeta:
+        key === "agent:main:acp:child"
+          ? acpMeta("acp-child-target")
+          : key === "agent:main:bound"
+            ? acpMeta("acp-bound-target")
+            : null,
+    }),
+  );
+  const search = (text: string) => {
+    params.opts = { search: text };
+    return searchKeys(params);
+  };
+  expect(search("gpt-4.1")).toEqual(["agent:main:subagent:native", "agent:main:bound"]);
+  expect(search("acp-child-target")).toEqual(["agent:main:acp:child"]);
+  expect(search("acp-bound-target")).toEqual([]);
+  expect(search("claude-sonnet-4")).toEqual(["agent:main:selected"]);
+  params.disclosesModel = () => false;
+  expect(search("acp-child-target")).toEqual([]);
+  expect(search("claude-sonnet-4")).toEqual(["agent:main:selected"]);
+  expect(search("gpt-4.1")).toEqual(["agent:main:subagent:native", "agent:main:bound"]);
+});
+
 // The original eager predicate is the oracle for query gates and per-call memo keys.
 function eagerSearchFields(params: SessionListFilterParams, key: string, entry: SessionEntry) {
   const target = params.getTarget(key)!;
@@ -381,18 +433,20 @@ function eagerSearchFields(params: SessionListFilterParams, key: string, entry: 
   );
   const source = params.getModelFacts!(key);
   if (!normalizeLowercaseStringOrEmpty(params.opts.search).startsWith("agent:")) {
-    modelFields(
-      resolveSessionModelIdentityRef(
-        params.cfg,
-        entry,
-        target.agentId,
-        rowContext.subagentRuns.getSessionDisplayFacts(storeKey)?.model,
-        {
-          allowPluginNormalization: false,
-          configuredDefaultModelByAgent: rowContext.configuredDefaultModelByAgent,
-        },
-      ) ?? {},
-    );
+    if (!isAcpSessionKey(storeKey)) {
+      modelFields(
+        resolveSessionModelIdentityRef(
+          params.cfg,
+          entry,
+          target.agentId,
+          rowContext.subagentRuns.getSessionDisplayFacts(storeKey)?.model,
+          {
+            allowPluginNormalization: false,
+            configuredDefaultModelByAgent: rowContext.configuredDefaultModelByAgent,
+          },
+        ) ?? {},
+      );
+    }
     modelFields(source.selectedModel ?? {});
     modelFields(source.rowModelIdentity);
   }
