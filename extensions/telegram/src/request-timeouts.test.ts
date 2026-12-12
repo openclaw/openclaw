@@ -22,6 +22,20 @@ describe("resolveTelegramRequestTimeoutMs", () => {
     expect(resolveTelegramRequestTimeoutMs("sendvideo", undefined, 8 * 1024 * MIB)).toBe(1_800_000);
   });
 
+  it("gives an explicitly proxied binary audio upload a bounded slow-link budget", () => {
+    expect(resolveTelegramRequestTimeoutMs("sendaudio", undefined, 10 * MIB, true)).toBe(175_000);
+    expect(resolveTelegramRequestTimeoutMs("sendaudio", undefined, 40 * MIB, true)).toBe(300_000);
+    expect(resolveTelegramRequestTimeoutMs("sendaudio", undefined, 1024 * MIB, true)).toBe(527_000);
+  });
+
+  it("does not extend direct audio, file IDs, small files, other media or polling", () => {
+    expect(resolveTelegramRequestTimeoutMs("sendaudio", undefined, 10 * MIB)).toBe(30_000);
+    expect(resolveTelegramRequestTimeoutMs("sendaudio", undefined, undefined, true)).toBe(30_000);
+    expect(resolveTelegramRequestTimeoutMs("sendaudio", undefined, 100_000, true)).toBe(30_000);
+    expect(resolveTelegramRequestTimeoutMs("senddocument", undefined, 10 * MIB, true)).toBe(30_000);
+    expect(resolveTelegramRequestTimeoutMs("getupdates", undefined, 10 * MIB, true)).toBe(45_000);
+  });
+
   it("ignores upload size for getUpdates and unusable sizes", () => {
     expect(resolveTelegramRequestTimeoutMs("getupdates", undefined, 100 * MIB)).toBe(45_000);
     expect(resolveTelegramRequestTimeoutMs("sendvideo", undefined, Number.NaN)).toBe(30_000);
