@@ -171,20 +171,15 @@ suite.define(() => {
         await composer.press("ArrowUp");
         const topbar = pane.locator(".chat-topbar-notices:visible");
         const notice = topbar.getByRole("alert");
-        await notice
-          .getByText(
-            "Some interface files could not be downloaded. Check your connection, then reload.",
-            { exact: true },
-          )
-          .waitFor();
+        await notice.getByText("Check your connection, then reload.", { exact: true }).waitFor();
         await instance.stopGateway();
         try {
           await waitForControlUiGatewayReconnecting(page);
           expect(await topbar.locator(".lazy-view-error").count()).toBe(0);
           const dismiss = notice.getByRole("button", { name: "Dismiss error", exact: true });
           expect(await dismiss.evaluate((button) => getComputedStyle(button).opacity)).toBe("1");
-          expect(await notice.locator(".app-toast__message").textContent()).toBe(
-            "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.",
+          expect(await notice.getByText(/Couldn’t load the full prompt/).textContent()).toBe(
+            "Couldn’t load the full prompt. Your draft is unchanged. Press the up arrow to try again.",
           );
           const recoveryBox = await notice.boundingBox();
           const bubbleBox = await pane.locator(".chat-group.user .chat-bubble").boundingBox();

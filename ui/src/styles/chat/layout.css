@@ -481,7 +481,7 @@ openclaw-pending-session-create {
   ~ :where(.sidebar-region__primary)
   :is(.chat-gutter-stack, .chat-main__conversation-column > .chat-topbar-notices),
 .sidebar-region__header:has(.chat-pane__connection)
-  > .chat-topbar-notices:has(.chat-error__actions) {
+  > .chat-topbar-notices:has(.callout--action) {
   padding-top: 38px;
 }
 
@@ -1677,12 +1677,13 @@ openclaw-chat-video-player {
   transform: none;
 }
 
-:not(.chat-gutter-header) > .chat-topbar-notices:has(.chat-error__actions),
-.chat-gutter-stack:has(.chat-error__actions) {
+:not(.chat-gutter-header) > .chat-topbar-notices:has(.callout--action),
+.chat-gutter-stack:has(.callout--action) {
   position: static;
   transform: none;
   flex: none;
   margin: 8px auto;
+  overflow-wrap: anywhere;
 }
 
 /* The tray is a .chat-queue; rows lead with the author's avatar, not a queue glyph. */

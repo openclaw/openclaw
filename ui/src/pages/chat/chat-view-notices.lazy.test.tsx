@@ -53,12 +53,12 @@ it("keeps request guidance visible and loading diagnostics separate during recov
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const message =
-    "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.";
+    "Couldn’t load the full prompt. Your draft is unchanged. Press the up arrow to try again.";
   const view = mountNotices({
     error: `${message} password=synthetic-summary-secret\nHidden request detail`,
     errorDetail: "Request detail with password=synthetic-request-secret",
   });
-  await waitForSolid(() => expect(view.getByText("Couldn’t load this panel.")).not.toBeNull());
+  await waitForSolid(() => expect(view.getByText("Couldn’t load this notice.")).not.toBeNull());
   const expected = "Chat details could not load\npassword=[redacted]";
   expect(view.getByLabelText("Error details").textContent).toBe(expected);
   expect(view.getByText(`${message} password=[redacted]`)).not.toBeNull();
@@ -69,11 +69,7 @@ it("keeps request guidance visible and loading diagnostics separate during recov
 
   view.getByRole("button", { name: "Retry" }).click();
   await waitForSolid(() =>
-    expect(
-      view.getByText(
-        "Some interface files could not be downloaded. Check your connection, then reload.",
-      ),
-    ).not.toBeNull(),
+    expect(view.getByText("Check your connection, then reload.")).not.toBeNull(),
   );
   expect(view.getByRole("button", { name: "Reload" })).not.toBeNull();
   notifyBrowserAuthRestored();
@@ -116,8 +112,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
     diskSpace,
     onDismissError: first,
   });
-  await waitForSolid(() => expect(view.container.querySelector(".app-toast")).not.toBeNull());
-  const card = view.container.querySelector<HTMLElement>(".app-toast")!;
+  const card = await waitForSolid(() => view.getByRole("alert"));
   const action = view.getByRole("button", { name: "Retry" });
   action.focus();
   const next: ChatViewNoticesProps = {
@@ -129,7 +124,7 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   view.publish(next);
   flush();
   expect(view.getByLabelText("Error details").textContent).toBe("Independent renderer failure");
-  expect(view.container.querySelector(".app-toast")).toBe(card);
+  expect(view.getByRole("alert")).toBe(card);
   expect(view.getByRole("button", { name: "Retry" })).toBe(action);
   expect(document.activeElement).toBe(action);
   card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -142,14 +137,15 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   const successor = vi.fn(() => view.publish({ diskSpace, onDismissError: first }));
   view.publish({ ...next, onDismissError: successor });
   flush();
-  expect(view.container.querySelector(".app-toast")).toBe(card);
+  expect(view.getByRole("alert")).toBe(card);
   expect(view.container.querySelector("details.lazy-view-error__details")).toBe(details);
   expect(details.open).toBe(true);
   view.getByRole("button", { name: "Dismiss error" }).click();
   flush();
-  expect(view.container.querySelector(".app-toast")).toBe(card);
+  expect(view.getByRole("alert")).toBe(card);
   expect(view.queryByRole("button", { name: "Dismiss error" })).toBeNull();
   expect(card.textContent).not.toContain(next.error);
+  expect(view.getByText("Couldn’t load this notice.")).not.toBeNull();
   expect(details.open).toBe(true);
   card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 

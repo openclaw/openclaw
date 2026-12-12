@@ -7,10 +7,10 @@ import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { formatUiErrorDetails, formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createToastDismissHandlers } from "../../lib/toast-dismiss-handlers.ts";
-import { ToastErrorFallback } from "../../lib/toast-host.tsx";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
@@ -71,29 +71,27 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
   function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
     const summary = createMemo(() => formatUiExternalText(props.error).split(/\r?\n/u, 1)[0]);
-    const guidance = () => (stale() ? t("lazyView.staleSubtitle") : t("lazyView.errorTitle"));
     const dismissal = {
       get onDismiss() {
         return summary() ? props.onDismissError : undefined;
       },
     };
-    const dismissHandlers = createToastDismissHandlers(dismissal);
     return (
-      <ToastErrorFallback
-        class="chat-error"
-        message={summary() || guidance()}
+      <InlineAlert
+        tone={stale() ? "warning" : "danger"}
+        role="alert"
+        title={summary() || (stale() ? t("chat.noticeLoadFailed") : undefined)}
         onDismiss={dismissal.onDismiss}
-        dismissHandlers={dismissHandlers}
         dismissLabel={t("chat.actions.dismissError")}
+        tabindex={dismissal.onDismiss ? -1 : undefined}
+        {...createToastDismissHandlers(dismissal)}
         action={
-          <button class="app-toast__action chat-error__actions" type="button" onClick={retry}>
+          <button class="btn btn--sm" type="button" onClick={retry}>
             {stale() ? t("common.reload") : t("common.retry")}
           </button>
         }
       >
-        <Show when={summary()}>
-          <span class="app-toast__description">{guidance()}</span>
-        </Show>
+        <span>{stale() ? t("chat.noticeReload") : t("chat.noticeLoadFailed")}</span>
         <ErrorDetails
           error={error()}
           label={t("chat.errorDetails")}
@@ -106,7 +104,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
             />
           }
         />
-      </ToastErrorFallback>
+      </InlineAlert>
     );
   }
 

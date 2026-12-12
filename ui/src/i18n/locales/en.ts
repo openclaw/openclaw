@@ -1479,6 +1479,8 @@ const startupEnglish = {
     },
     mentions: {},
     errorDetails: "Error details",
+    noticeLoadFailed: "Couldn’t load this notice.",
+    noticeReload: "Check your connection, then reload.",
     errorSummary: "Couldn’t complete this action. Try again.",
     errorReplyTitle: "Couldn’t finish this reply",
     historyUnavailableTitle: "Couldn’t load the full chat",
