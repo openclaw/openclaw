@@ -533,10 +533,13 @@ if (args[0] === 'pack') {
 });
 
 describe("package release conversion", () => {
-  const gitTargets = [true, false, "unreadable"] as const;
+  const gitTargets = [true, false, "unreadable", "blocked forwarding"] as const;
   it.each(gitTargets)("admits a Git target with release support %s", async (releaseAware) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     const target = await repository(false, ">=1", releaseAware !== false);
+    if (releaseAware === "blocked forwarding") {
+      await fs.mkdir(path.join(target.checkout, ".git", "openclaw-launcher"));
+    }
     if (releaseAware === "unreadable") {
       const { stdout } = await exec("git", [
         "-C",
@@ -561,6 +564,13 @@ describe("package release conversion", () => {
         node,
       });
       expect(outcome.status).toBe(releaseAware === true ? "pending" : "failed");
+      if (releaseAware === "blocked forwarding") {
+        expect(await readTrial()).toBeNull();
+        expect(
+          (await getUpdateRunAsync(run.runId))?.steps.find((s) => s.step === "outcome")?.detail,
+        ).toContain("openclaw-launcher");
+        return;
+      }
       if (releaseAware === true) {
         const trial = (await readTrial())!;
         expect(trial).toMatchObject({ phase: "pending", runId: run.runId });

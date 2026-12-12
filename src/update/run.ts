@@ -167,18 +167,13 @@ export async function prepareUpdate(params: {
       }
     }
     undoPinChannel = false;
-    if (checkout) {
-      const launcher = resolveLauncherPath(prefix);
-      const roots =
-        params.firstDevSwitch || checkout === serving.root ? [checkout] : [checkout, serving.root];
-      for (const root of roots) {
-        try {
-          await markForwarding(root, launcher, prefix);
-        } catch (error) {
-          console.warn(
-            `Could not forward the checkout to the selected release: ${formatErrorMessage(error)}`,
-          );
-        }
+    if (checkout && checkout !== serving.root) {
+      try {
+        await markForwarding(checkout, resolveLauncherPath(prefix), prefix);
+      } catch (error) {
+        console.warn(
+          `Could not forward the checkout to the selected release: ${formatErrorMessage(error)}`,
+        );
       }
     }
     const superseded = trial?.phase === "pending" ? trial.runId : undefined;
