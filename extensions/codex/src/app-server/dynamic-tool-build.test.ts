@@ -566,6 +566,18 @@ it.each(["searchable", "direct"] as const)(
   },
 );
 
+it("offers a supplied scribe its exact tool names on Codex", async () => {
+  params.toolsAllow = [];
+  params.exactToolGrant = { mode: "exact", allow: ["knowledge_status", "skills_read", "write"] };
+  mockTools(["knowledge_status", "skills_read", "write", "apply_patch"]);
+  const tools = await buildTools({ sandbox: null, nativeToolSurfaceEnabled: false });
+  expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+    "knowledge_status",
+    "skills_read",
+    "write",
+  ]);
+});
+
 it.each(["core policy", "Codex excludes", "turn allowlist"])(
   "denies real delegation via %s",
   async (policy) => {
