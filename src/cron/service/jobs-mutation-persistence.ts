@@ -110,7 +110,8 @@ export async function persistUpdatedJob(params: {
         const committedJob = findJobOrThrow(state, nextJob.id);
         const oldSource = previousJob.operatorSource?.source;
         const newSource = committedJob.operatorSource?.source;
-        const scheduleOnly =
+        const schedule = committedJob.schedule;
+        const cadenceOnly =
           !ownerChanged &&
           previousJob.trigger?.once &&
           ((previousJob.schedule.kind === "every" &&
@@ -119,7 +120,10 @@ export async function persistUpdatedJob(params: {
             patch.schedule.anchorMs === undefined) ||
             (previousJob.schedule.kind === "cron" &&
               patch?.schedule?.kind === "cron" &&
-              patch.schedule.expr !== previousJob.schedule.expr)) &&
+              schedule.kind === "cron" &&
+              schedule.expr !== previousJob.schedule.expr &&
+              schedule.tz === previousJob.schedule.tz &&
+              schedule.staggerMs === previousJob.schedule.staggerMs)) &&
           patch.state === undefined &&
           previousJob.state.runningScheduleChangeId === undefined &&
           // A browser save can attach the first source or reseal the same device for the new schedule.
@@ -135,7 +139,7 @@ export async function persistUpdatedJob(params: {
             resolveCronJobRunRevision(previousJob);
         noteActiveCronJobScheduleMutation(
           nextJob.id,
-          scheduleOnly ? committedJob.state.runningScheduleChangeId : undefined,
+          cadenceOnly ? committedJob.state.runningScheduleChangeId : undefined,
         );
       }
       try {
