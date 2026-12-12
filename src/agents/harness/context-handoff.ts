@@ -12,7 +12,7 @@ const TOOL_RESULT_STUB_CHARS = 4_000;
 const MAX_POINTER_IDS = 8;
 
 /**
- * One cap for every handoff: 8% of the target window in bytes, at most 256 KB (64 KB at
+ * One cap for every handoff: 8% of the target window in bytes, at most 64 KB (reached at
  * 200k tokens), narrowed by a configured active-transcript limit.
  */
 export function handoffMaxBytes(contextTokens: number, maxActiveTranscriptBytes?: number): number {

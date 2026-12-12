@@ -232,9 +232,9 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     return manager.appendMessageAsync(message);
   };
   const blue = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
-  await append("Discarded caption", saved.id);
+  await append("Opening caption", saved.id);
   await append(
-    "x".repeat(16_000) + "Partial caption",
+    "x".repeat(16_000) + "Oversized caption",
     (await saveMediaBuffer(blue, "image/png")).id,
   );
   await append("Missing callout", "missing.png");
@@ -284,14 +284,15 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   await recover();
   const retry = sent.at(-1);
   expect(retry?.promptContext?.forkInputImages?.map((image) => image.data)).toEqual([
-    blue.toString("base64"),
+    png.toString("base64"),
     png.toString("base64"),
   ]);
-  expect(retry?.prompt.includes("Discarded caption")).toBe(false);
+  expect(retry?.prompt.includes("Oversized caption")).toBe(false);
+  expect(retry?.prompt).toContain("Included 4 of 5 turns; 1 earlier omitted.");
   expect(retry?.prompt).toMatch(
-    /Partial caption\n\[Screenshot 2\][\s\S]*Missing callout\n\[Screenshot 3\][\s\S]*\[Screenshot 4\]/,
+    /Opening caption\n\[Screenshot 1\][\s\S]*Missing callout\n\[Screenshot 2\][\s\S]*\[Screenshot 3\]/,
   );
-  expect(retry?.promptContext?.appendContext).toContain("Attached screenshots in order: 2, 4.");
+  expect(retry?.promptContext?.appendContext).toContain("Attached screenshots in order: 1, 3.");
   await expect(recover({ sessionId, version: 1, state: "mixed" })).rejects.toThrow(
     "current Claude account cannot read",
   );
