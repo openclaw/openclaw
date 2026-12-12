@@ -131,17 +131,22 @@ export function UpdateRunView(props: {
   });
   // The restarting phase begins when the restart is scheduled, while the old Gateway still
   // serves. Only a connection that saw an earlier phase and never dropped proves it has not
-  // restarted yet; a fresh view or any disconnect keeps the neutral restart copy.
-  const sameGateway = createMemo<{ runId?: string; observed: boolean }>((previous) => {
-    const run = props.run;
-    if (!run || !props.connected) {
-      return { runId: run?.runId, observed: false };
-    }
-    const observed =
-      (run.status === "running" && PRE_RESTART_PHASES.has(run.phase)) ||
-      (previous?.runId === run.runId && previous.observed);
-    return { runId: run.runId, observed };
-  });
+  // restarted yet; a fresh view or any disconnect keeps the neutral restart copy for that run,
+  // even when the reconnect republishes progress recorded before the restart.
+  const sameGateway = createMemo<{ runId?: string; observed: boolean; dropped: boolean }>(
+    (previous) => {
+      const run = props.run;
+      const runId = run?.runId ?? previous?.runId;
+      const sameRun = previous !== undefined && previous.runId === runId;
+      const dropped = !props.connected || (sameRun && previous.dropped);
+      const observed =
+        !dropped &&
+        run !== null &&
+        ((run.status === "running" && PRE_RESTART_PHASES.has(run.phase)) ||
+          (sameRun && previous.observed));
+      return { runId, observed, dropped };
+    },
+  );
   const waitingToRestart = () =>
     sameGateway().observed && props.run?.status === "running" && props.run.phase === "restarting";
   let details: HTMLPreElement | undefined;
