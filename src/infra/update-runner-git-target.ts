@@ -36,7 +36,7 @@ import {
 } from "./update-runner-git-commands.js";
 import { runGitCandidatePreflight } from "./update-runner-git-preflight.js";
 import { readGitTargetSchemaVersions } from "./update-runner-git-schema.js";
-import { runClassifiedGitStep, runGitConfigReadStep } from "./update-runner-git-steps.js";
+import { runClassifiedGitStep, runGitMetadataStep } from "./update-runner-git-steps.js";
 import type { CommandRunner, RunStepOptions, UpdateRunnerOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
@@ -421,18 +421,19 @@ export async function readGitReleaseSource(params: {
     cwd: root,
   });
   const { tag } = params;
-  const listed = await runStep(step("git-remote", "remote"));
-  if (isFailedUpdateStep(listed)) {
-    return null;
-  }
-  const tracked = await runGitConfigReadStep(
-    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
+  const remotes = await runGitMetadataStep(step("git-remote", "remote"), (result, stdout) =>
+    isFailedUpdateStep(result) ? null : normalizeStringEntries(stdout.split("\n")),
   );
-  if (isFailedUpdateStep(tracked)) {
+  if (!remotes) {
     return null;
   }
-  const remotes = normalizeStringEntries((listed.stdoutTail ?? "").split("\n"));
-  const preferred = tracked.stdoutTail?.trim();
+  const preferred = await runGitMetadataStep(
+    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
+    (result, stdout) => (isFailedUpdateStep(result) ? null : stdout.trim()),
+  );
+  if (preferred === null) {
+    return null;
+  }
   const remote =
     preferred && remotes.includes(preferred)
       ? preferred
@@ -445,7 +446,7 @@ export async function readGitReleaseSource(params: {
     return { root, remotes, remote };
   }
   const ref = `refs/tags/${tag}`;
-  const advertised = await runStep(
+  const revision = await runGitMetadataStep(
     step(
       "git-resolve-target",
       "ls-remote",
@@ -456,9 +457,10 @@ export async function readGitReleaseSource(params: {
       ref,
       `${ref}^{}`,
     ),
+    (result, stdout) =>
+      isFailedUpdateStep(result) ? undefined : readRemoteTagRevisions(stdout)?.get(tag),
   );
-  const revision = readRemoteTagRevisions(advertised.stdoutTail ?? "")?.get(tag);
-  return !isFailedUpdateStep(advertised) && revision ? { root, remotes, remote, revision } : null;
+  return revision ? { root, remotes, remote, revision } : null;
 }
 
 export async function fetchGitUpdateTarget(params: {
@@ -575,20 +577,7 @@ export async function fetchGitUpdateTarget(params: {
       let interrupted = false;
       const advertised = await readGitRemoteFetchRefs(async (...args) => {
         const options = createGitStepFactory(source!.root, workStep)("git-resolve-target", ...args);
-        let stdout = "";
-        // Parse complete bounded metadata; the step's stdoutTail is only a diagnostic log.
-        const metadataStep = {
-          ...options,
-          runCommand: async (...command: Parameters<CommandRunner>) => {
-            const response = await options.runCommand(command[0], {
-              ...command[1],
-              terminateOnOutputLimit: true,
-            });
-            stdout = response.stdout;
-            return response;
-          },
-        };
-        const classify = (inspection: UpdateStepResult) => {
+        return runGitMetadataStep(options, (inspection, stdout) => {
           interrupted ||=
             inspection.termination === "signal" ||
             inspection.exitCode === 130 ||
@@ -603,10 +592,7 @@ export async function fetchGitUpdateTarget(params: {
             return null;
           }
           return stdout;
-        };
-        return args[0] === "config"
-          ? runGitConfigReadStep(metadataStep, classify)
-          : runClassifiedGitStep(metadataStep, classify);
+        });
       }, remote);
       if (interrupted) {
         return result(false);
@@ -648,8 +634,9 @@ export async function fetchGitUpdateTarget(params: {
     : undefined;
   const readGit = async (...args: string[]) => {
     const options = step("git-config-update-upstream", ...args);
-    const probe = await (args[0] === "config" ? runGitConfigReadStep(options) : runStep(options));
-    return !isFailedUpdateStep(probe) ? (probe.stdoutTail?.trim() ?? "") : null;
+    return runGitMetadataStep(options, (probe, stdout) =>
+      !isFailedUpdateStep(probe) ? stdout.trim() : null,
+    );
   };
   devSource =
     channel !== "dev" || devTarget?.mode === "detached"
@@ -677,15 +664,18 @@ export async function fetchGitUpdateTarget(params: {
             ? remotes.filter((candidate) => candidate === "origin")
             : remotes;
   const fetchConfigKey = `remote.${devSource?.remote}.fetch`;
-  const exclusions = devSource
-    ? await runGitConfigReadStep(
+  const negatives = devSource
+    ? await runGitMetadataStep(
         step("git-config-update-upstream", "config", "--get-all", fetchConfigKey),
+        (result, stdout) =>
+          isFailedUpdateStep(result)
+            ? null
+            : stdout.split("\n").filter((ref) => ref.startsWith("^")),
       )
-    : undefined;
-  if (exclusions && isFailedUpdateStep(exclusions)) {
+    : [];
+  if (!negatives) {
     return result(false);
   }
-  const negatives = (exclusions?.stdoutTail ?? "").split("\n").filter((ref) => ref.startsWith("^"));
   for (const fetchRemote of fetchRemotes) {
     if (fetchRemote === ".") {
       continue;

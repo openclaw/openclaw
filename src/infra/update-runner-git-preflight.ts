@@ -47,6 +47,7 @@ import {
   resolveExplicitGitPreflightTarget,
   runClassifiedGitStep,
   runGitCleanCheckStep,
+  runGitMetadataStep,
 } from "./update-runner-git-steps.js";
 import type { CommandRunner, UpdateRunResult, UpdateRunnerOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
@@ -418,8 +419,9 @@ export async function runGitCandidatePreflight(params: {
       localDevBranchSha = localMainStep.stdoutTail?.trim().split(" ")[0];
     }
     const readGit = async (...args: string[]) => {
-      const result = await runStep(step("upstream-check", ...args));
-      return !isFailedUpdateStep(result) ? result.stdoutTail?.trim() || null : null;
+      return runGitMetadataStep(step("upstream-check", ...args), (result, stdout) =>
+        !isFailedUpdateStep(result) ? stdout.trim() || null : null,
+      );
     };
     const source = params.devSource;
     if (!source || (source.remote !== "." && !params.refreshedRemotes.includes(source.remote))) {

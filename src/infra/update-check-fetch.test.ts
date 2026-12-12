@@ -2,13 +2,16 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { resolveUpdateAvailability } from "../commands/status.update.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import * as gitExecution from "./git-exec.js";
 import { checkUpdateStatus } from "./update-check.js";
 import { readGitRemoteFetchRefs } from "./update-git-metadata.js";
 import { withUpdateInstallStatus } from "./update-install-status.js";
+
+afterEach(() => vi.restoreAllMocks());
 
 async function git(root: string, ...args: string[]) {
   const result = await runCommandWithTimeout(["git", "-C", root, ...args], { timeoutMs: 5000 });
@@ -134,6 +137,29 @@ async function objectStorageKiB(root: string) {
     0,
   );
 }
+
+it.each(["stdoutTruncatedBytes", "stderrTruncatedBytes"] as const)(
+  "does not select or fetch a fallback after incomplete status metadata (%s)",
+  (field) =>
+    withRemote(async (source, receiver) => {
+      await git(source, "clone", source, receiver);
+      const execute = gitExecution.executeGitCommand;
+      let fetches = 0;
+      vi.spyOn(gitExecution, "executeGitCommand").mockImplementation(async (...args) => {
+        if (args[1][0] === "fetch") fetches++;
+        const result = await execute(...args);
+        return args[1].includes("branch.main.remote") ? { ...result, [field]: 1 } : result;
+      });
+      const before = await git(receiver, "show-ref");
+      expect((await inspect(receiver)).git).toMatchObject({
+        error: expect.stringContaining("incomplete metadata"),
+        upstream: null,
+        fetchOk: null,
+      });
+      expect(fetches).toBe(0);
+      expect(await git(receiver, "show-ref")).toBe(before);
+    })(),
+);
 
 it(
   "refreshes a shallow detached Dev checkout without importing unrelated objects or tags",

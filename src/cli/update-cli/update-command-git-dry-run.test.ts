@@ -48,6 +48,8 @@ it.each([
   { stdout: path.resolve("checkout/.git"), signal: "SIGTERM" as const },
   { stdout: path.resolve("checkout/.git"), termination: "timeout" as const },
   { stdout: path.resolve("checkout/.git"), outputLimitExceeded: true },
+  { stdout: path.resolve("checkout/.git"), stdoutTruncatedBytes: 1 },
+  { stdout: path.resolve("checkout/.git"), stderrTruncatedBytes: 1 },
 ])("refuses an incomplete common-directory observation (%j)", async (result) => {
   await expect(
     resolveGitReleaseCheckout("/release", "/fallback", 1000, async () =>
@@ -644,11 +646,23 @@ it.each([
       expect(printed).not.toMatch(/confirmation|would be required/iu);
       if (opts.sha) {
         expect(printed).toContain(`Target commit: ${releasedSha}`);
-        expect(printed).toContain(`Prepare Git release at commit ${releasedSha} (build/doctor)`);
+        const action = `Use Git commit ${releasedSha}; build and run doctor only if a new core release is needed`;
+        expect(printed).toContain(action);
         expect(printed).not.toContain("fetch/rebase");
         expect(output.mock.calls[0]?.[0]).toMatchObject({
           actions: expect.arrayContaining([
-            `Prepare Git release at commit ${releasedSha} (build/doctor)`,
+            action,
+            "Run plugin update sync even if the current core is retained",
+            "Skip restart (because --no-restart is set)",
+          ]),
+        });
+        await previewUpdateCommand({
+          ...preview,
+          prepared: { ...preview.prepared, shouldRestart: true },
+        });
+        expect(output.mock.calls.at(-1)?.[0]).toMatchObject({
+          actions: expect.arrayContaining([
+            "Restart the running Gateway only if core preparation or plugin maintenance requests it",
           ]),
         });
       }

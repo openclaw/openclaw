@@ -13,7 +13,12 @@ export type CommandRunner = (
   options: CommandOptions,
 ) => Promise<
   Pick<SpawnResult, "stdout" | "stderr" | "code" | "outputLimitExceeded"> &
-    Partial<Pick<SpawnResult, "signal" | "killed" | "termination">>
+    Partial<
+      Pick<
+        SpawnResult,
+        "signal" | "killed" | "termination" | "stdoutTruncatedBytes" | "stderrTruncatedBytes"
+      >
+    >
 >;
 
 export type UpdateStepInfo = {

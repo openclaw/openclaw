@@ -184,7 +184,7 @@ export async function previewUpdateCommand(params: {
       actions.push(
         opts.sha
           ? gitTarget?.sha
-            ? `Prepare Git release at commit ${gitTarget.sha} (build/doctor)`
+            ? `Use Git commit ${gitTarget.sha}; build and run doctor only if a new core release is needed`
             : "Resolve the requested Git commit before preparing the release"
           : preflight.releaseTag
             ? `Select Git release ${preflight.releaseTag}`
@@ -211,14 +211,18 @@ export async function previewUpdateCommand(params: {
     }
     if (!currentRelease && !gitDowngrade) {
       actions.push(
-        "Run plugin update sync after core update",
+        opts.sha
+          ? "Run plugin update sync even if the current core is retained"
+          : "Run plugin update sync after core update",
         "Refresh shell completion cache (if needed)",
       );
     }
     if (!gitDowngrade) {
-      const restartAction = currentRelease
-        ? "Restart the running Gateway only if plugins change"
-        : "Restart gateway service and run doctor checks";
+      const restartAction = opts.sha
+        ? "Restart the running Gateway only if core preparation or plugin maintenance requests it"
+        : currentRelease
+          ? "Restart the running Gateway only if plugins change"
+          : "Restart gateway service and run doctor checks";
       actions.push(
         prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
       );

@@ -3,6 +3,8 @@ import path from "node:path";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { ignoreMissingPath } from "./errno.js";
 import { normalizeGitPathForFilesystem } from "./git-exec.js";
+import { gitCommandName } from "./git-network-retry.js";
+import { assertCompleteGitMetadata } from "./update-git-metadata.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import { reportUpdateStepCompletion, runStep } from "./update-runner-command.js";
 import {
@@ -13,6 +15,30 @@ import {
 } from "./update-runner-git-commands.js";
 import type { RunStepOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
+
+/** Preserve full bounded machine output locally; history and progress retain diagnostic tails. */
+export function runGitMetadataStep<T>(
+  options: RunStepOptions,
+  classify: (result: UpdateStepResult, stdout: string) => T,
+): Promise<T> {
+  let stdout = "";
+  const metadata = {
+    ...options,
+    runCommand: async (...args: Parameters<RunStepOptions["runCommand"]>) => {
+      const result = await options.runCommand(args[0], {
+        ...args[1],
+        terminateOnOutputLimit: true,
+      });
+      assertCompleteGitMetadata(result);
+      stdout = result.stdout;
+      return result;
+    },
+  };
+  const project = (result: UpdateStepResult) => classify(result, stdout);
+  return gitCommandName(options.argv.slice(1)) === "config"
+    ? runGitConfigReadStep(metadata, project)
+    : runClassifiedGitStep(metadata, project);
+}
 
 export function isInterruptedGitStep(step: UpdateStepResult): boolean {
   return (
@@ -29,12 +55,15 @@ export function isInterruptedGitStep(step: UpdateStepResult): boolean {
 export async function abortGitPreflightRebase(
   options: RunStepOptions,
 ): Promise<UpdateStepResult | null> {
-  const state = await runStep({
-    ...options,
-    name: "preflight-rebase-state",
-    argv: ["git", "-C", options.cwd, "rev-parse", "--absolute-git-dir"],
-  });
-  const gitDir = state.stdoutTail?.trim();
+  const { state, stdout } = await runGitMetadataStep(
+    {
+      ...options,
+      name: "preflight-rebase-state",
+      argv: ["git", "-C", options.cwd, "rev-parse", "--absolute-git-dir"],
+    },
+    (state, stdout) => ({ state, stdout }),
+  );
+  const gitDir = stdout.trim();
   if (isFailedUpdateStep(state) || !gitDir) {
     return state;
   }
@@ -70,11 +99,12 @@ export async function resolveExplicitGitPreflightTarget(params: {
     }
     const tagFetchRef = resolveTagFetchRef(candidate);
     if (tagFetchRef) {
-      const remoteStep = await runStep(step("git-remote", "remote"));
-      if (isFailedUpdateStep(remoteStep)) {
+      const remotes = await runGitMetadataStep(step("git-remote", "remote"), (result, stdout) =>
+        isFailedUpdateStep(result) ? null : normalizeStringEntries(stdout.split("\n")),
+      );
+      if (!remotes) {
         return null;
       }
-      const remotes = normalizeStringEntries((remoteStep.stdoutTail ?? "").split("\n"));
       let fetchedTag = false;
       for (const remote of remotes) {
         const options = workStep(
@@ -127,13 +157,39 @@ export async function runClassifiedGitStep<T>(
   options: RunStepOptions,
   classify: (result: UpdateStepResult) => T,
 ): Promise<T> {
-  const result = await runStep({
-    ...options,
-    progress: { ...options.progress, onStepComplete: undefined },
-  });
-  const classified = classify(result);
+  let completed: Parameters<typeof reportUpdateStepCompletion>[1] | undefined;
+  let result: UpdateStepResult | undefined;
+  let classified: T;
+  try {
+    result = await runStep({
+      ...options,
+      progress: {
+        ...options.progress,
+        onStepComplete: (step) => {
+          completed = step;
+        },
+      },
+    });
+    classified = classify(result);
+  } catch (error) {
+    // Command and classification failures still owe the completion already recorded by runStep.
+    if (completed) {
+      await reportUpdateStepCompletion(
+        options.progress,
+        result
+          ? {
+              ...result,
+              index: options.stepIndex,
+              total: options.totalSteps,
+            }
+          : completed,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
   await reportUpdateStepCompletion(options.progress, {
-    ...result,
+    ...result!,
     index: options.stepIndex,
     total: options.totalSteps,
   });

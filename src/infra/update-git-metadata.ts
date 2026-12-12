@@ -2,6 +2,7 @@ import path from "node:path";
 import hostedGitInfo from "hosted-git-info";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { executeGitCommand } from "./git-exec.js";
 import { DEV_BRANCH } from "./update-channels.js";
 import { isFullGitObjectId } from "./update-dev-target.js";
@@ -21,6 +22,33 @@ const DEV_COMMIT_LIMIT = 5;
 const DEV_COMMIT_SUBJECT_MAX_LENGTH = 120;
 const DEV_COMMIT_LOG_MAX_OUTPUT_BYTES = 8 * 1024;
 
+/** Machine-readable Git data cannot be recovered from a diagnostic tail or partial command. */
+export function assertCompleteGitMetadata(
+  result: Pick<
+    Awaited<ReturnType<CommandRunner>>,
+    | "outputLimitExceeded"
+    | "stdoutTruncatedBytes"
+    | "stderrTruncatedBytes"
+    | "killed"
+    | "signal"
+    | "termination"
+  >,
+) {
+  if (
+    result.outputLimitExceeded ||
+    result.stdoutTruncatedBytes ||
+    result.stderrTruncatedBytes ||
+    result.killed ||
+    result.signal ||
+    (result.termination && result.termination !== "exit")
+  ) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git returned incomplete metadata. Check repository access and retry the update.",
+    );
+  }
+}
+
 /** The checkout a release is a worktree of. */
 export async function resolveGitReleaseCheckout(
   release: string,
@@ -32,16 +60,9 @@ export async function resolveGitReleaseCheckout(
     ["git", "-C", release, "rev-parse", "--path-format=absolute", "--git-common-dir"],
     { timeoutMs, terminateOnOutputLimit: true },
   );
+  assertCompleteGitMetadata(res);
   const commonDir = res.stdout.trim();
-  if (
-    res.code !== 0 ||
-    res.killed ||
-    res.signal ||
-    res.outputLimitExceeded ||
-    (res.termination && res.termination !== "exit") ||
-    !commonDir ||
-    !path.isAbsolute(commonDir)
-  ) {
+  if (res.code !== 0 || !commonDir || !path.isAbsolute(commonDir)) {
     throw new UpdatePreMutationError(
       "git-target-lookup-failed",
       "Git could not inspect the release checkout's common directory. Check repository access and retry the update.",
@@ -70,7 +91,7 @@ export async function readGitUpdateFetchTarget(
     fetchRemote: boolean;
   },
 ): Promise<GitUpdateFetchTarget | null> {
-  const [remote, mergeRefs] = await Promise.all([
+  const [remote, mergeRefs] = await settleCurrentReadPreparations([
     readGit("config", "--get", `branch.${branch}.remote`),
     readGit("config", "--get-all", `branch.${branch}.merge`),
   ]);
@@ -260,7 +281,9 @@ export async function readGitRefFetchTarget(
   const revisions = resolved
     ? [resolved]
     : (
-        await Promise.all(spellings.map((ref) => readGit("check-ref-format", "--normalize", ref)))
+        await settleCurrentReadPreparations(
+          spellings.map((ref) => readGit("check-ref-format", "--normalize", ref)),
+        )
       ).filter((ref): ref is string => Boolean(ref));
   const refspecs =
     (await readGit("config", "--get-regexp", "^remote\\..*\\.fetch$"))?.split("\n") ?? [];
