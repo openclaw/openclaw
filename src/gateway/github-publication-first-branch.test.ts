@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { readRegistryWorktrees } from "../agents/worktrees/registry-read.js";
 import { deleteRegistryWorktree } from "../agents/worktrees/registry.js";
+import { buildGroupDisplayName } from "../config/sessions/group-display.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -294,10 +295,18 @@ describe("first publication of a generated fallback branch", () => {
   });
 
   it("never names a branch from a chat subject, channel or space", async () => {
+    // As group ingress projects it: the group's name also becomes the session's displayName.
+    const group = { subject: "Private deal room", space: "acme-internal" };
     const f = await fallbackSession({
-      subject: "Private deal room",
-      groupChannel: "engineering-private",
-      space: "acme-internal",
+      ...group,
+      chatType: "group",
+      groupId: "deal-room",
+      displayName: buildGroupDisplayName({
+        provider: "slack",
+        ...group,
+        id: "deal-room",
+        key: SESSION_KEY,
+      }),
     });
 
     expect(await f.publish("unnamed")).toMatchObject({ status: "published", branch: FALLBACK });

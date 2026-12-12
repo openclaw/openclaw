@@ -30,7 +30,14 @@ export function readableFirstPublicationBranch(
   if (entry?.incognito || !isFallbackWorktreeBranch(worktree)) {
     return undefined;
   }
-  const slug = sessionBranchSlug(entry?.label?.trim() || entry?.displayName?.trim());
+  // Chat-group ingress writes the subject, channel or space into displayName; a group session's
+  // displayName is therefore never a generated title.
+  const groupNamed = Boolean(
+    entry?.groupId || entry?.subject || entry?.groupChannel || entry?.space,
+  );
+  const slug = sessionBranchSlug(
+    entry?.label?.trim() || (groupNamed ? undefined : entry?.displayName?.trim()),
+  );
   return slug && !isCrustaceanSlug(slug)
     ? `openclaw/${appendWorktreeIdSuffix(slug, worktree.id)}`
     : undefined;
