@@ -109,6 +109,7 @@ export async function resolveAgentRunSessionTarget(
     recognizedCompatibilitySessionKey ??
     (params.missingSessionKey === "create" ? plainCompatibilitySessionKey : undefined);
   const activeMarker = hasCompleteTypedTarget ? undefined : legacyMarker;
+  const candidateMarkerKey = targetSessionKey ?? suppliedSessionKey;
   const markerSource =
     activeMarker && !detached
       ? captureSessionActorStorageOwner(activeMarker, { assertCurrent() {}, authorize() {} })
@@ -120,6 +121,9 @@ export async function resolveAgentRunSessionTarget(
         : await readSessionEntrySummariesInWorker({
             agentId: activeMarker.agentId,
             storePath: activeMarker.storePath,
+            sessionId: activeMarker.sessionId,
+            sessionKeys: candidateMarkerKey ? [candidateMarkerKey] : undefined,
+            fields: [],
           })
       : [];
   const markerMatches = activeMarker
@@ -215,7 +219,6 @@ export async function resolveAgentRunSessionTarget(
   const sessionKey = preliminarySessionKey ?? storedSessionKey ?? createdSessionKey;
   const suppliedKeyAgentId = parseAgentSessionKey(suppliedSessionKey)?.agentId;
   const targetKeyAgentId = parseAgentSessionKey(targetSessionKey)?.agentId;
-  const candidateMarkerKey = targetSessionKey ?? suppliedSessionKey;
   const candidateMarkerEntry = candidateMarkerKey
     ? markerEntries.find(({ sessionKey: candidateKey }) => candidateKey === candidateMarkerKey)
         ?.entry

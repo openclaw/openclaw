@@ -1,3 +1,18 @@
+// Bodies that OpenAI and Google return when a model they list cannot serve a chat request.
+const LISTED_MODEL_CHAT_REJECTION_RE =
+  /\bmodel\b[^\r\n,;]{0,120}\bdoes not exist\b|not supported with the Responses API|not supported for generateContent|response modalities|bidiGenerateContent|not allowed to sample/i;
+
+/**
+ * A deterministic 400, 403 or 404 that says the model cannot serve this chat request. Only
+ * meaningful for a model in the credential's current listing; otherwise the model is missing.
+ */
+export function isListedModelChatRejection(status: number | undefined, message: string): boolean {
+  return (
+    (status === 400 || status === 403 || status === 404) &&
+    LISTED_MODEL_CHAT_REJECTION_RE.test(message)
+  );
+}
+
 /**
  * Probe and fallback code uses these string checks to distinguish missing or
  * deprecated model ids from generic provider/runtime failures.
@@ -9,8 +24,10 @@ export function isModelNotFoundErrorMessage(raw: string): boolean {
     /\brouter not found\b/i.test(msg) ||
     /unknown model/i.test(msg) ||
     /\bmodel\b[^\r\n]{0,120}?\b(?:was|is|has been) retired\b/i.test(msg) ||
-    // Ollama's retirement response names the model id without the word "model".
-    /\b[a-z0-9][a-z0-9._:/-]* was retired at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4} [a-z]+ \(ref:/i.test(
+    // Ollama's retirement response names the model id without the word "model". Find the
+    // fixed suffix first, then look back over the id, so a long id-like run is not rescanned
+    // from each of its positions.
+    /(?= was retired at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4} [a-z]+ \(ref:)(?<=\b[a-z0-9][a-z0-9._:/-]*)/i.test(
       msg,
     ) ||
     // "Not available" alone also describes outages; require missing-model evidence.

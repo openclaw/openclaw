@@ -3,40 +3,93 @@ import { createMemo, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
-import type { MenuEntry } from "../../../components/solid/menu.tsx";
-import { SwitchIndicator } from "../../../components/solid/switch.tsx";
+import type { MenuEntry, MenuHandle } from "../../../components/solid/menu.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import { type RealtimeTalkDeviceIssue, realtimeTalkDeviceIssueMessage } from "../talk/input.ts";
+import { voiceApiKeyMessage } from "../voice-api-key-notice.tsx";
+
+export type MicrophoneMenuActions = { items: () => MenuEntry[]; select: (id: string) => void };
 
 export function MicrophoneMenu(props: {
   picker: MicrophonePickerProps;
   renderItems: (items: () => readonly MenuEntry[]) => JSX.Element;
-  onReady: (items: (() => MenuEntry[]) | undefined) => void;
-  onDevicePointer: (pointer: boolean) => void;
+  readTrigger?: () => {
+    host: HTMLDivElement;
+    handle?: MenuHandle;
+    openingFocus?: "first" | "last";
+  };
+  onReady: (actions: MicrophoneMenuActions | undefined) => void;
 }) {
+  let pointerDeviceSelection = false;
   const items = createMemo(
     () => {
-      const capabilities = [
-        {
-          key: "realtime",
-          label: t("chat.composer.realtimeTalkCapability"),
-          status: props.picker.realtimeStatus,
-          unavailableReason: t("chat.composer.realtimeTalkProviderUnavailable"),
-          onOpenSettings: props.picker.onOpenTalkSettings,
+      const keyed = props.picker.apiKeyProviders ?? {};
+      const splitMissing = props.picker.splitTalkMissing;
+      const talkUnavailableReason =
+        splitMissing === "both"
+          ? t("chat.composer.splitTalkProvidersUnavailable")
+          : splitMissing === "speech"
+            ? t("chat.composer.splitTalkSpeechUnavailable")
+            : splitMissing === "transcription"
+              ? t("chat.composer.dictationProviderUnavailableShort")
+              : t("chat.composer.realtimeTalkProviderUnavailable");
+      const capabilityRow = (
+        key: "realtime" | "dictation",
+        status: MicrophonePickerProps["realtimeStatus"],
+        provider: string | undefined,
+        fallback: {
+          label: string;
+          unavailableReason: string;
+          canConfigure: boolean;
         },
-        {
-          key: "dictation",
+      ) =>
+        // A sign-in without voice names its fix: that provider's API key.
+        provider && props.picker.onConfigureApiKey && status === "unavailable"
+          ? {
+              key,
+              status,
+              label: voiceApiKeyMessage(key === "realtime" ? "talk" : "dictation", provider),
+              unavailableReason: undefined,
+              canConfigure: true,
+              provider,
+            }
+          : { key, status, ...fallback, provider: undefined };
+      let capabilities = [
+        capabilityRow(
+          "realtime",
+          props.picker.realtimeStatus,
+          splitMissing === "both" ? undefined : (keyed.talk ?? keyed.speech),
+          {
+            label: t("chat.composer.realtimeTalkCapability"),
+            unavailableReason: talkUnavailableReason,
+            canConfigure: Boolean(props.picker.onOpenTalkSettings),
+          },
+        ),
+        capabilityRow("dictation", props.picker.dictationStatus, keyed.dictation, {
           label: t("chat.composer.dictationCapability"),
-          status: props.picker.dictationStatus,
           unavailableReason: t("chat.composer.dictationProviderUnavailableShort"),
-          onOpenSettings: props.picker.onOpenDictationSettings,
-        },
+          canConfigure: Boolean(props.picker.onOpenDictationSettings),
+        }),
       ].filter(
         (capability) =>
           capability.status !== "ready" &&
           (capability.key !== "realtime" || props.picker.showRealtimeCapability !== false),
       );
+      // Talk and dictation missing the same key read as one fix, not two.
+      if (
+        capabilities.length === 2 &&
+        !keyed.speech &&
+        capabilities[0]!.provider &&
+        capabilities[0]!.provider === capabilities[1]!.provider
+      ) {
+        capabilities = [
+          {
+            ...capabilities[1]!,
+            label: voiceApiKeyMessage("voice", capabilities[1]!.provider),
+          },
+        ];
+      }
       const entries: MenuEntry[] = [
         {
           kind: "content",
@@ -98,7 +151,7 @@ export function MicrophoneMenu(props: {
               "data-chat-talk-device": "",
               value: option.deviceId,
               onClick: (event) => {
-                props.onDevicePointer(event.detail > 0);
+                pointerDeviceSelection = event.detail > 0;
               },
             },
             icon: (
@@ -131,8 +184,15 @@ export function MicrophoneMenu(props: {
       // Sections meet at a divider; rows inside a section never draw their own.
       const separator = (id: string) =>
         entries.push({ kind: "content", id, content: <div role="separator" /> });
-      if (capabilities.length > 0) {
+      if (capabilities.length > 0 || props.picker.onStartTalk) {
         separator("capabilities-separator");
+      }
+      if (props.picker.onStartTalk) {
+        entries.push({
+          id: "start-talk",
+          label: t("chat.composer.realtimeTalkCapability"),
+          icon: <Icon name="audioLines" />,
+        });
       }
       for (const capability of capabilities) {
         const detail =
@@ -142,15 +202,19 @@ export function MicrophoneMenu(props: {
               ? t("chat.composer.talkCapabilityUnknown")
               : capability.unavailableReason;
         entries.push({
-          id: `capability:${capability.key}`,
+          id: capability.provider
+            ? capability.key === "realtime" && keyed.speech
+              ? "speech-api-key"
+              : `api-key:${capability.provider}`
+            : `capability:${capability.key}`,
           label: [
             capability.label,
             detail,
-            capability.onOpenSettings ? t("chat.composer.configureCapability") : null,
+            capability.canConfigure ? t("chat.composer.configureCapability") : null,
           ]
             .filter(Boolean)
             .join(" "),
-          disabled: !capability.onOpenSettings,
+          disabled: !capability.canConfigure,
           class: "chat-talk-input-picker__capability",
           attributes: {
             "data-chat-talk-capability": capability.key,
@@ -167,10 +231,10 @@ export function MicrophoneMenu(props: {
                 ) : null}
                 <span>{capability.label}</span>
               </strong>
-              <span>{detail}</span>
+              {detail && <span>{detail}</span>}
             </span>
           ),
-          details: capability.onOpenSettings ? (
+          details: capability.canConfigure ? (
             <span class="chat-talk-input-picker__settings">
               <span aria-hidden="true">
                 <Icon name="settings" />
@@ -180,25 +244,50 @@ export function MicrophoneMenu(props: {
           ) : undefined,
         });
       }
-      if (props.picker.onHoldToDictateChange) {
-        separator("preferences-separator");
-        entries.push({
-          id: "hold-to-dictate",
-          label: t("chat.composer.holdToDictate"),
-          type: "checkbox",
-          checked: props.picker.holdToDictate !== false,
-          class: "oc-menu-item--switch chat-talk-input-picker__preference",
-          attributes: { "data-chat-talk-preference": "hold-to-dictate" },
-          closeOnSelect: false,
-          details: <SwitchIndicator checked={props.picker.holdToDictate !== false} size="sm" />,
-        });
-      }
       return entries;
     },
     { lazy: true },
   );
   onSettled(() => {
-    props.onReady(items);
+    props.onReady({
+      items,
+      select(id) {
+        if (id === "start-talk") {
+          props.picker.onStartTalk?.();
+        } else if (id.startsWith("device:")) {
+          const pointer = pointerDeviceSelection;
+          pointerDeviceSelection = false;
+          props.picker.onSelect(id.slice("device:".length));
+          // Pointer selection should not leave the hover-revealed microphone expanded.
+          if (pointer) {
+            const trigger = props.readTrigger?.().handle?.overlay.trigger;
+            queueMicrotask(() => trigger?.blur());
+          }
+        } else if (id === "capability:realtime") {
+          props.picker.onOpenTalkSettings?.();
+        } else if (id === "capability:dictation") {
+          props.picker.onOpenDictationSettings?.();
+        } else if (id === "speech-api-key") {
+          props.picker.onConfigureApiKey?.(undefined);
+        } else if (id.startsWith("api-key:")) {
+          props.picker.onConfigureApiKey?.(id.slice("api-key:".length));
+        }
+      },
+    });
+    const readTrigger = props.readTrigger;
+    if (readTrigger?.().openingFocus) {
+      onSettled(() => {
+        const { host, handle, openingFocus } = readTrigger();
+        const active = host.ownerDocument.activeElement;
+        if (handle?.overlay.open && (active === handle.overlay.surface || host.contains(active))) {
+          if (openingFocus === "last") {
+            handle.itemElements().at(-1)?.focus({ preventScroll: true });
+          } else {
+            handle.focusFirst();
+          }
+        }
+      });
+    }
     return () => props.onReady(undefined);
   });
   return <>{props.renderItems(items)}</>;

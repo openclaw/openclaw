@@ -1,3 +1,9 @@
+import {
+  BRANCH_SUMMARY_PREFIX,
+  BRANCH_SUMMARY_SUFFIX,
+  COMPACTION_SUMMARY_PREFIX,
+  COMPACTION_SUMMARY_SUFFIX,
+} from "openclaw/plugin-sdk/agent-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { expect, it } from "vitest";
@@ -35,7 +41,14 @@ function deliveredResultHistory() {
       runId: "private-run",
     },
   };
-  const messages: AgentMessage[] = [local, confirmed];
+  // Native Codex drops an interrupted partial; OpenClaw's stopped-partial row stays out too.
+  const stopped = {
+    ...assistantMessage("Stopped partial text.", 3),
+    provider: "openclaw",
+    model: "gateway-injected",
+    openclawAbort: { aborted: true, origin: "rpc", runId: "stopped-run" },
+  };
+  const messages: AgentMessage[] = [local, confirmed, stopped];
   return { text, mirrorOnly, messages };
 }
 
@@ -75,6 +88,7 @@ it.each(["file", "sqlite"] as const)(
     const data = JSON.stringify(captured?.data);
     expect(data.split(text)).toHaveLength(2);
     expect(data).not.toContain(mirrorOnly);
+    expect(data).not.toContain("Stopped partial text.");
     expect(data).not.toContain("private-job");
     expect(data).not.toContain("private-run");
   },
@@ -106,6 +120,7 @@ it.each(["legacy", "selected", "import"] as const)(
     expect(data.split(text)).toHaveLength(2);
     expect(data).toContain("Ordinary assistant reply.");
     expect(data).not.toContain(mirrorOnly);
+    expect(data).not.toContain("Stopped partial text.");
     expect(data).not.toContain("private-job");
     expect(data).not.toContain("private-run");
   },
@@ -196,8 +211,8 @@ it.each(["file", "sqlite"] as const)(
       yieldText,
       "Keep the agreed task scope.",
       "Ran `check`\n```\nEarlier check failed.\n```\n\nCommand exited with code 2",
-      "The following is a summary of a branch that this conversation came back from:\n\n<summary>\nPrior branch decision.</summary>",
-      "The conversation history before this point was compacted into the following summary:\n\n<summary>\nPrior task context.\n</summary>",
+      `${BRANCH_SUMMARY_PREFIX}Prior branch decision.${BRANCH_SUMMARY_SUFFIX}`,
+      `${COMPACTION_SUMMARY_PREFIX}Prior task context.${COMPACTION_SUMMARY_SUFFIX}`,
     ].map((text) => ({
       type: "message",
       role: "user",

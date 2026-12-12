@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
-import * as sessionEntryWriter from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import { createAgentRunDirectAbortError } from "../../run-termination.js";
+import { findReplaySafeRunAbort } from "../transcript-conflict.js";
 import { normalizeEmbeddedRunAttempt } from "./attempt-normalization.js";
 import {
   makeAttempt,
@@ -12,9 +13,36 @@ import { createEmbeddedRunLaneController } from "./lane-controller.js";
 import {
   assertAgentHarnessRunAdmission,
   buildContextEngineCompactionSessionTarget,
-  resetNoRealConversationTokenSnapshot,
 } from "./session-bootstrap.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+
+it.each(["safe", "effectful", "opaque", "prior-effect", "refresh"] as const)(
+  "retains only positive whole-run replay evidence on caller cancellation: %s",
+  async (kind) => {
+    const input = makeNormalizationInput(
+      makeAttempt({
+        replayMetadata:
+          kind === "opaque"
+            ? undefined
+            : {
+                replaySafe: kind !== "effectful",
+                hadPotentialSideEffects: kind === "effectful",
+              },
+      }),
+    );
+    input.replayState.hadPotentialSideEffects = kind === "prior-effect";
+    input.runInput.runParams.pluginRuntimeRefreshContinuation =
+      kind === "refresh" ? true : undefined;
+    const controller = new AbortController();
+    const reason = createAgentRunDirectAbortError("rpc");
+    input.runInput.laneController.throwIfAborted = () => controller.signal.throwIfAborted();
+    controller.abort(reason);
+    const failure = await normalizeEmbeddedRunAttempt(input).catch((error: unknown) => error);
+    expect(Boolean(findReplaySafeRunAbort(failure))).toBe(kind === "safe");
+    expect(failure).toMatchObject({ name: "AbortError", message: reason.message });
+    expect(findReplaySafeRunAbort(reason)).toBeUndefined();
+  },
+);
 
 const fixedStoreConfig = {
   agents: {
@@ -62,7 +90,7 @@ it.each([
   "records the native producer's ordered terminal context: %j",
   async ({ available, compactions, tokens }) => {
     const input = makeNormalizationInput(
-      makeAttempt(undefined, {
+      makeAttempt({
         compactionCount: compactions,
         attemptUsage: {
           input: 9000,
@@ -107,7 +135,7 @@ it.each([0, 2])(
     });
     const cancelled = new Error("cancelled while user persistence was pending");
     const input = makeNormalizationInput(
-      makeAttempt(undefined, { compactionCount: 2, compactionTokensAfter: 40.9 }),
+      makeAttempt({ compactionCount: 2, compactionTokensAfter: 40.9 }),
       makePromptState(() => persistence.promise),
     );
     input.runInput.runParams = params;
@@ -182,51 +210,6 @@ describe("buildContextEngineCompactionSessionTarget", () => {
 });
 
 describe("fixed-store session bootstrap", () => {
-  it.each([false, true])(
-    "keeps the prepared reset target and its commit owner (closed=%s)",
-    async (closeBeforeCommit) => {
-      const sessionTarget = {
-        agentId: "ops",
-        sessionId: "ops-session",
-        sessionKey: "global",
-        storePath: "/tmp/explicit-openclaw-agent.sqlite",
-      };
-      const callerError = new Error("reset owner closed while waiting for commit");
-      let closed = false;
-      let commitGuardAccepted = false;
-      const assertActive = () => {
-        if (closed) {
-          throw callerError;
-        }
-      };
-      const applyOperation = vi
-        .spyOn(sessionEntryWriter, "applySessionEntryOperation")
-        .mockImplementationOnce(async (_scope, _operation, options) => {
-          closed = closeBeforeCommit;
-          options?.workerGuard?.source?.();
-          commitGuardAccepted = true;
-          return null;
-        });
-      onTestFinished(() => applyOperation.mockRestore());
-
-      const reset = resetNoRealConversationTokenSnapshot({ sessionTarget, assertActive });
-      if (closeBeforeCommit) {
-        await expect(reset).rejects.toBe(callerError);
-      } else {
-        await reset;
-      }
-      expect(applyOperation).toHaveBeenCalledWith(
-        sessionTarget,
-        expect.any(Object),
-        expect.objectContaining({
-          skipMaintenance: true,
-          workerGuard: expect.objectContaining({ source: assertActive }),
-        }),
-      );
-      expect(commitGuardAccepted).toBe(!closeBeforeCommit);
-    },
-  );
-
   it("carries the persisted owner into harness admission", async () => {
     await assertAgentHarnessRunAdmission({
       config: fixedStoreConfig,
@@ -295,7 +278,7 @@ function adopt(
   assertCurrent: () => void = vi.fn(),
 ) {
   const input = makeNormalizationInput(
-    makeAttempt(undefined, { sessionIdUsed: "session-after", sessionFileUsed }),
+    makeAttempt({ sessionIdUsed: "session-after", sessionFileUsed }),
     state,
   );
   input.runInput.laneController.throwIfAborted = assertCurrent;
@@ -413,7 +396,7 @@ describe("normalizeEmbeddedRunAttempt session identity", () => {
   it("does not adopt a foreground successor from a detached attempt", async () => {
     const state = promptState();
     const input = makeNormalizationInput(
-      makeAttempt(undefined, {
+      makeAttempt({
         sessionIdUsed: "foreground-session",
         sessionFileUsed: "sqlite:main:foreground-session:/tmp/sessions.json",
       }),

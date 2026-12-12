@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hashFileMutationSnapshotSync } from "./file-descriptor.js";
+import * as hostMemory from "./host-memory.js";
 import {
   withUpdateCandidatePluginFileHashing,
   type UpdateCandidatePluginHashRequest,
@@ -61,7 +62,8 @@ it.each([
   { name: "one GiB available", cpus: 8, memory: 1024, workers: 2 },
   { name: "768 MiB available", cpus: 8, memory: 768, workers: 1 },
   { name: "low memory", cpus: 8, memory: 256, workers: 0 },
-  { name: "unknown memory", cpus: 8, memory: 0, workers: 0 },
+  { name: "exhausted memory", cpus: 8, memory: 0, workers: 0 },
+  { name: "unknown memory", cpus: 8, memory: undefined, workers: 0 },
   { name: "invalid memory", cpus: 8, memory: Infinity, workers: 0 },
   {
     name: "Bun Linux host-only memory",
@@ -72,7 +74,10 @@ it.each([
   },
 ])("preserves every digest with $name", async ({ cpus, memory, workers, bun }) => {
   resources.parallelism.mockReturnValue(cpus);
-  const availableMemory = vi.spyOn(process, "availableMemory").mockReturnValue(memory * MiB);
+  const readMemory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+    limitBytes: 0,
+    availableBytes: memory === undefined ? undefined : memory * MiB,
+  });
   Object.defineProperty(process, "versions", { value: { ...originalVersions, bun } });
   Object.defineProperty(process, "platform", { value: "linux" });
   const file = path.join(directories.make("update-hash-resources-"), "payload");
@@ -95,5 +100,5 @@ it.each([
     expect(resources.close).toHaveBeenCalledOnce();
   }
   // One admission snapshot, not a new process-memory probe for every file.
-  expect(availableMemory.mock.calls.length).toBeLessThanOrEqual(1);
+  expect(readMemory).toHaveBeenCalledTimes(bun ? 0 : 1);
 });

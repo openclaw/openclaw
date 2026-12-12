@@ -84,8 +84,70 @@ describe("irc policy", () => {
     };
 
     expect(resolveIrcGroupRequireMention({ groups, target: "#ops" })).toBe(false);
+    // The matched group's own toolsBySender outranks the wildcard group's tools.
     expect(resolveIrcGroupToolPolicy({ groups, target: "#ops" })).toEqual({
+      allow: ["sessions.list"],
+    });
+    expect(resolveIrcGroupToolPolicy({ groups, target: "#other" })).toEqual({
       deny: ["exec"],
+    });
+  });
+
+  describe("group toolsBySender", () => {
+    const owner = "owner!~owner@127.0.0.1";
+    const member = "member!~member@127.0.0.1";
+    const groups = {
+      "#team": {
+        tools: { deny: ["browser"] },
+        toolsBySender: {
+          "*": { deny: ["canary__*"] },
+          [`id:${owner}`]: { deny: ["gateway"] },
+        },
+      },
+    };
+
+    it("applies the wildcard sender policy to non-owner senders even when group tools are set", () => {
+      expect(resolveIrcGroupToolPolicy({ groups, target: "#team", senderId: member })).toEqual({
+        deny: ["canary__*"],
+      });
+    });
+
+    it("applies the owner's sender-specific policy", () => {
+      expect(resolveIrcGroupToolPolicy({ groups, target: "#team", senderId: owner })).toEqual({
+        deny: ["gateway"],
+      });
+    });
+
+    it("matches channel-prefixed sender keys", () => {
+      const prefixed = {
+        "#team": { toolsBySender: { [`channel:irc:${owner}`]: { deny: ["gateway"] } } },
+      };
+      expect(
+        resolveIrcGroupToolPolicy({ groups: prefixed, target: "#team", senderId: owner }),
+      ).toEqual({
+        deny: ["gateway"],
+      });
+    });
+
+    it("falls back to group tools for trusted non-ingress work", () => {
+      expect(
+        resolveIrcGroupToolPolicy({
+          groups,
+          target: "#team",
+          senderId: member,
+          senderPolicyMode: "never",
+        }),
+      ).toEqual({ deny: ["browser"] });
+    });
+
+    it("uses group tools when no toolsBySender is configured", () => {
+      expect(
+        resolveIrcGroupToolPolicy({
+          groups: { "#team": { tools: { deny: ["browser"] } } },
+          target: "#team",
+          senderId: member,
+        }),
+      ).toEqual({ deny: ["browser"] });
     });
   });
 });

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   SessionGitHubConfirmParams,
+  SessionGitHubPublicationResult,
   SessionGitHubPublishParams,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.js";
@@ -37,11 +38,10 @@ import {
 } from "./github-publication-coordinator-methods.js";
 import {
   matchesGitHubPublicationIdentityRow,
-  projectGitHubPublicationResult as projectReceipt,
+  projectGitHubPublicationResult,
 } from "./github-publication-receipt.js";
-import type { GitHubPublicationRecoveryBackoff } from "./github-publication-recovery.js";
 import { insertRepositoryGitHubPublicationAsync } from "./github-publication-request-async.js";
-import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
+import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 import type { PublicationSessionIdentity as SessionIdentity } from "./github-publication-session.types.js";
 import { bindGitHubPublicationSourceLifetime } from "./github-publication-source.js";
 import {
@@ -65,7 +65,6 @@ import {
   prepareRepositoryOwner,
   type RepositoryDiskPublicationSource,
 } from "./github-repository-publication-workspace.js";
-import { matchesRepositoryGitHubPublicationClaim } from "./github-repository-publication.kernel.js";
 import { prepareRepositoryGitHubPublicationTarget } from "./github-repository-target.js";
 import { resolvePlacementTurnEnvironment } from "./worker-environments/placement-record.js";
 import type {
@@ -76,20 +75,14 @@ import type {
 export function createRepositoryGitHubPublicationCoordinator(params: {
   placements: WorkerSessionPlacementStore;
   environments?: RepositoryDiskPublicationSource["environments"];
-  prepareRepositoryIntegration?: import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   assertCurrent: () => void;
   signal: AbortSignal;
-  recovery?: GitHubPublicationRecoveryBackoff;
 }) {
   const { placements, getCommittedRuntimeConfig } = params;
-  const projectGitHubPublicationResult = (row: RepositoryGitHubPublicationRow) => {
-    const result = projectReceipt(row);
-    return params.recovery?.describe(result) ?? result;
-  };
   const prepareSource = async (
-    requester: Pick<GitHubPublicationRequesterPolicyV2, "prepareSource">,
-    selector: Parameters<GitHubPublicationRequesterPolicyV2["prepareSource"]>[0],
+    requester: Pick<GitHubPublicationRequesterV2, "prepareSource">,
+    selector: Parameters<GitHubPublicationRequesterV2["prepareSource"]>[0],
   ) => {
     const source = await requester.prepareSource(selector);
     try {
@@ -102,6 +95,16 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
   };
   const instanceId = placements.workspaceResultInstanceId();
   const active = new Map<string, string>();
+  const sharedRequests = new Set<string>();
+  // A foreground retry and the recovery sweep can see the same durable request
+  // before either claims its workspace. Only one needs to run it.
+  const beginSharedRequest = (id: string): Disposable | undefined => {
+    if (active.has(id) || sharedRequests.has(id)) {
+      return undefined;
+    }
+    sharedRequests.add(id);
+    return { [Symbol.dispose]: () => sharedRequests.delete(id) };
+  };
   const personalStatus = createRepositoryPersonalPublicationStatus(instanceId, active);
   const execute = createRepositoryGitHubPublicationExecution({
     instanceId,
@@ -109,7 +112,6 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     prepareSource,
     getCommittedRuntimeConfig,
     assertCurrent: params.assertCurrent,
-    prepareIntegration: params.prepareRepositoryIntegration,
     disk: params.environments && { placements, environments: params.environments },
   });
   const makeRow = async (input: {
@@ -124,7 +126,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     requesterAuthorityJson: string | null;
     origin?: GitHubPublicationOrigin;
   }): Promise<RepositoryGitHubPublicationRow> => {
-    const { head: previous } = await readRepositoryGitHubPublicationBranchAsync({
+    const previous = await readRepositoryGitHubPublicationBranchAsync({
       workspaceId: input.workspace.workspaceId,
       branch: input.workspace.branch,
       pushRepository: input.target.pushRepository,
@@ -185,7 +187,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
   };
   const bindIdleCheckpoint = async (
     row: RepositoryGitHubPublicationRow,
-    requester: Pick<GitHubPublicationRequesterPolicyV2, "assertCurrent" | "prepareSource">,
+    requester: Pick<GitHubPublicationRequesterV2, "assertCurrent" | "prepareSource">,
     assertReservation: () => void,
   ) => {
     const assertCurrent = () => {
@@ -273,7 +275,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
             placement.sessionKey !== session.sessionKey ||
             !resolvePlacementTurnEnvironment(placement, claim)))
       ) {
-        throw new Error("GitHub publication session authority changed.");
+        throw new Error("GitHub publication session moved. Retry the publication.");
       }
     };
     assertCurrent();
@@ -372,7 +374,9 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     }
   };
   return {
-    async requestForClaimV2(input: GitHubPublicationClaimRequestV2) {
+    async requestForClaimV2(
+      input: GitHubPublicationClaimRequestV2,
+    ): Promise<SessionGitHubPublicationResult> {
       const expected = input.expectedPublisher;
       if (expected?.source === "personal") {
         throw new Error("My GitHub publication requires direct personal authorization.");
@@ -397,7 +401,9 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
       );
       return projectGitHubPublicationResult(row);
     },
-    async requestForSessionV2(input: GitHubPublicationSessionRequestV2) {
+    async requestForSessionV2(
+      input: GitHubPublicationSessionRequestV2,
+    ): Promise<SessionGitHubPublicationResult> {
       if (input.selection?.source === "personal") {
         throw new Error("My GitHub publication requires direct personal authorization.");
       }
@@ -424,6 +430,10 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
       ) {
         return projectGitHubPublicationResult(row);
       }
+      using operation = beginSharedRequest(row.request_id);
+      if (!operation) {
+        return projectGitHubPublicationResult(row);
+      }
       const prepared = await placements.withRepositoryWorkspaceReservation(
         { sessionId: row.session_id, sessionKey: row.session_key, agentId: row.agent_id },
         (assertReservation) => bindIdleCheckpoint(row, input.requester, assertReservation),
@@ -438,7 +448,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
         async (assertCustody) =>
           await execute(row, {
             assertCustody,
-            assertCurrent: input.requester.assertInvocationCurrent,
+            assertCurrent: input.requester.assertCurrent,
             requester: input.requester,
           }),
       );
@@ -446,7 +456,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     async requestPersonalForSessionV2(
       input: SessionGitHubPublishParams,
       action: PersonalGitHubSessionActionV2,
-    ) {
+    ): Promise<SessionGitHubPublicationResult> {
       if (input.selection?.source !== "personal" || input.idempotencyKey.length > 128) {
         throw new Error("My GitHub publication requires an explicit bounded account selection.");
       }
@@ -526,49 +536,13 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
         execute(prepared, { assertCustody, assertCurrent: action.assertCurrent, action }),
       );
     },
-    async processClaim(claim: WorkerSessionTurnClaim) {
-      const results = [];
-      const selected = (
-        await listRepositoryGitHubPublicationsAsync({
-          sessionId: claim.sessionId,
-          ownerProfileId: null,
-          pending: true,
-        })
-      ).filter(
-        (candidate) =>
-          candidate.claim_id === null || matchesRepositoryGitHubPublicationClaim(candidate, claim),
-      );
-      for (const row of selected) {
-        await placements.prepareWorkspaceResultClaim(claim);
-        results.push(
-          await placements.withWorkspaceExclusion(
-            row.session_id,
-            async (assertOwned) =>
-              await execute(row, {
-                captureRequestIds: selected
-                  .filter((entry) => !entry.checkpoint_ref)
-                  .map((entry) => entry.request_id),
-                assertCustody: () => {
-                  assertOwned();
-                  if (!placements.validateWorkspaceResultClaim(claim)) {
-                    throw new Error("GitHub publication lost its workspace result claim.");
-                  }
-                },
-              }),
-          ),
-        );
-      }
-      return results;
-    },
     ...createRepositoryGitHubPublicationRecovery({
       placements,
       disk: params.environments && { placements, environments: params.environments },
-      recovery: params.recovery,
       getCommittedRuntimeConfig,
       assertCurrent: params.assertCurrent,
-      isExecuting: (requestId) => active.has(requestId),
-      execute: (row, assertCustody, recoveryResult, captureOnly) =>
-        execute(row, { assertCustody, recoveryResult, captureOnly }),
+      beginSharedRequest,
+      execute: (row, assertCustody, captureOnly) => execute(row, { assertCustody, captureOnly }),
     }),
     preparePersonalStatus,
     async personalStatusAsync(
@@ -600,7 +574,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     async confirmPersonalV2(
       input: SessionGitHubConfirmParams,
       action: PersonalGitHubSessionActionV2,
-    ) {
+    ): Promise<SessionGitHubPublicationResult> {
       action.assertCurrent();
       const row = await readRepositoryGitHubPublicationAsync(input.requestId);
       action.assertCurrent();
@@ -637,7 +611,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
         execute(row, { assertCustody, assertCurrent: action.assertCurrent, action }),
       );
     },
-    async readAsync(requestId: string) {
+    async readAsync(requestId: string): Promise<SessionGitHubPublicationResult | undefined> {
       const row = await readRepositoryGitHubPublicationAsync(requestId);
       params.assertCurrent();
       return row && row.owner_profile_id === null ? projectGitHubPublicationResult(row) : undefined;

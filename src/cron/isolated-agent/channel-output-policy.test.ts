@@ -57,7 +57,7 @@ describe("cron channel output policy", () => {
       preferFinalAssistantVisibleText: false,
     });
     // deliveryRequested is optional — undefined and missing opts are
-    // equivalent to "not requested" (no channel to deliver to). #90664
+    // equivalent to "not requested" (no channel to deliver to).
     await expect(
       resolveCronChannelOutputPolicy(undefined, { deliveryRequested: undefined }),
     ).resolves.toEqual({

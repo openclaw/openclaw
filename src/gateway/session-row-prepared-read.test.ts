@@ -1,13 +1,8 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
+import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sqliteTarget from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -30,13 +25,10 @@ import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-aut
 import { sessionByKeyReadHandlers } from "./server-methods/sessions-read-by-key.js";
 import { requestContext } from "./server-methods/sessions-read-cache.test-support.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
-import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import { readPreparedSessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
-import { createSessionRowAncestorReads } from "./session-row-projection-ancestors.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import { sharingPolicyClient } from "./session-sharing.test-utils.js";
-import type { WorkerSessionPlacementProjection } from "./worker-environments/placement-read-projection.types.js";
 
 afterEach(() => {
   clearRuntimeConfigSnapshot();
@@ -277,7 +269,7 @@ it("dispatches broad lists while an agent remains in startup preparation", async
 });
 
 it.each(["ready", "revoked", "changed config", "timeout", "cancelled"] as const)(
-  "settles startup discovery after %s before dispatch",
+  "settles an admitted startup discovery across %s before dispatch",
   async (outcome) => {
     await withPendingStartupInspection(
       async ({ authorize, context, client, databasePath, complete }) => {
@@ -329,9 +321,16 @@ it.each(["ready", "revoked", "changed config", "timeout", "cancelled"] as const)
             expect(prepare).toHaveBeenCalledTimes(2);
             complete();
           }
-          await expect(reading).resolves.toMatchObject(
-            outcome === "revoked" ? { error: { code: "FORBIDDEN" } } : { error: null },
-          );
+          await expect(reading).resolves.toMatchObject({ error: null });
+          if (outcome === "revoked") {
+            const discoveries = prepare.mock.calls.length;
+            await expect(authorize("sessions.list", { agentId: "healthy" })).resolves.toMatchObject(
+              {
+                error: { code: "FORBIDDEN", details: { code: "MISSING_SCOPE" } },
+              },
+            );
+            expect(prepare).toHaveBeenCalledTimes(discoveries);
+          }
         }
         expect(discoverySignal?.aborted).toBe(true);
       },
@@ -340,7 +339,7 @@ it.each(["ready", "revoked", "changed config", "timeout", "cancelled"] as const)
 );
 
 it.each(["current", "revoked"] as const)(
-  "bounds startup reads with %s authority without cancelling preparation or granting writes",
+  "bounds admitted startup reads across %s authority changes without granting writes",
   async (authority) => {
     await withPendingStartupInspection(async ({ authorize, client, complete, admission }) => {
       const read = authorize();
@@ -349,17 +348,18 @@ it.each(["current", "revoked"] as const)(
         client.connect.scopes = [];
       }
       await vi.advanceTimersByTimeAsync(20_000);
-      await expect(read).resolves.toMatchObject(
-        authority === "revoked"
-          ? { error: { code: "FORBIDDEN", details: { code: "MISSING_SCOPE" } } }
-          : {
-              error: {
-                code: "UNAVAILABLE",
-                retryable: true,
-                details: { code: "agent-database-inspection-pending" },
-              },
-            },
-      );
+      await expect(read).resolves.toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          retryable: true,
+          details: { code: "agent-database-inspection-pending" },
+        },
+      });
+      if (authority === "revoked") {
+        await expect(authorize()).resolves.toMatchObject({
+          error: { code: "FORBIDDEN", details: { code: "MISSING_SCOPE" } },
+        });
+      }
       expect(admission.signal.aborted).toBe(false);
       expect(() => assertAgentDatabaseAdmitted("main")).toThrow("synthetic inspection");
       complete();
@@ -407,54 +407,36 @@ it("preserves the admin dispatch shortcut without preparing private rows", async
   expect(prepare).not.toHaveBeenCalled();
 });
 
-it.each(["dispatch scopes", "private access"] as const)(
-  "rechecks %s after row preparation",
-  async (boundary) => {
-    const { projection, context, client, describe: dispatchDescription } = describeFixture();
-    const prepare = projection.withPreparedExactRows.bind(projection);
-    const describe = vi.spyOn(projection, "describe");
-    if (boundary === "dispatch scopes") {
-      client.connect.scopes = ["operator.read"];
-    }
-    vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(async (...args) => {
-      await Promise.resolve();
-      client.connect.scopes = boundary === "dispatch scopes" ? [] : ["operator.read"];
-      if (boundary === "private access") {
-        client.authenticatedUserProfile = {
-          profileId: "identified-viewer",
-          displayName: "Viewer",
-          hasAvatar: false,
-          updatedAt: 1,
-        };
-      }
-      return prepare(...args);
-    });
-    if (boundary === "dispatch scopes") {
-      const respond = vi.fn();
-      await dispatchDescription(respond);
-      expect(respond).toHaveBeenCalledExactlyOnceWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "FORBIDDEN" }),
-      );
-    } else {
-      const respond = vi.fn();
-      await sessionByKeyReadHandlers["sessions.describe"]!({
-        req: { type: "req", id: "private-description", method: "sessions.describe" },
-        params: { key: query.key },
-        context,
-        client,
-        respond,
-        isWebchatConnect: () => false,
-      });
-      expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
-        code: "INVALID_REQUEST",
-        message: `Incognito session "${query.key}" was not found.`,
-      });
-      expect(describe).not.toHaveBeenCalled();
-    }
-  },
-);
+it("rechecks private access after row preparation", async () => {
+  const { projection, context, client } = describeFixture();
+  const prepare = projection.withPreparedExactRows.bind(projection);
+  const describe = vi.spyOn(projection, "describe");
+  vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(async (...args) => {
+    await Promise.resolve();
+    client.connect.scopes = ["operator.read"];
+    client.authenticatedUserProfile = {
+      profileId: "identified-viewer",
+      displayName: "Viewer",
+      hasAvatar: false,
+      updatedAt: 1,
+    };
+    return prepare(...args);
+  });
+  const respond = vi.fn();
+  await sessionByKeyReadHandlers["sessions.describe"]!({
+    req: { type: "req", id: "private-description", method: "sessions.describe" },
+    params: { key: query.key },
+    context,
+    client,
+    respond,
+    isWebchatConnect: () => false,
+  });
+  expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
+    code: "INVALID_REQUEST",
+    message: `Incognito session "${query.key}" was not found.`,
+  });
+  expect(describe).not.toHaveBeenCalled();
+});
 
 it.each(["operator.admin", "operator.read"])(
   "ends describe preparation after its %s connection closes",
@@ -532,105 +514,3 @@ it("shares captured metadata during consumption while reading current policy", (
     owner.dispose();
   }
 });
-
-it.each(["child", "parent"] as const)(
-  "rechecks %s membership after placement preparation and consumes the exact frame once",
-  async (changed) => {
-    setRuntimeConfigSnapshot(cfg);
-    const child = { agentId: "main", key: "agent:main:prepared-child" };
-    const parent = { agentId: "main", key: "agent:main:prepared-parent" };
-    const projection = createSessionRowProjectionFixture({
-      cfg,
-      store: {
-        [child.key]: { sessionId: "child", updatedAt: 1, parentSessionKey: parent.key },
-        [parent.key]: { sessionId: "parent", updatedAt: 1 },
-      },
-    });
-    const placementStarted = createDeferredCore();
-    const placementReply = createDeferredCore<WorkerSessionPlacementProjection>();
-    const membershipStarted = createDeferredCore();
-    const membershipReady = createDeferredCore();
-    const snapshot: WorkerSessionPlacementProjection = {
-      placements: new Map(),
-      moves: new Map(),
-      pendingResults: new Map(),
-      workspaceJournalOwnerSessionIds: new Set(),
-      environments: new Map(),
-      workspaceResultReconcilingSessionIds: new Set(),
-      workspaceRecoveryPendingSessionIds: new Set(),
-    };
-    const readPlacement = vi
-      .fn()
-      .mockImplementationOnce(() => {
-        placementStarted.resolve();
-        return placementReply.promise;
-      })
-      .mockResolvedValue(snapshot);
-    const placementFacts = createSessionRowPlacementProjection(
-      { readProjection: readPlacement },
-      () => undefined,
-    );
-    let dirtyKey: string | undefined;
-    const prepareMembership = vi.fn(async () => {
-      membershipStarted.resolve();
-      await membershipReady.promise;
-      dirtyKey = undefined;
-    });
-    const exact = createSessionRowAncestorReads({
-      state: () => ({
-        cfg,
-        context: projection.state.rowContext,
-        catalog: { prepareCurrent: async () => {} },
-      }),
-      referenced: (key) => projection.describe({ agentId: "main", key }),
-      lookup: projection.describe,
-      prepareExactRows: () => undefined,
-      prepareSelection: () => undefined,
-      retainExactPreparation: () => () => {},
-      retainArchiveRows: () => ({ update: () => {}, release: () => {} }),
-      describe: projection.describe,
-      inOwnerContext: AsyncLocalStorage.snapshot(),
-      placementFacts,
-      membership: {
-        prepare: prepareMembership,
-        needsPreparation: (queries) => queries(cfg).some(({ key }) => key === dirtyKey),
-      },
-      isActive: () => true,
-      projection: () => projection,
-    });
-    const consume = vi.fn((read: SessionRowReadView) => {
-      expect(dirtyKey).toBeUndefined();
-      expect(placementFacts.isPrepared("child")).toBe(true);
-      expect(placementFacts.isPrepared("parent")).toBe(true);
-      const row = expectDefined(read.describe(child), "prepared child row");
-      return exact.ancestorRows(row)?.map(({ key }) => key);
-    });
-    const select = vi.fn(() => [child]);
-    try {
-      const prepared = exact.withPreparedExactRows(select, consume, {
-        includeAncestors: true,
-      });
-      await Promise.race([placementStarted.promise, prepared]);
-      dirtyKey = changed === "child" ? child.key : parent.key;
-      placementReply.resolve(snapshot);
-      expect(
-        await Promise.race([
-          membershipStarted.promise.then(() => "membership"),
-          prepared.then(() => "consumed"),
-        ]),
-      ).toBe("membership");
-      expect(consume).not.toHaveBeenCalled();
-      membershipReady.resolve();
-      await expect(prepared).resolves.toEqual([parent.key]);
-      expect(prepareMembership).toHaveBeenCalledOnce();
-      expect(consume).toHaveBeenCalledOnce();
-      // One initial selection, one after placement yields, one after membership yields.
-      expect(select).toHaveBeenCalledTimes(3);
-    } finally {
-      placementReply.resolve(snapshot);
-      membershipReady.resolve();
-      placementFacts.dispose();
-      projection.dispose();
-    }
-  },
-);

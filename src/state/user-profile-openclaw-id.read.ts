@@ -6,6 +6,7 @@ import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { delegatedProfileProvider } from "./user-profile-delegation.js";
 import {
+  openClawIdInvitePlaceholderProvider,
   openClawIdProfileProvider,
   type OpenClawIdUserProfiles,
 } from "./user-profile-openclaw-id.types.js";
@@ -13,7 +14,7 @@ import { userProfilesDb } from "./user-profiles-internal.js";
 import type { WorkerOperationHandlers } from "./worker-operation-registry.js";
 
 // The provider-specific discriminator excludes every GitHub verified-email proof format.
-function readDisplayEmail(value: string | null): string | null {
+export function readOpenClawIdDisplayEmail(value: string | null): string | null {
   if (value === null) {
     return null;
   }
@@ -80,7 +81,7 @@ export function readOpenClawIdUserProfilesInDatabase(
                 {
                   id: profile.id,
                   displayName: profile.display_name,
-                  email: readDisplayEmail(identity.verified_email_json),
+                  email: readOpenClawIdDisplayEmail(identity.verified_email_json),
                 },
               ],
             ]
@@ -128,25 +129,37 @@ export function readOpenClawIdLinkedProfileInDatabase(
   });
 }
 
-/** The OCID accounts linked to a profile (several after a merge), oldest first. */
-export function readOpenClawIdLinksOfProfileInDatabase(
+/** Canonical account links travel with the worker-prepared profile catalog. */
+export function readOpenClawIdProfileLinksInDatabase(
   db: EngineConnection,
-  profileId: string,
-): Array<{ accountId: string; email: string | null }> {
-  if (!tableExists(db, "user_profile_identities")) {
+  profileIds: readonly string[],
+): Array<{ profileId: string; accountId: string; email: string | null }> {
+  if (!profileIds.length || !tableExists(db, "user_profile_identities")) {
     return [];
   }
   return executeSqliteQuerySync(
     db,
     userProfilesDb(db)
       .selectFrom("user_profile_identities")
-      .select(["subject", "verified_email_json"])
+      .select(["profile_id", "subject", "verified_email_json"])
       .where("provider", "=", openClawIdProfileProvider)
-      .where("profile_id", "=", profileId)
+      .where("profile_id", "in", [...profileIds])
       .orderBy("created_at"),
   ).rows.map((identity) => ({
+    profileId: identity.profile_id,
     accountId: identity.subject,
-    email: readDisplayEmail(identity.verified_email_json),
+    email: readOpenClawIdDisplayEmail(identity.verified_email_json),
+  }));
+}
+
+/** The OCID accounts linked to a profile (several after a merge), oldest first. */
+export function readOpenClawIdLinksOfProfileInDatabase(
+  db: EngineConnection,
+  profileId: string,
+): Array<{ accountId: string; email: string | null }> {
+  return readOpenClawIdProfileLinksInDatabase(db, [profileId]).map(({ accountId, email }) => ({
+    accountId,
+    email,
   }));
 }
 
@@ -172,6 +185,7 @@ export const openClawIdUserProfileReadOperations = {
                       .whereRef("profile_id", "=", "user_profiles.id")
                       .where("provider", "in", [
                         openClawIdProfileProvider,
+                        openClawIdInvitePlaceholderProvider,
                         delegatedProfileProvider,
                       ]),
                   ),

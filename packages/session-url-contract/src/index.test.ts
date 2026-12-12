@@ -8,6 +8,22 @@ import {
 import { isIncognitoSessionKey } from "./session-key.js";
 import { buildControlUiCatalogSharePath } from "./share-build.js";
 
+it("parses long interior dash runs in session references promptly", () => {
+  const slug = `x${"-".repeat(100_000)}y`;
+  const reference = `${slug}---1234567890ab`;
+  const started = performance.now();
+  const target = parseControlUiSessionPath(`/chat/main/${reference}`);
+  expect(performance.now() - started).toBeLessThan(1_000);
+  expect(target).toEqual({
+    namespace: "chat",
+    kind: "short",
+    agentId: "main",
+    shortId: "1234567890ab",
+    literalSessionKey: `agent:main:${reference}`,
+    slugHint: slug,
+  });
+});
+
 it("rejects ordinary session keys without allocating normalized strings", () => {
   const trim = vi.spyOn(String.prototype, "trim");
   const lower = vi.spyOn(String.prototype, "toLowerCase");

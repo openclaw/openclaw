@@ -11,6 +11,7 @@ import {
   reconnectMockGateway,
   type MockGatewayControls,
 } from "../test-helpers/control-ui-e2e.ts";
+import { openAiAuthor } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI inline command trail" });
@@ -32,7 +33,7 @@ async function toggleInline(pane: Locator, enabled: boolean) {
   await trigger.click();
 }
 
-async function startRun(page: Page, bubbles = false) {
+async function startRun(page: Page, bubbles = false, grouped = false) {
   const row = {
     key: sessionKey,
     sessionId: "inline-command-session",
@@ -40,12 +41,24 @@ async function startRun(page: Page, bubbles = false) {
     verboseLevel: "full",
     updatedAt: 1_000,
   };
+  const initial = {
+    messages: [],
+    sessionId: row.sessionId,
+    sessionInfo: row,
+    verboseLevel: "full",
+  };
   const gateway = await installMockGateway(page, {
+    methodResponses: grouped ? { "chat.startup": initial, "chat.history": initial } : undefined,
     sessionKey,
     sessionInfo: row,
     sessions: [row],
     historyMessages: [],
   });
+  if (grouped) {
+    await page.addInitScript((key) => {
+      localStorage.setItem(key, JSON.stringify({ chatShowToolCalls: true }));
+    }, controlUiBundledSettingsStorageKey(suite.server.baseUrl));
+  }
   if (bubbles) {
     await page.route("**/control-ui-config.json", (route) =>
       route.fulfill({
@@ -114,6 +127,58 @@ async function saveHistory(
 }
 
 suite.define(() => {
+  it("leases full progress only while an expanded grouped command is running", async () => {
+    await suite.withPage({ viewport: { width: 1200, height: 800 } }, async ({ page }) => {
+      const { pane, tool, gateway, events, runId, now, row } = await startRun(page, false, true);
+      const subscriptions = () => gateway.getRequests("sessions.messages.subscribe");
+      const fullRequests = async () =>
+        (await subscriptions()).filter(
+          ({ params }) => (params as { includeLiveToolOutput?: boolean }).includeLiveToolOutput,
+        ).length;
+      expect(await fullRequests()).toBe(0);
+      const start = { phase: "start", args: { command: "printf grouped-progress" } };
+      await tool("grouped", start);
+      await saveHistory(gateway, {
+        sessionId: row.sessionId,
+        verboseLevel: "full",
+        sessionInfo: { ...row, hasActiveRun: true, activeRunIds: [runId], status: "running" },
+        messages: [],
+        inFlightRun: { runId, startedAt: now, text: "", events },
+      });
+      const activity = pane.locator(".chat-activity-group__summary").first();
+      await activity.waitFor();
+      if ((await activity.getAttribute("aria-expanded")) === "false") {
+        await activity.click();
+      }
+      const card = pane.locator(".chat-tool-msg-collapse--manual").filter({
+        has: pane.page().locator(".chat-tool-row__cmd", { hasText: "printf grouped-progress" }),
+      });
+      const toggle = card.locator(".chat-tool-row");
+      await expect.poll(() => toggle.getAttribute("aria-expanded")).toBe("true");
+      await expect.poll(fullRequests).toBe(1);
+      await tool("grouped", {
+        phase: "update",
+        outputOnly: true,
+        partialResult: "stdout before result",
+      });
+      await expect
+        .poll(() => card.locator(".chat-tool-msg-body").textContent())
+        .toContain("stdout before result");
+      expect(await fullRequests()).toBe(1);
+      const wantsOutput = async () =>
+        Boolean(
+          ((await subscriptions()).at(-1)?.params as { includeLiveToolOutput?: boolean })
+            ?.includeLiveToolOutput,
+        );
+      await toggle.click();
+      await expect.poll(wantsOutput).toBe(false);
+      expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+      await toggle.click();
+      await expect.poll(wantsOutput).toBe(true);
+      await tool("grouped", { phase: "result", result: "Final result" });
+      await expect.poll(wantsOutput).toBe(false);
+    });
+  });
   it("caps wrapped live previews at three visual rows while keeping the newest output visible", async () => {
     await suite.withPage(
       { viewport: { width: 1200, height: 800 }, locale: "en-US", reducedMotion: "reduce" },
@@ -200,7 +265,7 @@ suite.define(() => {
             toolCallId: id,
             name: "lookup_record",
             kind: "tool",
-            title,
+            title: "Lookup Record",
             phase: completed ? "end" : "start",
             status: completed ? "completed" : "running",
           });
@@ -217,7 +282,7 @@ suite.define(() => {
         const working = pane.locator(".chat-activity-group--working");
         await expect
           .poll(() => working.locator(".chat-activity-group__label").textContent())
-          .toContain("Inspect release notes");
+          .toContain("Lookup Record");
         const before = await takeControlUiScreenshotFrame(page, pane, [working], {
           animations: "disabled",
         });
@@ -227,12 +292,12 @@ suite.define(() => {
         await expect.poll(() => groups.count()).toBe(3);
         await command(pane, "printf checked").waitFor();
         expect(await groups.nth(1).textContent()).toContain("printf checked");
-        expect(await groups.last().textContent()).toContain("Inspect release notes");
+        expect(await groups.last().textContent()).toContain("Lookup Record");
         expect(await groups.first().locator(".chat-bubble-dots--working").count()).toBe(0);
         expect(await working.count()).toBe(1);
         expect(await pane.locator(".chat-bubble-dots--working").count()).toBe(1);
         expect(await working.locator(".chat-activity-group__label").textContent()).toContain(
-          "Inspect release notes",
+          "Lookup Record",
         );
         expect(await groups.last().locator(".chat-bubble-dots--working").count()).toBe(1);
         const after = await takeControlUiScreenshotFrame(
@@ -332,6 +397,7 @@ suite.define(() => {
             ].flatMap(({ id, shellCommand, text, isError }, index) => [
               {
                 role: "assistant",
+                ...openAiAuthor,
                 content: [
                   { type: "toolCall", id, name: "exec", arguments: { command: shellCommand } },
                 ],
@@ -362,6 +428,7 @@ suite.define(() => {
             ]),
             {
               role: "assistant",
+              ...openAiAuthor,
               content: textContent("The evidence commands finished."),
               timestamp: now + 50,
               __openclaw: { id: "saved-answer", runId },
@@ -457,9 +524,7 @@ suite.define(() => {
         await running.locator(".chat-tool-row--running").waitFor();
         await firstRow.click();
         await expect.poll(() => firstRow.getAttribute("aria-expanded")).toBe("true");
-        const recordSummary = pane.locator(
-          ".chat-activity-group:not(.chat-activity-group--inline) .chat-activity-group__summary",
-        );
+        const recordSummary = pane.locator(".chat-tool-msg-summary", { hasText: "Lookup Record" });
         await expect.poll(() => recordSummary.count()).toBe(1);
         await recordSummary.click();
         await expect.poll(() => recordSummary.getAttribute("aria-expanded")).toBe("true");
@@ -592,7 +657,7 @@ suite.define(() => {
         expect(abort.params).toEqual({ sessionKey, runId, userInitiated: true });
         await stop.waitFor({ state: "detached" });
         expect(await pane.locator(".chat-tool-row--running").count()).toBe(0);
-        await running.getByText("Outcome unknown", { exact: true }).waitFor();
+        await running.getByText("interrupted", { exact: true }).waitFor();
         expect(await running.getByText("Completed", { exact: true }).count()).toBe(0);
         expect(await running.getByText(newestOutput, { exact: true }).count()).toBe(0);
         // A native result owns retained output. This interrupted call has no

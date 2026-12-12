@@ -33,7 +33,7 @@ function expectCompletion(
   directFinal = false,
   input = inputA,
 ) {
-  expect(owner.complete(results, directFinal, input)).toBe(expected);
+  expect(owner.complete(results, directFinal, input).delivered).toBe(expected);
 }
 const waiting = (cell: ToolSourceReplyCell, input = inputA) => cell.attach({}, "waiting", input);
 const settled = (cell: ToolSourceReplyCell, input = inputA) => cell.attach({}, "completed", input);

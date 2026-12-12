@@ -21,7 +21,7 @@ export type SessionUsageQuery = {
 /** Whole-history reads (one session's lifetime total) replace the calendar window. */
 type SessionUsageRequestQuery =
   | SessionUsageQuery
-  | (Omit<SessionUsageQuery, "startDate" | "endDate"> & { range: "all" });
+  | (Omit<SessionUsageQuery, "startDate" | "endDate"> & { range: "all" | "30d" });
 
 function formatUtcOffset(timezoneOffsetMinutes: number): string {
   const offsetFromUtcMinutes = -timezoneOffsetMinutes;
@@ -34,7 +34,7 @@ function formatUtcOffset(timezoneOffsetMinutes: number): string {
     : `UTC${sign}${hours}:${minutes.toString().padStart(2, "0")}`;
 }
 
-function buildSessionUsageDateParams(timeZone: "local" | "utc") {
+export function buildSessionUsageDateParams(timeZone: "local" | "utc") {
   return timeZone === "utc"
     ? { mode: "utc" }
     : {

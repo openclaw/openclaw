@@ -1,0 +1,273 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { BoundWebPushSubscription } from "../infra/push-web.js";
+import { createWebPushNotificationDestination } from "./event-web-push.js";
+import { createNotificationDelivery } from "./notification-delivery.js";
+
+const mocks = vi.hoisted(() => ({
+  subscriptions: vi.fn(),
+  paired: vi.fn(),
+  send: vi.fn(),
+  target: null as null | Record<string, unknown>,
+}));
+
+// mock-isolation: Select synthetic paired subscriptions, allow the session, capture delivery.
+vi.mock("../infra/push-web.js", () => ({
+  withBoundWebPushSubscriptions: (async (_stateDir, prepare) =>
+    (
+      await prepare(mocks.subscriptions(), () => {})
+    )?.start()) satisfies typeof import("../infra/push-web.js").withBoundWebPushSubscriptions,
+  hasBoundWebPushSubscriptions: async () => true,
+  prepareWebPushNotificationSender: async () => mocks.send,
+}));
+vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
+  withCurrentDevicePairingSnapshot: (async (_stateDir, prepare, preparePublication) => {
+    await preparePublication?.();
+    return prepare(mocks.paired())?.start();
+  }) satisfies typeof import("../infra/device-pairing-worker.js").withCurrentDevicePairingSnapshot,
+}));
+vi.mock("./session-sharing-preparation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-sharing-preparation.js")>()),
+  prepareSessionMutationFacts: async () => ({
+    prepareRead: () => undefined,
+    readCurrent: () => ({ target: mocks.target, membership: new Set<string>() }),
+    release: () => {},
+  }),
+}));
+vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
+  prepareUserProfileCatalog: async () => ({
+    readCurrentIdentity: (profileId: string) => ({
+      profileId,
+      role: null,
+      aliases: new Set([profileId]),
+    }),
+    release: () => {},
+  }),
+}));
+vi.mock("./session-sharing.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-sharing.js")>()),
+  canReceiveSessionEvent: () => true,
+}));
+
+function browser(
+  deviceId: string,
+  detailLevel: "identified" | "detailed",
+  userProfileId = "member-1",
+  sessionScope: "involving-me" | "all" = "all",
+): BoundWebPushSubscription {
+  return {
+    subscriptionId: `subscription-${deviceId}`,
+    endpoint: `https://push.example.test/${deviceId}`,
+    keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    deviceId,
+    userProfileId,
+    devicePreferences: {
+      enabled: true,
+      label: "",
+      detailLevel,
+      sessionScope,
+      categories: { agentFinished: true, scheduledTaskFailed: true },
+    },
+  };
+}
+
+function setBrowsers(...subscriptions: BoundWebPushSubscription[]) {
+  mocks.subscriptions.mockReturnValue(subscriptions);
+  mocks.paired.mockReturnValue(
+    subscriptions.map(({ deviceId }) => ({
+      deviceId,
+      roles: ["operator"],
+      approvedScopes: ["operator.read"],
+      tokens: { operator: { role: "operator", scopes: ["operator.read"] } },
+    })),
+  );
+}
+
+async function finish(
+  summarize: () => Promise<string | undefined>,
+  resident?: Record<string, unknown>,
+) {
+  createNotificationDelivery(
+    [
+      createWebPushNotificationDestination(
+        () => ({}) as OpenClawConfig,
+        undefined,
+        () =>
+          ({ readCapabilityEntry: () => (resident ? { entry: resident } : undefined) }) as never,
+      ),
+    ],
+    summarize,
+  ).handleEvent(
+    "chat",
+    {
+      state: "final",
+      runId: "run-1",
+      sessionKey: "agent:research:main",
+      message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+    },
+    {
+      agentId: "research",
+      sessionKeys: ["agent:research:main"],
+      notificationRun: { automation: false },
+    },
+  );
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalled());
+  return mocks.send.mock.calls.map(([call]) => ({
+    body: call.payload.body,
+    devices: call.subscriptions.map(
+      (subscription: BoundWebPushSubscription) => subscription.deviceId,
+    ),
+  }));
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.target = null;
+  mocks.send.mockResolvedValue([]);
+});
+
+it("uses one summary for detailed browsers and the identified copy for others", async () => {
+  setBrowsers(
+    browser("laptop", "identified"),
+    browser("phone", "detailed"),
+    browser("tablet", "detailed"),
+  );
+  const summarize = vi.fn(async () => "Fixed the login redirect. Nothing is needed from you.");
+
+  const sent = await finish(summarize);
+
+  expect(summarize).toHaveBeenCalledTimes(1);
+  expect(sent).toEqual(
+    expect.arrayContaining([
+      { body: "Finished its response.", devices: ["laptop"] },
+      {
+        body: "Fixed the login redirect. Nothing is needed from you.",
+        devices: ["phone", "tablet"],
+      },
+    ]),
+  );
+});
+
+it("does not summarize without a detailed browser, and falls back when none arrives", async () => {
+  setBrowsers(browser("laptop", "identified"));
+  const unused = vi.fn(async () => "unused");
+  expect(await finish(unused)).toEqual([{ body: "Finished its response.", devices: ["laptop"] }]);
+  expect(unused).not.toHaveBeenCalled();
+
+  mocks.send.mockClear();
+  setBrowsers(browser("phone", "detailed"));
+  expect(await finish(async () => undefined)).toEqual([
+    { body: "Finished its response.", devices: ["phone"] },
+  ]);
+});
+
+it("sends agent finished for sessions involving each person unless they chose all", async () => {
+  mocks.target = {
+    agentId: "research",
+    storePath: "/sessions",
+    canonicalKey: "agent:research:main",
+    entry: { sessionId: "s1" },
+  };
+  const mention = { generation: "g", sequence: 1, timestamp: 1 };
+  const resident = {
+    sessionId: "s1",
+    owner: { actor: { type: "human", id: "owner" } },
+    participants: [
+      { identity: { type: "profile", id: "prompter" } },
+      { identity: { type: "profile", id: "hider" } },
+    ],
+    profileInvolvement: {
+      key: "agent:research:main",
+      profiles: {
+        mentioned: { hidden: false, updatedAt: 1, lastMention: mention },
+        hider: { hidden: true, updatedAt: 2 },
+      },
+    },
+  };
+  setBrowsers(
+    // Owns the session but never prompted it.
+    browser("owner", "identified", "owner", "involving-me"),
+    browser("prompter", "identified", "prompter", "involving-me"),
+    browser("mentioned", "identified", "mentioned", "involving-me"),
+    // Prompted, then chose "Hide from Involving me".
+    browser("hider", "identified", "hider", "involving-me"),
+    browser("bystander", "identified", "bystander", "involving-me"),
+    browser("everything", "identified", "everything", "all"),
+  );
+  const [sent] = await finish(async () => undefined, resident);
+  expect(sent?.devices.toSorted()).toEqual(["everything", "mentioned", "owner", "prompter"]);
+});
+
+it("escapes display labels but preserves the raw agent filter", async () => {
+  const agentId = "agent\n\u202E";
+  const subscription = browser("laptop", "identified");
+  subscription.devicePreferences.agentIds = [agentId];
+  setBrowsers(subscription);
+  createNotificationDelivery([
+    createWebPushNotificationDestination(() => ({}) as OpenClawConfig),
+  ]).handleEvent(
+    "cron",
+    { action: "finished", status: "error", jobId: "nightly", job: { name: "Nightly" } },
+    { agentId },
+  );
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalled());
+  expect(mocks.send.mock.calls[0]?.[0].payload).toMatchObject({
+    title: "agent\\u{A}\\u{202E}",
+    body: "Nightly failed and needs attention.",
+  });
+});
+
+it("sends only failed cron terminal events", async () => {
+  setBrowsers(browser("laptop", "identified"));
+  const delivery = createNotificationDelivery([
+    createWebPushNotificationDestination(() => ({}) as OpenClawConfig),
+  ]);
+  delivery.handleEvent("cron", { action: "finished", jobId: "cron-1", status: "ok" });
+  expect(mocks.send).not.toHaveBeenCalled();
+  delivery.handleEvent("cron", {
+    action: "finished",
+    jobId: "cron-1",
+    status: "error",
+    job: { name: "Nightly\u2028run" },
+  });
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0]?.[0].payload).toMatchObject({
+    title: "Nightly\\u{2028}run",
+    body: "Failed and needs attention.",
+  });
+});
+
+it("waits for final completion after a parent yields to its children", async () => {
+  setBrowsers(browser("laptop", "identified"));
+  const delivery = createNotificationDelivery([
+    createWebPushNotificationDestination(() => ({}) as OpenClawConfig),
+  ]);
+  const notificationRun = { automation: false };
+  delivery.handleEvent("chat", { state: "delta", runId: "run-1" });
+  delivery.handleEvent(
+    "chat",
+    { state: "final", runId: "run-1", yielded: true, message: { role: "assistant", content: [] } },
+    { notificationRun },
+  );
+  await Promise.resolve();
+  expect(mocks.send).not.toHaveBeenCalled();
+  delivery.handleEvent(
+    "chat",
+    {
+      state: "final",
+      runId: "run-1",
+      sessionKey: "agent:research:main",
+      message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+    },
+    { agentId: "research", sessionKeys: ["agent:research:main"], notificationRun },
+  );
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0]?.[0].payload).toMatchObject({
+    tag: "openclaw-agent-finished-run-1",
+    url: "chat/research",
+  });
+});

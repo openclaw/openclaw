@@ -3849,7 +3849,7 @@ struct GatewayNodeSessionTests {
         let request = try #require(task.sentRequests(method: "connect").first)
         let params = try #require(request["params"] as? [String: Any])
         #expect(params["modelCatalog"] == nil)
-        #expect(params["caps"] as? [String] == ["presence-deltas", "health-summary"])
+        #expect(params["caps"] as? [String] == ["presence-deltas", "health-summary", "question-form-message"])
         await gateway.disconnect()
     }
 

@@ -18,11 +18,7 @@ import {
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 import type { BackupEngine } from "./database-engine/types.js";
-import {
-  ensureDurableDirectory,
-  requireDirectorySync,
-  syncDirectory,
-} from "./directory-durability.js";
+import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessageWithCode } from "./errors.js";
 import { isSqliteSnapshotFile } from "./sqlite-file-header.js";
@@ -32,7 +28,7 @@ import { createPrivateSqliteDirectory } from "./sqlite-private-directory.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import type { PreparedSqliteSnapshotSource } from "./sqlite-readonly-location.types.js";
 import { measureUpdateStateFiles } from "./update-candidate-io.js";
-import { UpdateStateDatabaseOwnerSchema } from "./update-candidate-paths.js";
+import { UpdateStateDatabaseOwnerSchema, recoveryOwner } from "./update-candidate-paths.js";
 import type { UpdateStateInspectionProgress } from "./update-candidate-state.diagnostics.js";
 import {
   parseUpdateStateInspectionWorker,
@@ -104,6 +100,12 @@ export type UpdateDatabaseBackup = z.infer<typeof UpdateDatabaseBackupSchema> & 
   };
   restoreRefusal?: string;
   restoreRefusalDiagnostics?: string[];
+  /**
+   * The run's plugin cohort pair, bound at capture while the state is still on the
+   * previous schema. Restore runs in the previous build, which cannot admit a
+   * migrated (newer) schema through its normal state reads.
+   */
+  pluginCohortRecovery?: import("./update-plugin-cohort-schema.js").PluginCohortRecoveryBinding;
 };
 
 type BackupInput = {
@@ -191,7 +193,7 @@ async function canonicalDatabaseInventory(
         canonical = resolvePathViaExistingAncestorSync(spelling);
         missing.add(canonical);
       }
-      for (const owner of database.owners ?? []) {
+      for (const owner of database.owners?.flatMap(recoveryOwner) ?? []) {
         const entry = { path: canonical, ...owner };
         owners.set(JSON.stringify(entry), entry);
       }
@@ -245,13 +247,11 @@ export async function createUpdateDatabaseBackupInProcess(
   const { warnings } = await checkUpdateDatabaseBackupSpace(
     directory,
     await measureUpdateStateFiles(inventory.present),
-    input,
   );
   const { identities, checkpointed } = await prepareRestorableDatabaseFiles(
     inventory.present,
     input.stopped,
   );
-  const { buildBackupArchivePath } = await import("./backup-archive-path-policy.js");
   const { createStoppedSqliteSnapshot, createVerifiedSqliteSnapshot } =
     await import("./sqlite-snapshot.js");
   const { AGENT_FTS_SCHEMAS } = await import("../state/openclaw-agent-fts-schema.js");
@@ -353,18 +353,26 @@ export async function createUpdateDatabaseBackupInProcess(
             "PostgreSQL update capture requires exclusive ownership; stop through the service owner, then rerun.",
           );
         }
-        for (const sourcePath of inventory.present) {
+        const sources = inventory.present.map(
+          (source, index) => [`payload/${index}.sqlite`, source] as const,
+        );
+        for (const [relativePath, sourcePath] of sources) {
           input.onProgress?.({ phase: "pre-migration database backup", path: sourcePath });
-          const archivePath = buildBackupArchivePath("", sourcePath);
-          let parent = directory;
-          for (const component of path.posix.dirname(archivePath).split("/")) {
-            parent = path.join(parent, component);
-            await ensureDurableDirectory({
-              directoryPath: parent,
-              create: createPrivateSqliteDirectory,
-            });
+          if (databases.length === 0) {
+            await createPrivateSqliteDirectory(path.join(directory, "payload"));
+            // Retained images must be identifiable even if capture stops or history is compacted.
+            await fs.writeFile(
+              path.join(directory, "sources.json"),
+              `${JSON.stringify(Object.fromEntries(sources), null, 2)}\n`,
+              {
+                flag: "wx",
+                mode: 0o600,
+                flush: true,
+              },
+            );
+            requireDirectorySync(await syncDirectory(directory), "Database backup source map");
           }
-          const snapshotPath = path.join(directory, archivePath);
+          const snapshotPath = path.join(directory, relativePath);
           const retainGeneration =
             !input.stopped && !input.originalState && !originalCaptureSources.has(sourcePath);
           const before = retainGeneration
@@ -453,7 +461,7 @@ export async function createUpdateDatabaseBackupInProcess(
               sourceGenerations[sourcePath] = after.generation;
             } else {
               warnings.push(
-                `Database changed during capture; its snapshot requires manual recovery: ${sourcePath}`,
+                `Database write generation changed or could not be confirmed during capture (the running Gateway may have written to it); automatic rollback keeps the live database instead of this snapshot: ${sourcePath}`,
               );
             }
           }
@@ -596,7 +604,9 @@ export async function createUpdateDatabaseBackup({
     ? await (await import("./backup-database-discovery.js")).preparePostgresBackupDiscovery(input)
     : {
         // Read legacy SQLite registrations from the private inspection copy, before admission.
-        paths: await discoverBackupDatabasePaths({ ...input, agentRegistry: [] }),
+        paths: await withArtifactPreservingStateReads(() =>
+          discoverBackupDatabasePaths({ ...input, agentRegistry: [] }),
+        ),
         pluginOwners: undefined,
       };
   const additionalPaths = [...(input.additionalPaths ?? []), ...prepared.paths].map((file) =>

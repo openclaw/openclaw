@@ -13,6 +13,7 @@ import {
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { CURRENT_SESSION_VERSION } from "../config/sessions/version.js";
+import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -208,6 +209,8 @@ describe("GitHub publication transcript reporting", () => {
       });
       const markReportedAsync = vi.fn().mockResolvedValue(undefined);
       const sql = observeHostDataSql();
+      const live = vi.fn();
+      const unsubscribe = onInternalSessionTranscriptUpdate(live);
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           await reportGitHubPublicationTranscript(
@@ -223,13 +226,24 @@ describe("GitHub publication transcript reporting", () => {
         });
         const reports = reportMessages(events, result.requestId);
         expect(reports).toHaveLength(1);
+        expect(reports[0]).toMatchObject({
+          message: { openclawGitHubPublicationStatus: "published" },
+        });
         expect(JSON.stringify(reports[0])).toContain(publishedResult.url);
         // The account source reads the same as Settings → Profile → GitHub accounts.
         expect(JSON.stringify(reports[0])).toContain("Using @agent-bot (Own account).");
         expect(markReportedAsync).toHaveBeenCalledTimes(2);
+        expect(live).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            sessionId: session.sessionId,
+            messageId: expect.any(String),
+            message: expect.objectContaining({ responseId: "github-publication:private-result" }),
+          }),
+        );
         expect(loadRuntime).not.toHaveBeenCalled();
         expect(sql.queries).toEqual([]);
       } finally {
+        unsubscribe();
         sql.restore();
         memorySessionActorOwners.closeDatabase(location);
       }

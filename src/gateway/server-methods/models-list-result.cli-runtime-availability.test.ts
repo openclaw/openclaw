@@ -137,6 +137,40 @@ it.each([
   },
 );
 
+it("lists the router's Claude model with router credentials despite a direct CLI pin", async () => {
+  const result = await listModels({
+    cfg: {
+      agents: {
+        defaults: {
+          model: "clawrouter/google/example",
+          models: {
+            [opus]: { agentRuntime: { id: "claude-cli" } },
+            [`clawrouter/${opus}`]: {},
+          },
+        },
+      },
+    },
+    catalog: [
+      providerCatalogEntry("anthropic", "claude-opus-5"),
+      providerCatalogEntry("clawrouter", opus),
+    ],
+    catalogComplete: true,
+    preparedAuthStore: {
+      version: 1,
+      profiles: {
+        router: { type: "api_key", provider: "clawrouter", key: "synthetic-router-key" },
+      },
+    },
+    view: "default",
+  });
+  expect(
+    result.models.find((row) => row.provider === "clawrouter" && row.id === opus),
+  ).toMatchObject({
+    available: true,
+    agentRuntime: { id: "openclaw" },
+  });
+});
+
 it("keeps every Claude CLI model listed as needing login before the full catalog arrives", async () => {
   const pinned = ["claude-fable-5", "claude-opus-5", "claude-sonnet-5"];
   const result = await listModels({
@@ -246,8 +280,13 @@ it.each([
         });
         expect(model).toMatchObject({
           agentRuntime: expect.objectContaining({ id: "claude-cli" }),
-          available: !expired,
         });
+        if (expired && oauth) {
+          expect(model).not.toHaveProperty("available");
+          expect(model).not.toHaveProperty("unavailableReason");
+        } else {
+          expect(model).toHaveProperty("available", !expired);
+        }
         expect(model?.unavailableReason).toBe(expired && !oauth ? "auth-failed" : undefined);
       },
     );
@@ -259,9 +298,9 @@ const cli = "claude-cli",
 it.each([
   ["direct ready", cli, cli, cli, false, false, true, undefined],
   ["direct unavailable", cli, cli, cli, true, true, false, "auth-failed"],
-  ["direct refresh-needed", cli, cli, cli, true, false, false, undefined],
+  ["direct refresh-needed", cli, cli, cli, true, false, undefined, undefined],
   ["canonical pin", api, api, cli, true, false, true, undefined],
-  ["CLI pin", api, cli, api, true, false, false, undefined],
+  ["CLI pin", api, cli, api, true, false, undefined, undefined],
 ] as const)(
   "uses the selected execution owner for %s",
   async (_name, provider, pinProvider, sharedProvider, expired, noRefresh, available, reason) =>
@@ -291,7 +330,14 @@ it.each([
         preferredProfileId: "selected",
         pinnedProfileId: "selected",
       });
-      expect([model?.available, model?.unavailableReason]).toEqual([available, reason]);
+      expect(model).toMatchObject({ id: modelId });
+      if (available === undefined) {
+        expect(model).not.toHaveProperty("available");
+        expect(model).not.toHaveProperty("unavailableReason");
+      } else {
+        expect(model).toHaveProperty("available", available);
+      }
+      expect(model?.unavailableReason).toBe(reason);
     }),
 );
 

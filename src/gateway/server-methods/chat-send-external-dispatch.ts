@@ -1,4 +1,5 @@
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
+import { recordCronDashboardReadOrigin } from "../cron-creator-authority-grant.js";
 import { withRepositoryChatDispatch } from "../repository-dispatch.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
@@ -9,6 +10,9 @@ export function runChatSendExternalDispatch<T>(
   dispatch: () => Promise<T>,
 ): Promise<T> {
   const { externalAuthorityAdmission, cronCreatorAuthority, assertDashboardReadCurrent } = params;
+  if (cronCreatorAuthority && externalAuthorityAdmission && assertDashboardReadCurrent) {
+    recordCronDashboardReadOrigin(cronCreatorAuthority);
+  }
   const run = () =>
     cronCreatorAuthority && externalAuthorityAdmission
       ? externalAuthorityAdmission.run(
@@ -17,13 +21,10 @@ export function runChatSendExternalDispatch<T>(
           params.admission.activeRunAbort.controller.signal,
         )
       : dispatch();
-  // Resume is an explicit authenticated Goal operation, though its transcript input
-  // is hidden/internal. It carries operator authority, not cron-creation authority.
   const assertRepositoryCurrent =
-    params.admission.codexGoalAdmission &&
-    isDirectGatewayUserClient(params.client) &&
-    params.request.goalOperation
-      ? params.admission.operatorAuthority?.assertCurrent
+    params.request.goalContinuation && isDirectGatewayUserClient(params.client)
+      ? params.admission.operatorAuthority &&
+        (() => params.admission.activeRunAbort.controller.signal.throwIfAborted())
       : externalAuthorityAdmission && assertDashboardReadCurrent;
   return assertRepositoryCurrent
     ? withRepositoryChatDispatch(

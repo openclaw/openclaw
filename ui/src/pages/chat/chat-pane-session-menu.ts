@@ -1,5 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
@@ -28,10 +29,10 @@ import { readSystemInfo } from "../../lib/system-info.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { ChatPaneContext } from "./chat-pane-context.ts";
+import type { ReadContinueInTerminalCommand } from "./chat-pane-session-menu-contract.ts";
 import { chatSessionPresentationTitle } from "./chat-pane-session-presentation.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
-import { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
 
 registerChatSessionEnglish();
 
@@ -50,7 +51,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
         areUiSessionKeysEquivalent(hydration.sessionKey, this.sessionKey),
       ),
       created && areUiSessionKeysEquivalent(created.creation.sessionKey, this.sessionKey)
-        ? created.displayName
+        ? (created.displayName ?? "")
         : undefined,
     );
   }
@@ -108,7 +109,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     const capturedRow = { ...row };
     void (async () => {
       try {
-        const { runHeaderSessionMutation } = await import("./chat-pane-session-menu-actions.ts");
+        const { runHeaderSessionMutation } = await retryControlUiImport(
+          () => import("./chat-pane-session-menu-actions.ts"),
+        );
         await runHeaderSessionMutation(this, { kind: "toggle-archived" }, capturedRow, {
           scope,
           owner,
@@ -146,7 +149,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     const signal = this.headerSessionDraftAbortController.signal;
     const owner = this.headerOutcomeOwner;
     try {
-      const { openHeaderSessionGroup } = await import("./chat-pane-session-menu-actions.ts");
+      const { openHeaderSessionGroup } = await retryControlUiImport(
+        () => import("./chat-pane-session-menu-actions.ts"),
+      );
       if (this.ownsHeaderOutcome(owner)) {
         await openHeaderSessionGroup(this, moveToGroup, signal);
       }
@@ -155,25 +160,20 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     }
   }
 
-  private resolveContinueInTerminalCommand(row: GatewaySessionRow, client: GatewayBrowserClient) {
-    return buildContinueInTerminalCommand({
-      gatewayUrl: client.gatewayUrl,
-      sessionKey: row.key,
-      rowAgentId: row.agentId,
-      selectedAgentId: this.context.agentSelection.state.selectedId ?? undefined,
-    });
-  }
-
-  openContinueInTerminalDialog(row: GatewaySessionRow): void {
+  openContinueInTerminalDialog(
+    row: GatewaySessionRow,
+    readCommand: ReadContinueInTerminalCommand,
+  ): void {
     const scope = this.captureConnectionScope();
     if (!scope) {
       return;
     }
-    const result = this.resolveContinueInTerminalCommand(row, scope.client);
+    const result = readCommand(row, scope.client);
     if (!result.ok) {
       return;
     }
     this.headerPresentation.continueInTerminalDialog = {
+      readCommand,
       qualifiedSessionKey: result.qualifiedSessionKey,
       selectedGatewayUrl: this.context.gateway.connection.gatewayUrl,
       clientGatewayUrl: scope.client.gatewayUrl,
@@ -192,7 +192,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     if (!dialog) {
       return null;
     }
-    const result = row && client ? this.resolveContinueInTerminalCommand(row, client) : null;
+    const result = row && client ? dialog.readCommand(row, client) : null;
     if (
       !this.isConnectionScopeCurrent(dialog.scope) ||
       !result?.ok ||
@@ -228,7 +228,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       state.currentSessionId === sessionId &&
       areUiSessionKeysEquivalent(state.sessionKey, row.key) &&
       resolveChatAgentId(state) === agentId;
-    const { runHeaderSessionMutation } = await import("./chat-pane-session-menu-actions.ts");
+    const { runHeaderSessionMutation } = await retryControlUiImport(
+      () => import("./chat-pane-session-menu-actions.ts"),
+    );
     if (!isCurrent()) {
       return "cancelled";
     }
@@ -271,7 +273,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       allowDeferred: true,
     });
     if (!access.allowed) {
-      this.publishHeaderError(access.reason);
+      this.publishHeaderError(access.reason, undefined, true);
       return;
     }
     // The edit belongs to this instance, even if a replacement reuses its key.
@@ -315,7 +317,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       ),
     });
     if (!access.allowed) {
-      this.publishHeaderError(access.reason);
+      this.publishHeaderError(access.reason, undefined, true);
       return;
     }
     const owner = this.headerOutcomeOwner;
@@ -381,17 +383,19 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     }
   }
 
-  publishHeaderError(error: unknown, owner = this.headerOutcomeOwner): void {
+  publishHeaderError(error: unknown, owner = this.headerOutcomeOwner, expected = false): void {
     if (!this.state || !this.ownsHeaderOutcome(owner)) {
       return;
     }
-    this.state.chatError = this.state.lastError = formatUiError(error);
+    this.state.setRecoverableChatError(formatUiError(error), expected ? undefined : error);
   }
 
   protected async revealHeaderWorkspace(row: GatewaySessionRow): Promise<void> {
     const owner = this.headerOutcomeOwner;
     try {
-      const { revealHeaderWorkspace } = await import("./chat-pane-session-menu-actions.ts");
+      const { revealHeaderWorkspace } = await retryControlUiImport(
+        () => import("./chat-pane-session-menu-actions.ts"),
+      );
       await revealHeaderWorkspace(this, row, owner);
     } catch (error) {
       this.publishHeaderError(error, owner);

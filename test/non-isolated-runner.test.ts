@@ -22,8 +22,10 @@ import {
 import { gatewayWorkerLifetimeFixtureFiles } from "./non-isolated-runner.gateway-lifecycle-fixtures.ts";
 import { mcpManagerFixtureFiles } from "./non-isolated-runner.mcp-fixtures.ts";
 import { mockResolutionFixtureFiles } from "./non-isolated-runner.mock-resolution-fixtures.ts";
+import { placementAdmissionFixtureFiles } from "./non-isolated-runner.placement-fixtures.ts";
 import { solidFixtureFiles } from "./non-isolated-runner.solid-fixtures.ts";
 import { testApiLifecycleFixtureFiles } from "./non-isolated-runner.test-api-fixtures.ts";
+import { transportHostFixtureFiles } from "./non-isolated-runner.transport-host-fixtures.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const sequencerSource = `import { BaseSequencer } from "vitest/node";
@@ -532,7 +534,9 @@ it(${JSON.stringify(title)}, () => {
     ...mockResolutionFixtureFiles,
     ...mcpManagerFixtureFiles(repoRoot),
     ...controllerStorageFixtureFiles(repoRoot),
+    ...placementAdmissionFixtureFiles(repoRoot),
     ...testApiLifecycleFixtureFiles(repoRoot),
+    ...transportHostFixtureFiles(repoRoot, fixtureRoot),
     ...documentFocusFixtureFiles(),
     ...domResourceFixtureFiles,
     ...agentReaderFixtureFiles(repoRoot, fixtureRoot),
@@ -605,7 +609,7 @@ async function assertCompletion(
     pid: expected.pid,
     root: expected.root,
     processTimedOut: false,
-    ended: { reason: "failed", unhandledErrors: 0, failedModules: 6, suiteErrors: 6 },
+    ended: { reason: "failed", unhandledErrors: 0, failedModules: 7, suiteErrors: 6 },
   });
   const project = {
     name: "non-isolated-runner",
@@ -622,10 +626,10 @@ async function assertCompletion(
 
   expect(report.testResults.map((file) => file.name).toSorted()).toEqual(expected.files);
   expect(report).toMatchObject({
-    numTotalTests: 82,
-    numPassedTests: 81,
+    numTotalTests: 87,
+    numPassedTests: 85,
     numPendingTests: 1,
-    numFailedTests: 0,
+    numFailedTests: 1,
     numTodoTests: 0,
   });
   for (const file of report.testResults) {
@@ -640,9 +644,15 @@ async function assertCompletion(
     const lifecycle = ["09-d-test-api-producer.test.ts", "09-e-test-api-observer.test.ts"].includes(
       name,
     );
+    const timedOut = name === "10-placement-a-timeout.test.ts";
     const count = crashed ? 0 : lifecycle ? 2 : 1;
     expect(file.status, name).toBe(
-      crashed || uncertainMcp || mockedMcpDisposer || failedRunCancellation || failedControllerWrite
+      crashed ||
+        uncertainMcp ||
+        mockedMcpDisposer ||
+        failedRunCancellation ||
+        failedControllerWrite ||
+        timedOut
         ? "failed"
         : "passed",
     );
@@ -668,8 +678,8 @@ async function assertCompletion(
     for (const test of file.assertionResults) {
       expect(test, name).toMatchObject({
         fullName: expect.stringMatching(/\S/u),
-        status: skipped ? "skipped" : "passed",
-        failureMessages: [],
+        status: timedOut ? "failed" : skipped ? "skipped" : "passed",
+        failureMessages: timedOut ? [expect.stringContaining("Test timed out in 50ms")] : [],
       });
     }
   }

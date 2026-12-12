@@ -27,7 +27,10 @@ from npm, or `clawhub:<package>` to select ClawHub explicitly.
 
 - All plugin APIs are [experimental](/plugins/sdk-overview#api-stability).
   Pin your OpenClaw host version and test each version you declare compatible.
-- Node 24.22.1+ or Node 26.12.1+, and `npm` or `pnpm`.
+- [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe
+  linked SQLite library. Node 26 is recommended. For security, Node 24.22.1+
+  on 24.x or Node 26.12.1+ is strongly recommended.
+- `npm` or `pnpm`.
 - TypeScript ESM modules.
 - For in-repo bundled plugin work, clone the repository and run `pnpm install`.
   Source-checkout plugin development is pnpm-only because OpenClaw discovers
@@ -281,6 +284,11 @@ current conversation. The property is unavailable outside an active channel
 turn or when the channel uses Gateway-owned delivery. OpenClaw binds the route,
 account, thread, and media access policy; the capability expires when the turn
 ends.
+
+A tool can retrieve the original wording of a quote with `toolContext.resolveUserMessageExcerpt?.(excerpt)`.
+It returns the matching passage from the authored input for the active model step, including consumed steering. Punctuation and whitespace can differ in the submitted excerpt. Unmatched text returns `undefined`.
+During a tools-based memory flush, the check uses the user messages from the
+prepared conversation.
 
 Version 2 factories can also receive `toolContext.sandbox` and
 `toolContext.modelExecution`. The sandbox capability executes literal argument

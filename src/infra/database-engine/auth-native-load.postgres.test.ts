@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
 import type { AuthProfileReadOwner } from "../../agents/auth-profiles/runtime-read.types.js";
+import { prepareAgentAuthProfileRowsRead } from "../../agents/auth-profiles/sqlite-read.js";
 import {
   deletePersistedAuthProfileStoreRaw,
   runAuthProfileWriteTransaction,
@@ -11,9 +12,13 @@ import {
   loadAuthProfileStoreForRuntime,
   saveAuthProfileStore,
 } from "../../agents/auth-profiles/store-runtime.js";
+import { collectAuthProfileHealthFindings } from "../../commands/doctor-auth.js";
+import { withMaintenance } from "../../commands/doctor-schema-migrations.test-support.js";
+import { collectModelBillingRouteMigrationWarnings } from "../../commands/doctor/shared/model-billing-route-migration.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
+import { publishSqliteDatabaseSchemaChange } from "../sqlite-database-admission.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 
@@ -94,3 +99,104 @@ describe.skipIf(!mixedAgentConnection).each(["shared-state", "agent"] as const)(
     });
   },
 );
+
+describe.skipIf(!mixedAgentConnection)("PostgreSQL Doctor auth health", () => {
+  const fixture = useMixedAgentPair("postgres", "postgres");
+
+  it("refuses an unsealed agent store without repairing its metadata during inspection", async () => {
+    const writer = withEngineStoreAdmission(() =>
+      openOpenClawAgentDatabase({ agentId: "unsealed" }),
+    );
+    const db = writer.db;
+    assert(isPostgresSqlConnection(db));
+    const metadata = () =>
+      withEngineStoreAdmission(() => db.prepare("SELECT * FROM openclaw_schema_meta").all());
+    withEngineStoreAdmission(() => {
+      db.exec("UPDATE openclaw_schema_meta SET fingerprint = NULL, ddl_hash = NULL");
+      publishSqliteDatabaseSchemaChange(db.anchor);
+    });
+    const before = metadata();
+    await withMaintenance(async () => {
+      const reader = await prepareAgentAuthProfileRowsRead({
+        databasePath: writer.path,
+        agentId: writer.agentId,
+        env: process.env,
+      });
+      try {
+        await expect(reader.read()).rejects.toThrow(/matching schema seal/);
+      } finally {
+        await reader.dispose();
+      }
+    });
+    expect(metadata()).toEqual(before);
+  });
+
+  it("reports an expired agent token during schema maintenance without auth.order", async () => {
+    const agentDir = path.join(fixture.root, "agents", "alpha", "agent");
+    withEngineStoreAdmission(() =>
+      saveAuthProfileStore(
+        {
+          version: 1,
+          profiles: {
+            "fixture:expired": {
+              type: "token",
+              provider: "fixture",
+              token: "synthetic",
+              expires: 1,
+            },
+          },
+        },
+        agentDir,
+        { filterExternalAuthProfiles: false, syncExternalCli: false },
+      ),
+    );
+    const findings = await withMaintenance(() =>
+      collectAuthProfileHealthFindings({
+        cfg: { agents: { entries: { alpha: {} } }, plugins: { enabled: false } },
+      }),
+    );
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        target: "fixture:expired",
+        message: expect.stringContaining("fixture:expired is expired"),
+      }),
+    );
+  });
+});
+
+describe.skipIf(!mixedAgentConnection)("PostgreSQL billing route comparison", () => {
+  useMixedAgentPair("postgres", "postgres");
+
+  it("compares persisted model credentials outside synchronous database admission", async () => {
+    withEngineStoreAdmission(() =>
+      saveAuthProfileStore(
+        {
+          version: 1,
+          profiles: {
+            "anthropic:metered": { type: "api_key", provider: "anthropic", key: "synthetic-key" },
+            "anthropic:subscription": {
+              type: "token",
+              provider: "anthropic",
+              token: "synthetic-token",
+            },
+          },
+        },
+        undefined,
+        { filterExternalAuthProfiles: false, syncExternalCli: false },
+      ),
+    );
+    const model = (profile: string) => ({
+      agents: { defaults: { model: `anthropic/claude-opus-4-6@anthropic:${profile}` } },
+      plugins: { enabled: false },
+    });
+
+    expect(
+      await collectModelBillingRouteMigrationWarnings({
+        before: model("metered"),
+        after: model("subscription"),
+      }),
+    ).toContain(
+      "Billing route changed for agents.entries.main.model.primary (agent main): anthropic/claude-opus-4-6 via metered API-key profile anthropic:metered -> anthropic/claude-opus-4-6 via subscription/OAuth profile anthropic:subscription. Review its model and authentication settings.",
+    );
+  });
+});

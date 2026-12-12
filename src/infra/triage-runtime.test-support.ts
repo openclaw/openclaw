@@ -21,6 +21,11 @@ export const triageMaintenanceRuntimeEntrypoints = {
 } as const;
 
 export const triageTestRuntimeEntrypoints = {
+  daemonCli: {
+    currentModuleUrl,
+    sourceWorkerName: "../cli/daemon-cli",
+    distWorkerPath: "cli/daemon-cli.js",
+  },
   handoffPublication: {
     currentModuleUrl,
     sourceWorkerName: "update-managed-service-handoff-publication-runtime.test-support",

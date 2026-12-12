@@ -205,6 +205,22 @@ it.each([false, true])(
         expect(fallback.fallbackReasons.length, reason).toBeGreaterThan(0);
         expect(fallback.scheduledFiles, reason).toEqual(files);
       }
+      if (compact) {
+        const invalid = structuredClone(bundle);
+        const observations = invalid.candidates[0]!.observations.observations;
+        Object.assign(observations, { dependencyPaths: ["../invalid-graph.ts"] });
+        for (const incompatible of [true, false]) {
+          observations.context.lockDigest = incompatible ? "f".repeat(64) : context.lockDigest;
+          writeFileSync(target, JSON.stringify(invalid));
+          const fallback = captureAdaptiveGraphDecision(options);
+          expect(fallback.fallbackReasons).toEqual([
+            incompatible ? "incompatible-prior" : "prior-source-or-data-unavailable",
+            "no-compatible-prior",
+          ]);
+          expect(fallback.graph).toBeNull();
+          expect(fallback.scheduledFiles).toEqual(files);
+        }
+      }
       write();
       writeFileSync(path.join(root, "untracked.ts"), "export {};\n");
       expect(captureAdaptiveGraphDecision(options).fallbackReasons).toContain("dirty-checkout");

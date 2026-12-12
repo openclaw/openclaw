@@ -19,7 +19,9 @@ export function resolveAuthProfilePortability(credential: AuthProfileCredential)
   }
   if (credential.type === "oauth") {
     const portable =
-      Boolean(credential.access?.trim() || credential.refresh?.trim()) && override === true;
+      !credential.dpop &&
+      Boolean(credential.access?.trim() || credential.refresh?.trim()) &&
+      override === true;
     return portable
       ? { portable: true, reason: "oauth-provider-opted-in" }
       : { portable: false, reason: "non-portable-oauth-refresh-token" };

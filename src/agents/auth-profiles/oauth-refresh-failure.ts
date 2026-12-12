@@ -323,7 +323,13 @@ function collectOAuthCredentialSecrets(
 ): string[] {
   const secrets = new Set<string>();
   for (const credential of credentials) {
-    for (const secret of [credential?.access, credential?.refresh, credential?.idToken]) {
+    for (const secret of [
+      credential?.access,
+      credential?.refresh,
+      credential?.idToken,
+      credential?.dpop?.jwk.d,
+      credential?.dpop ? JSON.stringify(credential.dpop.jwk) : undefined,
+    ]) {
       if (secret) {
         secrets.add(secret);
       }
@@ -560,7 +566,7 @@ export function buildAuthProfileUnusableHint(params: {
       // The legacy runtime has no auth method of its own. Recovery creates a
       // supported Google API-key profile and then selects it for that runtime.
       const command = formatCliCommand("openclaw models auth login --provider google");
-      return `Gemini CLI OAuth cannot be repaired by OpenClaw. Connect Google with an AI Studio API key using ${formatInlineCodeSpan(command)}, then select that Google profile for the Gemini CLI runtime.`;
+      return `Gemini CLI OAuth cannot be repaired by OpenClaw. Connect Google with a Gemini API key using ${formatInlineCodeSpan(command)}, then select that Google profile for the Gemini CLI runtime.`;
     }
     const command = buildOAuthRefreshFailureLoginCommand(params.provider, {
       profileId: params.profileId,

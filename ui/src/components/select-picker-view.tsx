@@ -21,16 +21,18 @@ import { nativeListener } from "../lib/solid-native-listener.ts";
 import type { OverlayPlacement } from "./overlay-anchor.ts";
 import { createOverlay } from "./overlay-lifecycle.ts";
 import type { OverlayNativeAdapter } from "./overlay-types.ts";
-import { createPickerPhoneSheet } from "./select-picker-phone-sheet.tsx";
+import PickerPhoneSheetChrome from "./select-picker-phone-sheet.tsx";
 import { PickerOptionContent, PickerTriggerContent } from "./select-picker-presentation.tsx";
 import { pickerSearchInputProps } from "./select-picker-search.ts";
 import type { PickerOption, PickerParams, PickerGroup } from "./select-picker-types.ts";
 import type { PickerWindowRow } from "./select-picker-window.tsx";
 import { HeaderSearch } from "./solid/header-search.tsx";
+import { IconButton } from "./solid/icon-button.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { useMenuMachine } from "./solid/menu-machine.ts";
 import { MenuNavigationError } from "./solid/menu-navigation-error.tsx";
 import { useOverlayControl } from "./solid/overlay-control.ts";
+import { createPhoneSheetLayout } from "./solid/phone-sheet-layout.ts";
 import "./solid/overlay.css";
 
 type Section<Option> = { group?: PickerGroup; options: Option[]; expanded: boolean };
@@ -180,16 +182,13 @@ export function PickerContent<Option extends PickerOption>(props: {
     options().find((option) => option.value === props.params.value),
   );
   const optionId = (value: string) => `${id}:${value}`;
-  const phone = createPickerPhoneSheet({
-    open: () => opened(),
-    wanted: () =>
-      !props.params.sheet &&
-      props.params.variant !== "submenu" &&
-      (props.params.phoneSheet ?? options().length > 8),
-    surface: () => surface,
-    dismiss: () => overlay.request(false, "return"),
-  });
-  const phoneSheet = phone.active;
+  const phoneLayout = createPhoneSheetLayout();
+  const wantsPhoneSheet = () =>
+    phoneLayout() &&
+    !props.params.sheet &&
+    props.params.variant !== "submenu" &&
+    (props.params.phoneSheet ?? options().length > 8);
+  const phoneSheet = () => opened() && wantsPhoneSheet();
   // Native presentation mode belongs to this mounted overlay lifetime.
   const initialSheet = untrack(() => props.params.sheet);
   const overlay = createOverlay(id, undefined, {
@@ -202,7 +201,7 @@ export function PickerContent<Option extends PickerOption>(props: {
       const target =
         props.params.sheet && !keyboard()
           ? back
-          : searching() && !phone.applies() && keyboardHints.visible()
+          : searching() && !wantsPhoneSheet() && keyboardHints.visible()
             ? input
             : list;
       if (
@@ -419,8 +418,18 @@ export function PickerContent<Option extends PickerOption>(props: {
     },
     { region: () => list, revealTiming: "animation-frame" },
   );
+  function toggle() {
+    clearTimeout(hoverTimer);
+    setKeyboard(false);
+    if (!overlay.open) {
+      open();
+    } else if (hoverOpened) {
+      hoverOpened = false;
+    } else {
+      overlay.request(false);
+    }
+  }
   function onOpenChange(next: boolean) {
-    phone.onOpenChange(next);
     if (next) {
       pointerHighlight = false;
       props.params.onOpen?.();
@@ -443,23 +452,24 @@ export function PickerContent<Option extends PickerOption>(props: {
   onSettled(() => {
     const disconnectAnchor = anchor.connect();
     const stop = control.connect(() => {}, onOpenChange);
+    const interactionRef = props.params.interactionRef;
+    interactionRef?.({
+      get trigger() {
+        return trigger;
+      },
+      get surface() {
+        return surface;
+      },
+      open: opened,
+      toggle,
+    });
     return () => {
+      interactionRef?.(undefined);
       clearTimeout(hoverTimer);
       stop();
       disconnectAnchor();
     };
   });
-  const SheetBack = () => (
-    <button
-      type="button"
-      ref={(element) => (back = element)}
-      class="picker-select__back"
-      aria-label={t("common.back")}
-      onClick={() => overlay.request(false, "return")}
-    >
-      <Icon name="chevronLeft" />
-    </button>
-  );
   const OptionRow = (row: {
     option: () => Option;
     grouped: boolean;
@@ -535,17 +545,7 @@ export function PickerContent<Option extends PickerOption>(props: {
     "aria-describedby": props.params.describedBy,
     title: props.params.title,
     disabled: props.params.disabled,
-    onClick: () => {
-      clearTimeout(hoverTimer);
-      setKeyboard(false);
-      if (!overlay.open) {
-        open();
-      } else if (hoverOpened) {
-        hoverOpened = false;
-      } else {
-        overlay.request(false);
-      }
-    },
+    onClick: toggle,
   });
   return (
     <div onPointerEnter={hover} onPointerLeave={hover} data-keyboard={keyboard() ? "" : undefined}>
@@ -581,13 +581,25 @@ export function PickerContent<Option extends PickerOption>(props: {
         popover={props.params.sheet ? undefined : "manual"}
         hidden={props.params.sheet ? true : undefined}
       >
-        <phone.Chrome />
+        <Show when={phoneSheet()}>
+          <PickerPhoneSheetChrome
+            surface={() => surface}
+            dismiss={() => overlay.request(false, "return")}
+          />
+        </Show>
         <MenuNavigationError binding={menu} />
         <Show when={!searching()}>{props.renderers?.header}</Show>
         <Show when={props.params.sheet || phoneSheet()}>
           <div class="picker-select__page-header">
             <Show when={props.params.sheet}>
-              <SheetBack />
+              <IconButton
+                icon="chevronLeft"
+                tooltip={false}
+                ref={(element) => (back = element)}
+                class="picker-select__back"
+                label={t("common.back")}
+                onClick={() => overlay.request(false, "return")}
+              />
             </Show>
             <span>{props.params.label}</span>
           </div>

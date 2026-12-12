@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { create as createArchive } from "tar";
+import { create as createArchive } from "tar/raw";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { root } from "../infra/fs-safe.js";
 import { readPluginControlUiAssets } from "../plugins/control-ui-assets.js";
@@ -133,18 +133,24 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     }
     const controlUi = loaded.manifest.controlUi;
     if (controlUi) {
-      const { directory, assets, panelIcon } = await readPluginControlUiAssets(rootDir, controlUi);
+      const { directory, assets, panelIcon, navigationIcon } = await readPluginControlUiAssets(
+        rootDir,
+        controlUi,
+      );
       for (const [name, asset] of assets) {
         const relativePath = path.posix.join(directory, name);
         await destination.mkdir(path.posix.dirname(relativePath));
         await destination.create(relativePath, asset.body);
       }
-      if (panelIcon) {
-        const iconDirectory = path.posix.dirname(panelIcon.path);
+      for (const icon of [panelIcon, navigationIcon]) {
+        if (!icon || (icon === navigationIcon && icon.path === panelIcon?.path)) {
+          continue;
+        }
+        const iconDirectory = path.posix.dirname(icon.path);
         if (iconDirectory !== ".") {
           await destination.mkdir(iconDirectory);
         }
-        await destination.create(panelIcon.path, panelIcon.body);
+        await destination.create(icon.path, icon.body);
       }
     }
     const archive = path.join(staging, "plugin.tgz");

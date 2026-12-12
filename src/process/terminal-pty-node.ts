@@ -1,17 +1,20 @@
 import { constants } from "node:os";
 import { toErrorObject } from "../infra/errors.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
-import { resolveNodeRuntimeExecutable } from "../infra/node-runtime-executable.js";
-import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
-import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { killProcessTree, signalPtySessionTree } from "./kill-tree.js";
+import { releaseAgentExecCgroupScope } from "./linux-exec-cgroup.js";
 import { BrokerChild } from "./spawn-broker/child.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
 import { spawnProcess } from "./spawn-utils.js";
 import type { TerminalPtyControl, TerminalPtyEvent } from "./terminal-pty-protocol.js";
-import type { TerminalPtyHandle, TerminalPtySpawnParams } from "./terminal-pty.js";
+import {
+  resolveTerminalPtyHelper,
+  type TerminalPtyHandle,
+  type TerminalPtySpawnParams,
+} from "./terminal-pty.js";
 
 const STARTUP_TIMEOUT_MS = 10_000;
 const CLEANUP_TIMEOUT_MS = 2_000;
@@ -23,19 +26,19 @@ export async function spawnNodeTerminalPty(
   initiateSpawn?: SpawnInitiation,
   prepareCurrent?: () => Promise<void>,
 ): Promise<TerminalPtyHandle> {
-  const node = resolveNodeRuntimeExecutable();
-  if (!node) {
+  const helper = await resolveTerminalPtyHelper();
+  if (!helper) {
     throw new Error("A Node executable is required for this terminal helper; add node to PATH.");
   }
-  const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.terminalPty);
+  const { executable, worker } = helper;
   const broker = getSpawnBroker();
   const child = runWithMainThreadTask(
     "process:spawn",
     () =>
-      spawnProcess(node, resolveRuntimeWorkerArgv(worker, node), {
+      spawnProcess(executable, resolveRuntimeWorkerArgv(worker, executable), {
         stdio: ["ignore", "pipe", "pipe", "ipc"],
         serialization: "json",
-        env: process.env,
+        env: resolveRuntimeWorkerEnv(worker, process.env),
       }),
     "pty-helper",
   );
@@ -134,6 +137,9 @@ export async function spawnNodeTerminalPty(
       startupError ?? new Error(stderr.trim() || "Terminal Node worker exited before startup"),
     );
     exited = startupError ? { exitCode: 1 } : (reportedExit ?? helperExit);
+    if (params.executionIntent === "agent-tool") {
+      void releaseAgentExecCgroupScope(params.executionScopeKey);
+    }
     for (const listener of listeners) {
       listener(exited);
     }

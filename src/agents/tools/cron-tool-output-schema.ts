@@ -11,6 +11,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/cron.js";
 import { CronStreamApprovalEndedSchema } from "../../cron/stream-approval-outcome.js";
 import { defineToolOutputSchema } from "../schema/tool-output-schema.js";
+import { CronCreationSlotsSchema } from "./cron-tool-schema.js";
 
 function closedObject<T extends TProperties>(properties: T) {
   return Type.Object(properties, { additionalProperties: false });
@@ -45,6 +46,7 @@ const CompactCronJobSchema = closedObject({
     Type.Literal("event"),
   ]),
   streamExecutionHost: job.streamExecutionHost,
+  reauthorizationRequired: job.reauthorizationRequired,
   schedule: Type.Optional(
     Type.Union(
       job.schedule.anyOf.filter((schema) =>
@@ -58,6 +60,7 @@ const CompactCronJobSchema = closedObject({
   lastRunStatus: Type.Union([...job.lastRunStatus.anyOf, Type.Null()]),
   lastRunError: nullableString,
   runningAtMs: job.state.properties.runningAtMs,
+  oneShotEnded: job.state.properties.oneShotEnded,
   lastDurationMs: job.state.properties.lastDurationMs,
   lastTriggerEvalAtMs: job.state.properties.lastTriggerEvalAtMs,
   lastMeaningfulResult: job.state.properties.lastMeaningfulResult,
@@ -108,6 +111,7 @@ const CronStatusOutputSchema = closedObject({
   storage: Type.Optional(Type.Literal("sqlite")),
   sqlitePath: Type.Optional(Type.String()),
   jobs: Type.Optional(Type.Integer({ minimum: 0 })),
+  reauthorizationRequired: Type.Optional(Type.Integer({ minimum: 0 })),
   nextWakeAtMs: Type.Optional(nullableNumber),
 });
 
@@ -175,11 +179,28 @@ const streamExecutionApproval = Type.Optional(
   ),
 );
 
+const automationCreation = Type.Optional(
+  Type.Union([
+    closedObject({
+      type: Type.Literal("automation_creation_result"),
+      planId: Type.String(),
+      slotId: Type.String(),
+      status: Type.Literal("created"),
+      jobId: Type.String(),
+    }),
+    closedObject({
+      type: Type.Literal("automation_creation_result"),
+      planId: Type.String(),
+      slotId: Type.String(),
+      status: Type.Literal("failed"),
+    }),
+  ]),
+);
 const CronAddToolOutputSchema = Type.Union([
   ...CronAddResultSchema.anyOf.map((schema) =>
-    Type.Object({ ...schema.properties, streamExecutionApproval }, { additionalProperties: false }),
+    closedObject({ ...schema.properties, streamExecutionApproval, automationCreation }),
   ),
-  CronStreamApprovalEndedSchema,
+  closedObject({ ...CronStreamApprovalEndedSchema.properties, automationCreation }),
 ]);
 const CronUpdateToolOutputSchema = Type.Union([
   Type.Object(
@@ -196,6 +217,11 @@ export const CronToolOutputSchema = defineToolOutputSchema({
     status: CronStatusOutputSchema,
     list: CronListOutputSchema,
     get: CronJobSchema,
+    plan: closedObject({
+      type: Type.Literal("automation_creation_plan"),
+      planId: Type.String(),
+      slots: CronCreationSlotsSchema,
+    }),
     // Add can return a direct job or the declarative convergence envelope.
     add: CronAddToolOutputSchema,
     update: CronUpdateToolOutputSchema,
@@ -214,7 +240,20 @@ export const CronToolOutputSchema = defineToolOutputSchema({
       ok: Type.Literal(true),
       delayMs: Type.Number({ exclusiveMinimum: 0 }),
     }),
-    scratch_get: CronScratchGetResultSchema,
+    scratch_get: closedObject({
+      ...CronScratchGetResultSchema.properties,
+      offset: Type.Optional(Type.Integer({ minimum: 0 })),
+      nextOffset: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
+      totalChars: Type.Optional(Type.Integer({ minimum: 0 })),
+      nextRead: Type.Optional(
+        closedObject({
+          action: Type.Literal("scratch_get"),
+          offset: Type.Integer({ minimum: 1 }),
+          expectedRevision: CronScratchGetResultSchema.properties.currentRevision,
+          maxChars: Type.Optional(Type.Integer({ minimum: 1 })),
+        }),
+      ),
+    }),
     scratch_set: CronScratchSetResultSchema,
     record_result: Type.Union(
       AutomationResultSchema.anyOf.map((schema) =>

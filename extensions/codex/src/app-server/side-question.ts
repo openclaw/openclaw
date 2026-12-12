@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  AgentHarnessPreflightError,
   buildAgentHookContextChannelFields,
   embeddedAgentLog,
   formatErrorMessage,
@@ -21,6 +22,7 @@ import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import { retireUnsafeCodexTurnClientBestEffort } from "./attempt-client-cleanup.js";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
+import { codexPreparedInferenceAuthKind } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
   resolveCodexBindingAppServerConnection,
@@ -30,6 +32,7 @@ import {
   isCodexAppServerIndeterminateRequestCancellationError,
   type CodexAppServerClient,
 } from "./client.js";
+import { readCodexEffectiveConfig } from "./config-layer-policy.js";
 import {
   canUseCodexModelBackedApprovalsReviewerForModel,
   hasCodexMcpToolApprovalOverrides,
@@ -65,11 +68,12 @@ import { createCodexElicitationResponse } from "./elicitation-response.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
 import { prepareCodexNativeExecutionPolicyForRun } from "./native-execution-policy.js";
-import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
 import {
-  mergeCodexThreadConfigs,
-  refreshCodexPluginAppApprovalPolicy,
-} from "./plugin-thread-config.js";
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
+import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
+import { refreshCodexPluginAppApprovalPolicy } from "./plugin-thread-config.js";
 import {
   assertCodexThreadForkResponse,
   assertCodexTurnStartResponse,
@@ -83,6 +87,7 @@ import {
   readCodexSupportedReasoningEfforts,
   resolveCodexAppServerReasoningEffort,
 } from "./reasoning-effort.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import { runCodexCleanupStep } from "./run-attempt-lifecycle.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 import {
@@ -105,6 +110,7 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 import { cleanupCodexSideQuestion } from "./side-question-cleanup.js";
+import { buildCodexSideForkThreadConfig } from "./side-question-fork-config.js";
 import {
   acquireCodexSideQuestionClient,
   CodexSideQuestionFork,
@@ -130,7 +136,6 @@ import {
   CodexThreadPolicyHandoffError,
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
-import { buildCodexRuntimeThreadConfig } from "./thread-requests.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
 import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
@@ -138,6 +143,10 @@ import { buildCodexUserInput } from "./user-input.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
 const SIDE_QUESTION_COMPLETION_TIMEOUT_MS = 600_000;
+
+class CodexSideQuestionUnavailableError extends AgentHarnessPreflightError {
+  override readonly code = "SIDE_QUESTION_UNAVAILABLE";
+}
 
 class CodexSideQuestionTimeoutError extends Error {
   override name = "TimeoutError";
@@ -333,10 +342,10 @@ export async function runCodexAppServerSideQuestion(
       surface: "/btw side-question mode",
     });
     if (nativeExecutionBlock) {
-      throw new Error(nativeExecutionBlock);
+      throw new CodexSideQuestionUnavailableError(nativeExecutionBlock);
     }
     if (!nativeToolSurfaceEnabled) {
-      throw new Error(
+      throw new CodexSideQuestionUnavailableError(
         "Codex-native /btw side-question mode is unavailable because the effective tool policy restricts Codex native tools for this session.",
       );
     }
@@ -652,6 +661,16 @@ export async function runCodexAppServerSideQuestion(
         options: options.nativeHookRelay,
         assertCurrent,
       });
+      // A tool-enabled fork names spawn under the thread's configured V2 namespace.
+      const nativeToolNames = buildCodexNativeToolNames(
+        !denyToolCalls && options.nativeHookRelay && options.nativeHookRelay.enabled !== false
+          ? resolveCodexNativeModelInputTools(
+              (await readCodexEffectiveConfig(client, cwd, { signal: runAbortController.signal }))
+                .config,
+            )
+          : undefined,
+      );
+      assertCurrent();
       nativeHookRelay = registerCodexSideQuestionRelay(
         {
           denyToolCalls,
@@ -663,6 +682,7 @@ export async function runCodexAppServerSideQuestion(
         },
         {
           autoApproveMcpTools,
+          nativeToolNames,
           projectedMcpServers,
           runId: sideRunParams.runId,
           allowedEvents: nativeHookRelayEvents,
@@ -684,13 +704,10 @@ export async function runCodexAppServerSideQuestion(
       );
       const nativeHookRelayConfig = await prepareCodexSideQuestionRelay({
         relay: nativeHookRelay,
+        nativeToolNames,
         events: nativeHookRelayEvents,
         options: options.nativeHookRelay,
         assertCurrent,
-      });
-      const runtimeThreadConfig = buildCodexRuntimeThreadConfig(webSearchPlan.threadConfig, {
-        nativeCodeModeEnabled: nativeToolSurfaceEnabled,
-        nativeCodeModeOnlyEnabled: appServer.codeModeOnly,
       });
       const sideThreadId = await withCodexAppServerClientRequestScope({
         lease: clientLease,
@@ -753,15 +770,6 @@ export async function runCodexAppServerSideQuestion(
                 }
               }
               assertCurrentBinding();
-              // Fork reloads native config; refresh ask overrides before replaying the
-              // bound app policy, including when /btw is the first run after restart.
-              const threadConfig =
-                mergeCodexThreadConfigs(
-                  nativeHookRelayConfig,
-                  runtimeThreadConfig,
-                  pluginAppsConfigPatch,
-                  appServer.networkProxy?.configPatch,
-                ) ?? runtimeThreadConfig;
               const response = assertCodexThreadForkResponse(
                 await forkCodexSideThread(
                   forkClient,
@@ -781,7 +789,26 @@ export async function runCodexAppServerSideQuestion(
                         approvalsReviewer: appServer.approvalsReviewer,
                         ...(sandboxEnvironment || appServer.networkProxy ? {} : { sandbox }),
                         ...(serviceTier ? { serviceTier } : {}),
-                        config: threadConfig,
+                        config: await buildCodexSideForkThreadConfig({
+                          webSearchThreadConfig: webSearchPlan.threadConfig,
+                          nativeToolSurfaceEnabled,
+                          parentHasDeferredTools: binding.dynamicToolsContainDeferred,
+                          appServer,
+                          directToolEndpoints: usesSupervisionConnection
+                            ? undefined
+                            : pluginConfig.appServer?.directToolEndpoints,
+                          modelProvider: modelSelection.modelProvider,
+                          preparedAuthKind: codexPreparedInferenceAuthKind(startupPreparedAuth),
+                          cwd: executionCwd,
+                          request: <T>(req: Parameters<CodexAppServerScopedRequest>[0]) =>
+                            forkClient.request<T>(
+                              req.method,
+                              req.requestParams,
+                              currentRequestOptions(),
+                            ),
+                          nativeHookRelayConfig,
+                          pluginAppsConfigPatch,
+                        }).finally(assertCurrentBinding),
                         developerInstructions: SIDE_DEVELOPER_INSTRUCTIONS,
                         ephemeral: true,
                         excludeTurns: true,
@@ -875,7 +902,7 @@ export async function runCodexAppServerSideQuestion(
                   threadId: sideThreadId,
                   input: buildCodexUserInput(params.question.trim(), params.images),
                   additionalContext: buildCodexTemporalAdditionalContext(sideRunParams, {
-                    sessionStatusAvailable: toolBridge.availableTools.some(
+                    sessionStatusAvailable: toolBridge.callableTools.some(
                       (tool) => tool.name === "session_status",
                     ),
                   }),
@@ -1049,4 +1076,3 @@ function formatCodexErrorMessage(params: JsonObject, rateLimits: JsonValue | und
     "Codex /btw side thread failed.";
   return new Error(formatErrorMessage(message));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

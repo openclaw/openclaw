@@ -10,6 +10,58 @@ fixtures.describeControlUiE2e("Control UI plugin runtime actions", () => {
   beforeAll(fixtures.setupPluginsE2e);
   afterAll(fixtures.teardownPluginsE2e);
 
+  it("identifies installed plugins in customization diagnostics without retargeting Retry", async () => {
+    const plugins = [
+      { ...fixtures.calendarPlugin, id: "acme-scheduler", name: "Calendar Studio" },
+      { ...fixtures.calendarPlugin, id: "studio-agenda", name: "Agenda" },
+      { ...fixtures.calendarPlugin, id: "team-agenda", name: "Agenda" },
+      { ...fixtures.remoteIconPlugin, id: "unlisted-panel" },
+    ];
+    const diagnostics = plugins.map(({ id }, i) =>
+      i === 0
+        ? { pluginId: id, code: "custom-plugin-ui-disabled", message: "Custom plugin UI is off" }
+        : {
+            pluginId: id,
+            message: "Control UI assets could not be loaded. Build the plugin and reload its UI.",
+          },
+    );
+    const { page, gateway } = await fixtures.setupPluginPage({
+      "plugins.list": fixtures.inventory(plugins),
+      "plugins.controlUi.list": { revision: "failed", plugins: [], diagnostics },
+    });
+    await page.goto(fixtures.server.baseUrl + "settings/plugins");
+    await page.getByRole("link", { name: /Calendar Studio/ }).waitFor();
+    await page.getByRole("tab", { name: "Advanced" }).click();
+    const manager = page.locator("openclaw-plugin-manager");
+    const rows = manager.locator(".settings-row[role]");
+    await rows.last().waitFor();
+    expect(await rows.locator(".settings-row__title").allTextContents()).toEqual([
+      "Calendar Studio",
+      "Agenda",
+      "Agenda",
+      "unlisted-panel",
+    ]);
+    expect(await rows.locator(".settings-row__desc").allTextContents()).toEqual([
+      "acme-scheduler",
+      "studio-agenda",
+      "team-agenda",
+    ]);
+    const before = (await gateway.getRequests("plugins.controlUi.list")).length;
+    const lists = (await gateway.getRequests("plugins.list")).length;
+    await gateway.setMethodResponse("plugins.controlUi.list", {
+      revision: "recovered",
+      plugins: [],
+      diagnostics: [],
+    });
+    await manager.getByRole("button", { name: "Retry", exact: true }).click();
+    expect(
+      (await gateway.waitForRequest("plugins.controlUi.list", { after: before })).params,
+    ).toEqual({});
+    await rows.first().waitFor({ state: "detached" });
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(lists);
+    expect(await gateway.getRequests("plugins.inspect")).toHaveLength(0);
+  });
+
   it("reviews enablement, applies it without reconnecting, and preserves removal at mobile width", async () => {
     const context = await fixtures.newContext();
     onTestFinished(() => context.close());
@@ -27,13 +79,15 @@ fixtures.describeControlUiE2e("Control UI plugin runtime actions", () => {
     const row = page.locator(".plugin-catalog-detail");
     const button = (name: string, within = row) =>
       within.getByRole("button", { name, exact: true });
+    const toggle = row.getByRole("switch", { name: "Calendar Plus", exact: true });
     const setEnabled = "plugins.setEnabled";
     const enableParams = { pluginId: "calendar-plus", enabled: true };
     const runtime = { operationId: "enable-calendar", generation: 2, pluginIds: ["calendar-plus"] };
     await row.waitFor({ state: "visible" });
+    expect(await toggle.isChecked()).toBe(false);
     const connects = (await gateway.getRequests("connect")).length;
     await gateway.deferNext(setEnabled);
-    await button("Enable Calendar Plus").click();
+    await toggle.click();
     expect((await gateway.waitForRequest(setEnabled)).params).toEqual(enableParams);
     await gateway.rejectDeferred(setEnabled, {
       code: "INVALID_REQUEST",
@@ -78,7 +132,7 @@ fixtures.describeControlUiE2e("Control UI plugin runtime actions", () => {
       restartRequired: false,
       runtime,
     });
-    await expect.poll(() => button("Disable Calendar Plus").isEnabled()).toBe(true);
+    await expect.poll(() => toggle.isChecked()).toBe(true);
     expect(await row.locator('.plugins-row-message[role="status"]').count()).toBe(0);
     const { mobileViewport } = fixtures;
     await page.setViewportSize(mobileViewport);
@@ -90,8 +144,7 @@ fixtures.describeControlUiE2e("Control UI plugin runtime actions", () => {
         ),
       )
       .toBeLessThanOrEqual(1);
-    for (const action of ["Disable Calendar Plus", "Uninstall Calendar Plus"]) {
-      const control = button(action);
+    for (const control of [toggle, button("Uninstall Calendar Plus")]) {
       await control.waitFor({ state: "visible" });
       // A resize can replace the control after a separate visibility check.
       await expect
@@ -103,7 +156,7 @@ fixtures.describeControlUiE2e("Control UI plugin runtime actions", () => {
     }
     const loadError = `SyntaxError in /synthetic/${"a".repeat(160)}/helper.ts:1:30\nGateway generation 2: replacement not applied.`;
     await gateway.deferNext(setEnabled);
-    await button("Disable Calendar Plus").click();
+    await toggle.click();
     await gateway.waitForRequest(setEnabled, { after: 2 });
     await gateway.rejectDeferred(setEnabled, {
       code: "UNAVAILABLE",
@@ -119,6 +172,7 @@ fixtures.describeControlUiE2e("Control UI plugin runtime actions", () => {
     });
     const failure = page.locator('.plugins-row-message[role="alert"]');
     await failure.getByText(`${loadError}\nRuntime phase: prepare.`, { exact: true }).waitFor();
+    await expect.poll(() => toggle.isChecked()).toBe(true);
     expect(
       await failure.evaluate((element) => element.scrollWidth - element.clientWidth),
     ).toBeLessThanOrEqual(1);

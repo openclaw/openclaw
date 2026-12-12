@@ -83,6 +83,15 @@ suite.define(() => {
           ],
           methodResponses: {
             "config.get": configResponse({ theme: "claw", themeMode: "dark" }, "claw-dark"),
+            // Keep disabled Send available for contrast; a Talk-ready empty draft replaces it.
+            "talk.catalog": {
+              modes: [],
+              transports: [],
+              brains: [],
+              speech: { providers: [] },
+              transcription: { providers: [] },
+              realtime: { ready: false, providers: [] },
+            },
           },
         });
         await page.goto(`${suite.server.baseUrl}chat`);
@@ -129,7 +138,7 @@ suite.define(() => {
             labelEffort: composer.locator(".chat-controls__effort-trigger"),
             attach: composer.locator(".agent-chat__input-btn--attach"),
             permission: composer.locator(".chat-controls__permission-icon"),
-            microphone: composer.getByRole("button", { name: "Start voice input", exact: true }),
+            microphone: composer.getByRole("button", { name: "Dictation", exact: true }),
             disabled: send,
           });
           // Labels are text; glyphs are non-text controls. Every resting control must

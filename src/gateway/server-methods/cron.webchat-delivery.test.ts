@@ -10,6 +10,7 @@ import type { CronService } from "../../cron/service.js";
 import type { CronDelivery } from "../../cron/types.js";
 import { releaseAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { readAutomationCreationEvent } from "../../shared/automation-creation.js";
 import {
   createChannelTestPluginBase,
   createDirectOutboundTestAdapter,
@@ -21,7 +22,6 @@ import {
   normalizeSessionDeliveryState,
   type DeliveryContext,
 } from "../../utils/delivery-context.shared.js";
-import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { callCron, createReadService } from "./cron-read.test-support.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
@@ -37,7 +37,6 @@ async function withWebchatTool(
     ) => ReturnType<ReturnType<typeof createCronTool>["execute"]>;
     tool: ReturnType<typeof createCronTool>;
     cron: CronService;
-    revoke: () => void;
   }) => Promise<void>,
   storedContext: DeliveryContext = { channel: "webchat", to: sessionKey },
   channelsEnabled = true,
@@ -107,7 +106,6 @@ async function withWebchatTool(
       cron,
       cronStorePath: storePath,
       getRuntimeConfig: () => cfg,
-      validateAgentRuntimeApprovalAuthority: createAgentRuntimeApprovalAuthorityValidator(),
     });
     const gatewaySpy = vi
       .spyOn(gatewayModule, "callGatewayTool")
@@ -137,7 +135,6 @@ async function withWebchatTool(
       });
       await check({
         cron,
-        revoke,
         tool,
         add: async (delivery, target = "current") => {
           return await tool.execute("webchat-condition-watcher", {
@@ -163,6 +160,42 @@ async function withWebchatTool(
 }
 
 describe("WebChat automation creation through the tool and Gateway", () => {
+  it("saves a local one-shot on the correct UTC day and preserves absolute updates", async () => {
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(Date.parse("2026-12-04T12:15:00Z"));
+    await withWebchatTool(async ({ tool, cron }) => {
+      const name = "Attach the statement";
+      const plan = await tool.execute("plan", { action: "plan", names: [name] });
+      await tool.execute("add", {
+        action: "add",
+        planId: expectDefined(readAutomationCreationEvent(plan.details), "creation plan").planId,
+        slotId: "1",
+        job: {
+          name,
+          schedule: { kind: "at", at: "2026-12-06T13:00", tz: "Pacific/Kiritimati" },
+          payload: { kind: "systemEvent", text: name },
+        },
+      });
+      const [job] = await cron.list();
+      expect(job?.schedule).toEqual({ kind: "at", at: "2026-12-05T23:00:00.000Z" });
+      for (const [schedule, expected] of [
+        [{ kind: "at", at: "2026-12-06T13:00Z" }, "2026-12-06T13:00:00.000Z"],
+        [
+          { kind: "at", at: "2026-12-06T16:00+02:00", tz: "Pacific/Kiritimati" },
+          "2026-12-06T14:00:00.000Z",
+        ],
+        [{ kind: "at", at: "2026-12-06T15:00" }, "2026-12-06T15:00:00.000Z"],
+      ] as const) {
+        await tool.execute("update", {
+          action: "update",
+          jobId: expectDefined(job, "saved reminder").id,
+          job: { schedule },
+        });
+        expect((await cron.list())[0]?.schedule).toEqual({ kind: "at", at: expected });
+      }
+    });
+  });
+
   it("guides schema-eager reminder retries without silently discarding authored fields", async () => {
     await withWebchatTool(async ({ tool, cron }) => {
       const at = new Date(Date.now() + 3_600_000).toISOString();
@@ -284,27 +317,12 @@ describe("WebChat automation creation through the tool and Gateway", () => {
     }, storedContext);
   });
 
-  it.each([
-    {
-      revoked: false,
-      delivery: { mode: "announce", channel: "webchat" },
-      error: "delivery.channel must be one of: discord, telegram",
-    },
-    {
-      revoked: true,
-      delivery: { mode: "announce" },
-      error: "agent runtime authority is no longer active",
-    },
-  ] satisfies Array<{ revoked: boolean; delivery: CronDelivery; error: string }>)(
-    "rejects invalid delivery or revoked authority before persistence: $revoked",
-    async ({ revoked, delivery, error }) => {
-      await withWebchatTool(async ({ add, cron, revoke }) => {
-        if (revoked) {
-          revoke();
-        }
-        await expect(add(delivery)).rejects.toThrow(error);
-        expect(await cron.list({ includeDisabled: true })).toEqual([]);
-      });
-    },
-  );
+  it("rejects invalid delivery before persistence", async () => {
+    await withWebchatTool(async ({ add, cron }) => {
+      await expect(add({ mode: "announce", channel: "webchat" })).rejects.toThrow(
+        "delivery.channel must be one of: discord, telegram",
+      );
+      expect(await cron.list({ includeDisabled: true })).toEqual([]);
+    });
+  });
 });

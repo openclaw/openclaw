@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { isNamedOperatorRoleEnforcementEnabled } from "openclaw/plugin-sdk/gateway-config-runtime";
 import type { GatewayControlUiIngressFactoryV2 } from "openclaw/plugin-sdk/gateway-ingress";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
@@ -150,7 +149,11 @@ export class RelayService {
     };
   }
 
-  async pair(assertCommandCurrent?: () => void, authority?: RelayGrantAuthority) {
+  async pair(
+    assertCommandCurrent?: () => void,
+    authority?: RelayGrantAuthority,
+    issuerGrantId?: string,
+  ) {
     this.#requireReady();
     const selected = authority ?? {
       principal: { kind: "owner" as const },
@@ -169,6 +172,7 @@ export class RelayService {
       this.#options.scheduler.now(),
       assertCommandCurrent,
       selected,
+      issuerGrantId,
     );
     assertCommandCurrent?.();
     this.#requireReady();
@@ -186,7 +190,7 @@ export class RelayService {
 
   async revoke(grantId: string, assertCommandCurrent?: () => void) {
     assertCommandCurrent?.();
-    if (!(await this.#options.state.revoke(grantId, assertCommandCurrent))) {
+    if (!(await this.#options.state.revoke(grantId))) {
       throw new RelayError(
         "not_found",
         "Grant not found. Run openclaw mcp-relay grants and use a listed grant ID.",
@@ -214,8 +218,7 @@ export class RelayService {
     const config = this.#options.config();
     if (
       authority.principal.kind === "owner" &&
-      (isNamedOperatorRoleEnforcementEnabled(config) ||
-        config.gateway?.auth?.mode === "trusted-proxy")
+      (config.gateway?.roles?.default || config.gateway?.auth?.mode === "trusted-proxy")
     ) {
       throw new RelayError(
         "unavailable",
@@ -657,7 +660,7 @@ export class RelayService {
     if (op !== "grant.create" && op !== "grant.revoked") {
       const { grantId } = frame;
       assertConnectionCurrent();
-      if (typeof grantId !== "string" || !(await state.authorize(grantId, scheduler.now()))) {
+      if (typeof grantId !== "string" || !state.authorize(grantId, scheduler.now())) {
         throw new RelayError(
           "grant_revoked",
           "This connection was revoked. Run openclaw mcp-relay pair and connect again.",

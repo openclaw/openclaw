@@ -12,7 +12,7 @@ import {
 } from "../infra/restart-intent.js";
 import { cleanStaleGatewayProcesses } from "../infra/restart-stale-pids.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
 import { createManagedHandoffLeaseStore } from "../infra/update-managed-service-handoff-lease.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -29,6 +29,7 @@ import {
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import { recordLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
@@ -317,6 +318,11 @@ export async function stopLaunchAgent({
     }
     if (persistDisable) {
       await assertStopCurrent();
+      // Commit the operator's intent even if the updater has already unloaded the job.
+      // A persistence failure must surface before we change the native service.
+      if (!updateOwned) {
+        await recordLaunchAgentOperatorDisable(serviceEnv);
+      }
       await assertServingCurrent();
       const disabled = await execLaunchctl(["disable", serviceTarget]);
       if (disabled.code === 0) {

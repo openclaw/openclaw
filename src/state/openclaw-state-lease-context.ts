@@ -37,12 +37,16 @@ export type OpenClawStateWorkerLeaseContext =
   | OpenClawStateLeaseContext
   | OpenClawStateAsyncLeaseContext;
 
+/** Worker code a lease holder needs to settle work across package replacement. */
+export type OpenClawStateLeasePreparedCommand = "plugins.metadata.index.refresh";
+
 export type OpenClawStateLeaseLifecycleOperations = {
   "stateLease.acquire": {
     input: {
       identity: OpenClawStateLeaseIdentity;
       leaseMs: number;
       operationLabel: string;
+      prepareCommand?: OpenClawStateLeasePreparedCommand;
       observeExpiry?: true;
       schemaPolicy?: "existing";
       processBound?: boolean;

@@ -9,7 +9,7 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { RateLimitError, RequestClient } from "../internal/rest.js";
+import { DiscordError, RateLimitError, RequestClient } from "../internal/rest.js";
 import { firstMockArg } from "../test-support/mock-calls.js";
 import {
   baseConfig,
@@ -19,7 +19,10 @@ import {
 } from "../test-support/provider.test-support.js";
 import * as voiceCommands from "../voice/command.js";
 import { DiscordGuildJoinIntroductionListener } from "./listeners.guild-join.js";
-import { formatDiscordDeployErrorDetails } from "./provider.deploy-errors.js";
+import {
+  formatDiscordDeployErrorDetails,
+  formatDiscordDeployErrorMessage,
+} from "./provider.deploy-errors.js";
 import type { runDiscordGatewayLifecycle } from "./provider.lifecycle.js";
 
 const {
@@ -27,6 +30,7 @@ const {
   clientDeployCommandsMock,
   clientFetchUserMock,
   clientGetPluginMock,
+  createAgentComponentControlMock,
   createDiscordMessageHandlerMock,
   createDiscordNativeCommandMock,
   createdBindingManagers,
@@ -160,6 +164,7 @@ describe("monitorDiscordProvider", () => {
 
   function runProvider(overrides: Partial<Parameters<typeof monitorDiscordProvider>[0]> = {}) {
     return monitorDiscordProvider({
+      channelRuntime: createPluginRuntimeMock().channel,
       scheduler: createTestPluginServiceScheduler(),
       config: baseConfig(),
       runtime: baseRuntime(),
@@ -354,6 +359,18 @@ describe("monitorDiscordProvider", () => {
     } finally {
       createVoiceCommand.mockRestore();
     }
+  });
+
+  it("registers agent components with the host channel runtime", async () => {
+    const channelRuntime = createPluginRuntimeMock().channel;
+    configureAccount({ agentComponents: { enabled: true } });
+
+    await runProvider({ channelRuntime });
+
+    // Component turns build their context through this runtime's host ingress.
+    expect(createAgentComponentControlMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ channelRuntime }),
+    );
   });
 
   it("registers the native approval runtime context when exec approvals are enabled", async () => {
@@ -556,26 +573,29 @@ describe("monitorDiscordProvider", () => {
   });
 
   it("formats rejected Discord deploy entries with command details", () => {
-    const details = formatDiscordDeployErrorDetails({
-      status: 400,
-      discordCode: 50035,
-      rawBody: {
-        errors: Object.fromEntries([63, 65, 66, 67].map((index) => [index, { description: {} }])),
-      },
+    const body = {
+      message: "Invalid Form Body",
+      code: 50035,
+      errors: Object.fromEntries([63, 65, 66, 67].map((index) => [index, { description: {} }])),
+    };
+    const error = new DiscordError(new Response(null, { status: 400 }), body);
+    Object.assign(error, {
       deployRequestBody: Array.from({ length: 68 }, (_entry, index) => ({
         name: `command-${index}`,
         description: `description-${index}`,
       })),
     });
 
-    expect(details).toContain("status=400, code=50035, body=");
-    expect(details).toContain("rejected=");
-    for (const index of [63, 65, 66]) {
-      expect(details).toContain(
-        `#${index} fields=description name=command-${index} description="description-${index}"`,
-      );
-    }
-    expect(details).not.toContain("command-67");
+    const details = formatDiscordDeployErrorMessage(error) + formatDiscordDeployErrorDetails(error);
+    const rejected = [63, 65, 66]
+      .map(
+        (index) =>
+          `#${index} fields=description name=command-${index} description="description-${index}"`,
+      )
+      .join("; ");
+    expect(details).toBe(
+      `Invalid Form Body (status=400, code=50035) (body=${JSON.stringify(body)}, rejected=${rejected})`,
+    );
   });
 
   it("skips slash-command lifecycle REST when native commands are disabled", async () => {

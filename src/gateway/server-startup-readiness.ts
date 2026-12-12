@@ -1,25 +1,51 @@
+import type { PreparedReadinessChecker } from "./health/types.js";
 import type { GatewayStartupTrace } from "./server-startup-trace.js";
-import type { PreparedReadinessChecker } from "./server/readiness.js";
+import { announceGatewayInstallationReady } from "./stale-install.js";
 
 type GatewayReadinessLog = {
   log: { info: (message: string) => void };
   getReadiness: PreparedReadinessChecker;
   isClosing?: () => boolean;
+  startupTrace?: GatewayStartupTrace;
+  /** Agent databases still inspecting after an unclean stop; readiness is checked again once they settle. */
+  waitForAgentPreparation?: (agentId: string) => Promise<void> | undefined;
 };
 
 export async function logGatewayReady(
   params: GatewayReadinessLog,
-  message = "gateway ready",
+  updateCanary = false,
 ): Promise<void> {
+  if (params.isClosing?.()) {
+    return;
+  }
+  if (!updateCanary) {
+    await announceGatewayInstallationReady(params.getReadiness);
+  }
   const prepared = await params.getReadiness.prepare();
-  if (!params.isClosing?.() && prepared.publish().ready) {
-    params.log.info(message);
+  const readiness = prepared.publish();
+  if (params.isClosing?.()) {
+    return;
+  }
+  if (readiness.ready) {
+    params.startupTrace?.mark("ready");
+    params.log.info(
+      updateCanary ? "candidate gateway ready; autonomous sidecars suppressed" : "gateway ready",
+    );
+    return;
+  }
+  const { waitForAgentPreparation, ...once } = params;
+  if (waitForAgentPreparation && readiness.agentDatabases?.length) {
+    void Promise.all(
+      readiness.agentDatabases.map(async ({ agentId }) => await waitForAgentPreparation(agentId)),
+    ).then(
+      () => logGatewayReady(once, updateCanary),
+      () => {},
+    );
   }
 }
 
 export async function logGatewaySidecarsReady(
   params: GatewayReadinessLog & {
-    startupTrace?: GatewayStartupTrace;
     loadedPluginCount: number;
     postReadySidecarCount: number;
   },
@@ -58,8 +84,7 @@ export function createGatewayReadyAnnouncer(
       prepared.publish().ready
     ) {
       readyAnnounced = true;
-      params.startupTrace.mark("ready");
-      params.log.info("gateway ready");
+      await logGatewayReady(params);
     }
   };
 }

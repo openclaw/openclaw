@@ -100,7 +100,7 @@ it("rejects an incomplete sandbox environment before publishing an exec-server",
     "Sandbox filesystem bridge is unavailable.",
   );
   expect(client.request).not.toHaveBeenCalled();
-  expect(sandboxExecServerRegistry.servers.has(sandbox.runtimeId)).toBe(false);
+  expect(sandboxExecServerRegistry.servers.has(sandbox)).toBe(false);
 });
 
 it("reports target shell, encoded workdir, and readiness", async () => {
@@ -366,14 +366,24 @@ it("rejects WebSocket clients that do not know the exec-server capability path",
   const client = createClient();
   await register(createSandboxContext({}), client);
   const unauthorizedUrl = execServerUrlFromClient(client).replace(/\/openclaw-[^/?#]+/u, "/wrong");
-  const socket = await openSocket(unauthorizedUrl);
-  await expect(waitForSocketClose(socket)).resolves.toEqual({ code: 1008 });
+  await expect(openSocket(unauthorizedUrl)).rejects.toThrow("Unexpected server response: 401");
+});
+
+it("rejects WebSocket request targets that do not parse as a URL", async () => {
+  const client = createClient();
+  await register(createSandboxContext({}), client);
+  const origin = new URL(execServerUrlFromClient(client)).origin;
+  for (const target of ["//", "///", "//:80"]) {
+    await expect(openSocket(`${origin}${target}`)).rejects.toThrow(
+      "Unexpected server response: 401",
+    );
+  }
 });
 
 it.runIf(process.platform !== "win32")(
-  "reaps TERM-resistant process groups on socket loss and turn environment release",
+  "reaps TERM-resistant process groups on socket loss and client exit",
   async () => {
-    for (const cleanup of ["socket", "environment"] as const) {
+    for (const cleanup of ["socket", "client"] as const) {
       const finalizeExec = vi.fn(async () => undefined);
       const sandbox = createSandboxContext({
         buildExecSpec: async () => ({
@@ -405,6 +415,10 @@ it.runIf(process.platform !== "win32")(
           });
         } else {
           await releaseCodexSandboxExecServerEnvironment(sandbox);
+          client.close();
+          await vi.waitFor(() => expect(finalizeExec).toHaveBeenCalledOnce(), {
+            timeout: 3_000,
+          });
           await expect(openSocket(execServerUrlFromClient(client))).rejects.toThrow();
         }
         expect(() => process.kill(pid!, 0)).toThrow();
@@ -429,20 +443,23 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it("keeps a shared exec-server open when another turn reacquires during release", async () => {
+it("selects a new environment after its physical client exits", async () => {
   const sandbox = createSandboxContext({});
   const client = createClient();
-  await register(sandbox, client);
-  const firstExecServerUrl = execServerUrlFromClient(client);
-  const release = releaseCodexSandboxExecServerEnvironment(sandbox);
-  await register(sandbox, client);
-  await release;
-  const secondExecServerUrl = execServerUrlFromClient(client, 1);
-  expect(secondExecServerUrl).toBe(firstExecServerUrl);
-  const socket = await openSocket(secondExecServerUrl);
+  const first = await register(sandbox, client);
+  await releaseCodexSandboxExecServerEnvironment(sandbox);
+  client.close();
+  await vi.waitFor(() => expect(sandboxExecServerRegistry.servers.has(sandbox)).toBe(false));
+  const nextClient = createClient();
+  const second = await register(sandbox, nextClient);
+  // Codex keeps the selected environment instance while its ID and cwd stay equal.
+  expect(second?.environmentId).toMatch(/^openclaw-sandbox-/u);
+  expect(second?.environmentId).not.toBe(first?.environmentId);
+  const socket = await openSocket(execServerUrlFromClient(nextClient));
   await expect(rpc(socket, "initialize", { clientName: "test" })).resolves.toEqual({
     sessionId: expect.any(String),
   });
+  socket.close();
 });
 it.runIf(process.platform !== "win32")(
   "preserves literal argv process identity and exit status through a shell backend",

@@ -19,6 +19,7 @@ import type {
   ExecApprovalStandingGrant,
   ExecApprovalsNodeSetParams,
 } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   getTerminalTableWidth,
   renderTerminalSafeTable,
@@ -34,15 +35,18 @@ import {
   SESSION_EXEC_OVERRIDES_NOTE,
 } from "../infra/exec-approvals-effective.js";
 import {
+  getLegacyExecApprovalsAgentError,
   redactExecApprovals,
   type ExecApprovalsAgent,
   type ExecApprovalsDefaults,
   type ExecApprovalsFile,
 } from "../infra/exec-approvals.js";
-import { classifyExecAllowlistScope } from "../infra/exec-command-resolution.js";
+import { classifyExecAllowlistScope, hasPathSelector } from "../infra/exec-command-resolution.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { defaultRuntime } from "../runtime.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import {
   EXEC_APPROVALS_STDIN_MAX_BYTES,
   formatCliError,
@@ -214,22 +218,26 @@ async function saveSnapshotTargeted(params: SaveSnapshotTargetedParams): Promise
       native: params.native,
       baseHash: params.baseHash,
     });
-    next = await loadSnapshot(params.opts, params.nodeId);
-  } else if (params.source === "local") {
-    // Announced at the write, not at target resolution: no-op allowlist edits and
-    // rejected `set` input never reach here and must not claim a write happened.
-    // JSON mode owns stdout: the written snapshot below is the record of the write.
-    if (!params.opts.json) {
-      defaultRuntime.log(theme.muted("Writing approvals for this state root."));
-    }
-    next = await saveSnapshotLocal(params.file, params.baseHash);
+    // The accepted mutation owns this readback until its saved policy can be reported.
+    next = await runOutsideAsyncWorkScope(() => loadSnapshot(params.opts, params.nodeId));
   } else {
-    const { opts, nodeId, file, baseHash } = params;
-    next = (await callGatewayFromCli(
-      nodeId ? "exec.approvals.node.set" : "exec.approvals.set",
-      opts,
-      nodeId ? { nodeId, file, baseHash } : { file, baseHash },
-    )) as ExecApprovalsSnapshot;
+    const legacyAgentError = getLegacyExecApprovalsAgentError(params.file);
+    if (legacyAgentError) {
+      throw new Error(legacyAgentError);
+    }
+    if (params.source === "local") {
+      if (!params.opts.json) {
+        defaultRuntime.log(theme.muted("Writing approvals for this state root."));
+      }
+      next = await saveSnapshotLocal(params.file, params.baseHash);
+    } else {
+      const { opts, nodeId, file, baseHash } = params;
+      next = (await callGatewayFromCli(
+        nodeId ? "exec.approvals.node.set" : "exec.approvals.set",
+        opts,
+        nodeId ? { nodeId, file, baseHash } : { file, baseHash },
+      )) as ExecApprovalsSnapshot;
+    }
   }
   if (params.opts.json) {
     defaultRuntime.writeJson(isFileApprovalsSnapshot(next) ? redactExecApprovals(next) : next, 0);
@@ -522,7 +530,7 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
         Agent: agentId,
         Pattern: pattern,
         Scope: classifyExecAllowlistScope(entry),
-        LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("unknown"),
+        LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("never"),
       });
     }
   }
@@ -641,6 +649,15 @@ function registerAllowlistMutationCommand(params: {
     .action(async (pattern: string, opts: ExecApprovalsCliOpts) => {
       await runApprovalsAction(opts, async () => {
         const trimmedPattern = requireTrimmedNonEmpty(pattern, "Pattern required.");
+        if (
+          params.name === "add" &&
+          /\s/.test(trimmedPattern) &&
+          !hasPathSelector(trimmedPattern)
+        ) {
+          defaultRuntime.error(
+            'Warning: Allowlist patterns match the executable only, not its arguments. If you intended to restrict arguments, use argPattern with "openclaw approvals set". See https://docs.openclaw.ai/tools/exec-approvals#restricting-arguments-with-argpattern',
+          );
+        }
         const context = await loadWritableAllowlistAgent(opts);
         const shouldSave = params.mutate({ ...context, trimmedPattern });
         if (!shouldSave) {
@@ -1176,7 +1193,7 @@ export function registerExecApprovalsCli(program: Command) {
         `\n${theme.heading("Examples:")}\n${formatHelpExamples([
           [
             'openclaw approvals allowlist add "~/Projects/**/bin/rg"',
-            "Allowlist a local binary pattern for the main agent.",
+            "Allowlist a local binary pattern for all agents.",
           ],
           [
             'openclaw approvals allowlist add --agent main --node <id|name|ip> "/usr/bin/uptime"',
@@ -1204,7 +1221,7 @@ export function registerExecApprovalsCli(program: Command) {
         defaultRuntime.log("Already allowlisted.");
         return false;
       }
-      allowlistEntries.push({ pattern: trimmedPattern, lastUsedAt: Date.now() });
+      allowlistEntries.push({ pattern: trimmedPattern });
       agent.allowlist = allowlistEntries;
       file.agents = { ...file.agents, [agentKey]: agent };
       return true;
@@ -1220,7 +1237,27 @@ export function registerExecApprovalsCli(program: Command) {
         (entry) => normalizeOptionalString(entry?.pattern) !== trimmedPattern,
       );
       if (nextEntries.length === allowlistEntries.length) {
-        defaultRuntime.log("Pattern not found.");
+        const matchingAgents = Object.entries(file.agents ?? {})
+          .filter(
+            ([id, otherAgent]) =>
+              id !== agentKey &&
+              otherAgent.allowlist?.some(
+                (entry) => normalizeOptionalString(entry?.pattern) === trimmedPattern,
+              ),
+          )
+          .map(([id]) => id);
+        if (matchingAgents.length === 0) {
+          defaultRuntime.log("Pattern not found.");
+        } else {
+          defaultRuntime.log(
+            terminalText`Pattern not found for agent ${JSON.stringify(agentKey)}.`,
+          );
+          for (const id of matchingAgents) {
+            defaultRuntime.log(
+              terminalText`Found under agent ${JSON.stringify(id)}; rerun with --agent ${shellEscape(id)}.`,
+            );
+          }
+        }
         return false;
       }
       if (nextEntries.length === 0) {
@@ -1248,5 +1285,3 @@ export function registerExecApprovalsCli(program: Command) {
 
   applyParentDefaultHelpAction(approvals);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

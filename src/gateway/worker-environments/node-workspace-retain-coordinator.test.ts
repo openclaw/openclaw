@@ -38,6 +38,7 @@ const previousHash = "b".repeat(64);
 const currentHash = "c".repeat(64);
 const installedStatus = (bundleHash: string, version = "2026.8.9") => ({
   bundleHash,
+  protocolFeatures: [],
   status: { status: "installed" as const, version },
 });
 const baseManifest = `sha256:${"1".repeat(64)}`;
@@ -145,25 +146,23 @@ function boundedInventory(
   return { environments, placements };
 }
 
-function createHarness(
-  params: {
-    environments?: unknown[];
-    placements?: unknown[];
-    pendingResults?: Awaited<ReturnType<PlacementStore["listPendingWorkspaceResultsAsync"]>>;
-    prepareResultAuthority?: () => () => void;
-    results?: RetainResult[];
-    node?: NodeProof;
-    currentBundleStatus?: BundleStatus;
-    bundleRetention?: Parameters<typeof createNodeWorkspaceRetainCoordinator>[0]["bundleRetention"];
-    additionalManifestRefs?: Parameters<
-      typeof createNodeWorkspaceRetainCoordinator
-    >[0]["additionalManifestRefs"];
-    invokeError?: string;
-    beforeDispatch?: () => void;
-    onInvoke?: (index: number) => void;
-    isCurrent?: () => boolean;
-  } = {},
-) {
+function createHarness(params: {
+  environments?: ReturnType<typeof environment>[];
+  placements?: unknown[];
+  pendingResults?: Awaited<ReturnType<PlacementStore["listPendingWorkspaceResultsAsync"]>>;
+  prepareResultAuthority?: () => () => void;
+  results?: RetainResult[];
+  node?: NodeProof;
+  currentBundleStatus?: BundleStatus;
+  bundleRetention?: Parameters<typeof createNodeWorkspaceRetainCoordinator>[0]["bundleRetention"];
+  additionalManifestRefs?: Parameters<
+    typeof createNodeWorkspaceRetainCoordinator
+  >[0]["additionalManifestRefs"];
+  invokeError?: string;
+  beforeDispatch?: () => void;
+  onInvoke?: (index: number) => void;
+  isCurrent?: () => boolean;
+}) {
   const results = [...(params.results ?? [retainResult()])];
   let invokeIndex = 0;
   const invoke = vi.fn<Transport["invoke"]>(async () => {
@@ -235,7 +234,10 @@ function createHarness(
   const coordinator = createNodeWorkspaceRetainCoordinator({
     gatewayNamespace: "gateway-test",
     environments: {
-      list: () => (params.environments ?? [environment()]) as never,
+      listForNode: (nodeId) =>
+        (params.environments ?? [environment()]).filter(
+          (entry) => entry.nodeDeviceId === nodeId,
+        ) as never,
     },
     placements,
     bundleRetention: params.bundleRetention,
@@ -247,7 +249,7 @@ function createHarness(
   return { coordinator, invoke, warn, acceptBundleStatus, placements };
 }
 
-async function startHarness(params: Parameters<typeof createHarness>[0] = {}) {
+async function startHarness(params: Parameters<typeof createHarness>[0]) {
   const harness = createHarness(params);
   await harness.coordinator.start();
   return harness;
@@ -392,6 +394,7 @@ describe("node workspace retain coordinator", () => {
     expect(acceptBundleStatus).toHaveBeenCalledTimes(1);
     expect(acceptBundleStatus).toHaveBeenCalledWith(node, {
       bundleHash,
+      protocolFeatures: [],
       status: { status: "missing" },
     });
     await coordinator.schedule(node.nodeId);

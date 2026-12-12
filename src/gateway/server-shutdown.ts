@@ -28,7 +28,8 @@ export function createGatewayCloseSteps(
   ) => {
     const work = measureGatewayCloseStep(`restart.close.${name}`, run, [["reason", reason]]);
     if (exitAfterClose && !(await settlesWithin(work, timeoutMs))) {
-      throw new GatewayShutdownCleanupRetainedError([], `${name} resources remain after grace`);
+      // The process watchdog bounds this join; a late success must still reach database close.
+      shutdownLog.warn(`${name} resources remain after grace; waiting for cleanup`);
     }
     return await work;
   };
@@ -75,10 +76,14 @@ export function recordGatewayShutdownWarning(warnings: string[], name: string): 
 /** Shutdown is published before ingress closes; absent restart metadata stays absent. */
 export function resolveGatewayShutdownNotice(options?: GatewayCloseOptions) {
   const restartExpectedMs = options?.restartExpectedMs;
+  const updateRunId = normalizeOptionalString(options?.updateRunId);
   return {
     reason: normalizeOptionalString(options?.reason) || "gateway stopping",
     ...(typeof restartExpectedMs === "number" && Number.isFinite(restartExpectedMs)
-      ? { restartExpectedMs: Math.max(0, Math.floor(restartExpectedMs)) }
+      ? {
+          restartExpectedMs: Math.max(0, Math.floor(restartExpectedMs)),
+          ...(updateRunId ? { updateRunId } : {}),
+        }
       : {}),
   };
 }

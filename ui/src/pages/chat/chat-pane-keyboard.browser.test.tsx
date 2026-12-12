@@ -21,7 +21,7 @@ it("publishes keyboard transitions to the mobile composer without transcript geo
   const disconnect = connectShellViewport();
   const { pane } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
   const runtime = getPaneTestRuntime(pane);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   pane.style.cssText = "display: block; width: 430px; height: 600px";
   onTestFinished(() => {
     pane.element.remove();
@@ -48,7 +48,7 @@ it("publishes keyboard transitions to the mobile composer without transcript geo
   expect(runtime.mobilePresentation.suspended).toBe(true);
 
   // The retained pane can leave mobile mode while its keyboard closes.
-  runtime.mergedChrome = false;
+  runtime.viewport = { mergedChrome: false };
   await pane.updateComplete;
   expect(pane.querySelector(".sidebar-region--mobile-host")).toBeNull();
 
@@ -56,7 +56,7 @@ it("publishes keyboard transitions to the mobile composer without transcript geo
   viewport.height = document.documentElement.clientHeight - 40;
   viewport.dispatchEvent(new Event("resize"));
   await expect.poll(() => shellViewport.snapshot?.keyboardVisible).toBe(false);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   await pane.updateComplete;
   await expect.poll(() => shell.dataset.composerKeyboard).toBeUndefined();
   await expect.poll(() => shell.dataset.composerEditing).toBe("false");
@@ -69,7 +69,7 @@ it("keeps the mobile composer open while a typed draft waits", async () => {
   onTestFinished(() => page.viewport(viewport.width, viewport.height));
   const { pane } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
   const runtime = getPaneTestRuntime(pane);
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   pane.style.cssText = "display: block; width: 430px; height: 600px";
   const outside = document.body.appendChild(document.createElement("button"));
   outside.textContent = "Outside composer";

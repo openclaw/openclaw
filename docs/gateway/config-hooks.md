@@ -88,7 +88,9 @@ authentication attempts from that client are throttled with `429` and
 `Retry-After`; valid authentication resets the counter. Loopback is not exempt.
 Configure trusted proxy attribution correctly before exposing a proxy route.
 
-The normal body limit is **256 KiB**, with a **30-second** body-read timeout.
+The normal body limit is **1 MiB**, with a **30-second** body-read timeout.
+A rejected body (`413`, `408` or `400`) logs a `hook request rejected` warning
+with the path and limit.
 Gmail-path mappings receive a larger derived allowance described below. Generic
 hooks parse JSON but do not require the JSON content-type header.
 
@@ -176,7 +178,9 @@ Without a default, the allowlist must admit generated `hook:` keys.
 - `/wake` accepts an explicit key only with `mode: "now"` and the same caller-key/prefix policy. Without one, it uses the selected agent's main session; `defaultSessionKey` is for agent runs, not wakes.
 
 A logical hook key is not always the stored session key. Isolated runs use fresh
-automation run sessions even when the hook key is stable. Persistence controls
+automation sessions even when the hook key is stable, and delete them after the
+run completes. An isolated hook whose key names a `cron:` session reuses that
+session and keeps it. Persistence controls
 conversation reuse, not tool permissions or sandboxing. Requests sharing a
 normalized logical key are serialized through completion, even in isolated mode.
 A fixed `defaultSessionKey` therefore orders those requests but can make a later
@@ -353,7 +357,7 @@ example and must be available to the reader. Gmail fields:
 | `allowUnsafeExternalContent` | `false`                      | Dangerous: disable email safety wrapping for Gmail agent turns. Leave off for untrusted inboxes.                                                              |
 
 Gmail-path mappings use a request-body allowance of
-`max(256 KiB, min(32 MiB, 100 × (3 × maxBytes + 8192)))`. The multiplier reserves
+`max(1 MiB, min(32 MiB, 100 × (3 × maxBytes + 8192)))`. The multiplier reserves
 space for escaped content and message metadata; it is not a guarantee that every
 upstream backlog fits. The upstream history page size counts history records,
 which can contain multiple messages. Fan-out still processes only the first 200

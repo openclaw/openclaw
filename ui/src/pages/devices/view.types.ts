@@ -36,6 +36,7 @@ export type DevicesProps = Omit<
   canAdmin: boolean;
   roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
+  savedConfig: Record<string, unknown> | null;
   configLoading: boolean;
   configSaving: boolean;
   configFormMode: "form" | "raw";
@@ -47,7 +48,7 @@ export type DevicesProps = Omit<
   /** Carries the row's resolved display name so the rotation outcome names the same
    *  device the operator just clicked, without rederiving the label precedence. */
   onDeviceRotate: (device: { id: string; name: string }, role: string, scopes?: string[]) => void;
-  onDeviceRevoke: (deviceId: string, role: string) => void;
+  onDeviceRevoke: (device: { id: string; name: string }, role: string) => void;
   /**
    * Opens the alias editor for one paired device. `operatorLabel` is the alias
    * currently stored for it, undefined while the device still shows its

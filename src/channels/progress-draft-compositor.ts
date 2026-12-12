@@ -2,6 +2,7 @@ import type {
   ChannelProgressDraftCompositorLine,
   ChannelProgressDraftCompositorSnapshot,
   ChannelProgressDraftCompositorParams,
+  ChannelProgressDraftNoteOptions,
 } from "./progress-draft-compositor.types.js";
 import {
   createProgressDraftDiffStatTracker,
@@ -55,6 +56,9 @@ export type {
   ChannelProgressDraftCompositorSnapshot,
 } from "./progress-draft-compositor.types.js";
 
+// Line kinds a quiet draft still stores: they need the user or report run state.
+const QUIET_STORED_LINE_KINDS = new Set(["approval", "operation-status", "subagent-status"]);
+
 export function createChannelProgressDraftCompositor(params: ChannelProgressDraftCompositorParams) {
   const now = params.now ?? Date.now;
   const setTimeoutFn = params.setTimeoutFn ?? setTimeout;
@@ -107,6 +111,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     next?.removed !== lastRenderedDiffStat?.removed;
   const reasoningProgress = createReasoningProgressAccumulator();
   let lastReasoningLine: string | undefined;
+  let lastReasoningSnapshot: { text: string; normalized: string } | undefined;
+  let reasoningBeforeWork: typeof lastReasoningSnapshot;
   // Id-less commentary streams as cumulative snapshots ("Checking" → "Checking
   // the workspace"). Remember the open line so successive snapshots replace in
   // place instead of appending one line per growing prefix.
@@ -217,6 +223,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     lastRenderedDiffStat = null;
     reasoningProgress.reset();
     lastReasoningLine = undefined;
+    lastReasoningSnapshot = undefined;
+    reasoningBeforeWork = undefined;
     lastIdLessCommentaryId = undefined;
     lastIdLessCommentaryBare = "";
     preambleText = "";
@@ -380,7 +388,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
 
   const noteProgress = async (
     line?: ChannelProgressDraftCompositorLine,
-    options?: { toolName?: string; startImmediately?: boolean; flush?: boolean },
+    options?: ChannelProgressDraftNoteOptions,
   ) => {
     if (!isTurnActive()) {
       return false;
@@ -400,12 +408,11 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     }
     const progressLine = typeof line === "object" ? line : normalized;
     // Approvals require a user decision; intermediate tool failures belong to the tool log.
+    // A channel's reasoning rows are authored text, not tool telemetry: a quiet draft keeps them.
     const shouldStoreLine =
       !quietProgress ||
-      (typeof progressLine === "object" &&
-        (progressLine.kind === "approval" ||
-          progressLine.kind === "operation-status" ||
-          progressLine.kind === "subagent-status"));
+      options?.reasoningLine === true ||
+      (typeof progressLine === "object" && QUIET_STORED_LINE_KINDS.has(progressLine.kind));
     // Failure visibility does not grant protected capacity in the rolling tool log.
     const needsAttention =
       shouldStoreLine &&
@@ -420,8 +427,10 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     if (shouldStoreLine && !lineChanged && !hasUnconfirmedRender && !diffStatChanged) {
       return false;
     }
-    // Hidden work still delimits reasoning bursts so unrelated thoughts do not concatenate.
-    if (quietProgress || (shouldStoreLine && lineChanged)) {
+    // Hidden work still delimits reasoning bursts so unrelated thoughts do not
+    // concatenate; a row that is the reasoning's own projection does not.
+    if (!options?.reasoningLine && (quietProgress || (shouldStoreLine && lineChanged))) {
+      reasoningBeforeWork = lastReasoningSnapshot;
       reasoningProgress.reset();
       lastReasoningLine = undefined;
     }
@@ -628,7 +637,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       // interleaved 💬 line; letting the headline also consume it would
       // replace those documented lines with a duplicate status paragraph.
       // Deliberate: the headline itself is default-on presentation of the
-      // typed preamble (owner decision, #105872); `commentary` only picks the
+      // typed preamble; `commentary` only picks the
       // interleaved-lane presentation, it is not a preamble kill switch.
       if (commentaryProgressEnabled) {
         return false;
@@ -690,7 +699,18 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       if (!canUpdateProgress() || !text || !thinkingProgressEnabled) {
         return false;
       }
-      const normalized = reasoningProgress.merge(text, options);
+      let normalized = reasoningProgress.merge(text, options);
+      lastReasoningSnapshot = options?.snapshot ? { text, normalized } : undefined;
+      // Codex joins reasoning items with a blank line. Match the full prior item,
+      // not a shared opening phrase, and slice only text the normalizer admitted.
+      if (
+        options?.snapshot &&
+        reasoningBeforeWork &&
+        (text === reasoningBeforeWork.text || text.startsWith(`${reasoningBeforeWork.text}\n\n`)) &&
+        normalized.startsWith(reasoningBeforeWork.normalized)
+      ) {
+        normalized = normalized.slice(reasoningBeforeWork.normalized.length).trimStart();
+      }
       if (!normalized) {
         return false;
       }

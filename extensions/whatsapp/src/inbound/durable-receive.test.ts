@@ -253,7 +253,6 @@ describe("WhatsApp durable receive", () => {
         message: { ephemeralMessage: { message: { audioMessage: { ptt: true } } } },
       });
       await enqueue("leading", 1);
-      // Include a queued voice note from before the preflight lane existed.
       await queue.enqueue(
         eventId("audio-1"),
         {
@@ -269,7 +268,6 @@ describe("WhatsApp durable receive", () => {
         await active.admit({ message: audioMessage("audio-1"), receivedAt: 4 });
         await active.admit({ message: message("text"), receivedAt: 5 });
         await active.waitForPumpIdle();
-        // A held pre-adoption voice note must not leave later text in the queue.
         expect((await queue.listPending({ limit: "all" })).map((row) => row.id)).not.toContain(
           eventId("text"),
         );

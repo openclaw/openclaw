@@ -1,7 +1,12 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const buildMatrixQaConfig = vi.hoisted(() =>
-  vi.fn(() => ({ channels: { matrix: { execApprovals: { enabled: true } } } })),
+  vi.fn<typeof import("../substrate/config.js").buildMatrixQaConfig>(() => ({
+    channels: { matrix: { execApprovals: { enabled: true } } },
+  })),
 );
 vi.mock("../substrate/config.js", () => ({ buildMatrixQaConfig }));
 // mock-isolation: Keep canary room traffic synthetic while exercising environment preparation.
@@ -99,6 +104,64 @@ function healthyMatrixStatus(lastStartAt: number) {
 }
 
 describe("matrix scenario environment", () => {
+  it("installs and restores isolated E2EE room policy without rebooting the Gateway", async () => {
+    const configModule =
+      await vi.importActual<typeof import("../substrate/config.js")>("../substrate/config.js");
+    await withTempDir("matrix-qa-e2ee-config-", async (tempRoot) => {
+      const configPath = path.join(tempRoot, "config.json");
+      const originalGroups = { "!custom:test": { enabled: true, requireMention: false } };
+      const baseline = matrixAccounts({ sut: { groups: originalGroups } });
+      const isolatedRoomId = "!isolated:test";
+      const isolatedDriverId = "@isolated:test";
+      await writeFile(configPath, JSON.stringify(baseline));
+      buildMatrixQaConfig
+        .mockImplementationOnce(configModule.buildMatrixQaConfig)
+        .mockImplementationOnce(configModule.buildMatrixQaConfig);
+      let lastStartAt = 0;
+      const patch = vi.fn(() => ({ hash: "applied", changedPaths: ["channels.matrix"] }));
+      const gateway = {
+        ...gatewayFor({
+          "config.get": async () => ({
+            ...appliedConfig("applied"),
+            config: JSON.parse(await readFile(configPath, "utf8")) as unknown,
+          }),
+          "config.patch": patch,
+          "channels.status": () => healthyMatrixStatus(++lastStartAt),
+        }),
+        runtimeEnv: { OPENCLAW_CONFIG_PATH: configPath },
+        restartAfterStateMutation: vi.fn<
+          NonNullable<Preparation["gateway"]["restartAfterStateMutation"]>
+        >(async (mutate) => mutate({ ...gatewayPaths, configPath, stateDir: tempRoot })),
+      };
+      const environment = createEnvironment();
+      const { scenarioContext } = await environment.prepareFlow(prepareInput(gateway));
+      await scenarioContext.isolateE2eeRoom(isolatedRoomId, isolatedDriverId);
+      expect(JSON.parse(await readFile(configPath, "utf8"))).toHaveProperty(
+        "channels.matrix.accounts.sut",
+        {
+          groupAllowFrom: [isolatedDriverId],
+          groupPolicy: "allowlist",
+          groups: { [isolatedRoomId]: { enabled: true, requireMention: true } },
+        },
+      );
+
+      await environment.prepareFlow(prepareInput(gateway, { scenarioId: "next-matrix-scenario" }));
+
+      const [, nextPatch] = gateway.call.mock.calls.filter(([method]) => method === "config.patch");
+      const nextPatchParams = nextPatch?.[1] as { raw: string; replacePaths: string[] };
+      expect(JSON.parse(nextPatchParams.raw)).toMatchObject(
+        matrixAccounts({
+          sut: {
+            groupAllowFrom: ["@driver:test"],
+            groups: { ...originalGroups, [isolatedRoomId]: null },
+          },
+        }),
+      );
+      expect(nextPatchParams.replacePaths).toContain("channels.matrix.accounts.sut.groupAllowFrom");
+      expect(gateway.restartAfterStateMutation).not.toHaveBeenCalled();
+    });
+  });
+
   it("restores ordered override-heavy config to defaults from fresh current config", async () => {
     buildMatrixQaConfig.mockClear();
     const execApprovalOverrides = {

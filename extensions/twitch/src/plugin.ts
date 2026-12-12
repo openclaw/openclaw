@@ -347,7 +347,7 @@ export const twitchPlugin: ChannelPlugin<ResolvedTwitchAccount> =
 
           // Keep startAccount pending until abort fires; otherwise the channel
           // supervisor reads the settled task as `channel exited without an
-          // error` and triggers a restart loop. See #60071.
+          // error` and triggers a restart loop.
           try {
             await runPassiveAccountLifecycle({
               abortSignal: ctx.abortSignal,

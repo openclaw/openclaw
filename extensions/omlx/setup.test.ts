@@ -39,7 +39,7 @@ const rows = [
   { id: "custom-chat", model_type: "vlm", max_model_len: 8_192 },
   { id: "voice", model_type: "tts", max_model_len: 32_768 },
   { id: "unclassified", max_model_len: 32_768 },
-];
+] as const;
 
 function fixture(data: unknown = rows, status = 200) {
   const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
@@ -103,6 +103,18 @@ function nonInteractiveContext(
   };
 }
 
+async function expectSetupFailure(expected: RegExp, config: OpenClawConfig = {}) {
+  const interactive = { ...interactiveContext(), config };
+  const failure = configureOmlxInteractive(interactive);
+  await expect(failure).rejects.toThrow(expected);
+  await expect(failure).rejects.not.toThrow(/private-fixture-detail/);
+  const scripted = nonInteractiveContext(config);
+  const error = vi.spyOn(scripted.runtime, "error");
+  await expect(validateOmlxNonInteractive(scripted)).resolves.toBe(false);
+  expect(error).toHaveBeenCalledWith(expect.stringMatching(expected));
+  expect(error).not.toHaveBeenCalledWith(expect.stringContaining("private-fixture-detail"));
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -152,7 +164,7 @@ describe("oMLX setup through the inference catalog", () => {
     });
   });
 
-  it("discovers chat models and prepares a keyless model with server context", async () => {
+  it("saves a connection without pinning discovered limits unless discovery is disabled", async () => {
     const fetchMock = fixture();
     const ctx = guidedContext();
     await expect(detectOmlxAvailability(ctx)).resolves.toBe(true);
@@ -165,18 +177,23 @@ describe("oMLX setup through the inference catalog", () => {
       profiles: [],
       defaultModel: `omlx/${modelId}`,
     });
-    expect(
-      prepared?.configPatch?.models?.providers?.omlx?.models?.every(
-        (model) => model.inference?.chat !== false,
-      ),
-    ).toBe(true);
     expect(prepared?.configPatch?.models?.providers?.omlx).toMatchObject({
       api: "openai-completions",
       apiKey: "omlx-local",
       baseUrl: localUrl,
+      models: [],
+    });
+    const replace = await prepareOmlx({
+      ...ctx,
+      config: { models: { mode: "replace" } },
+      modelRef: `omlx/${modelId}`,
+    });
+    expect(replace?.configPatch?.models?.providers?.omlx).toMatchObject({
       models: [
         { id: "custom-chat", contextWindow: 8_192 },
         { id: modelId, contextWindow: 32_768 },
+        // No model_type: unknown, which is offered as chat.
+        { id: "unclassified", contextWindow: 32_768 },
       ],
     });
     expect(fetchMock.mock.lastCall?.[0]).toBe(`${localUrl}/models`);
@@ -194,24 +211,72 @@ describe("oMLX setup through the inference catalog", () => {
     await expect(detectOmlx(guidedContext())).resolves.toBeNull();
   });
 
-  it.each([401, 503])("does not produce configuration after HTTP %s", async (status) => {
-    fixture(rows, status);
+  it.each([401, 403, 404, 503])("reports HTTP %s only during explicit setup", async (status) => {
+    fixture("private-fixture-detail", status);
+    const rejected = status === 401 || status === 403;
+    const expected = rejected
+      ? new RegExp(`HTTP ${status}.*API key`, "i")
+      : new RegExp(`HTTP ${status}.*base URL.*server health`, "i");
     await expect(detectOmlxAvailability(guidedContext())).resolves.toBe(false);
     await expect(
       prepareOmlx({ ...guidedContext(), modelRef: `omlx/${modelId}` }),
     ).resolves.toBeNull();
-    await expect(configureOmlxInteractive(interactiveContext())).rejects.toThrow("Start oMLX");
+    await expectSetupFailure(expected);
     await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
       providers: {},
-      outcomes: [{ provider: "omlx", status: status === 401 ? "auth-rejected" : "unavailable" }],
+      outcomes: [{ provider: "omlx", status: rejected ? "auth-rejected" : "unavailable" }],
     });
   });
 
-  it("handles an unreachable server and propagates cancellation", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("ECONNREFUSED")));
-    await expect(detectOmlxAvailability(guidedContext())).resolves.toBe(false);
-    await expect(detectOmlx({ ...guidedContext(), signal: AbortSignal.abort() })).rejects.toThrow();
+  it.each([new Error("ECONNREFUSED"), new DOMException("timed out", "TimeoutError")])(
+    "reports a failed connection and propagates caller cancellation",
+    async (cause) => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockRejectedValue(new Error("http://private-fixture-detail@localhost/v1", { cause })),
+      );
+      await expectSetupFailure(/reach.*Start oMLX.*base URL/i);
+      await expect(detectOmlxAvailability(guidedContext())).resolves.toBe(false);
+      await expect(
+        detectOmlx({ ...guidedContext(), signal: AbortSignal.abort() }),
+      ).rejects.toThrow();
+    },
+  );
+
+  it("distinguishes a malformed response from a local configuration failure", async () => {
+    const fetchMock = fixture("private-fixture-detail");
+    await expectSetupFailure(/invalid model list.*\/v1/i);
+    fetchMock.mockClear();
+    vi.stubEnv("OMLX_MISSING_HEADER", undefined);
+    await expectSetupFailure(
+      /configuration.*credentials/i,
+      configWithProvider({
+        headers: {
+          "private-fixture-detail": {
+            source: "env",
+            provider: "default",
+            id: "OMLX_MISSING_HEADER",
+          },
+        },
+      }),
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it.each([{ models: [] }, { models: [rows[0], rows[3]] }])(
+    "reports a successful listing with no chat models",
+    async ({ models }) => {
+      fixture(models);
+      await expectSetupFailure(/responded.*no chat models.*load.*chat model/i);
+      await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
+        outcomes: [
+          { status: "ready", modelIdCatalog: { modelIds: models.map((model) => model.id) } },
+        ],
+      });
+    },
+  );
 
   it("honors a configured private-network denial during detection", async () => {
     const fetchMock = fixture();
@@ -440,23 +505,28 @@ describe("oMLX setup through the inference catalog", () => {
     },
   );
 
-  it.each(["missing", "voice", "unclassified", { unexpected: "value" }])(
-    "rejects invalid model %j before persistence",
-    async (model) => {
-      const fetchMock = fixture();
-      const ctx = nonInteractiveContext();
-      ctx.opts.customModelId = model;
-      const error = vi.spyOn(ctx.runtime, "error");
-      await expect(validateOmlxNonInteractive(ctx)).resolves.toBe(false);
-      await expect(configureOmlxNonInteractive(ctx)).resolves.toBeNull();
-      expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
-      if (typeof model !== "string") {
-        expect(error).toHaveBeenCalledWith(expect.stringContaining("requires --custom-model-id"));
-        expect(fetchMock).not.toHaveBeenCalled();
-        expect(ctx.resolveApiKey).not.toHaveBeenCalled();
-      }
-    },
-  );
+  it.each([
+    { model: "missing", data: rows },
+    { model: "voice", data: rows },
+    { model: "voice", data: [rows[3]] },
+    { model: { unexpected: "value" }, data: rows },
+  ])("rejects invalid model $model before persistence", async ({ model, data }) => {
+    const fetchMock = fixture(data);
+    const ctx = nonInteractiveContext();
+    ctx.opts.customModelId = model;
+    const error = vi.spyOn(ctx.runtime, "error");
+    await expect(validateOmlxNonInteractive(ctx)).resolves.toBe(false);
+    await expect(configureOmlxNonInteractive(ctx)).resolves.toBeNull();
+    expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
+    if (typeof model === "string") {
+      const mismatch = expect.stringMatching(/requested.*available chat model.*GET \/v1\/models/i);
+      expect(error.mock.calls).toEqual([[mismatch], [mismatch]]);
+    } else {
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("requires --custom-model-id"));
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(ctx.resolveApiKey).not.toHaveBeenCalled();
+    }
+  });
 
   it.each<[string | undefined, string]>([
     [undefined, localUrl],
@@ -481,7 +551,7 @@ describe("oMLX setup through the inference catalog", () => {
       baseUrl: "https://models.example.test/v1",
       request: { allowPrivateNetwork: false },
     });
-    await expect(configureOmlxInteractive(ctx)).rejects.toThrow("Start oMLX");
+    await expect(configureOmlxInteractive(ctx)).rejects.toThrow(/reach.*base URL/i);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -490,8 +560,62 @@ describe("oMLX setup through the inference catalog", () => {
     const ctx = nonInteractiveContext();
     const config = await configureOmlxNonInteractive(ctx);
     expect(config?.models?.providers?.omlx?.apiKey).toBe("omlx-local");
+    expect(config?.models?.providers?.omlx?.models).toEqual([]);
     expect(config?.agents?.defaults?.model).toMatchObject({ primary: `omlx/${modelId}` });
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "saves only the selected model's explicit image input (%s) and keeps it on rediscovery",
+    async (customImageInput) => {
+      fixture([...rows, { id: "custom-chat-text", model_type: "llm", max_model_len: 32_768 }]);
+      const ctx = nonInteractiveContext();
+      ctx.opts = { customModelId: "custom-chat", customImageInput };
+      const config = await configureOmlxNonInteractive(ctx);
+      assert(config);
+      const input = customImageInput ? ["text", "image"] : ["text"];
+      expect(config.models?.providers?.omlx?.models).toEqual([
+        { id: "custom-chat", name: "custom-chat", input },
+      ]);
+      const discovered = await discoverOmlxProvider({ ...catalogContext(), config });
+      assert(discovered && "provider" in discovered);
+      expect(discovered.provider.models).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "custom-chat", input }),
+          expect.objectContaining({ id: modelId, input: ["text"] }),
+          expect.objectContaining({ id: "custom-chat-text", input: ["text"] }),
+        ]),
+      );
+      const repeat = nonInteractiveContext(config);
+      repeat.opts.customModelId = "custom-chat";
+      const repeated = await configureOmlxNonInteractive(repeat);
+      expect(repeated?.models?.providers?.omlx?.models).toEqual(
+        config.models?.providers?.omlx?.models,
+      );
+    },
+  );
+
+  it("changes only input on an authored row and preserves other models", async () => {
+    fixture();
+    const ctx = nonInteractiveContext({ models: { mode: "replace" } });
+    ctx.opts = { customModelId: "custom-chat", customImageInput: true };
+    const config = await configureOmlxNonInteractive(ctx);
+    assert(config?.models?.providers?.omlx);
+    const models = config.models.providers.omlx.models;
+    expect(models.find(({ id }) => id === "custom-chat")?.input).toEqual(["text", "image"]);
+    const selected = models.find(({ id }) => id === "custom-chat");
+    assert(selected);
+    selected.name = "My local model";
+    selected.contextWindow = 4096;
+    const reset = nonInteractiveContext(config);
+    reset.opts = { customModelId: "custom-chat", customImageInput: false };
+    const result = await configureOmlxNonInteractive(reset);
+    expect(result?.models?.providers?.omlx?.models).toEqual(
+      models.map((model) =>
+        model.id === "custom-chat" ? Object.assign({}, model, { input: ["text"] }) : model,
+      ),
+    );
+    expect(selected.input).toEqual(["text", "image"]);
   });
 
   it.each([

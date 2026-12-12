@@ -252,6 +252,7 @@ async function exerciseDoctor(
   await withEnvAsync(
     {
       ...environment,
+      XDG_CONFIG_HOME: undefined,
       OPENCLAW_PROFILE: profile,
       OPENCLAW_GATEWAY_PORT: environment.OPENCLAW_GATEWAY_PORT,
       OPENCLAW_SYSTEMD_UNIT: explicit ? userName : undefined,

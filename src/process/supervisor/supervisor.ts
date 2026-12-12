@@ -11,14 +11,14 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { formatChildRuntimeSpawnWarning } from "../../infra/child-runtime-viability.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { watchHostExecMemory } from "../child-memory.js";
-import { applyAgentExecMemoryBudget } from "../linux-exec-cgroup.js";
+import * as execCgroup from "../linux-exec-cgroup.js";
 import { setProcessTimeout } from "../process-deadline.js";
+import { beginProcessExecution } from "../process-execution-witness.js";
 import { createChildAdapter } from "./adapters/child.js";
 import { createPtyAdapter } from "./adapters/pty.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS, isTimeoutReason } from "./cancellation-policy.js";
-import { stopReleasedProcesses } from "./released-processes.js";
+import { loadSupervisorLogRuntime, stopReleasedProcesses } from "./released-processes.js";
 import {
   appendSupervisorCapturedOutput,
   DEFAULT_MAX_CAPTURED_OUTPUT_CHARS,
@@ -43,10 +43,6 @@ import type {
   StartingScope,
   TerminationReason,
 } from "./types.js";
-
-const loadSupervisorLogRuntime = createLazyRuntimeModule(
-  () => import("./supervisor-log.runtime.js"),
-);
 
 export function createProcessSupervisor(): ProcessSupervisor & {
   shutdown: () => Promise<void>;
@@ -152,8 +148,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
 
   const startRun = async (input: SpawnInput, owner: OwnedRun): Promise<ManagedRun> => {
     const external = input.cleanupOwnership === "external";
-    const hostExec =
-      process.platform === "linux" && input.executionIntent === "agent-tool" && !external;
+    const hostExec = execCgroup.usesAgentExecHostMemoryBudget(input);
     const treeCleanupOwners = owner.cleanupOwners.filter((scope) =>
       requiresProcessTree(scope, external),
     );
@@ -232,7 +227,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       await input.prepareSpawn();
     }
     if (hostExec && !owner.terminationReason) {
-      await applyAgentExecMemoryBudget();
+      await execCgroup.applyAgentExecMemoryBudget();
     }
     if (owner.terminationReason) {
       return settleConstructionResult(owner.terminationReason);
@@ -383,10 +378,10 @@ export function createProcessSupervisor(): ProcessSupervisor & {
               })
             : createChildAdapter({
                 ...construction,
-                ...((requireProcessTree || hostExec) && !external
-                  ? { ownProcessTree: true as const }
-                  : {}),
+                ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
                 ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
+                retainNativeCustody:
+                  requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
                 argv,
                 argv0: input.argv0,
                 exactEnv: input.exactEnv,
@@ -430,13 +425,17 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         .finally(() => {
           cleanupSettled = true;
           stopMemoryWatch?.();
-          if (forceKillTimer) {
-            clearTimeout(forceKillTimer);
-            forceKillTimer = null;
-          }
+          clearTimeout(forceKillTimer ?? undefined);
+          forceKillTimer = null;
           if (resultSettled) {
             ownedAdapter?.dispose();
           }
+        })
+        .then((outcome) => {
+          if (hostExec) {
+            void execCgroup.releaseAgentExecCgroupScope(input.executionScopeKey ?? scopeKey);
+          }
+          return outcome;
         });
       // Successful cleanup joins every output tail. A known native failure must
       // remain reportable even if an inherited pipe never produces EOF.
@@ -699,6 +698,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       },
       cleanupOwners: scopeKey ? [...(scopeCleanupOwners.get(scopeKey) ?? [])] : [],
     };
+    const finishExecution = beginProcessExecution();
     // Reserve cancellation before either adapter startup or a replacement
     // fence, so stopping a run cannot silently leave a late child alive.
     ownedRuns.add(owner);
@@ -724,6 +724,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         ? Promise.allSettled(previous).then(() => startRun(input, owner))
         : startRun(input, owner);
     owner.pending = pending;
+    const executionSettled = pending.then(async (run) => {
+      if (!run.waitForExtinction || input.cleanupOwnership === "external") {
+        return false;
+      }
+      const outcome = await run.waitForExtinction();
+      return !outcome || outcome.status === "confirmed";
+    });
+    void executionSettled.then(finishExecution, () => finishExecution(false));
     starting?.runs.add(pending);
     if (starting && input.replaceExistingScope) {
       starting.replacement = pending;

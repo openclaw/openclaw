@@ -261,7 +261,7 @@ try {
   console.log(JSON.stringify(report));
 } finally {
   path.relative = originalRelative;
-  scanner.close();
+  await scanner.close();
   observer.disconnect();
   loop.disable();
   if (values.allocations) {

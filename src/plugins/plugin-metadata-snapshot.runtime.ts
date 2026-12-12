@@ -52,6 +52,13 @@ export function getCurrentPluginMetadataSnapshotRuntime(
   return snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.(params);
 }
 
+/** Only a loaded metadata owner can name a row from this captured snapshot. */
+export function findSnapshotModelDisplayNameRuntime(
+  ...params: Parameters<NonNullable<typeof snapshotReaderSlot.findSnapshotModelDisplayName>>
+): string | undefined {
+  return snapshotReaderSlot.findSnapshotModelDisplayName?.(...params);
+}
+
 /** Publishes through the loaded lifecycle owner without waking a cold metadata system. */
 export function adoptCurrentPluginMetadataSnapshotIfAbsentRuntime(
   snapshot: Parameters<CurrentSnapshotModule["adoptCurrentPluginMetadataSnapshotIfAbsent"]>[0],

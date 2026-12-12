@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.js";
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
@@ -18,28 +19,40 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
   streamOnset?: Extract<ChatItem, { kind: "stream" }>;
   /** Display history after heartbeat/commentary filtering and composition. */
   history?: readonly unknown[];
-  /** First history message owning each persisted canvas identity or inline view key. */
+  completionIds?: ReadonlySet<string>;
+  /** First source owning a persisted canvas, inline view, or automation plan/result key. */
   firsts: Map<string, unknown>;
   /** History messages whose divider key includes their transcript index. */
   indexedDividers: unknown[];
   /** Model-selection state entering this message. */
   probe?: unknown;
   modelBefore?: string;
+  fallbackBefore?: string;
 };
 
-/** Messages the transcript displays, in display order. */
-export function displayChatHistory(
-  props: { messages: unknown[]; persistCommentary?: boolean },
+/** Hidden commentary still owns a boundary between neighboring activity batches. */
+export function isHiddenChatCommentary(
+  props: { persistCommentary?: boolean },
+  message: unknown,
   activeCommentaryRunId?: string,
-): unknown[] {
+): boolean {
+  return (
+    props.persistCommentary === false &&
+    isKeyedAssistantStreamFallbackMessage(message) &&
+    (activeCommentaryRunId === undefined || transcriptRunId(message) !== activeCommentaryRunId)
+  );
+}
+
+/** Keep commentary sources until grouping records their invisible boundaries. */
+export function displayChatHistory(props: {
+  messages: unknown[];
+  persistCommentary?: boolean;
+}): unknown[] {
   return composeTranscriptDisplay(
     props.messages.filter(
       (message) =>
-        !isAssistantHeartbeatAckForDisplay(message) &&
-        (props.persistCommentary !== false ||
-          !isKeyedAssistantStreamFallbackMessage(message) ||
-          (activeCommentaryRunId !== undefined &&
-            transcriptRunId(message) === activeCommentaryRunId)),
+        asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.silentTurnActivity !== true &&
+        !isAssistantHeartbeatAckForDisplay(message),
     ),
   );
 }

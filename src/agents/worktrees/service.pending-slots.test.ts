@@ -89,6 +89,47 @@ describe("managed worktree pending slots", () => {
     return waiting.promise;
   }
 
+  it("offers a generated name when a requested branch already has a checkout", async () => {
+    const branch = "openclaw/occupied";
+    const checkout = tempDirs.make("openclaw-occupied-checkout-");
+    await requireGit(repoRoot, ["worktree", "add", "-b", branch, checkout, "HEAD"]);
+    const tip = await requireGit(repoRoot, ["rev-parse", branch]);
+    const readme = path.join(checkout, "README.md");
+    await fs.writeFile(readme, "local edit\n");
+
+    await expect(service.create({ repoRoot, name: "occupied", baseRef: "HEAD" })).rejects.toThrow(
+      "branch already exists: openclaw/occupied. Choose an unused worktree name or omit the name to generate one.",
+    );
+    expect(await readPendingWorktrees(env)).toEqual([]);
+    const generated = await service.create({ repoRoot, baseRef: "HEAD" });
+    expect(generated.branch).not.toBe(branch);
+    expect(await requireGit(checkout, ["symbolic-ref", "--short", "HEAD"])).toBe(branch);
+    expect(await requireGit(repoRoot, ["rev-parse", branch])).toBe(tip);
+    expect(await fs.readFile(readme, "utf8")).toBe("local edit\n");
+  });
+
+  it("gives concurrent owners with the same title distinct names", async ({ signal }) => {
+    const create = (ownerId: string) =>
+      service.create({
+        repoRoot,
+        suggestedName: "release-planning",
+        ownerKind: "session",
+        ownerId,
+        signal,
+      });
+
+    const [first, second] = await withinTest(
+      Promise.all([create("first"), create("second")]),
+      signal,
+    );
+
+    expect(first.name).toMatch(/^release-planning-[0-9a-f]{6}$/);
+    expect(second.name).toMatch(/^release-planning-[0-9a-f]{6}$/);
+    expect(first.name).not.toBe(second.name);
+    expect(await service.listRegistryRecords()).toHaveLength(2);
+    expect(await readPendingWorktrees(env)).toEqual([]);
+  });
+
   async function holdLease(scope: string, key: string) {
     const entered = createDeferred();
     const release = createDeferred();
@@ -856,7 +897,7 @@ describe("managed worktree pending slots", () => {
         release.resolve();
         await expect(withinTest(crashed, signal)).rejects.toThrow(failure.message);
         const replacement = await withinTest(retry, signal);
-        expect(replacement.name).toBe("crashed-2");
+        expect(replacement.name).toMatch(/^crashed-[0-9a-f]{6}$/);
         expect(await fs.readFile(path.join(replacement.path, "README.md"), "utf8")).toBe("base\n");
         expect(await fs.readFile(path.join(record.path, "partial.txt"), "utf8")).toBe(
           "uncertain native output\n",

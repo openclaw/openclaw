@@ -12,6 +12,8 @@
  * Add --encode to include worker response encoding; --messages 300 --text-repeats 512
  * models repeated large-tool-result pages. Allocation is sampled separately from CPU.
  * Use --response-bytes 524288 for the transport page cap (default: 6 MiB).
+ * Use --messages 20000 --group-size 50 --anchor to model an anchored long history.
+ * Use --count-json to count measured items, their UTF-8 bytes, and sequence lookups.
  * Use --fullness to compare the discarded full-response budget check with the
  * candidate selection-only predicate. This measures the owner check, not RPC latency.
  * Example: --fullness --messages 600 --text-repeats 120 --response-bytes 524288
@@ -28,6 +30,7 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import * as candidate from "../../src/gateway/chat-history-response-page.ts";
+import { jsonUtf8Bytes } from "../../src/infra/json-utf8-bytes.ts";
 
 const { values } = parseArgs({
   options: {
@@ -38,7 +41,11 @@ const { values } = parseArgs({
     reverse: { type: "boolean", default: false },
     encode: { type: "boolean", default: false },
     fullness: { type: "boolean", default: false },
+    "differential-only": { type: "boolean", default: false },
     messages: { type: "string" },
+    "group-size": { type: "string", default: "1" },
+    anchor: { type: "boolean", default: false },
+    "count-json": { type: "boolean", default: false },
     "text-repeats": { type: "string", default: "64" },
     "response-bytes": { type: "string", default: String(6 * 1024 * 1024) },
   },
@@ -47,9 +54,12 @@ assert(global.gc, "Run with --expose-gc");
 assert(values["base-source"], "Provide --base-source");
 const iterations = Number(values.iterations);
 const pairs = Number(values.pairs);
+const groupSize = Number(values["group-size"]);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
 assert(Number.isSafeInteger(pairs) && pairs > 0);
+assert(Number.isSafeInteger(groupSize) && groupSize > 0);
 assert(!(values.encode && values.fullness), "Choose either --encode or --fullness");
+assert(!(values["count-json"] && (values.encode || values.fullness)));
 const method = values.encode ? "encodeChatHistoryResponsePage" : "prepareChatHistoryResponsePage";
 const base = await import(pathToFileURL(resolve(values["base-source"])).href);
 const arms = values.fullness
@@ -83,7 +93,7 @@ const fixtures = (values.messages ? [Number(values.messages)] : [200, 2000]).map
     ],
     __openclaw: {
       id: `message-${index}`,
-      seq: index + 1,
+      seq: Math.floor(index / groupSize) + 1,
       transcriptPosition: {
         source: "synthetic",
         rawSeq: index + 1,
@@ -104,9 +114,21 @@ const fixtures = (values.messages ? [Number(values.messages)] : [200, 2000]).map
     activity: messages.flatMap((message, index) =>
       index % 3 === 2 ? [{ messageId: message["__openclaw"].id, items: [] }] : [],
     ),
-    pagination: { offset: 0, totalMessages: count, rawPageMessages: count },
+    pagination: {
+      offset: 0,
+      totalMessages: Math.ceil(count / groupSize),
+      rawPageMessages: Math.ceil(count / groupSize),
+    },
   };
 });
+// The retired input-byte diagnostic is not part of the client response. Every
+// other field, including omission counts and all continuation fields, stays exact.
+function responseJson(result) {
+  const value = structuredClone(result);
+  delete value.omission?.normalizedBytes;
+  delete value.encodedResponse?.omission?.normalizedBytes;
+  return JSON.stringify(value);
+}
 let byteComparisons = 0;
 for (const fixture of fixtures) {
   const oversized = structuredClone(fixture);
@@ -120,8 +142,8 @@ for (const fixture of fixtures) {
       for (const messageId of [undefined, "message-1"]) {
         const options = { ...params, responseHistoryBytes, messageId };
         assert.equal(
-          JSON.stringify(candidate[method](page, options)),
-          JSON.stringify(base[method](page, options)),
+          responseJson(candidate[method](page, options)),
+          responseJson(base[method](page, options)),
         );
         if (values.fullness) {
           const full = arms.candidate(page, options);
@@ -134,14 +156,129 @@ for (const fixture of fixtures) {
     }
   }
 }
+// Exercise lazy selection across both cursor directions, replacement-induced
+// group splits, missing anchors and sequence maps, at exact and tiny budgets.
+if (values["differential-only"]) {
+  const savedNow = Date.now;
+  Date.now = () => 1_700_000_000_000;
+  try {
+    for (let variant = 0; variant < 8; variant++) {
+      const page = structuredClone(fixtures[0]);
+      page.messages = page.messages.slice(0, variant === 0 ? 0 : 24);
+      page.pagination = { offset: 0, totalMessages: 24, rawPageMessages: page.messages.length };
+      for (const [index, message] of page.messages.entries()) {
+        message["__openclaw"].seq = variant % 2 ? Math.floor(index / 3) + 1 : index + 1;
+        message.content[0].text = ['short 漢字🦞\n"\\', "t".repeat(60_000), "z".repeat(180_000)][
+          index % 3
+        ];
+        if (variant === 3 && index % 3 === 1) {
+          // The unavailable sentinel loses its sequence and splits this source group.
+          message["__openclaw"].id = "i".repeat(140_000) + index;
+        }
+        if (variant === 4) {
+          delete message["__openclaw"].seq;
+        }
+        if (variant === 5) {
+          (page.pagination.messageSequences ??= {})[`id:${message["__openclaw"].id}`] =
+            Math.floor(index / 4) + 1;
+        }
+        if (variant === 6) {
+          message.content = [{ type: "image", data: "YWJj".repeat(index % 2 ? 40_000 : 512) }];
+        }
+      }
+      const exactBytes = base.prepareChatHistoryResponsePage(page, {
+        ...params,
+        responseHistoryBytes: 6 * 1024 * 1024,
+      }).messagesBytes;
+      for (const responseHistoryBytes of [
+        64,
+        512,
+        4096,
+        32768,
+        131072,
+        524288,
+        6 * 1024 * 1024,
+        exactBytes - 1,
+        exactBytes,
+        exactBytes + 1,
+      ]) {
+        for (const messageId of [undefined, "message-0", "message-10", "message-23", "missing"]) {
+          for (const direction of [undefined, "older", "newer"]) {
+            page.anchor = {
+              sessionId: "fixture",
+              source: "synthetic",
+              direction,
+              hasOlder: false,
+              hasNewer: false,
+              oldestMessageId: page.messages[0]?.["__openclaw"].id,
+              newestMessageId: page.messages.at(-1)?.["__openclaw"].id,
+            };
+            const options = { ...params, responseHistoryBytes, messageId };
+            assert.equal(
+              responseJson(candidate[method](page, options)),
+              responseJson(base[method](page, options)),
+              `variant=${variant} budget=${responseHistoryBytes} anchor=${messageId} direction=${direction}`,
+            );
+            assert.equal(
+              candidate.isChatHistoryResponsePageByteLimited(page, options),
+              base.prepareChatHistoryResponsePage(page, options).omission?.byteLimited === true,
+            );
+            byteComparisons++;
+          }
+        }
+      }
+    }
+  } finally {
+    Date.now = savedNow;
+  }
+  console.log(JSON.stringify({ byteComparisons }));
+  process.exit(0);
+}
 function sampledBytes(node) {
   return node.selfSize + node.children.reduce((sum, child) => sum + sampledBytes(child), 0);
 }
 const rows = [];
 for (const fixture of fixtures) {
+  const options = {
+    ...params,
+    messageId: values.anchor ? `message-${Math.floor(fixture.messages.length / 2)}` : undefined,
+  };
+  if (values["count-json"]) {
+    for (const [arm, prepare] of Object.entries(arms)) {
+      const measured = new Set();
+      let calls = 0;
+      let bytes = 0;
+      let sequenceReads = 0;
+      const page = prepare(
+        fixture,
+        options,
+        (message) => {
+          sequenceReads++;
+          return message?.["__openclaw"]?.seq;
+        },
+        (value) => {
+          calls++;
+          measured.add(value);
+          const size = jsonUtf8Bytes(value);
+          bytes += size;
+          return size;
+        },
+      );
+      rows.push({
+        messages: fixture.messages.length,
+        arm,
+        calls,
+        bytes,
+        repeatedInputs: calls - measured.size,
+        sequenceReads,
+        messagesBytes: page.messagesBytes,
+      });
+    }
+    continue;
+  }
   for (const prepare of Object.values(arms)) {
     for (let index = 0; index < 50; index++) {
-      prepare(fixture, params);
+      prepare(fixture, options);
     }
   }
   for (let pair = 0; pair < pairs; pair++) {
@@ -173,7 +310,7 @@ for (const fixture of fixtures) {
       let bytes = 0;
       let fullPages = 0;
       for (let index = 0; index < iterations; index++) {
-        const result = arms[arm](fixture, params);
+        const result = arms[arm](fixture, options);
         if (values.fullness) {
           fullPages += Number(result);
         } else {
@@ -217,7 +354,7 @@ console.log(
     {
       node: process.version,
       responseHistoryBytes: params.responseHistoryBytes,
-      mode: values.allocation ? "allocation" : "timing",
+      mode: values["count-json"] ? "counts" : values.allocation ? "allocation" : "timing",
       operation: values.fullness ? "fullness" : method,
       byteComparisons,
       rows,
