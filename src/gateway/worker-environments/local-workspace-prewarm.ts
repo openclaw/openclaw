@@ -51,7 +51,6 @@ export async function prewarmLocalWorkspaceTemplates(params: {
       commitGuard();
       const [
         { withWorktreeMutationLease },
-        { observeWorktreeBase },
         { resolveRepository },
         { withWorktreeRunEnd },
         { withWorktreeSources },
@@ -59,7 +58,6 @@ export async function prewarmLocalWorkspaceTemplates(params: {
         { resolveSandboxDependencyTemplateIdentity },
       ] = await Promise.all([
         import("../../agents/worktrees/allocation.js"),
-        import("../../agents/worktrees/base-ref.js"),
         import("../../agents/worktrees/repository-paths.js"),
         import("../../agents/worktrees/run-end-lifecycle.js"),
         import("../../agents/worktrees/service-preparation.js"),
@@ -97,12 +95,6 @@ export async function prewarmLocalWorkspaceTemplates(params: {
               (guard) =>
                 withWorktreeSources(env, async (retainRepository) => {
                   await retainRepository({ ...guard, repository });
-                  const superseded = new AbortController();
-                  using _ = observeWorktreeBase((observedRoot, commit) => {
-                    if (observedRoot === repository.repoRoot && commit !== baseCommit) {
-                      superseded.abort(new Error("Sandbox dependency prewarm base was superseded"));
-                    }
-                  });
                   guard.commitGuard();
                   await fs.mkdir(templateRoot, { recursive: true, mode: 0o700 });
                   const prepared = await prepareLocalWorkspaceTemplate({
@@ -117,10 +109,7 @@ export async function prewarmLocalWorkspaceTemplates(params: {
                     backgroundUsedAt: candidate.usedAt,
                     // Prepare the default projection manifest along with its dependencies.
                     buildCacheInputs: [],
-                    guard: {
-                      ...guard,
-                      signal: AbortSignal.any([guard.signal ?? signal, superseded.signal]),
-                    },
+                    guard: { ...guard, signal: guard.signal ?? signal },
                   });
                   await prepared?.record.release();
                 }),
