@@ -75,6 +75,18 @@ profile uses `openclaw-YYYY-MM-DD.log`, while named profiles use
 `openclaw-<profile>-YYYY-MM-DD.log` (for example,
 `openclaw-dev-YYYY-MM-DD.log`).
 
+## Detect gaps in JSON output
+
+When piping `openclaw logs --follow --json` into another tool, check stdout for
+`{"type":"notice"}` records before filtering for `log` and `raw` entries.
+Truncation and cursor resets appear on stdout, while connection retries and
+reconnections appear on stderr.
+
+For example, `Log cursor re-anchored (skipped 4096 bytes).` means the tail
+skipped data, not that the file rotated. Check the [Gateway log file](/logging#where-logs-live)
+on the Gateway host for the missing interval. Increasing `--max-bytes` can help
+with future bursts but does not replay skipped bytes.
+
 ## Fallback and recovery behavior
 
 - If local configuration cannot be read or parsed, `openclaw logs` reads local file logs and warns with `openclaw doctor --fix` guidance. This recovery also works with `--follow`; explicit URL targets retain their authentication requirements.
