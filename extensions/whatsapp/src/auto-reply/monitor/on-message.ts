@@ -42,7 +42,7 @@ import {
 } from "../../identity.js";
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
-import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
 import { jidToE164 } from "../../targets-runtime.js";
@@ -256,7 +256,7 @@ export function createWebOnMessageHandler(params: {
         account.authDir,
         getSenderIdentity(msg, account.authDir),
         editId,
-        msg.payload.body,
+        groupText(msg.payload),
       );
       if (!edit) {
         return;
@@ -405,7 +405,7 @@ export function createWebOnMessageHandler(params: {
           entry: {
             sender,
             ...(msg.group?.batchedMessages ? { batchedMessages: msg.group.batchedMessages } : {}),
-            body: body ?? msg.payload.body,
+            ...groupText(msg.payload, body),
             timestamp: msg.event.timestamp,
             id: msg.event.id,
             senderJid: senderIdentity.jid ?? msg.platform.senderJid,

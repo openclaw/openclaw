@@ -28,7 +28,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
-import { prepareGitHubPublicationTaskRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import * as publicationSource from "./github-publication-source.js";
 import { readGitHubPublicationRequestAsync } from "./github-publication-store-async.js";
 import {
@@ -242,11 +242,13 @@ describe("shared worktree receipt observation", () => {
       });
       const original = await createSystemGitHubPublicationRequesterFixture(parent);
       onTestFinished(original.release);
-      const transferred = await prepareGitHubPublicationTaskRequester(
-        original.requester,
+      const transferred = await admitGitHubPublicationRequester(
         { agentId: session.agentId, sessionKey: session.sessionKey },
-        origin,
-        getRuntimeConfig,
+        {
+          transfer: original.requester,
+          origin,
+          getCommittedRuntimeConfig: getRuntimeConfig,
+        },
       );
       onTestFinished(transferred.release);
       const requestId = `parent-${kind}-receipt`;
@@ -751,14 +753,14 @@ describe("shared worktree receipt observation", () => {
 });
 
 describe("shared repository receipt observation", () => {
-  it("reads durable effect facts after a new coordinator starts without confirmation, replay, or credential work", async () => {
+  it("reads a durable publishing receipt after a new coordinator starts without confirmation, replay, or credential work", async () => {
     const workspace = await sharedRepositoryWorkspace();
     const row = insertRepositoryReceipt(workspace);
     const execution = claimRepositoryGitHubPublicationFixture(row, "old-instance", {
       assertCustody: () => {},
       assertCurrent: () => {},
     });
-    execution.recordEffect("push", { headCommit: OLD_HEAD });
+    execution.recordPush(OLD_HEAD);
     const coordinator = sharedPublicationCoordinator();
     const before = readRepositoryGitHubPublicationFixture(row.request_id);
     prohibitPublicationWork();
@@ -768,7 +770,6 @@ describe("shared repository receipt observation", () => {
       result: {
         requestId: row.request_id,
         status: "publishing",
-        effect: { kind: "push", status: "observed", headCommit: OLD_HEAD },
       },
     });
     expect(await coordinator.sharedStatus(session, row.request_id)).toEqual(

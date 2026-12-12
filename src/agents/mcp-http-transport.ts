@@ -15,6 +15,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
 import {
   collectRequestHeaderSecretValues,
   createNormalizedSecretRedactor,
@@ -392,6 +393,7 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
     url: URL,
     options?: SSEClientTransportOptions,
     redactErrorMessage = createMcpHttpErrorRedactor(url, options?.requestInit?.headers).redact,
+    private readonly startInOwnerContext = false,
   ) {
     super(redactErrorMessage);
     const baseFetch = options?.fetch ?? fetch;
@@ -422,6 +424,12 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
         },
       },
     });
+  }
+
+  override start(): Promise<void> {
+    return this.startInOwnerContext
+      ? runInDetachedGuardedFetchContext(() => super.start())
+      : super.start();
   }
 
   // The SDK changes its POST endpoint on reconnect without reinitializing it.

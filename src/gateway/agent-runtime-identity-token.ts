@@ -169,6 +169,8 @@ const sessionSpawnContextSchema = z
         .object({
           requesterSessionKey: normalizedRequiredStringSchema,
           targetAgentId: normalizedRequiredStringSchema,
+          allow: z.array(stringListSchema).optional(),
+          requesterAllow: stringListSchema.optional(),
           deny: stringListSchema,
           requesterDeny: stringListSchema,
         })
