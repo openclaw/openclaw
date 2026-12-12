@@ -733,7 +733,7 @@ describe("WhatsApp queued followup group context across restart", () => {
     const { recovered } = await restartAndRecover(cfg, queue, 1, { debounceMs: 0 });
 
     expect(recovered).toHaveLength(1);
-    expect(recovered[0]?.history).toEqual(expect.arrayContaining(["Delivery: Thursday"]));
+    expect(recovered[0]?.history).toEqual(["Delivery: Thursday", "One more thing"]);
     expect(recovered[0]?.body).toContain("@123 When is delivery?");
   });
 

@@ -209,14 +209,10 @@ export async function processMessage(params: {
     conversationKind === "group" &&
     params.groupHistory === undefined &&
     params.msg.admittedGroupHistory?.length
-      ? historyLimit > 0
-        ? params.msg.admittedGroupHistory.slice(-historyLimit)
-        : []
+      ? params.msg.admittedGroupHistory
       : undefined;
   using snapshot =
-    conversationKind === "group" &&
-    params.groupHistory === undefined &&
-    restoredGroupHistory === undefined
+    conversationKind === "group" && params.groupHistory === undefined
       ? snapshotGroupHistory(
           params.groupHistories,
           params.groupHistoryKey,
@@ -224,7 +220,16 @@ export async function processMessage(params: {
         )
       : undefined;
   const historySnapshot = params.groupHistory ?? snapshot;
-  const historyEntries = restoredGroupHistory ?? historySnapshot?.entries ?? [];
+  const combinedHistoryEntries =
+    restoredGroupHistory && historySnapshot?.entries?.length
+      ? [...restoredGroupHistory, ...historySnapshot.entries]
+      : (restoredGroupHistory ?? historySnapshot?.entries ?? []);
+  const historyEntries =
+    restoredGroupHistory !== undefined
+      ? historyLimit > 0
+        ? combinedHistoryEntries.slice(-historyLimit)
+        : []
+      : combinedHistoryEntries;
   const historyVisibility = {
     mode: contextVisibilityMode,
     groupPolicy: inboundPolicy.groupPolicy,
