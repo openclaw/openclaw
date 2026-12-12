@@ -12,6 +12,7 @@ import { captureSessionTranscriptTargetBinding } from "../config/sessions/transc
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import {
@@ -28,10 +29,34 @@ import * as sessionForkRun from "./session-fork-run.js";
 import * as sessionMaintenance from "./session-maintenance/run.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "./sessions/compaction/checkpoint.js";
 import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
+
+const keepWarmInfo = vi.hoisted(() => vi.fn());
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "agents/prompt-cache-keep-warm"
+        ? {
+            ...logger,
+            info: (...args: Parameters<typeof logger.info>) => {
+              keepWarmInfo(...args);
+              logger.info(...args);
+            },
+          }
+        : logger;
+    },
+  };
+});
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import type { SessionEntry as TranscriptEntry } from "./sessions/session-manager.js";
+import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
+import { restoreSubagentRunsFromDisk } from "./subagents/registry/subagent-registry-persistence.js";
+import { saveSubagentRegistryToSqlite } from "./subagents/registry/subagent-registry-state.fixture.test-support.js";
 
 function resolvedTestModel(contextWindow: number) {
   const authStorage = AuthStorage.inMemory();
@@ -54,6 +79,17 @@ const modelRuntime = vi.hoisted(() => ({ loaded: false }));
 vi.mock(import("./embedded-agent-runner/model.js"), async (load) => {
   modelRuntime.loaded = true;
   return load();
+});
+
+const execYieldWake = vi.hoisted(() => ({ armed: false }));
+
+// mock-isolation: Stand in for a wake-armed background command without starting a process.
+vi.mock(import("./bash-process-registry.js"), async (load) => {
+  const actual = await load();
+  return {
+    ...actual,
+    hasExecYieldWake: (chat) => execYieldWake.armed || actual.hasExecYieldWake(chat),
+  };
 });
 
 const route = { provider: "anthropic", model: "claude-opus-5-5" };
@@ -219,6 +255,25 @@ it("defers keep-warm session recovery until host memory returns", async () => {
 });
 
 describe("keep-warm eligibility", () => {
+  const report = {
+    tail: "handoff",
+    inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+  } as const;
+  const person = { runId: "run-person" } as const;
+  const scheduledJob = {
+    runId: "run-scheduled",
+    provenance: { kind: "internal_system", sourceTool: "cron_execution" },
+  } as const;
+  type HandoffRow = Omit<
+    Parameters<typeof seedKeepWarmCandidate>[0],
+    "storePath" | "sessionKey" | "sessionId" | "promptTokens" | "replyTimestamp" | "pings"
+  > & {
+    name: string;
+    promptTokens?: number;
+    /** The registry restarts from its stored rows before the run. */
+    restart?: true;
+    slot?: "ping" | "none";
+  };
   async function seedKeepWarmCandidate(params: {
     storePath: string;
     sessionKey: string;
@@ -226,24 +281,93 @@ describe("keep-warm eligibility", () => {
     promptTokens: number;
     agentHarnessId?: string;
     agentRuntimeOverride?: string;
-    fastMode?: "auto";
+    fastMode?: "auto" | "ultrafast";
     replyTimestamp: number;
+    /**
+     * The last turn called sessions_yield: `handoff` yielded, `declined` found nothing to wait
+     * on, and `running` still has a call unanswered.
+     */
+    tail?: "handoff" | "declined" | "running" | "already pending";
+    /**
+     * With an `already pending` tail: the awaited child the yield found, whose earlier wake
+     * resumes the session unless paused.
+     */
+    pendingChild?: "running" | "paused";
+    /** The session's last run finished without yielding. */
+    runDone?: true;
     /** Automation started the last turn: the row's last human interaction is an hour older. */
     automation?: true;
+    /** Input provenance of the last turn's user message. */
+    inputProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
+    /** Another session's message joined the running turn before it yielded. */
+    steeredPeer?: true;
+    /** Input provenance of the turn before the last. */
+    originProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
+    /**
+     * Earlier turns that spawned children, oldest first: a person's unless given provenance,
+     * spawning from inside an exec call in code mode.
+     */
+    delegations?: ReadonlyArray<{
+      runId: string;
+      provenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
+      codeMode?: true;
+    }>;
+    /** How long before the last turn's input the newest delegation's input arrived. */
+    delegatedAgoMs?: number;
+    /**
+     * Children the registry records for this chat, by the delegation that spawned them; `null`
+     * records no spawning run, `reported` has delivered its completion.
+     */
+    children?: ReadonlyArray<{ delegation: number | null; reported?: true; retired?: true }>;
+    /**
+     * Peer mail around a yield: `withdrawn` was still queued when the turn yielded and sits
+     * between the results and the marker, as the runtime persists it; `after marker` arrived
+     * once the turn ended; `person` is a person's input in the withdrawn position.
+     */
+    peerMail?: "withdrawn" | "after marker" | "person";
+    /**
+     * How the delegations' inputs were recorded: `none` leaves the spawning run without an input
+     * row of its own; `run tagged` also stamps the run on the input row.
+     */
+    delegationInput?: "none" | "run tagged";
+    /** The spawning turn yielded: its run moved from the children to their frozen batch wake. */
+    batchYielded?: true;
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
     direct?: true;
+    /**
+     * What a yield with no delegations given still awaits: by default one running child of its
+     * own; `retired` that child once no live task owns it; `none` after its last child was
+     * cancelled; `command` a wake-armed background command.
+     */
+    awaiting?: "none" | "command" | "retired";
   }) {
+    execYieldWake.armed = params.awaiting === "command";
     const scope = {
       agentId: "main",
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
       storePath: params.storePath,
     };
+    const inputAt = params.replyTimestamp - 2_000;
+    const delegations = params.delegations ?? [];
+    const delegatedAt = (index: number) =>
+      inputAt - (params.delegatedAgoMs ?? 90_000) - (delegations.length - 1 - index) * 1_000;
+    const personDelegation = delegations.findLastIndex((turn) => !turn.provenance);
+    // A child's report is no interaction: the person's last one is their delegation.
+    const lastInteractionAt = delegations.length
+      ? personDelegation < 0
+        ? params.replyTimestamp - 3_600_000
+        : delegatedAt(personDelegation) + 1_000
+      : params.automation
+        ? params.replyTimestamp - 3_600_000
+        : inputAt + 1_000;
+    const earlierAt = (delegations.length ? delegatedAt(0) : params.replyTimestamp) - 10_000;
     await upsertSessionEntryCore(scope, {
       sessionId: params.sessionId,
       updatedAt: params.replyTimestamp,
-      lastInteractionAt: params.replyTimestamp - (params.automation ? 3_600_000 : 1_000),
+      lastInteractionAt,
+      ...(params.runDone ? { status: "done" as const, endedAt: params.replyTimestamp + 10 } : {}),
       modelProvider: "openai",
       model: "gpt-5.6",
       ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
@@ -268,7 +392,8 @@ describe("keep-warm eligibility", () => {
       await manager.appendMessageAsync({
         role: "user",
         content: `earlier question ${turn}`,
-        timestamp: params.replyTimestamp - 10_000 + turn * 2,
+        timestamp: earlierAt + turn * 2,
+        ...(turn === 2 && params.originProvenance ? { provenance: params.originProvenance } : {}),
       });
       await manager.appendMessageAsync({
         role: "assistant",
@@ -285,40 +410,710 @@ describe("keep-warm eligibility", () => {
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         },
         stopReason: "stop",
-        timestamp: params.replyTimestamp - 10_000 + turn * 2 + 1,
+        timestamp: earlierAt + turn * 2 + 1,
       });
+    }
+    for (const [index, delegation] of delegations.entries()) {
+      const at = delegatedAt(index);
+      if (params.delegationInput !== "none") {
+        await manager.appendMessageAsync({
+          role: "user",
+          content: `delegate ${index}`,
+          timestamp: at,
+          ...(delegation.provenance ? { provenance: delegation.provenance } : {}),
+          ...(params.delegationInput === "run tagged"
+            ? { __openclaw: { runId: delegation.runId } }
+            : {}),
+        });
+      }
+      const toolName = delegation.codeMode ? "exec" : "sessions_spawn";
+      for (const message of [
+        {
+          role: "assistant" as const,
+          content: [
+            { type: "toolCall" as const, id: `call-${index}`, name: toolName, arguments: {} },
+          ],
+          api: "openai-responses" as const,
+          provider: "openai",
+          model: "gpt-5.6",
+          usage: {
+            input: 10,
+            output: 2,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 12,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "toolUse" as const,
+          timestamp: at + 1,
+        },
+        {
+          role: "toolResult" as const,
+          toolCallId: `call-${index}`,
+          toolName,
+          content: [{ type: "text" as const, text: JSON.stringify({ status: "accepted" }) }],
+          isError: false,
+          timestamp: at + 2,
+        },
+      ]) {
+        await manager.appendMessageAsync(attachSessionTranscriptRunId(message, delegation.runId));
+      }
+    }
+    const ownChild =
+      params.tail && !params.delegations && !params.children
+        ? params.awaiting === undefined || params.awaiting === "retired"
+        : false;
+    if (ownChild) {
+      const record = createSubagentRunRecord({
+        runId: `child-${params.sessionId}-own`,
+        childSessionKey: `agent:main:subagent:child-${params.sessionId}-own`,
+        requesterSessionKey: params.sessionKey,
+        requesterAgentId: "main",
+        expectsCompletionMessage: true,
+        requesterTurnRunId: "run-tail",
+      });
+      subagentRuns.set(record.runId, record);
+      if (params.awaiting === "retired") {
+        subagentRuns.retireCompletionAuthority(record);
+      }
+    }
+    for (const [index, child] of (params.children ?? []).entries()) {
+      const runId = `child-${params.sessionId}-${index}`;
+      const record = createSubagentRunRecord({
+        runId,
+        childSessionKey: `agent:main:subagent:${runId}`,
+        requesterSessionKey: params.sessionKey,
+        requesterAgentId: "main",
+        expectsCompletionMessage: true,
+        ...(child.delegation === null
+          ? {}
+          : params.batchYielded
+            ? {
+                requesterSettleWake: {
+                  status: "pending" as const,
+                  attemptCount: 0,
+                  batchRunIds: (params.children ?? []).flatMap((other, otherIndex) =>
+                    other.delegation === child.delegation
+                      ? [`child-${params.sessionId}-${otherIndex}`]
+                      : [],
+                  ),
+                  requesterYieldBatch: true as const,
+                  requesterRunId: delegations[child.delegation]!.runId,
+                },
+              }
+            : { requesterTurnRunId: delegations[child.delegation]!.runId }),
+        ...(child.reported
+          ? {
+              execution: { status: "terminal", endedAt: inputAt - 1_000 },
+              delivery: { status: "delivered" },
+            }
+          : {}),
+      });
+      subagentRuns.set(runId, record);
+      if (child.retired) {
+        subagentRuns.retireCompletionAuthority(record);
+      }
     }
     await manager.appendMessageAsync({
       role: "user",
       content: "hello",
-      timestamp: params.replyTimestamp - 2_000,
+      timestamp: inputAt,
+      ...(params.inputProvenance ? { provenance: params.inputProvenance } : {}),
     });
-    await manager.appendMessageAsync({
-      role: "assistant",
-      content: [{ type: "text", text: "ok" }],
-      api: "openai-responses",
-      provider: "openai",
-      model: "gpt-5.6",
-      usage: {
-        input: 10,
-        output: 2,
-        cacheRead: params.promptTokens - 10,
-        cacheWrite: 0,
-        totalTokens: params.promptTokens + 2,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      stopReason: "stop",
-      timestamp: params.replyTimestamp,
-    });
+    if (params.steeredPeer) {
+      const steered = {
+        role: "user" as const,
+        content: "peer note",
+        timestamp: inputAt + 500,
+        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+        __openclaw: { steerTargetRunId: "run-human" },
+      };
+      await manager.appendMessageAsync(steered);
+    }
+    const usage = {
+      input: 10,
+      output: 2,
+      cacheRead: params.promptTokens - 10,
+      cacheWrite: 0,
+      totalTokens: params.promptTokens + 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+    const payloadFor = (status: string) =>
+      status === "already_pending"
+        ? {
+            status,
+            pendingChildren: [
+              {
+                runId: "pending-child",
+                childSessionKey: "agent:main:subagent:pending",
+                state: params.pendingChild ?? "running",
+                wakeArmed: true,
+              },
+            ],
+          }
+        : { status };
+    const yieldTurn = async (
+      timestamp: number,
+      answered: readonly string[],
+      yieldStatus: "yielded" | "nothing_pending" | "already_pending",
+    ) => {
+      await manager.appendMessageAsync({
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "call-spawn", name: "sessions_spawn", arguments: {} },
+          { type: "toolCall", id: "call-yield", name: "sessions_yield", arguments: {} },
+        ],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.6",
+        usage,
+        stopReason: "toolUse",
+        timestamp,
+      });
+      for (const [id, toolName, status] of [
+        ["call-spawn", "sessions_spawn", "accepted"],
+        ["call-yield", "sessions_yield", yieldStatus],
+      ] as const) {
+        if (answered.includes(id)) {
+          await manager.appendMessageAsync({
+            role: "toolResult",
+            toolCallId: id,
+            toolName,
+            // Like jsonResult: the payload is both the text and the details, which the
+            // model's view of history drops.
+            content: [{ type: "text", text: JSON.stringify(payloadFor(status)) }],
+            details: payloadFor(status),
+            isError: false,
+            timestamp: timestamp + 1,
+          });
+        }
+      }
+      const mail = {
+        role: "user" as const,
+        content: "peer note",
+        timestamp: timestamp + 2,
+        ...(params.peerMail === "person"
+          ? {}
+          : { provenance: { kind: "inter_session", sourceTool: "sessions_send" } }),
+      };
+      if (params.peerMail === "withdrawn" || params.peerMail === "person") {
+        await manager.appendMessageAsync(mail);
+      }
+      if (yieldStatus === "yielded" && answered.includes("call-yield")) {
+        // The runtime's record that sessions_yield ended the turn.
+        await manager.appendCustomMessageEntryAsync(
+          "openclaw.sessions_yield",
+          "Turn yielded.",
+          false,
+          { source: "sessions_yield", message: "Turn yielded." },
+        );
+      }
+      if (params.peerMail === "after marker") {
+        await manager.appendMessageAsync(mail);
+      }
+    };
+    if (params.tail) {
+      await yieldTurn(
+        params.replyTimestamp,
+        params.tail === "running" ? ["call-spawn"] : ["call-spawn", "call-yield"],
+        params.tail === "declined"
+          ? "nothing_pending"
+          : params.tail === "already pending"
+            ? "already_pending"
+            : "yielded",
+      );
+    } else {
+      await manager.appendMessageAsync({
+        role: "assistant",
+        content: [{ type: "text", text: "ok" }],
+        api: "openai-responses",
+        provider: "openai",
+        model: "gpt-5.6",
+        usage,
+        stopReason: "stop",
+        timestamp: params.replyTimestamp,
+      });
+    }
     promptCacheKeepWarmState.candidates.set(`main\u0000${params.sessionKey}`, {
       agentId: "main",
       sessionKey: params.sessionKey,
       storePath: params.storePath,
       dueAtMs: params.replyTimestamp + 28 * 60_000,
     });
-    // The reply a series anchors on.
-    return manager.getBranch().at(-1)!.id;
+    // The last message, which a series anchors on.
+    return manager.getBranch().findLast((item) => item.type === "message")!.id;
   }
+
+  it.each<HandoffRow>([
+    { name: "a person's turn waiting on its children", tail: "handoff", slot: "ping" },
+    {
+      name: "a large person's turn waiting on its children",
+      tail: "handoff",
+      promptTokens: 160_000,
+      slot: "ping",
+    },
+    // A child no live task owns, as a restart leaves it, can no longer complete the wait.
+    { name: "a person's turn waiting on a retired child", tail: "handoff", awaiting: "retired" },
+    // Its only child was cancelled: nothing resumes the session.
+    {
+      name: "a person's turn whose awaited child was cancelled",
+      tail: "handoff",
+      awaiting: "none",
+    },
+    {
+      name: "a person's turn waiting on a wake-armed background command",
+      tail: "handoff",
+      awaiting: "command",
+      slot: "ping",
+    },
+    { name: "a turn with a tool call still running", tail: "running", slot: "none" },
+    { name: "a turn whose yield found nothing to wait on", tail: "declined", slot: "none" },
+    { name: "an automation turn waiting on its children", tail: "handoff", automation: true },
+    // A person used the chat a moment before the job ran, inside the interaction tolerance.
+    {
+      name: "a scheduled job's turn waiting on its children",
+      tail: "handoff",
+      inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
+    },
+    {
+      name: "a person's turn another session steered into",
+      tail: "handoff",
+      steeredPeer: true,
+      slot: "ping",
+    },
+    {
+      name: "another session's turn waiting on its children",
+      tail: "handoff",
+      inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+    },
+    // A child's report starts a turn that waits on the rest of the delegation. It arrives
+    // well after the person's last interaction and never extends it.
+    {
+      name: "a child's report that waits on the rest of a person's delegation",
+      ...report,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report that waits on the rest of a person's code-mode delegation",
+      ...report,
+      delegations: [{ ...person, codeMode: true }],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report that waits on the rest of a scheduled job's delegation",
+      ...report,
+      delegations: [scheduledJob],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+    },
+    {
+      name: "a person's child reporting while a later scheduled job's child runs",
+      ...report,
+      delegations: [person, scheduledJob],
+      children: [{ delegation: 0, reported: true }, { delegation: 1 }],
+    },
+    {
+      name: "a scheduled job's child reporting while a later person's child runs",
+      ...report,
+      delegations: [scheduledJob, person],
+      children: [{ delegation: 0, reported: true }, { delegation: 1 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report that waits on both a person's and a scheduled job's children",
+      ...report,
+      delegations: [person, scheduledJob],
+      children: [{ delegation: 0 }, { delegation: 1 }],
+    },
+    {
+      name: "a child's report that waits on a child with no recorded delegation",
+      ...report,
+      delegations: [person],
+      children: [{ delegation: null }],
+    },
+    {
+      name: "a child's report that waits on a retired child",
+      ...report,
+      delegations: [person],
+      children: [{ delegation: 0, retired: true }],
+    },
+    {
+      name: "a child's report that waits on a person's child and a retired scheduled child",
+      ...report,
+      delegations: [person, scheduledJob],
+      children: [{ delegation: 0 }, { delegation: 1, retired: true }],
+    },
+    {
+      name: "a child's report the registry no longer records",
+      ...report,
+      delegations: [person],
+    },
+    {
+      name: "a child's report within 12 hours of a person's delegation",
+      ...report,
+      delegations: [person],
+      delegatedAgoMs: 11 * 3_600_000,
+      children: [{ delegation: 0 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report over 12 hours after a person's delegation",
+      ...report,
+      delegations: [person],
+      delegatedAgoMs: 12 * 3_600_000,
+      children: [{ delegation: 0 }],
+    },
+    // A report's yield that finds the earlier wake still armed ends the turn with no marker.
+    {
+      name: "a child's report whose yield found the person's yielded delegation still pending",
+      ...report,
+      tail: "already pending",
+      runDone: true,
+      batchYielded: true,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report whose already-pending yield left the turn open",
+      ...report,
+      tail: "already pending",
+      batchYielded: true,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+    },
+    {
+      name: "a child's report whose already-pending yield found only a paused child",
+      ...report,
+      tail: "already pending",
+      pendingChild: "paused",
+      runDone: true,
+      batchYielded: true,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+    },
+    {
+      name: "a child's report that waits on a scheduled job's yielded delegation",
+      ...report,
+      tail: "already pending",
+      runDone: true,
+      batchYielded: true,
+      delegations: [scheduledJob],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+    },
+    // Peer mail still queued when the turn yielded is saved between its results and marker.
+    {
+      name: "a person's turn waiting on its children with withdrawn peer mail",
+      tail: "handoff",
+      peerMail: "withdrawn",
+      slot: "ping",
+    },
+    {
+      name: "a person's turn with peer mail that arrived after it yielded",
+      tail: "handoff",
+      peerMail: "after marker",
+    },
+    {
+      name: "a person's turn with a person's input where withdrawn mail goes",
+      tail: "handoff",
+      peerMail: "person",
+    },
+    {
+      name: "a turn with a tool call still running and withdrawn peer mail",
+      tail: "running",
+      peerMail: "withdrawn",
+    },
+    {
+      name: "a person's turn whose yield found nothing to wait on, with withdrawn peer mail",
+      tail: "declined",
+      peerMail: "withdrawn",
+    },
+    {
+      name: "a child's report for a delegation whose input row also carries its run",
+      ...report,
+      delegations: [person],
+      delegationInput: "run tagged",
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report for a delegating run that recorded no input of its own",
+      ...report,
+      delegations: [person],
+      delegationInput: "none",
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+    },
+    // Restored children no live task owns can no longer complete or attribute a wait.
+    {
+      name: "a person's turn waiting on its children after a restart",
+      tail: "handoff",
+      restart: true,
+    },
+    {
+      name: "a child's report that waits on a person's delegation after a restart",
+      ...report,
+      delegations: [person],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+      restart: true,
+    },
+  ])("gives $name its slot", async ({ slot, restart, promptTokens, ...seed }) => {
+    await withSessionState("keep-warm-handoff", async ({ scope, state: fixtureState }) => {
+      const recovered = promptCacheKeepWarmState.recovered;
+      promptCacheKeepWarmState.recovered = true;
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.providerBackoffUntil.clear();
+      const replyTs = 1_700_000_000_000;
+      try {
+        const anchorEntryId = await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: "agent:main:dashboard:orchestrator",
+          sessionId: "orchestrator-sid",
+          promptTokens: promptTokens ?? 100_000,
+          replyTimestamp: replyTs,
+          pings: 2,
+          ...seed,
+        });
+        if (restart) {
+          saveSubagentRegistryToSqlite(new Map(subagentRuns));
+          subagentRuns.clear();
+          await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        }
+        vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+          agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+        });
+        vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+        vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const modelResolver = await import("./embedded-agent-runner/model.js");
+        vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
+        vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+          workspaceDir: fixtureState.workspaceDir,
+        });
+        const forkSpy = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) =>
+            settle({
+              ok: true,
+              result: {
+                meta: {
+                  durationMs: 1,
+                  agentMeta: {
+                    sessionId: "fork",
+                    provider: "openai",
+                    model: "gpt-5.6",
+                    usage: { input: 10, cacheRead: 99_990, cacheWrite: 0, output: 0 },
+                  },
+                },
+              },
+            }),
+          );
+
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        const sent = forkSpy.mock.calls.map(([params]) => ({
+          slot: params.cachePrewarm ? "ping" : "summary",
+          through: params.source.entryId,
+        }));
+        // The prewarm reads through the children's handoff, every call answered.
+        expect(sent).toEqual(slot === "ping" ? [{ slot: "ping", through: anchorEntryId }] : []);
+      } finally {
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        promptCacheKeepWarmState.recovered = recovered;
+        subagentRuns.clear();
+        vi.restoreAllMocks();
+      }
+    });
+  });
+
+  it.each([
+    ["declaring every tier", undefined],
+    // The request wrapper refuses Ultrafast here instead of substituting Fast.
+    ["restricted to default and priority", ["default", "priority"]],
+  ] as const)(
+    "skips an ultrafast session on a model %s before sending, so the provider's other sessions still get pings",
+    async (_label, supportedServiceTiers) => {
+      // Skip logs are remembered per session across runs, so each row uses its own sessions.
+      const row = supportedServiceTiers ? "restricted" : "all-tiers";
+      await withSessionState("keep-warm-ultrafast", async ({ scope, state: fixtureState }) => {
+        const recovered = promptCacheKeepWarmState.recovered;
+        promptCacheKeepWarmState.recovered = true;
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        const replyTs = 1_700_000_000_000;
+        keepWarmInfo.mockClear();
+        const skipReasons = () =>
+          keepWarmInfo.mock.calls
+            .filter(([message]) => message === "Prompt cache keep-warm skipped")
+            .map(([, meta]) => (meta as { reason: string }).reason);
+        try {
+          for (const [name, fastMode] of [
+            ["ultrafast", "ultrafast"],
+            ["standard", undefined],
+          ] as const) {
+            await seedKeepWarmCandidate({
+              storePath: scope.storePath,
+              sessionKey: `agent:main:dashboard:${name}`,
+              sessionId: `${name}-${row}-sid`,
+              promptTokens: 100_000,
+              replyTimestamp: replyTs,
+              ...(fastMode ? { fastMode } : {}),
+            });
+          }
+          vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+            agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+          });
+          vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+          vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+          const modelResolver = await import("./embedded-agent-runner/model.js");
+          const resolved = resolvedTestModel(400_000);
+          vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(
+            supportedServiceTiers
+              ? {
+                  ...resolved,
+                  model: {
+                    ...resolved.model,
+                    compat: {
+                      ...resolved.model.compat,
+                      supportedServiceTiers: [...supportedServiceTiers],
+                    },
+                  },
+                }
+              : resolved,
+          );
+          vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+            workspaceDir: fixtureState.workspaceDir,
+          });
+          // The provider's answer to a prewarm on the ultrafast tier.
+          const forkSpy = vi
+            .spyOn(sessionForkRun, "runSessionFork")
+            .mockImplementation(async (params, settle) =>
+              settle(
+                params.source.sessionKey.endsWith("ultrafast")
+                  ? { ok: false, error: new Error("400 unsupported_value"), cancelled: false }
+                  : {
+                      ok: true,
+                      result: {
+                        meta: {
+                          durationMs: 1,
+                          agentMeta: {
+                            sessionId: "fork",
+                            provider: "openai",
+                            model: "gpt-5.6",
+                            usage: { input: 10, cacheRead: 99_990, cacheWrite: 0, output: 0 },
+                          },
+                        },
+                      },
+                    },
+              ),
+            );
+
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+            "agent:main:dashboard:standard",
+          ]);
+          expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+          expect(skipReasons()).toEqual(["prewarm unsupported on the ultrafast tier"]);
+
+          // The same session skipped again logs nothing new; a replacement session under the
+          // same key logs its own skip.
+          promptCacheKeepWarmState.candidates.set("main\u0000agent:main:dashboard:ultrafast", {
+            agentId: "main",
+            sessionKey: "agent:main:dashboard:ultrafast",
+            storePath: scope.storePath,
+            dueAtMs: replyTs + 28 * 60_000,
+          });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(skipReasons()).toHaveLength(1);
+          await seedKeepWarmCandidate({
+            storePath: scope.storePath,
+            sessionKey: "agent:main:dashboard:ultrafast",
+            sessionId: `ultrafast-${row}-sid-2`,
+            promptTokens: 100_000,
+            replyTimestamp: replyTs,
+            fastMode: "ultrafast",
+          });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(skipReasons()).toEqual([
+            "prewarm unsupported on the ultrafast tier",
+            "prewarm unsupported on the ultrafast tier",
+          ]);
+        } finally {
+          promptCacheKeepWarmState.candidates.clear();
+          promptCacheKeepWarmState.providerBackoffUntil.clear();
+          promptCacheKeepWarmState.recovered = recovered;
+          vi.restoreAllMocks();
+        }
+      });
+    },
+  );
+
+  it("still pings an ultrafast session whose route sends no service tier", async () => {
+    await withSessionState(
+      "keep-warm-ultrafast-untiered",
+      async ({ scope, state: fixtureState }) => {
+        const recovered = promptCacheKeepWarmState.recovered;
+        promptCacheKeepWarmState.recovered = true;
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.providerBackoffUntil.clear();
+        const replyTs = 1_700_000_000_000;
+        try {
+          await seedKeepWarmCandidate({
+            storePath: scope.storePath,
+            sessionKey: "agent:main:dashboard:untiered",
+            sessionId: "untiered-sid",
+            promptTokens: 100_000,
+            replyTimestamp: replyTs,
+            fastMode: "ultrafast",
+          });
+          vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+            agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+          });
+          vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+          vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+          const modelResolver = await import("./embedded-agent-runner/model.js");
+          const untiered = resolvedTestModel(400_000);
+          // A Responses-compatible route that carries no OpenAI service tier, as on Anthropic,
+          // where ultrafast maps to the provider's ordinary fast mode.
+          vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
+            ...untiered,
+            model: { ...untiered.model, provider: "example-proxy" },
+          });
+          vi.spyOn(sessionForkRun, "prepareSessionFork").mockResolvedValue({
+            workspaceDir: fixtureState.workspaceDir,
+          });
+          const forkSpy = vi
+            .spyOn(sessionForkRun, "runSessionFork")
+            .mockImplementation(async (_params, settle) =>
+              settle({
+                ok: true,
+                result: {
+                  meta: {
+                    durationMs: 1,
+                    agentMeta: {
+                      sessionId: "fork",
+                      provider: "openai",
+                      model: "gpt-5.6",
+                      usage: { input: 10, cacheRead: 99_990, cacheWrite: 0, output: 0 },
+                    },
+                  },
+                },
+              }),
+            );
+
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+            "agent:main:dashboard:untiered",
+          ]);
+        } finally {
+          promptCacheKeepWarmState.candidates.clear();
+          promptCacheKeepWarmState.providerBackoffUntil.clear();
+          promptCacheKeepWarmState.recovered = recovered;
+          vi.restoreAllMocks();
+        }
+      },
+    );
+  });
 
   it("skips non-embedded runtimes, auto fast mode, and sessions near the compaction threshold", async () => {
     await withSessionState("keep-warm-elig", async ({ scope, state: fixtureState }) => {
