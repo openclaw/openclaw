@@ -10,7 +10,6 @@ import {
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
-import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
@@ -330,7 +329,6 @@ export function createSessionActivitySummaries(deps: {
         publish(state, "unavailable");
         return;
       }
-      const cfg = captureRuntimeConfig(deps.getConfig());
       const entry = state.entry;
       const assertCurrent = () => {
         state.active?.controller.signal.throwIfAborted();
@@ -350,7 +348,7 @@ export function createSessionActivitySummaries(deps: {
           storePath: state.storePath,
         },
         getEntry: () => state.entry,
-        getConfig: () => cfg,
+        getConfig: deps.getConfig,
         assertCurrent,
       });
       authority = recapAuthority;
@@ -390,6 +388,7 @@ export function createSessionActivitySummaries(deps: {
         publish(state, "unavailable");
         return;
       }
+      const cfg = admission.config;
       const controller = new AbortController();
       state.active = {
         controller,

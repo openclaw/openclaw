@@ -41,6 +41,8 @@ export function createActivitySummaryAuthority({
   };
 }) {
   const profileId = sessionPersonalProfileId(getEntry());
+  const captureConfig = () =>
+    captureRuntimeConfig(session?.context?.getCommittedRuntimeConfig?.() ?? getConfig());
   let catalog: Awaited<ReturnType<typeof prepareUserProfileCatalog>> | undefined;
   let admitted: Awaited<ReturnType<typeof prepareSessionPrincipalRunAuthority>> | undefined;
   let active = true;
@@ -68,14 +70,19 @@ export function createActivitySummaryAuthority({
       this: void,
       sessionEntry?: SessionEntry,
     ): Promise<
-      | { operatorAuthority?: AdmittedRunOperatorAuthority; storePath?: string; refused?: never }
+      | {
+          config: OpenClawConfig;
+          operatorAuthority?: AdmittedRunOperatorAuthority;
+          storePath?: string;
+          refused?: never;
+        }
       | { refused: ActivitySummaryRefusal; operatorAuthority?: never }
     > {
       assertOwnerCurrent();
       if (!profileId) {
-        return {};
+        return { config: captureConfig() };
       }
-      const cfg = captureRuntimeConfig(getConfig());
+      const standaloneConfig = session ? undefined : captureConfig();
       const refuse = (reason: ActivitySummaryRefusal["reason"]) => ({ refused: { reason } });
       const prepared = await prepareUserProfileCatalog();
       catalog = prepared;
@@ -85,7 +92,6 @@ export function createActivitySummaryAuthority({
         return refuse("profile-unavailable");
       }
       const canonicalProfileId = original.profileId;
-      let authority: AdmittedRunOperatorAuthority;
       if (session) {
         if (!session.context) {
           throw new Error("Activity summary Gateway context is unavailable");
@@ -101,7 +107,6 @@ export function createActivitySummaryAuthority({
             operation: "activity-summary",
             assertCurrent: assertOwnerCurrent,
           });
-          authority = admitted.authority;
         } catch (error) {
           if (error instanceof OperatorRefusalError) {
             return refuse(
@@ -110,7 +115,11 @@ export function createActivitySummaryAuthority({
           }
           throw error;
         }
-      } else {
+      }
+      // Keep the selected primary, but bind fallback destinations when admission completes.
+      const cfg = standaloneConfig ?? captureConfig();
+      let authority = admitted?.authority;
+      if (!authority) {
         const assignedRole = original.role || null;
         const githubLogin = original.githubLogin ?? null;
         // Resolve historical aliases once; effect checks retain the same catalog
@@ -147,7 +156,7 @@ export function createActivitySummaryAuthority({
           getRuntimeConfig: () => cfg,
         });
       }
-      const access = { operatorAuthority: authority, storePath: admitted?.storePath };
+      const access = { config: cfg, operatorAuthority: authority, storePath: admitted?.storePath };
       // A recap without new text still needs session access, but uses no model.
       if (session && !sessionEntry) {
         return access;

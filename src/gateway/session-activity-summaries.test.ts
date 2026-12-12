@@ -4,6 +4,7 @@ import { emitModelTransportError } from "@openclaw/ai/diagnostics";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { FailoverError } from "../agents/failover-error.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import * as utilityCompletion from "../agents/utility-completion.js";
 import { tryFastAbortFromMessage } from "../auto-reply/reply/abort.js";
@@ -342,35 +343,53 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     expect(read()?.activitySummary).toMatchObject(summary(4));
   });
 
-  it("uses the policy committed during the transcript read when admitting a recap", async () => {
-    const { profile, provider } = await operatorRecaps(["test/utility"]);
-    cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
-    setRuntimeConfigSnapshot(cfg);
-    await addSessionMemberInWorker(scope, {
-      identityId: profile.id,
-      addedBy: (await ensureCanonicalGatewayOwnerProfile("Synthetic owner")).id,
-    });
-    await assignSessionOwnerInWorker(scope, {
-      expectedSessionId: scope.sessionId,
-      owner: { type: "human", id: profile.id },
-      assignedBy: { type: "system", id: "gateway" },
-    });
-    await messages(2);
-    const readSource = recapSource.readActivitySummarySource;
-    vi.spyOn(recapSource, "readActivitySummarySource").mockImplementationOnce(async (request) => {
-      const source = await readSource(request);
-      cfg = structuredClone(cfg);
-      cfg.gateway!.roles!.definitions.member!.modelPolicy = { allow: [] };
+  it.each(["model policy", "fallback removal"] as const)(
+    "honors a %s committed during the transcript read when admitting a recap",
+    async (change) => {
+      const { profile, provider } = await operatorRecaps(["test/utility", "backup/small"]);
+      if (change === "fallback removal") {
+        cfg.agents!.defaults!.utilityModel = {
+          primary: "test/utility",
+          fallbacks: ["backup/small"],
+        };
+        provider.mockRejectedValueOnce(
+          new FailoverError("Primary unavailable", { reason: "auth" }),
+        );
+      }
+      cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
       setRuntimeConfigSnapshot(cfg);
-      return source;
-    });
-    const work = new AsyncWorkScope();
-    await work.track(() => ensureRecap(target));
-    await work.drain();
-    expect(provider).not.toHaveBeenCalled();
-    expect(read()?.activitySummary).toBeUndefined();
-    expect(view()?.state).toBe("unavailable");
-  });
+      await addSessionMemberInWorker(scope, {
+        identityId: profile.id,
+        addedBy: (await ensureCanonicalGatewayOwnerProfile("Synthetic owner")).id,
+      });
+      await assignSessionOwnerInWorker(scope, {
+        expectedSessionId: scope.sessionId,
+        owner: { type: "human", id: profile.id },
+        assignedBy: { type: "system", id: "gateway" },
+      });
+      await messages(2);
+      const readSource = recapSource.readActivitySummarySource;
+      vi.spyOn(recapSource, "readActivitySummarySource").mockImplementationOnce(async (request) => {
+        const source = await readSource(request);
+        cfg = structuredClone(cfg);
+        if (change === "fallback removal") {
+          cfg.agents!.defaults!.utilityModel = "test/utility";
+        } else {
+          cfg.gateway!.roles!.definitions.member!.modelPolicy = { allow: [] };
+        }
+        setRuntimeConfigSnapshot(cfg);
+        return source;
+      });
+      const work = new AsyncWorkScope();
+      await work.track(() => ensureRecap(target));
+      await work.drain();
+      expect(provider.mock.calls.map(([request]) => request.provider)).toEqual(
+        change === "fallback removal" ? ["test"] : [],
+      );
+      expect(read()?.activitySummary).toBeUndefined();
+      expect(view()?.state).toBe("unavailable");
+    },
+  );
 
   it.each(["direct write", "terminal completion", "taken terminal completion"] as const)(
     "rejects a held recap after users.setRole removes its owner's access: %s",
