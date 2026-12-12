@@ -437,8 +437,14 @@ export class AcpTranslatorPromptStream {
         session,
       );
       const messageSubscription =
-        subscription instanceof Promise ? await subscription : subscription;
-      if (!this.ownsPromptAdmission(admission) || messageSubscription.key !== session.sessionKey) {
+        subscription instanceof Promise
+          ? await Promise.race([subscription, admission.closure.promise])
+          : subscription;
+      if (
+        !messageSubscription ||
+        !this.ownsPromptAdmission(admission) ||
+        messageSubscription.key !== session.sessionKey
+      ) {
         return { stopReason: "cancelled" };
       }
 
@@ -714,13 +720,14 @@ export class AcpTranslatorPromptStream {
       return;
     }
 
+    const activePrompt = pending?.idempotencyKey === scopedRunId ? pending : undefined;
     this.sessionStore.cancelActiveRun(session.sessionId, scopedRunId);
-    if (pending?.idempotencyKey === scopedRunId && this.claimPendingPrompt(pending)) {
-      pending.resolve({ stopReason: "cancelled" });
+    if (activePrompt && this.claimPendingPrompt(activePrompt)) {
+      activePrompt.resolve({ stopReason: "cancelled" });
     }
 
     await this.disconnects.abortGatewayRun(
-      pending?.idempotencyKey === scopedRunId ? pending.sessionKey : session.sessionKey,
+      activePrompt?.sessionKey ?? session.sessionKey,
       scopedRunId,
       abortTimeoutMs,
     );
