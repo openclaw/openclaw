@@ -157,15 +157,6 @@ public enum ChatSessionSidebarModel {
         }
     }
 
-    /// A depth-preserving projection for flat native row containers.
-    public struct Row: Identifiable, Equatable, Sendable {
-        public let node: Node
-        public let depth: Int
-        public var id: String {
-            self.node.id
-        }
-    }
-
     private static func moreRecent(_ lhs: Node, _ rhs: Node) -> Bool {
         let left = self.activityTimestamp(for: lhs.session) ?? 0
         let right = self.activityTimestamp(for: rhs.session) ?? 0
@@ -184,22 +175,6 @@ public enum ChatSessionSidebarModel {
             self.moreRecent(sections[lhs.section].nodes[lhs.node], sections[rhs.section].nodes[rhs.node])
         }
         return positions.prefix(limit).map { sections[$0.section].nodes[$0.node] }
-    }
-
-    /// Rows with a parent's sub-sessions left out unless `showsChildren` says they are open.
-    public static func rows(
-        _ nodes: [Node], depth: Int = 0, byConversationActivity: Bool = false, showsChildren: (Node) -> Bool) -> [Row]
-    {
-        let siblings = byConversationActivity ? nodes.sorted(by: self.moreRecent) : nodes
-        return siblings.flatMap { node in
-            [Row(node: node, depth: depth)] + (showsChildren(node)
-                ? self.rows(
-                    node.children,
-                    depth: depth + 1,
-                    byConversationActivity: byConversationActivity,
-                    showsChildren: showsChildren)
-                : [])
-        }
     }
 
     public struct Section: Identifiable, Equatable, Sendable {
