@@ -26,9 +26,6 @@ export type OpenClawPluginToolOptions = Pick<
   | "agentTo"
   | "currentMessagingTarget"
   | "currentChannelId"
-  | "currentConversationOrigin"
-  | "currentThreadTs"
-  | "loopbackTurnCapability"
   | "agentThreadId"
   | "approvalReviewerDeviceIds"
   | "nativeChannelId"
@@ -117,11 +114,7 @@ export function resolveOpenClawPluginToolInputs(params: {
     channel: options?.agentChannel,
     to: options?.agentTo ?? options?.currentMessagingTarget ?? options?.currentChannelId,
     accountId: options?.agentAccountId,
-    threadId:
-      options?.agentThreadId ??
-      (options?.currentConversationOrigin === "run-bound-grant" || options?.loopbackTurnCapability
-        ? options.currentThreadTs
-        : undefined),
+    threadId: options?.agentThreadId,
   });
 
   const getCurrentUserMessages = options?.getCurrentUserMessages;
