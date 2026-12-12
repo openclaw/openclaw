@@ -42,6 +42,11 @@ export function createLifecycleEventBroadcastHandler(params: {
       return;
     }
     const [eventAgentId, routingAgentId, compatibilityOwnerAgentId] = agentScope;
+    const runStatusChange =
+      emittedEvent.reason === "agent.input.settled" ||
+      emittedEvent.reason === "background-processes" ||
+      emittedEvent.reason === "run-capacity" ||
+      emittedEvent.reason === "subagent-status";
     const broadcastOptions = {
       ...resolvePrivateSessionEventBroadcastScope(emittedEvent.sessionKey, agentScope),
       sessionEventSubscriptionKeys: routingAgentId
@@ -51,7 +56,7 @@ export function createLifecycleEventBroadcastHandler(params: {
             compatibilityOwnerAgentId,
           )
         : [emittedEvent.sessionKey],
-      dropIfSlow: true,
+      dropIfSlow: !runStatusChange,
     };
     const broadcastInvalidation = (withoutRow: boolean) =>
       params.broadcastToConnIds(
@@ -179,7 +184,9 @@ export function createLifecycleEventBroadcastHandler(params: {
         projection ? sessionEventPublicationRows(projection).prepareLifecycle(publish) : publish(),
       );
     } catch (error) {
-      broadcastInvalidation(true);
+      if (runStatusChange) {
+        broadcastInvalidation(true);
+      }
       throw error;
     }
   };
