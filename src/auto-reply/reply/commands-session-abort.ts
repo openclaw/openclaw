@@ -11,7 +11,6 @@ import {
   stopSubagentsForRequester,
 } from "./abort-operation.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
-import { isAbortTrigger } from "./abort-trigger-text.js";
 import { formatAbortReplyText, resolveAbortReplyOutcome } from "./abort.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import {
@@ -150,13 +149,5 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
 
 export const handleStopCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/stop", match: (body) => (body === "/stop" ? true : null) },
-  executeChannelUserStop,
-);
-
-export const handleAbortTrigger: CommandHandler = defineAuthorizedTextCommand(
-  {
-    label: "abort trigger",
-    match: (_body, params) => (isAbortTrigger(params.command.rawBodyNormalized) ? true : null),
-  },
   executeChannelUserStop,
 );
