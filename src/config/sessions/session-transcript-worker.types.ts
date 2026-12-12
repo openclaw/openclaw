@@ -333,6 +333,13 @@ export type SessionHistoryWorkerInput =
   | SessionTranscriptInventoryWorkerInput
   | SessionColdMetadataWorkerInput
   | SessionColdStorageInventoryWorkerInput
+  | {
+      kind: "session-maintenance-usage";
+      database: { agentId: string; path: string };
+      env: NodeJS.ProcessEnv;
+      storePath: string;
+      measureDisk: boolean;
+    }
   | SessionTranscriptHydrationWorkerInput
   | SessionPreparedCompactionInput
   | SessionTranscriptMaintenanceWorkerInput
@@ -486,6 +493,12 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       hotTranscripts: number;
       coldTranscripts: number;
       embeddedArchiveBytes: number;
+      detachPreview?: { eligible: number; skipped: number };
+    };
+    "session-maintenance-usage": {
+      kind: "session-maintenance-usage";
+      unarchived: number;
+      diskBytes?: number;
     };
     "sqlite-target": { target: ResolvedSqliteStoreTarget };
     "branch-summaries": { kind: "branch-summaries"; result: SessionBranchSummaryReadResult };
@@ -647,6 +660,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readColdMetadata: CancellableSessionHistoryReader<"cold-metadata">;
     readRuntimeTarget: SessionHistoryReader<"session-runtime-target", "target">;
     readColdStorageInventory: SessionHistoryReader<"cold-storage-inventory">;
+    readMaintenanceUsage: CancellableSessionHistoryReader<"session-maintenance-usage">;
     searchTranscripts: (
       params: SessionTranscriptSearchWorkerInput["params"],
       readIndexStatus: (signal: AbortSignal) => Promise<boolean>,

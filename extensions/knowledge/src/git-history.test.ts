@@ -193,6 +193,32 @@ it("existing repo staging, unrelated dirty files, and same-path staged bytes sur
   expect(git(f.root, "ls-tree", "-r", "--name-only", "HEAD")).toBe(`private/${first.path}`);
 });
 
+it("rejects an oversized replacement before copying it into Git scratch", async () => {
+  const f = await fixture();
+  const dir = path.join(f.root, "private/artifacts");
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, "oversized.bin");
+  await writeFile(file, "x");
+  fs.truncateSync(file, 100 * 1024 * 1024 + 1);
+  const writes = vi.spyOn(fs, "writeFileSync");
+  syncBuiltinESMExports();
+  afterTest(() => {
+    writes.mockRestore();
+    syncBuiltinESMExports();
+  });
+  expect(() =>
+    new GitHistory(f.root).checkpoint({
+      token: "b".repeat(64),
+      actor: "agent",
+      at: new Date().toISOString(),
+      changes: [{ path: "private/artifacts/oversized.bin", raw: null, fileHash: "1".repeat(64) }],
+    }),
+  ).toThrow(/scratch limit/);
+  expect(
+    writes.mock.calls.some(([fd, data]) => typeof fd === "number" && data instanceof Uint8Array),
+  ).toBe(false);
+});
+
 it("materializes checkpoint content once while updating both the commit and working index", async () => {
   const f = await fixture();
   const changes = ["one", "two", "three"].map((name) => ({

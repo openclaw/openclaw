@@ -119,6 +119,24 @@ describe("managed removal custody", () => {
     }
   });
 
+  it("preserves a detached checkout whose recorded branch is checked out elsewhere", async () => {
+    const created = await materialize("occupied");
+    await git(created.path, "checkout", "--detach");
+    const other = path.join(path.dirname(created.path), "occupied-elsewhere");
+    await git(repo, "worktree", "add", other, created.branch);
+    await expect(remove(created.id)).rejects.toThrow("is checked out at");
+    await expect(fs.stat(created.path)).resolves.toBeDefined();
+    expect(registry(created.id)?.removedAt).toBeUndefined();
+  });
+
+  it("preserves a renamed checkout whose recorded branch cannot be re-created", async () => {
+    const created = await materialize("descendant");
+    await git(created.path, "branch", "-m", `${created.branch}/continued`);
+    await expect(remove(created.id)).rejects.toThrow("cannot be re-created");
+    await expect(fs.stat(created.path)).resolves.toBeDefined();
+    expect(registry(created.id)?.removedAt).toBeUndefined();
+  });
+
   it("preserves retired files through a yielded pass while releasing the checkout name", async () => {
     const created = await materialize("background-delete");
     const queued = await materialize("queued-delete");
@@ -171,6 +189,7 @@ describe("managed removal custody", () => {
     try {
       const removed = await remove(created.id);
       await started.promise;
+      expect(path.basename(retired)).toContain(`.openclaw-removing-${created.id}.`);
       expect(await read(retired)).toBe("base\n");
       expect((await service.gc()).orphansDeleted).toBe(0);
       expect(await read(retired)).toBe("base\n");
