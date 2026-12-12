@@ -125,6 +125,26 @@ it("routes a node-only LaunchAgent install to its package installer", async () =
 });
 
 describe("LaunchAgent plist", () => {
+  it("regenerates a LaunchAgent when the previous plist cannot be decoded", async () => {
+    mockPlutil();
+    const { env, args, plistPath, wrapper, envFile } = fixture("invalid-previous", {}, true);
+    await writeFile(plistPath, "not a plist", 0o644);
+    const warn = vi.fn();
+    await stageLaunchAgent({ ...args, environment: env, warn });
+    const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+    expect(readLaunchAgentCommandFields(job).args).toEqual([
+      "/bin/sh",
+      wrapper,
+      envFile,
+      ...programArguments,
+    ]);
+    await expect(readLaunchAgentProgramArguments(env)).resolves.toMatchObject({
+      programArguments,
+      environment: { OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR },
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("CA migration unavailable"));
+  });
+
   it("publishes startup files under the account home while retaining separate Gateway state", async () => {
     mockPlutil();
     const { home, env, args, plistPath, wrapper, envFile } = fixture("split-state", {}, true);

@@ -528,6 +528,26 @@ describe("buildGatewayInstallPlan", () => {
     );
   });
 
+  it("clears OPENCLAW_WRAPPER when it names the legacy generated LaunchAgent wrapper", async () => {
+    const stateDir = path.join(isolatedHome, "external-state");
+    const label = "ai.openclaw.legacy-test";
+    const wrapper = path.join(stateDir, "service-env", `${label}-env-wrapper.sh`);
+    const warn = vi.fn();
+    const plan = await buildNodePlan({
+      env: isolatedPlanEnv({
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_LAUNCHD_LABEL: label,
+        OPENCLAW_WRAPPER: wrapper,
+      }),
+      platform: "darwin",
+      warn,
+    });
+    expectRequest(mocks.resolveGatewayProgramArguments, { wrapperPath: undefined });
+    expect(mocks.buildServiceEnvironment.mock.calls[0]?.[0].env.OPENCLAW_WRAPPER).toBeUndefined();
+    expect(plan.environment.OPENCLAW_WRAPPER).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("Ignoring OPENCLAW_WRAPPER"));
+  });
+
   it("tracks safe config env keys without embedding literal values", async () => {
     mockNodeGatewayPlanFixture({
       serviceEnvironment: { HOME: "/Users/service", OPENCLAW_PORT: "3000" },
