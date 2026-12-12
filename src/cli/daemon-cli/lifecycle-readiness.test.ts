@@ -362,12 +362,12 @@ describe("Gateway service readiness", () => {
   );
 
   it.each([false, true])(
-    "gives a replacement Gateway a fresh readiness deadline (maintenance=%s)",
+    "gives retirement and replacement separate deadlines (expired preflight=%s)",
     async (maintenance) => {
       mockProcessPlatform("darwin");
       const { deadlineMs } = resolveGatewayStartupTiming();
       const clock = vi.spyOn(performance, "now").mockReturnValue(100);
-      const start = maintenance ? { deadlineAt: 200, maintenancePid: 4242 } : {};
+      const start = maintenance ? { deadlineAt: 100, maintenancePid: 4242 } : {};
       waitForGatewayHealthyRestart.mockResolvedValueOnce({
         waitOutcome: "stopped-free",
         staleConnection: "installation-replaced",
@@ -386,7 +386,7 @@ describe("Gateway service readiness", () => {
       const nextDeadline = performance.now() + deadlineMs;
       expect(
         waitForGatewayHealthyRestart.mock.calls.map(([options]) => options.deadline.deadlineMs),
-      ).toEqual([maintenance ? 200 : 100 + deadlineMs, nextDeadline]);
+      ).toEqual([100 + deadlineMs, nextDeadline]);
       expect(waitForGatewayHttpReadiness).toHaveBeenCalledWith(
         expect.objectContaining({ deadlineAt: nextDeadline }),
       );

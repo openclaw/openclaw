@@ -299,10 +299,9 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
     },
     postStartCheck: async ({ fail, warnings, runningPid, target }) => {
       const preflight =
-        target === "started" ? undefined : getGatewayServiceStartContext(runningPid);
+        target === "already-running" ? getGatewayServiceStartContext(runningPid) : undefined;
       const watchReplacedPid = target === "missing-entrypoint" ? runningPid : undefined;
-      let waitingForStartupProbe =
-        target === "already-running" && runningPid !== undefined && preflight !== undefined;
+      let waitingForStartupProbe = runningPid !== undefined && preflight !== undefined;
       const { deadlineMs } = resolveGatewayStartupTiming();
       const { port } = context;
       const deadlineAt = preflight?.deadlineAt ?? performance.now() + deadlineMs;
