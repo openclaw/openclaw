@@ -215,62 +215,35 @@ export function renderChatComposerView(
     const text = context().predictionText;
     return text ? t("chat.composer.predictionAvailable", { text }) : "";
   };
-  const primaryComposerStatus = createMemo(() =>
-    props.disabledReason
-      ? {
-          text: props.disabledReason,
-          expandable: props.disabledReasonExpandable,
-          tone: props.disabledReasonTone ?? ("danger" as const),
-          icon: props.disabledReasonBusy ? (
-            <span class="btn__spinner" aria-hidden="true" />
-          ) : (props.disabledReasonTone ?? "danger") === "danger" ? (
-            <Icon name="alertTriangle" />
-          ) : (
-            <Icon name="shieldQuestion" />
-          ),
-        }
-      : composerError()
-        ? {
-            text: composerError(),
-            tone: "danger" as const,
-            icon: <Icon name="alertTriangle" />,
-            dismissible: !context().mentionError,
-          }
-        : null,
-  );
-  // Keep the same branch while a status is visible, including its focused controls.
-  const composerStatusEntry = createMemo(() => showComposerInput() && primaryComposerStatus(), {
-    equals: (previous, next) => Boolean(previous) === Boolean(next),
-  });
+  const statusText = createMemo(() => props.disabledReason || composerError());
   const composerStatus = (
-    <Show when={composerStatusEntry()} keyed>
-      {(initialStatus) => {
-        // Solid can rerun the outgoing bindings after the live status clears.
-        const status = () => primaryComposerStatus() ?? initialStatus;
-        const [expanded, setExpanded] = createSignal(false);
-        const [clipped, setClipped] = createSignal(false);
+    <Show when={showComposerInput() && Boolean(statusText())}>
+      {(_visible) => {
+        const tone = () => (props.disabledReason && props.disabledReasonTone) || "danger";
+        const dismissible = () => !props.disabledReason && !context().mentionError;
+        const [expanded, setExpanded] = createSignal<boolean | undefined>(undefined);
         let text: HTMLSpanElement;
         createLayoutMeasurement(
-          () => (status().expandable && !expanded() ? status().text : null),
+          () => (props.disabledReasonExpandable && !expanded() ? props.disabledReason : null),
           () => {
             const next = text.scrollWidth > text.clientWidth + 1;
-            return () => setClipped(next);
+            return () => setExpanded(next ? false : undefined);
           },
           { targets: (reason) => (reason ? [text] : []), fonts: true },
         );
-        const expandable = () => Boolean(status().expandable) && (expanded() || clipped());
+        const expandable = () => props.disabledReasonExpandable && expanded() !== undefined;
         return (
-          <div class="agent-chat__composer-status" data-tone={status().tone}>
+          <div class="agent-chat__composer-status" data-tone={tone()}>
             <div
               id={props.disabledReason ? disabledReasonId() : undefined}
               class={[
                 "agent-chat__composer-status-band",
                 {
                   "agent-chat__composer-status-band--wrap":
-                    status().dismissible || (expandable() && expanded()),
+                    dismissible() || (expandable() && expanded()),
                 },
               ]}
-              role={status().tone === "danger" ? "alert" : "status"}
+              role={tone() === "danger" ? "alert" : "status"}
               aria-live="polite"
               aria-busy={props.disabledReasonBusy ? "true" : "false"}
               onMouseDown={(event) => {
@@ -285,10 +258,14 @@ export function renderChatComposerView(
               }}
             >
               <span class="agent-chat__composer-status-icon" aria-hidden="true">
-                {status().icon}
+                {props.disabledReason && props.disabledReasonBusy ? (
+                  <span class="btn__spinner" aria-hidden="true" />
+                ) : (
+                  <Icon name={tone() === "danger" ? "alertTriangle" : "shieldQuestion"} />
+                )}
               </span>
               <span class="agent-chat__composer-status-text" ref={(element) => (text = element)}>
-                {status().text}
+                {statusText()}
               </span>
               <Show when={expandable()}>
                 <button
@@ -306,7 +283,7 @@ export function renderChatComposerView(
                   </span>
                 </button>
               </Show>
-              <Show when={status().dismissible}>
+              <Show when={dismissible()}>
                 <IconButton
                   size={28}
                   class="agent-chat__composer-status-dismiss"
