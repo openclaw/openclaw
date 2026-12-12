@@ -59,7 +59,9 @@ function scheduleRetry(rows: readonly SessionInboxRow[]): void {
   retry.timer = setTimeout(
     () => {
       retry.at = Number.POSITIVE_INFINITY;
-      void runInDetachedAsyncContext(drainAllSessionInboxes);
+      void runInDetachedAsyncContext(drainAllSessionInboxes).catch((error: unknown) =>
+        log.warn("Session inbox retry failed; the next Gateway start drains it", { error }),
+      );
     },
     Math.max(0, next - Date.now()),
   );

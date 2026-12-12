@@ -5,6 +5,7 @@ import {
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../../gateway/operator-run-recovery.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -142,6 +143,8 @@ function buildCompletionEvent(
     replyInstruction,
   };
 }
+
+const log = createSubsystemLogger("agents/subagent-completion-inbox");
 
 export async function deliverSubagentCompletions(
   rows: readonly SessionInboxRow[],
@@ -442,6 +445,21 @@ export function drainSubagentCompletionInbox(entry: {
   requesterAgentId?: string;
 }): Promise<void> {
   return drainSessionInbox(subagentCompletionInboxTarget(entry));
+}
+
+/** Only a requester with children can be owed a completion; others never touch the inbox. */
+export async function drainRequesterTurnEnd(entry: {
+  requesterSessionKey: string;
+  requesterAgentId?: string;
+}): Promise<void> {
+  try {
+    if (listSubagentRunsForRequester(entry.requesterSessionKey).length > 0) {
+      await drainSubagentCompletionInbox(entry);
+    }
+  } catch (error) {
+    // Detached turn-end work; the owed rows stay for the next drain.
+    log.warn("Turn-end session inbox drain failed", { error });
+  }
 }
 
 /**
