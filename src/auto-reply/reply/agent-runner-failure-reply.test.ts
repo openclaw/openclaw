@@ -211,6 +211,84 @@ it("preserves transport guidance in a terminal timeout-bucket reply", () => {
   expect(payload?.text).not.toMatch(/took too long|private-canary|Sanitized provider failure/);
 });
 
+it("names the model whose connection failed", () => {
+  const failure = (facts: { provider?: string; model?: string }) =>
+    knownReply(
+      new FailoverError("Sanitized provider failure", {
+        rawError: "connect ECONNREFUSED 127.0.0.1:8000",
+        code: "ECONNREFUSED",
+        reason: "timeout",
+        ...facts,
+      }),
+    )?.text;
+
+  expect(failure({ provider: "gpufarm", model: "qwen3.8-27b" })).toBe(
+    "⚠️ gpufarm/qwen3.8-27b request failed: Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`. Check the conversation for any completed work before trying again.",
+  );
+  // A model id that already carries its provider is not prefixed twice.
+  expect(failure({ provider: "openrouter", model: "openrouter/auto" })).toMatch(
+    /^⚠️ openrouter\/auto request failed: Couldn't connect/,
+  );
+  // Without a provider or model the copy is unchanged.
+  expect(failure({})).toMatch(/^⚠️ Couldn't connect to the AI service\./);
+});
+
+it("names only the fallback attempts that failed to connect", () => {
+  const refused = {
+    provider: "gpufarm",
+    model: "qwen3.8-27b",
+    reason: "timeout" as const,
+    code: "ECONNREFUSED",
+    error: "connect ECONNREFUSED 127.0.0.1:8000",
+  };
+  // The real chain summary: it keeps the last attempt's model and joins every attempt's error.
+  // The first attempt is the requested route.
+  const chain = (attempts: FallbackAttempt[]) => {
+    try {
+      throwFallbackFailureSummary({
+        attempts,
+        candidates: attempts.map(({ provider, model }, index) => ({
+          provider,
+          model,
+          routeOrigin: index === 0 ? ("requested" as const) : ("configured-fallback" as const),
+          routeResolution: "resolved" as const,
+        })),
+        lastError: new Error(attempts.at(-1)?.error),
+        label: "models",
+        formatAttempt: (attempt) => `${attempt.provider}/${attempt.model}: ${attempt.error}`,
+      });
+    } catch (err) {
+      return knownReply(err)?.text;
+    }
+    throw new Error("expected a fallback failure");
+  };
+
+  // The backup timed out after connecting, so only the refused primary is named.
+  const mixed = chain([
+    refused,
+    { provider: "backup", model: "llama3.3", reason: "timeout", error: "request timed out" },
+  ]);
+  expect(mixed).toMatch(/^⚠️ gpufarm\/qwen3\.8-27b request failed: Couldn't connect/);
+  expect(mixed).not.toContain("backup/llama3.3");
+  // Both refused: both are named.
+  expect(chain([refused, { ...refused, provider: "backup", model: "llama3.3" }])).toMatch(
+    /^⚠️ gpufarm\/qwen3\.8-27b, backup\/llama3\.3 request failed: Couldn't connect/,
+  );
+  // The backup returned HTTP 503, so its body's connection wording does not name it.
+  const answered = chain([
+    refused,
+    {
+      provider: "backup",
+      model: "llama3.3",
+      reason: "timeout",
+      status: 503,
+      error: "503 connection error",
+    },
+  ]);
+  expect(answered).toMatch(/^⚠️ gpufarm\/qwen3\.8-27b request failed: Couldn't connect/);
+  expect(answered).not.toContain("backup/llama3.3");
+});
+
 const groupCtx = { ...directContext, ChatType: "group" } as TemplateContext;
 const diagnostic = (provider: string, model: string) =>
   `Auth profile "${provider}:alice-team-plan" is temporarily unavailable for ${provider}/${model}.`;
