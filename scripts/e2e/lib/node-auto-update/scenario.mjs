@@ -383,6 +383,9 @@ try {
     [
       path.join(repository, "scripts/e2e/lib/plugins/npm-registry-server.mjs"),
       portFile,
+      "openclaw",
+      manifest.version,
+      tarball,
       ...versions.flatMap((version, index) => ["openclaw", version, variants[index]]),
     ],
     { ...cleanEnv, OPENCLAW_NPM_REGISTRY_UPSTREAM: upstream },
@@ -445,6 +448,7 @@ try {
     servedMetadata.some((entry) => entry.version === manifest.version),
   );
   await delay(2_000);
+  assert.equal(readNodeUpdateFailure(reconnecting.logPath), undefined);
   const helloCount = () =>
     fs.readFileSync(reconnecting.logPath, "utf8").match(/node host gateway connected:/g)?.length ??
     0;
