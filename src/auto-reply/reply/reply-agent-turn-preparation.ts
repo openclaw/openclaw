@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
-import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
@@ -10,6 +9,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
+import { rebindModelCatalogThinkingPolicies } from "../../plugins/provider-thinking.js";
 import {
   getInProcessGatewayRequestContext,
   getPluginRuntimeGatewayRequestScope,
@@ -37,10 +37,7 @@ import {
 import { prepareGroupParticipation } from "./group-participation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
-import {
-  admitFollowupRunLifecycle,
-  prepareFollowupRunOperatorAuthority,
-} from "./queue/lifecycle.js";
+import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
@@ -247,6 +244,24 @@ export async function prepareReplyAgentTurn<TConfigured>(
       });
       assertAdmissionCurrent();
       run = { ...run, config };
+      if (claimQueuedFirst && run.thinkingCatalog?.length) {
+        const { getPublishedPreparedModelCatalogOwnerSnapshot } =
+          await import("../../agents/prepared-model-catalog.js");
+        const published = getPublishedPreparedModelCatalogOwnerSnapshot({
+          config,
+          agentId: run.agentId,
+          agentDir: run.agentDir,
+        });
+        if (published) {
+          run = {
+            ...run,
+            thinkingCatalog: rebindModelCatalogThinkingPolicies(
+              run.thinkingCatalog,
+              published.readFullModelCatalog?.() ?? published.modelCatalog,
+            ),
+          };
+        }
+      }
       principalAuthority = await prepareReplySystemPrincipalAuthority({
         followupRun: { ...params.queued, run },
         sessionKey: replySessionKey,
@@ -331,50 +346,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         // candidate prepares this new selection before using thinking defaults.
         delete run.preparedModelProfile;
       }
-      let refreshedInput: { prompt: string; transcriptPrompt?: string } | undefined;
-      let inputPreparationError: Error | undefined;
-      const queuedSource = sources.length === 1 ? sources[0] : undefined;
-      const prepareInput = queuedSource?.turnAdoptionLifecycle?.prepareQueuedInput;
-      const recorder = queuedSource?.userTurnTranscriptRecorder;
-      if (
-        kind === "queued_followup" &&
-        queuedSource &&
-        prepareInput &&
-        !recorder?.hasPersisted() &&
-        !recorder?.getPendingInputMessage?.()
-      ) {
-        try {
-          refreshedInput = await prepareInput({
-            abortSignal: operation.abortSignal,
-            prompt: queuedSource.prompt,
-            transcriptPrompt: queuedSource.transcriptPrompt,
-          });
-        } catch (error) {
-          if (!operation.abortSignal.aborted) {
-            inputPreparationError = toErrorObject(error, "Queued input preparation failed");
-          }
-        }
-        if (operation.abortSignal.aborted) {
-          const cause = readAgentRunAbortCause(operation.abortSignal.reason);
-          if (cause === "user-stop" || cause === "rpc" || cause === "stop") {
-            await admitFollowupRunLifecycle(queuedSource);
-          }
-        }
-        assertAdmissionCurrent();
-        if (refreshedInput) {
-          queuedSource.prompt = refreshedInput.prompt;
-          queuedSource.transcriptPrompt = refreshedInput.transcriptPrompt;
-          recorder?.replaceTextBeforePersistence?.(
-            refreshedInput.transcriptPrompt ?? refreshedInput.prompt,
-          );
-        }
-      }
-      const queued: InternalFollowupRun = {
-        ...params.queued,
-        ...refreshedInput,
-        operatorAuthority,
-        run,
-      };
+      const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
         sessionKey: replySessionKey,
@@ -477,13 +449,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const preflightEntry = session.current();
       let participation: Awaited<ReturnType<typeof prepareGroupParticipation>> = undefined;
       try {
-        if (inputPreparationError) {
-          throw inputPreparationError;
-        }
         // This same once-only preparation also guards runtime admission below.
         // Check before maintenance can invoke a model for the queued request.
         await prepareChildSessionPublication(turn.queued.run);
-        await params.signalRunStart?.();
+        await params.signalRunStart?.(turn);
         participation = await prepareGroupParticipation({
           run: turn.queued,
           operation,
@@ -516,17 +485,13 @@ export async function prepareReplyAgentTurn<TConfigured>(
           turn.queued.run.verboseLevelOverride ??
           session.current()?.verboseLevel ??
           turn.queued.run.verboseLevel;
-        const text = inputPreparationError
-          ? "I couldn't read the latest version of your queued message, so I didn't answer it. Please send it again."
-          : (renderAgentHarnessPreflightUserMessage(error) ??
-            buildPreflightCompactionFailureText(formatErrorMessage(error), {
-              includeDetails: admittedVerboseLevel === "on" || admittedVerboseLevel === "full",
-            }));
-        if (text) {
-          turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({
-            text,
-            ...(inputPreparationError ? { isError: true } : {}),
+        const text =
+          renderAgentHarnessPreflightUserMessage(error) ??
+          buildPreflightCompactionFailureText(formatErrorMessage(error), {
+            includeDetails: admittedVerboseLevel === "on" || admittedVerboseLevel === "full",
           });
+        if (text) {
+          turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({ text });
         }
       }
       if (participation?.reply && turn.queued.currentInboundContext?.participationAssessed) {
@@ -564,6 +529,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
         ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
         }
+      }
+      const source = turn.queued.queuedFollowupReplyDisposition;
+      if (source?.kind === "deliver" && source.deliver.onYielded) {
+        turn.queued.queuedFollowupReplyDisposition = { ...source, sendPolicy: turn.sendPolicy };
       }
       // Only a returned turn transfers presentation cleanup to the runner.
       queuedFollowupAdmitted = false;

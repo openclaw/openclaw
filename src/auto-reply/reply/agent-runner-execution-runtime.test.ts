@@ -136,24 +136,24 @@ it.each([
   },
 );
 
-// Codex CLI runs OpenAI models and cannot carry Daybreak; other CLI models run as Standard.
 it.each([
-  ["codex-cli", "gpt-5.4", "standard", true],
-  ["codex-cli", "gpt-5.4", "daybreak_blue", false],
-  ["codex-cli", "gpt-5.4", "daybreak_red", false],
-  ["claude-cli", "opus", "daybreak_blue", true],
-  ["claude-cli", "opus", "daybreak_red", true],
+  ["codex-cli", "test-model", "standard"],
+  ["codex-cli", "test-model", "daybreak_blue"],
+  ["codex-cli", "test-model", "daybreak_red"],
+  ["claude-cli", "opus", "daybreak_blue"],
+  ["claude-cli", "opus", "daybreak_red"],
 ] as const)(
-  "gates Access for a %s/%s chat CLI turn (%s)",
-  async (provider, model, cyberAccessProgram, runs) => {
+  "completes a %s/%s chat CLI turn with %s Access",
+  async (provider, model, cyberAccessProgram) => {
     state.isCliProviderMock.mockReturnValue(true);
     selectFallback(provider, model);
     state.runCliAgentMock.mockResolvedValueOnce(createRunResult("final"));
     const result = await runTurn({
       followupRun: createFollowupRun({ provider, model, cyberAccessProgram }),
     });
-    expect(result.kind).toBe(runs ? "success" : "final");
-    expect(state.runCliAgentMock).toHaveBeenCalledTimes(runs ? 1 : 0);
+    expect(result.kind).toBe("success");
+    expect(state.runCliAgentMock).toHaveBeenCalledOnce();
+    expect(state.runCliAgentMock.mock.calls[0]?.[0].cyberAccessProgram).toBe(cyberAccessProgram);
   },
 );
 

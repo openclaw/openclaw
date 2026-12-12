@@ -13,6 +13,7 @@ import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import { respondError } from "./response.js";
 import {
   createSessionCatalogRequestEntrySnapshot,
+  selectSessionCatalogEntryKeys,
   type SessionCatalogInstances,
 } from "./session-catalog-entry-snapshot.js";
 import { startSessionCatalogRequestDiagnostics } from "./session-catalog-list-diagnostics.js";
@@ -101,26 +102,15 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       return;
     }
     const providerAudiences = new Map(selected.map((provider) => [provider.id, provider.audience]));
+    const needsPlanningEntries = selected.some(
+      (provider) => provider.audience !== "session-viewers",
+    );
+    const planningReadiness = {
+      metadataOnly: true,
+      keys: needsPlanningEntries ? undefined : new Map<string, Set<string>>(),
+    };
     const projection = requireSessionRowProjection(context);
     const diagnostics = startSessionCatalogRequestDiagnostics();
-    let finishInitialProjection: (() => void) | undefined;
-    try {
-      while (projection.needsSelectionPreparation({ metadataOnly: true })) {
-        finishInitialProjection ??= diagnostics?.startWait("projection_initial");
-        await projection.prepareSelection({ metadataOnly: true });
-      }
-    } finally {
-      finishInitialProjection?.();
-    }
-    const config = context.getRuntimeConfig();
-    const resolvedAgent = resolveAgentIdOrRespondError({
-      rawAgentId: request.agentId,
-      respond,
-      cfg: config,
-    });
-    if (!resolvedAgent) {
-      return;
-    }
     const searchInput = normalizeOptionalString(request.search);
     const search = searchInput
       ? truncateUtf16Safe(searchInput, SESSION_CATALOG_SEARCH_MAX_UTF16_UNITS)
@@ -139,21 +129,59 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
           error instanceof Error ? error : new Error("Profile selection failed", { cause: error });
       }
     }
+    let finishInitialProjection: (() => void) | undefined;
+    try {
+      while (projection.needsSelectionPreparation(planningReadiness)) {
+        finishInitialProjection ??= diagnostics?.startWait("projection_initial");
+        await projection.prepareSelection(planningReadiness);
+      }
+    } finally {
+      finishInitialProjection?.();
+    }
+    const config = context.getRuntimeConfig();
+    const resolvedAgent = resolveAgentIdOrRespondError({
+      rawAgentId: request.agentId,
+      respond,
+      cfg: config,
+    });
+    if (!resolvedAgent) {
+      return;
+    }
     const allowHomeFallback = allowProcessHomeFallback(context.logGateway);
     // Shared provider enumeration is not permission. Each synchronous delivery gets current
     // caller facts and one canonical index, never the provider's pre-await planning snapshot.
-    const projectResult = (result: CatalogListEnumeration): CatalogListResult => {
-      const catalogs = resolvePublishedSessionCatalogs(result);
-      const currentConfig = context.getRuntimeConfig();
-      const visibility = resolveSessionCatalogVisibility(client, currentConfig);
+    const deliveryEntries = (catalogs: SessionCatalog[]) => {
+      const cfg = context.getRuntimeConfig();
+      const selection = selectSessionCatalogEntryKeys(
+        cfg,
+        resolvedAgent.agentId,
+        catalogs.flatMap((catalog) =>
+          providerAudiences.get(catalog.id) === "session-viewers"
+            ? []
+            : catalog.hosts.flatMap((host) =>
+                host.sessions.flatMap(({ sessionKey }) => (sessionKey ? [sessionKey] : [])),
+              ),
+        ),
+      );
+      return { cfg, selection };
+    };
+    const prepareDelivery = ({ selection }: ReturnType<typeof deliveryEntries>) => {
+      const readiness = { metadataOnly: true, keys: selection };
+      return projection.needsSelectionPreparation(readiness)
+        ? projection.prepareSelection(readiness)
+        : undefined;
+    };
+    const projectResult = (
+      catalogs: SessionCatalog[],
+      instancesByCatalog: CatalogListEnumeration["instancesByCatalog"],
+      { cfg, selection } = deliveryEntries(catalogs),
+    ): CatalogListResult => {
+      const visibility = resolveSessionCatalogVisibility(client, cfg);
       const requestEntries = createSessionCatalogRequestEntrySnapshot({
-        cfg: currentConfig,
+        cfg,
         fallbackAgentId: resolvedAgent.agentId,
         projection,
-        sessionKeys: catalogs
-          .flatMap((catalog) => catalog.hosts)
-          .flatMap((host) => host.sessions)
-          .flatMap(({ sessionKey }) => (sessionKey ? [sessionKey] : [])),
+        selection,
       });
       return {
         catalogs: catalogs.map((catalog) =>
@@ -176,7 +204,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                         }
                       : {}),
                   },
-                  result.instancesByCatalog.get(catalog.id)!,
+                  instancesByCatalog.get(catalog.id)!,
                   providerAudiences.get(catalog.id),
                 ),
                 visibility,
@@ -190,14 +218,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
         ),
       };
     };
-    const respondWithCatalog = (result: CatalogListEnumeration) => {
-      const finish = diagnostics?.startSync("delivery");
-      try {
-        respond(true, projectResult(result));
-      } finally {
-        finish?.();
-      }
-    };
+
     const progressId = request.progressId;
     const progressConnId = progressId && client?.connId ? client.connId : undefined;
     const isProgressCurrent = () =>
@@ -215,10 +236,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
               {
                 progressId,
                 agentId: resolvedAgent.agentId,
-                catalog: projectResult({
-                  catalogs: [catalog],
-                  instancesByCatalog: new Map([[catalog.id, instances]]),
-                }).catalogs[0],
+                catalog: projectResult([catalog], new Map([[catalog.id, instances]])).catalogs[0],
               },
               new Set([progressConnId]),
               { dropIfSlow: true },
@@ -240,10 +258,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
           subscriber,
           isProgressCurrent,
           client?.connectionSignal ?? signal,
-          () =>
-            projection.needsSelectionPreparation({ metadataOnly: true })
-              ? projection.prepareSelection({ metadataOnly: true })
-              : undefined,
+          (catalog) => prepareDelivery(deliveryEntries([catalog])),
         );
       }
     };
@@ -280,7 +295,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       let requestEntries: ReturnType<typeof createSessionCatalogRequestEntrySnapshot> | undefined;
       const finishPlanning = diagnostics?.startSync("planning");
       try {
-        requestEntries = selected.some((provider) => provider.audience !== "session-viewers")
+        requestEntries = needsPlanningEntries
           ? createSessionCatalogRequestEntrySnapshot({
               cfg: config,
               fallbackAgentId: resolvedAgent.agentId,
@@ -407,16 +422,29 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       } finally {
         finishCoalesced?.();
       }
+      let catalogs = resolvePublishedSessionCatalogs(result);
+      let entries = deliveryEntries(catalogs);
       let finishFinalProjection: (() => void) | undefined;
       try {
-        while (projection.needsSelectionPreparation({ metadataOnly: true })) {
+        for (
+          let preparation = prepareDelivery(entries);
+          preparation;
+          preparation = prepareDelivery(entries)
+        ) {
           finishFinalProjection ??= diagnostics?.startWait("projection_final");
-          await projection.prepareSelection({ metadataOnly: true });
+          await preparation;
+          catalogs = resolvePublishedSessionCatalogs(result);
+          entries = deliveryEntries(catalogs);
         }
       } finally {
         finishFinalProjection?.();
       }
-      respondWithCatalog(result);
+      const finish = diagnostics?.startSync("delivery");
+      try {
+        respond(true, projectResult(catalogs, result.instancesByCatalog, entries));
+      } finally {
+        finish?.();
+      }
     } catch (error) {
       if (!pending) {
         progress.retire(error);

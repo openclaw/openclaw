@@ -191,7 +191,8 @@ async function dispatchSlackMessageWithSetup(
             : delivery.deliverNormally({
                 payload: reply,
                 kind: info.kind,
-                forcedThreadTs: delivery.usedReplyThreadTs,
+                forcedThreadTs:
+                  setup.replyDeliveryMode === "first" ? undefined : delivery.usedReplyThreadTs,
               }),
         onNormalDelivered: progress.useDraftProgressCard
           ? async () => {
@@ -271,7 +272,7 @@ async function dispatchSlackMessageWithSetup(
           const finalThreadTs = resolveSlackReplyThreadTs({
             replyToMode: setup.replyDeliveryMode,
             replyToId: payload.replyToId,
-            threadId: threadTs,
+            threadId: replyPlan.peekThreadTs(),
             replyToCurrent: payload.replyToCurrent,
           });
           if (

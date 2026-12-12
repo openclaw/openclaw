@@ -10,29 +10,6 @@ sidebarTitle: "Message behavior"
 
 What a Slack conversation looks like while OpenClaw works, and how commands reach it.
 
-## Edits to queued DMs
-
-When ordinary DM text is waiting behind another turn, OpenClaw reads that message
-again just before starting it. An edit made before that read is used for both the
-model input and the conversation history. Editing a turn that has already started
-does not rewrite it. Prepared attachments and media stay unchanged.
-
-Messages starting with a command, such as `/think`, still use the text they had
-when queued. Editing one of those waiting command messages does not update that
-turn.
-
-This adds one exact-message Slack history or replies request per queued source
-message, including each message in an inbound batch. Slack's existing client owns
-rate-limit retries. Cancellation stops waiting without admitting a late result.
-If the latest message cannot be read, OpenClaw keeps the captured input in history,
-explains that it did not answer, and continues with the next queued message. Send
-the failed message again to retry it. OpenClaw does not run that failed turn from
-stale text.
-
-Without a `before_agent_run` hook, the captured text remains in later model
-context, without the failure notice. It can therefore still influence a later
-answer. Hook-deferred input keeps its existing model-context exclusion.
-
 ## Ack reactions
 
 `ackReaction` sends an acknowledgement emoji while OpenClaw is processing an inbound message. `ackReactionScope` decides _when_ that emoji is actually sent.

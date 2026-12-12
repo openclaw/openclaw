@@ -5,7 +5,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftReplySession } from "../draft-message-boundaries.js";
 import { requireSlackMessageEvent, type SlackMessageEvent } from "../types.js";
 import { resolveSlackMessageText } from "./block-text.js";
@@ -285,46 +285,64 @@ describe("createSlackMessageHandler", () => {
   afterEach(clearRuntimeConfigSnapshot);
   afterEach(() => vi.restoreAllMocks());
 
-  it.each(["ordinary", "agent-roots", "agent-followups"])(
-    "preserves conversation boundaries when buffering durable DMs (%s)",
-    async (scenario) => {
-      await withDurableDms(async ({ ctx, flush, ingress, receiveDm, queue }) => {
-        ctx.isSlackAgentView = async () => scenario !== "ordinary";
-        const separateRoots = scenario === "agent-roots";
-        prepareMock.mockImplementation(async (params) => ({
-          ctxPayload: {},
-          route: { sessionKey: separateRoots ? `thread:${params?.message.ts}` : "shared" },
-        }));
-        dispatchMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
-          turnAdoptionLifecycle?.onDeferred?.();
-        });
-        const thread =
-          scenario === "agent-followups" ? { thread_ts: "0.9", parent_user_id: "U_TEST" } : {};
-        await receiveDm("first", "1.0", thread);
-        await receiveDm("second", "1.1", thread);
-        await flush("1.0", "1.1");
-        await ingress.waitForIdle();
-        expect(prepareMock.mock.calls.map(([params]) => params?.message.text)).toEqual(
-          separateRoots ? ["first", "second"] : ["first\nsecond"],
-        );
-        if (!separateRoots) {
-          expectPrepared(
-            { text: "first\nsecond", ...thread },
-            { sourceMessageIds: ["1.0", "1.1"] },
-          );
-        }
-        expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual([
-          "first",
-          "second",
-        ]);
-        expect(dispatchMock).toHaveBeenCalledTimes(separateRoots ? 2 : 1);
-        for (const [turn] of dispatchMock.mock.calls) {
-          await turn.turnAdoptionLifecycle!.onAdopted();
-        }
-        expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+  it.each([
+    "ordinary",
+    "agent-roots",
+    "agent-followups",
+    "agent-contexts",
+    "agent-context-cleared",
+  ])("preserves conversation boundaries when buffering durable DMs (%s)", async (scenario) => {
+    await withDurableDms(async ({ ctx, flush, ingress, receiveDm, queue }) => {
+      ctx.isSlackAgentView = async () => scenario !== "ordinary";
+      const separateRoots = scenario === "agent-roots";
+      const separateContexts = scenario.startsWith("agent-context");
+      const separateTurns = separateRoots || separateContexts;
+      prepareMock.mockImplementation(async (params) => ({
+        ctxPayload: {},
+        route: { sessionKey: separateRoots ? `thread:${params?.message.ts}` : "shared" },
+      }));
+      dispatchMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
+        turnAdoptionLifecycle?.onDeferred?.();
       });
-    },
-  );
+      const thread =
+        scenario === "agent-followups" || separateContexts
+          ? { thread_ts: "0.9", parent_user_id: "U_TEST" }
+          : {};
+      const firstContext = thread.thread_ts
+        ? { entities: [{ type: "slack#/types/channel_id", value: "C_FIRST" }] }
+        : undefined;
+      const secondContext =
+        scenario === "agent-contexts"
+          ? { entities: [{ type: "slack#/types/channel_id", value: "C_SECOND" }] }
+          : scenario === "agent-context-cleared"
+            ? undefined
+            : firstContext;
+      await receiveDm("first", "1.0", { ...thread, app_context: firstContext });
+      await receiveDm("second", "1.1", { ...thread, app_context: secondContext });
+      await flush("1.0", "1.1");
+      await ingress.waitForIdle();
+      expect(prepareMock.mock.calls.map(([params]) => params?.message.text)).toEqual(
+        separateTurns ? ["first", "second"] : ["first\nsecond"],
+      );
+      if (firstContext) {
+        expect(prepareMock.mock.calls.map(([params]) => params?.message.app_context)).toEqual(
+          separateTurns ? [firstContext, secondContext] : [firstContext],
+        );
+      }
+      if (!separateTurns) {
+        expectPrepared({ text: "first\nsecond", ...thread }, { sourceMessageIds: ["1.0", "1.1"] });
+      }
+      expect((await queue.listClaims()).map((row) => row.id).toSorted()).toEqual([
+        "first",
+        "second",
+      ]);
+      expect(dispatchMock).toHaveBeenCalledTimes(separateTurns ? 2 : 1);
+      for (const [turn] of dispatchMock.mock.calls) {
+        await turn.turnAdoptionLifecycle!.onAdopted();
+      }
+      expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+    });
+  });
 
   it("keeps a migration behind every failed DM across repeated preparation retries", async () => {
     const now = Date.now.bind(Date);
@@ -516,132 +534,6 @@ describe("createSlackMessageHandler", () => {
     await handled;
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
-
-  it.each(["read", "mention"])(
-    "settles cancellation during queued %s preparation",
-    async (stage) => {
-      const actions = await import("../actions.js");
-      const reading = createDeferred<void>();
-      const messageId = `${stage === "read" ? "9901" : "9902"}.000001`;
-      const blocked = createDeferred<Awaited<ReturnType<typeof actions.readSlackMessages>>>();
-      const mention = createDeferred<{ name?: string }>();
-      const ctx = createContext();
-      ctx.resolveUserName = async () => {
-        reading.resolve();
-        return mention.promise;
-      };
-      vi.spyOn(actions, "readSlackMessages").mockImplementationOnce(async () => {
-        if (stage === "read") {
-          reading.resolve();
-          return blocked.promise;
-        }
-        return { messages: [{ ts: messageId, text: "GREEN <@UCONTEXT>" }], hasMore: false };
-      });
-      const prepared = {
-        ctxPayload: { agentText: "BLUE", rawText: "BLUE" },
-        isDirectMessage: true,
-      };
-      prepareMock.mockResolvedValueOnce(prepared);
-      await testHandler({ ctx })(
-        makeMessage(messageId, "BLUE", { channel: "D111", channel_type: "im" }),
-      );
-      await runOnFlush();
-      const refresh = dispatchMock.mock.calls[0]?.[0].turnAdoptionLifecycle?.prepareQueuedInput;
-      if (!refresh) {
-        throw new Error("Missing queued source preparation");
-      }
-      const controller = new AbortController();
-      const settled = vi.fn();
-      const pending = refresh({ prompt: "BLUE", abortSignal: controller.signal }).then(
-        (value) => settled({ value }),
-        (error: unknown) => settled({ error }),
-      );
-      try {
-        await reading.promise;
-        controller.abort();
-        await vi.waitFor(() =>
-          expect(settled).toHaveBeenCalledWith({
-            error: expect.objectContaining({
-              message: expect.stringContaining("aborted"),
-            }),
-          }),
-        );
-      } finally {
-        blocked.resolve({ messages: [{ ts: messageId, text: "GREEN" }], hasMore: false });
-        mention.resolve({ name: "Synthetic sender" });
-        await pending.catch(() => undefined);
-      }
-    },
-  );
-
-  it.each(["audio", "mention"])(
-    "refreshes primary text while preserving prepared %s context",
-    async (scenario) => {
-      const actions = await import("../actions.js");
-      const { resolveSlackMessageContent } = await import("./message-handler/prepare-content.js");
-      const { formatSlackAudioTranscriptForAgent } =
-        await import("./message-handler/preflight-audio.js");
-      const originalText = scenario === "mention" ? "attachment <@UCONTEXT>" : "attachment";
-      const latestText = scenario === "mention" ? "GREEN <@UCONTEXT>" : "GREEN";
-      const expectedPrimary = scenario === "mention" ? "GREEN <@UCONTEXT> (Fresh name)" : "GREEN";
-      const message = makeMessage(
-        scenario === "audio" ? "9903.000001" : "9904.000001",
-        originalText,
-        {
-          channel: "D111",
-          channel_type: "im",
-          files: [{ name: "attachment.txt" }],
-          attachments: [{ is_share: true, text: "Retained attachment context." }],
-        },
-      );
-      const content = await resolveSlackMessageContent({
-        message,
-        isThreadReply: false,
-        threadStarter: null,
-        isBotMessage: false,
-        botToken: "xoxb-test",
-        mediaMaxBytes: 1024,
-        resolveUserName: async () => ({}),
-      });
-      assert(content, "prepared content missing");
-      const transcript = scenario === "audio" ? "Keep attachment unchanged" : undefined;
-      const prefix = transcript
-        ? formatSlackAudioTranscriptForAgent({ transcript, rawBody: "" }) + "\n"
-        : "";
-      const body = prefix + content.rawBody;
-      const prepared = {
-        ctxPayload: {
-          agentText: body,
-          rawText: content.rawBody,
-          Transcript: transcript,
-          ChannelContext: { chat: { mentionStripPatterns: content.mentionStripPatterns } },
-        },
-        isDirectMessage: true,
-      };
-      prepareMock.mockResolvedValueOnce(prepared);
-      vi.spyOn(actions, "readSlackMessages").mockResolvedValueOnce({
-        messages: [{ ts: message.ts, text: latestText }],
-        hasMore: false,
-      });
-      const ctx = createContext();
-      ctx.resolveUserName = async () => ({ name: "Fresh name" });
-      await testHandler({ ctx })(message);
-      await runOnFlush();
-      const refresh = dispatchMock.mock.calls[0]?.[0].turnAdoptionLifecycle?.prepareQueuedInput;
-      assert(refresh, "queued refresh missing");
-      const refreshed = await refresh({
-        prompt: body,
-        transcriptPrompt: body,
-        abortSignal: new AbortController().signal,
-      });
-      expect(refreshed?.prompt).toBe(refreshed?.transcriptPrompt);
-      expect(refreshed?.prompt?.startsWith(prefix + expectedPrimary + "\n")).toBe(true);
-      expect(refreshed?.prompt).toContain("Retained attachment context.");
-      expect(refreshed?.prompt).toContain("attachment.txt");
-      expect(refreshed?.prompt).toContain("[slack attachment unavailable]");
-      expect(refreshed?.prompt).not.toMatch(/(?:^|\n)attachment(?:\n|$)/);
-    },
-  );
 
   it("flushes buffered text before a table-bearing message", async () => {
     const handler = testHandler({ cfg: debouncedConfig });

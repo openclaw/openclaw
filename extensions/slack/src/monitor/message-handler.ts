@@ -8,14 +8,13 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveSlackAccount } from "../accounts.js";
-import { isSlackAppContext } from "../agent-context.js";
+import { isSlackAppContext, normalizeSlackAppContextEntities } from "../agent-context.js";
 import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
 import { normalizeSlackChannelType } from "./channel-type.js";
-import { resolveSlackCommandSource, stripSlackMentionsForCommandDetection } from "./commands.js";
+import { stripSlackMentionsForCommandDetection } from "./commands.js";
 import type { SlackMonitorContext } from "./context.js";
 import type { SlackEventScope } from "./event-scope.js";
 import type { SlackIngressTurnLifecycle } from "./ingress.types.js";
@@ -100,7 +99,9 @@ export function createSlackMessageHandler(params: {
     canAppend: (entry, [first]) =>
       entry.agentViewRootTs === first?.agentViewRootTs &&
       entry.replyRootSessionKey === first?.replyRootSessionKey &&
-      entry.buffered?.laneKey === first?.buffered?.laneKey,
+      entry.buffered?.laneKey === first?.buffered?.laneKey &&
+      JSON.stringify(normalizeSlackAppContextEntities(entry.message.app_context)) ===
+        JSON.stringify(normalizeSlackAppContextEntities(first?.message.app_context)),
     buildKey: (entry) =>
       buildSlackDebounceKey(entry.message, ctx.accountId, entry.opts.eventScope?.teamId),
     // A tap's button acknowledgement belongs to its own flush, so taps never join a batch.
@@ -243,16 +244,15 @@ export function createSlackMessageHandler(params: {
                 releaseClaims();
                 return false;
               }
-              const combineText = (messages: SlackMessageEvent[]) =>
-                messages.length === 1
-                  ? (messages[0]?.text ?? "")
-                  : messages
-                      .map((message) =>
+              const combinedText =
+                surviving.length === 1
+                  ? (last.message.text ?? "")
+                  : surviving
+                      .map(({ message }) =>
                         resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }),
                       )
                       .filter(Boolean)
                       .join("\n");
-              const combinedText = combineText(surviving.map((entry) => entry.message));
               const combinedMentioned = surviving.some((entry) => Boolean(entry.opts.wasMentioned));
               const syntheticMessage = {
                 ...last.message,
@@ -343,133 +343,10 @@ export function createSlackMessageHandler(params: {
                 );
                 // Commit at adoption (durable turn ownership), release on abandonment;
                 // deferred turns hand settlement to the reply lane with the claim held.
-                const mentionPatterns =
-                  prepared.ctxPayload.ChannelContext?.chat?.mentionStripPatterns;
-                const preparedMentions = new Map<string, string>();
-                for (const pattern of Array.isArray(mentionPatterns) ? mentionPatterns : []) {
-                  if (typeof pattern !== "string") {
-                    continue;
-                  }
-                  const id = /^<@([A-Z0-9]+)>/i.exec(pattern)?.[1];
-                  if (id) {
-                    preparedMentions.set(id, pattern);
-                  }
-                }
-                let queuedPrimaryText = resolveSlackMessageText(syntheticMessage) ?? "";
-                let queuedRenderedText = resolveSlackCommandSource(
-                  queuedPrimaryText,
-                  preparedMentions,
-                ).text.replace(/\r\n?/g, "\n");
-                let queuedBody = prepared.ctxPayload.agentText;
-                let queuedRawBody = prepared.ctxPayload.rawText;
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
-                  prepareQueuedInput:
-                    prepared.isDirectMessage && lastOpts.source !== "block_action"
-                      ? (input) =>
-                          racePromiseWithAbortSignal(async () => {
-                            const { readSlackMessages } = await import("../actions.js");
-                            const { renderSlackMessageText } =
-                              await import("./message-handler/prepare-content.js");
-                            const messages: SlackMessageEvent[] = [];
-                            for (const { message, opts } of surviving) {
-                              input.abortSignal.throwIfAborted();
-                              if (!message.ts) {
-                                messages.push(message);
-                                continue;
-                              }
-                              const result = await readSlackMessages(message.channel, {
-                                messageId: message.ts,
-                                threadId:
-                                  message.thread_ts !== message.ts ? message.thread_ts : undefined,
-                                accountId: ctx.accountId,
-                                token: runtimeContext.botToken,
-                                client: opts.eventScope?.client ?? runtimeContext.app.client,
-                              });
-                              input.abortSignal.throwIfAborted();
-                              const current = result.messages[0];
-                              if (!current) {
-                                throw new Error("Slack queued message is no longer available");
-                              }
-                              messages.push({
-                                ...message,
-                                text: resolveSlackMessageText(current, {
-                                  preserveMessageTextWhitespace: true,
-                                }),
-                                blocks: undefined,
-                                attachments: undefined,
-                              });
-                            }
-                            const latest =
-                              resolveSlackMessageText({
-                                ...syntheticMessage,
-                                text: combineText(messages),
-                                blocks: undefined,
-                                attachments: undefined,
-                              }) ?? "";
-                            if (latest === queuedPrimaryText) {
-                              return undefined;
-                            }
-                            const resolveUserName = (userId: string) => {
-                              input.abortSignal.throwIfAborted();
-                              return runtimeContext.resolveUserName(userId, lastOpts.eventScope);
-                            };
-                            const originalText = queuedRenderedText;
-                            const latestText = (
-                              await renderSlackMessageText(latest, resolveUserName)
-                            ).replace(/\r\n?/g, "\n");
-                            const originalBody = queuedBody;
-                            if (!originalBody) {
-                              throw new Error("Slack queued message has no prepared body");
-                            }
-                            const originalContent = queuedRawBody;
-                            if (
-                              !originalContent ||
-                              !originalBody.endsWith(originalContent) ||
-                              (originalText && !originalContent.includes(originalText))
-                            ) {
-                              throw new Error("Slack queued message text could not be refreshed");
-                            }
-                            const updatedContent = originalText
-                              ? originalContent.replace(originalText, () => latestText)
-                              : [latestText, originalContent].filter(Boolean).join("\n");
-                            const updatedBody =
-                              originalBody.slice(0, originalBody.length - originalContent.length) +
-                              updatedContent;
-                            input.abortSignal.throwIfAborted();
-                            if (updatedBody === originalBody) {
-                              return undefined;
-                            }
-                            const replaceBody = (text: string) => {
-                              if (text.includes(originalBody)) {
-                                return text.replace(originalBody, () => updatedBody);
-                              }
-                              const index = text.indexOf(originalText);
-                              if (
-                                !originalText ||
-                                index < 0 ||
-                                index !== text.lastIndexOf(originalText)
-                              ) {
-                                throw new Error("Slack queued message text could not be refreshed");
-                              }
-                              return text.replace(originalText, () => latestText);
-                            };
-                            const refreshed = {
-                              prompt: replaceBody(input.prompt),
-                              transcriptPrompt:
-                                input.transcriptPrompt === undefined
-                                  ? undefined
-                                  : replaceBody(input.transcriptPrompt),
-                            };
-                            queuedPrimaryText = latest;
-                            queuedRenderedText = latestText;
-                            queuedBody = updatedBody;
-                            queuedRawBody = updatedContent;
-                            return refreshed;
-                          }, input.abortSignal)
-                      : undefined,
                   onAdopted: async () => {
                     settlementHandedOff = true;
                     await commitClaims();

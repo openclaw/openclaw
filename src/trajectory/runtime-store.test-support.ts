@@ -27,12 +27,14 @@ const log = createSubsystemLogger("trajectory");
 
 /** Synchronous fixture writer; runtime sinks use their worker or actor owner. */
 export function appendSqliteTrajectoryRuntimeEvents(
-  scope: SqliteTrajectoryRuntimeScope & Pick<SqliteTrajectoryRuntimeAppend, "discardPrevious">,
+  scope: SqliteTrajectoryRuntimeScope &
+    Pick<SqliteTrajectoryRuntimeAppend, "discardPrevious" | "trajectoryArchiveGuard">,
   events: readonly TrajectoryEvent[],
 ): void {
   const serialized = events.map((event) => ({
     runId: event.runId,
     ts: event.ts,
+    type: event.type,
     line: JSON.stringify(event),
   }));
   if (events.length === 0) {
