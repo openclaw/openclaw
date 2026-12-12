@@ -57,6 +57,7 @@ import {
 import {
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
+  inspectSystemdGatewayCommandLayout,
   readSystemdGatewayCommand,
 } from "./systemd-scope.js";
 import {
@@ -244,6 +245,9 @@ async function writeSystemdUnit(
   if (installed && legacyNames.some((name) => installed.unitName === `${name}.service`)) {
     if (env.OPENCLAW_SERVICE_KIND !== "node") {
       const command = await readSystemdGatewayCommand(env, installed);
+      if (command) {
+        await inspectSystemdGatewayCommandLayout(command);
+      }
       const entrypoint = command
         ? resolveServiceEntrypointIndex(command.programArguments)
         : undefined;

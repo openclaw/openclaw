@@ -258,7 +258,11 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
                   loadState: loaded ? "loaded" : "not-found",
                 })
               : buildSystemdManagerPropertyOutput({
-                  programArguments: ["/usr/bin/node", "gateway"],
+                  programArguments: [
+                    "/usr/bin/node",
+                    path.join(process.cwd(), "openclaw.mjs"),
+                    "gateway",
+                  ],
                   environment: [
                     "TOKEN=manager-secret-canary",
                     ...(env.OPENCLAW_PROFILE ? [`OPENCLAW_PROFILE=${env.OPENCLAW_PROFILE}`] : []),
