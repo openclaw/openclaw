@@ -32,7 +32,7 @@ Anonymized models are not fully private. Venice strips metadata before forwardin
   <Step title="Get your API key">
     1. Sign up at [venice.ai](https://venice.ai)
     2. Go to **Settings > API Keys > Create new key**
-    3. Copy your API key (format: `vapi_xxxxxxxxxxxx`)
+    3. Copy your API key exactly as shown (format: `VENICE_INFERENCE_KEY_xxxxxxxxxxxx`)
   </Step>
   <Step title="Configure OpenClaw">
     <Tabs>
@@ -45,14 +45,14 @@ Anonymized models are not fully private. Venice strips metadata before forwardin
       </Tab>
       <Tab title="Environment variable">
         ```bash
-        export VENICE_API_KEY="vapi_xxxxxxxxxxxx"
+        export VENICE_API_KEY="VENICE_INFERENCE_KEY_xxxxxxxxxxxx"
         ```
       </Tab>
       <Tab title="Non-interactive">
         ```bash
         openclaw onboard --non-interactive --accept-risk --skip-health \
           --auth-choice venice-api-key \
-          --venice-api-key "vapi_xxxxxxxxxxxx"
+          --venice-api-key "VENICE_INFERENCE_KEY_xxxxxxxxxxxx"
         ```
       </Tab>
     </Tabs>
@@ -241,8 +241,10 @@ openclaw agent --model venice/qwen3-coder-480b-a35b-instruct-turbo --message "Re
     openclaw models list --provider venice
     ```
 
-    Confirm the API key is configured and starts with `vapi_`; do not print or
-    share its value.
+    Confirm the API key is configured exactly as Venice issued it. Current keys
+    start with `VENICE_INFERENCE_KEY_` or `VENICE_ADMIN_KEY_`; older keys may use
+    hyphens or have no prefix. An edited key, for example one with `vapi_` added,
+    fails with `401`. Do not print or share its value.
 
   </Accordion>
 
@@ -266,7 +268,7 @@ More help: [Troubleshooting](/help/troubleshooting) and [FAQ](/help/faq).
   <Accordion title="Config file example">
     ```json5
     {
-      env: { vars: { VENICE_API_KEY: "vapi_..." } },
+      env: { vars: { VENICE_API_KEY: "VENICE_INFERENCE_KEY_..." } },
       agents: { defaults: { model: { primary: "venice/zai-org-glm-4.7" } } },
       models: {
         mode: "merge",
