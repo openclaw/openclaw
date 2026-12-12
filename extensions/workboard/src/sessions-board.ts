@@ -403,93 +403,107 @@ function createOwner(
     }
     const board = await boardRead;
     assertReadCurrent();
-    return params.gateway.withSessionFacts(sessionSelection(board, view), async (selected) => {
-      assertReadCurrent();
-      const source = caller?.canRead
-        ? {
-            ...selected,
-            sessions: await filterReadableSessionFacts(selected.sessions, caller.canRead, {
-              includeUnavailable: true,
+    let factsAcquired = false;
+    return params.gateway
+      .withSessionFacts(sessionSelection(board, view), async (selected) => {
+        factsAcquired = true;
+        assertReadCurrent();
+        const source = caller?.canRead
+          ? {
+              ...selected,
+              sessions: await filterReadableSessionFacts(selected.sessions, caller.canRead, {
+                includeUnavailable: true,
+              }),
+            }
+          : selected;
+        scheduleRetryWake(source.retryAt);
+        const key = JSON.stringify([id, view, source.scope ?? source.revision]);
+        const admittedAt = Date.now();
+        // Tool callers have an additional session policy. Their projections are private.
+        const previous = caller?.canRead ? undefined : projections.get(key);
+        let projection = previous;
+        if (
+          projection &&
+          (projection.revision !== admittedRevision ||
+            projection.sourceRevision !== source.revision ||
+            projection.expires < admittedAt ||
+            projection.retryAt <= admittedAt)
+        ) {
+          projection = undefined;
+        }
+        if (!projection) {
+          const prepared: PreparedProjection = {
+            revision: admittedRevision,
+            sourceRevision: source.revision,
+            board,
+            expires: source.activityExpiresAt ?? Infinity,
+            retryAt: source.retryAt ?? Infinity,
+            read: Promise.resolve().then(async () => {
+              const placements =
+                (previous?.board === board ? previous.placements : undefined) ??
+                (await params.store.listSessionPlacements(id));
+              prepared.placements = placements;
+              const {
+                snapshot: result,
+                complete,
+                facts,
+              } = project(
+                board,
+                source,
+                new Map(placements.map((pin) => [pin.sessionKey, pin])),
+                view,
+                isDeepStrictEqual(previous?.board.sessions.columns, board.sessions.columns)
+                  ? previous?.facts
+                  : undefined,
+                !caller?.canRead,
+              );
+              const maxAge = (board.sessions.scope?.maxAgeHours ?? 72) * 3_600_000;
+              prepared.expires = result.sessions.reduce(
+                (deadline, row) => Math.min(deadline, row.lastActivityAt + maxAge),
+                prepared.expires,
+              );
+              prepared.facts = complete ? facts : undefined;
+              const snapshot = {
+                ...result,
+                revision: { ...admittedRevision, boardId: id, scope: randomUUID() },
+              };
+              return { snapshot, complete };
             }),
+          };
+          if (!caller?.canRead) {
+            if (projections.size >= 64) {
+              projections.delete(projections.keys().next().value!);
+            }
+            projections.set(key, prepared);
           }
-        : selected;
-      scheduleRetryWake(source.retryAt);
-      const key = JSON.stringify([id, view, source.scope ?? source.revision]);
-      const admittedAt = Date.now();
-      // Tool callers have an additional session policy. Their projections are private.
-      const previous = caller?.canRead ? undefined : projections.get(key);
-      let projection = previous;
-      if (
-        projection &&
-        (projection.revision !== admittedRevision ||
-          projection.sourceRevision !== source.revision ||
-          projection.expires < admittedAt ||
-          projection.retryAt <= admittedAt)
-      ) {
-        projection = undefined;
-      }
-      if (!projection) {
-        const prepared: PreparedProjection = {
-          revision: admittedRevision,
-          sourceRevision: source.revision,
-          board,
-          expires: source.activityExpiresAt ?? Infinity,
-          retryAt: source.retryAt ?? Infinity,
-          read: Promise.resolve().then(async () => {
-            const placements =
-              (previous?.board === board ? previous.placements : undefined) ??
-              (await params.store.listSessionPlacements(id));
-            prepared.placements = placements;
-            const {
-              snapshot: result,
-              complete,
-              facts,
-            } = project(
-              board,
-              source,
-              new Map(placements.map((pin) => [pin.sessionKey, pin])),
-              view,
-              isDeepStrictEqual(previous?.board.sessions.columns, board.sessions.columns)
-                ? previous?.facts
-                : undefined,
-              !caller?.canRead,
-            );
-            const maxAge = (board.sessions.scope?.maxAgeHours ?? 72) * 3_600_000;
-            prepared.expires = result.sessions.reduce(
-              (deadline, row) => Math.min(deadline, row.lastActivityAt + maxAge),
-              prepared.expires,
-            );
-            prepared.facts = complete ? facts : undefined;
-            const snapshot = {
-              ...result,
-              revision: { ...admittedRevision, boardId: id, scope: randomUUID() },
-            };
-            return { snapshot, complete };
-          }),
-        };
-        if (!caller?.canRead) {
-          if (projections.size >= 64) {
-            projections.delete(projections.keys().next().value!);
+          projection = prepared;
+        }
+        try {
+          const { snapshot, complete } = await projection.read;
+          assertReadCurrent();
+          if (
+            !caller?.canRead &&
+            (!complete || params.store.sessionsRevision !== admittedRevision)
+          ) {
+            projections.delete(key);
           }
-          projections.set(key, prepared);
+          return snapshot;
+        } catch (error) {
+          if (!caller?.canRead) {
+            projections.delete(key);
+          }
+          assertReadCurrent();
+          throw error;
         }
-        projection = prepared;
-      }
-      try {
-        const { snapshot, complete } = await projection.read;
-        assertReadCurrent();
-        if (!caller?.canRead && (!complete || params.store.sessionsRevision !== admittedRevision)) {
-          projections.delete(key);
-        }
-        return snapshot;
-      } catch (error) {
-        if (!caller?.canRead) {
-          projections.delete(key);
+      })
+      .catch((error: unknown) => {
+        if (!caller?.canRead || factsAcquired) {
+          throw error;
         }
         assertReadCurrent();
-        throw error;
-      }
-    });
+        context.logger.warn("Sessions board facts acquisition failed: " + String(error));
+        throw new Error("Session facts are unavailable. Refresh and retry.");
+      });
   };
   const cancel = () => {
     stopped = true;

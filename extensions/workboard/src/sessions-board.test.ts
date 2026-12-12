@@ -808,6 +808,31 @@ it("keeps pins across fact changes and returns to rules when their column is del
   expect((await board.pins()).every((pin) => pin.source === "operator")).toBe(true);
 });
 
+it("keeps acquisition failures out of caller-filtered reads and moves", async () => {
+  const own = facts("own");
+  const board = await createFixture([own]);
+  const caller = { ...authority(() => true), canRead: () => true };
+  const failure = new Error("private-row-enrichment-marker");
+  const safe = "Session facts are unavailable. Refresh and retry.";
+  board.selectFacts.mockRejectedValueOnce(failure);
+  await expect.soft(board.read(undefined, caller)).rejects.toThrow(safe);
+  board.selectFacts.mockRejectedValueOnce(failure);
+  await expect.soft(board.move(own.key, "focus", caller)).rejects.toThrow(safe);
+  expect.soft(await board.pins()).toEqual([]);
+  expect.soft(board.logger.warn).toHaveBeenCalledWith(expect.stringContaining(failure.message));
+  board.selectFacts.mockRejectedValueOnce(failure);
+  await expect.soft(board.read()).rejects.toBe(failure);
+  let active = true;
+  board.selectFacts.mockImplementationOnce(async () => {
+    active = false;
+    throw failure;
+  });
+  await expect
+    .soft(board.read(undefined, { ...authority(() => active), canRead: () => true }))
+    .rejects.toThrow("Caller authority expired");
+  expect.soft((await board.read(undefined, caller)).sessions).toMatchObject([own]);
+});
+
 it("keeps mixed-batch diagnostics out of caller-filtered results", async () => {
   const own = facts("own", { key: "agent:helper:own", agentId: "helper" });
   const hidden = facts("private-diagnostic");

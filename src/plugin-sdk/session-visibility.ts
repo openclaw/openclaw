@@ -263,26 +263,39 @@ function createSessionVisibilityCheckerWithResult(
   },
 ): {
   check: (targetSessionKey: string) => SessionAccessResult;
-  checkVisibility: (targetSessionKey: string, agentId?: string) => SessionAccessResult;
+  checkVisibility: (
+    targetSessionKey: string,
+    agentId?: string,
+    literalKey?: boolean,
+  ) => SessionAccessResult;
 } {
   const spawnedKeys = params.spawnedKeys;
   let lookupFailureLogged = false;
   const decisionChecker = createSessionVisibilityDecisionChecker(params);
+  const literalDecisionChecker = createSessionVisibilityDecisionChecker({
+    ...params,
+    allowCurrentAlias: false,
+  });
 
-  const checkVisibility = (targetSessionKey: string, agentId?: string): SessionAccessResult => {
+  const checkVisibility = (
+    targetSessionKey: string,
+    agentId?: string,
+    literalKey = false,
+  ): SessionAccessResult => {
+    const selectedChecker = literalKey ? literalDecisionChecker : decisionChecker;
     const incognitoDenial = resolveIncognitoSessionAccessDecision(targetSessionKey);
     if (incognitoDenial) {
       return toSessionAccessResult(incognitoDenial, params.action, targetSessionKey);
     }
     const spawnedKeySet = spawnedKeys?.ok ? spawnedKeys.value : undefined;
     const isSpawnedSession = spawnedKeySet?.has(targetSessionKey) === true;
-    const result = decisionChecker.check({
+    const result = selectedChecker.check({
       key: targetSessionKey,
       agentId,
       spawnedBy: isSpawnedSession ? params.requesterSessionKey : undefined,
     });
     if (!result.allowed) {
-      const ownedResult = decisionChecker.check({
+      const ownedResult = selectedChecker.check({
         key: targetSessionKey,
         agentId,
         spawnedBy: params.requesterSessionKey,
@@ -293,7 +306,7 @@ function createSessionVisibilityCheckerWithResult(
         spawnedKeys !== null &&
         !spawnedKeys.ok &&
         targetSessionKey !== params.requesterSessionKey &&
-        targetSessionKey !== "current" &&
+        (literalKey || targetSessionKey !== "current") &&
         ownedResult.allowed;
       if (lookupFailed) {
         if (!lookupFailureLogged) {
@@ -351,7 +364,7 @@ export const createSessionVisibilityChecker = Object.assign(createSessionVisibil
 export function createSessionVisibilityRowChecker(params: SessionVisibilityCheckerParams): {
   check: (row: SessionVisibilityRow) => SessionAccessResult;
 } {
-  const checker = createSessionVisibilityDecisionChecker(params);
+  const checker = createSessionVisibilityDecisionChecker({ ...params, allowCurrentAlias: false });
   return {
     check: (row) => toSessionAccessResult(checker.check(row), params.action, row.key),
   };
@@ -399,7 +412,7 @@ export async function createSessionVisibilityGuard(
       // A declined async decision must not fall back to its synchronous companion.
       const access: SessionAccessResult = scoped
         ? { allowed: true, ...scoped }
-        : checker.checkVisibility(row.key, row.agentId);
+        : checker.checkVisibility(row.key, row.agentId, true);
       if (!access.allowed) {
         return access;
       }

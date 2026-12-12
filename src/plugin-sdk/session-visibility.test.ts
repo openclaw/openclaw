@@ -205,6 +205,35 @@ describe("scoped session access providers", () => {
     ).toEqual(denied("Session is outside the granted transcript scope."));
   });
 
+  it("treats selected current rows as literal keys while retaining direct aliases", async () => {
+    const requesterSessionKey = "agent:main:requester";
+    const params = { ...defaults, defaultAgentId: "main", requesterSessionKey };
+    const row = { key: "current", sessionId: "current-instance", agentId: "main", archived: false };
+    const guard = await createSessionVisibilityGuard(params);
+    expect.soft(guard.check("current")).toEqual({ allowed: true });
+    await expect.soft(guard.checkRow(row)).resolves.toMatchObject({ allowed: false });
+    expect
+      .soft(createSessionVisibilityRowChecker(params).check(row))
+      .toMatchObject({ allowed: false });
+    const listing = await createSessionVisibilityGuard({ ...params, action: "list" });
+    await expect.soft(listing.checkRow(row)).resolves.toMatchObject({ allowed: false });
+    const exact = await createSessionVisibilityGuard({ ...params, requesterSessionKey: "current" });
+    await expect.soft(exact.checkRow(row)).resolves.toEqual({ allowed: true });
+    const agent = await createSessionVisibilityGuard({ ...params, visibility: "agent" });
+    await expect.soft(agent.checkRow(row)).resolves.toEqual({ allowed: true });
+    registerProvider(() => undefined, {
+      resolveAsync: async ({ targetSessionKey }) =>
+        targetSessionKey === row.key ? grantFor(row.sessionId) : undefined,
+    });
+    await expect.soft(guard.checkRow(row)).resolves.toEqual({ allowed: true });
+    await expect
+      .soft(guard.checkRow({ ...row, sessionId: "replacement" }))
+      .resolves.toMatchObject({ allowed: false });
+    await expect
+      .soft(guard.checkRow({ ...row, archived: true }))
+      .resolves.toMatchObject({ allowed: false });
+  });
+
   it("uses canonical child ownership for row-based list checks", async () => {
     const requester = "agent:main:requester";
     const params = {

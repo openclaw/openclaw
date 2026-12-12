@@ -99,7 +99,8 @@ the guard preserves the original key for scoped providers and uses the physical
 agent owner for ordinary visibility. A scoped share requires `archived: false` and
 does not authorize a row with unknown archive status, an archived row, or a
 replacement transcript with the same session key. Ordinary visibility
-can still allow archived rows. For `action: "list"`, pass the complete canonical
+can still allow archived rows. Row keys are literal; the `current` alias remains
+limited to direct `check(string)` calls. For `action: "list"`, pass the complete canonical
 row, including its child-ownership metadata, so tree visibility can admit owned
 children. Filter denied rows before creating previews or caching a projection
 shared with other callers.
