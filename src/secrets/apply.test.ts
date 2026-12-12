@@ -289,18 +289,24 @@ describe("secrets apply", () => {
     ref: OPENAI_API_KEY_ENV_REF,
   });
 
-  it("restores a Google Chat backup containing only serviceAccountRef through Doctor", async () => {
-    const target = selectedKey("channels.googlechat.serviceAccount");
-    await writeConfig({ channels: { googlechat: { serviceAccount: target.ref } } });
-    const backup = `${fixture.configPath}.bak.1`;
-    await writeJsonFile(backup, { channels: { googlechat: { serviceAccountRef: "old-account" } } });
+  it.each([false, true])(
+    "preserves Google Chat serviceAccountRef precedence through Doctor (both: %s)",
+    async (both) => {
+      const target = selectedKey("channels.googlechat.serviceAccount");
+      await writeConfig({ channels: { googlechat: { serviceAccount: target.ref } } });
+      const backup = `${fixture.configPath}.bak.1`;
+      const serviceAccount = both ? { ...target.ref, id: "OTHER_ACCOUNT" } : undefined;
+      await writeJsonFile(backup, {
+        channels: { googlechat: { serviceAccountRef: "old-account", serviceAccount } },
+      });
 
-    await apply(targetPlan(target));
+      await apply(targetPlan(target));
 
-    const raw = await readJsonFile(backup);
-    const restored = migrateLegacyConfigForTest(raw).config ?? raw;
-    expect(restored).toHaveProperty(target.path, target.ref);
-  });
+      const raw = await readJsonFile(backup);
+      const restored = migrateLegacyConfigForTest(raw).config ?? raw;
+      expect(restored).toHaveProperty(target.path, target.ref);
+    },
+  );
 
   it.each(["existing", "upserted"])(
     "restores required GitHub App and PostgreSQL settings with an %s provider",
@@ -345,19 +351,26 @@ describe("secrets apply", () => {
     },
   );
 
-  it("refuses to replace a provider used by another recovery setting", async () => {
-    const backup = fixture.configPath + ".bak";
-    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery" };
-    await writeJsonFile(backup, {
-      ...providerConfig("old"),
-      memory: { search: { remote: { apiKey: { ...ref, id: "OTHER_KEY" } } } },
-      secrets: { providers: { recovery: { source: "env", allowlist: ["OTHER_KEY"] } } },
-    });
-    await expectRefused([fixture.configPath, backup], "recovery provider", {
-      ...targetPlan(createOpenAiProviderTarget({ ref })),
-      providerUpserts: { recovery: { source: "env", allowlist: [ref.id] } },
-    });
-  });
+  it.each([false, true])(
+    "refuses to replace a provider used by another recovery setting (included: %s)",
+    async (included) => {
+      const backup = fixture.configPath + ".bak";
+      const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery" };
+      const secrets = { providers: { recovery: { source: "env", allowlist: ["OTHER_KEY"] } } };
+      if (included) {
+        await writeJsonFile(path.join(fixture.stateDir, "old-providers.json"), secrets);
+      }
+      await writeJsonFile(backup, {
+        ...providerConfig("old"),
+        memory: { search: { remote: { apiKey: { ...ref, id: "OTHER_KEY" } } } },
+        secrets: included ? { $include: "old-providers.json" } : secrets,
+      });
+      await expectRefused([fixture.configPath, backup], "recovery provider", {
+        ...targetPlan(createOpenAiProviderTarget({ ref })),
+        providerUpserts: { recovery: { source: "env", allowlist: [ref.id] } },
+      });
+    },
+  );
 
   it.each([false, true])(
     "preflights the prospective recovery bytes (include: %s)",
@@ -578,6 +591,25 @@ describe("secrets apply", () => {
     }
     expect(await contents(files)).toEqual(before);
   }
+
+  it("refuses to rewrite a shared include backup for one agent", async () => {
+    const file = path.join(fixture.stateDir, "shared.json");
+    const ssh = { $include: "shared.json" };
+    const first = { sandbox: { ssh: { ...ssh, identityData: OPENAI_API_KEY_ENV_REF } } };
+    const second = { sandbox: { ssh } };
+    await writeConfig({ agents: { ownership: "explicit", entries: { first, second } } });
+    await writeJsonFile(file, { identityData: "shared-current" });
+    await writeJsonFile(file + ".bak", { identityData: "shared-old" });
+    const target = selectedKey(
+      "agents.entries.first.sandbox.ssh.identityData",
+      "agents.entries.*.sandbox.ssh.identityData",
+    );
+    await expectRefused(
+      [fixture.configPath, file, file + ".bak"],
+      "shared include",
+      targetPlan(target),
+    );
+  });
 
   async function checkExternalInclude(kind: "external file" | "outward directory" | "inward file") {
     const { stateDir, rootDir, env } = fixture;

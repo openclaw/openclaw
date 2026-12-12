@@ -3,8 +3,13 @@ import { isDeepStrictEqual } from "node:util";
 import { listLegacyTtsConfigMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tts.js";
 import { listLegacyWebConfigMoves } from "../commands/doctor/shared/legacy-web-tools-migrate.js";
 import { ConfigBackupInspectionError, rewriteConfigBackups } from "../config/backup-rotation.js";
-import { isInternalIncludeWriteTarget, resolveConfigIncludeWritePath } from "../config/includes.js";
+import {
+  isInternalIncludeWriteTarget,
+  resolveConfigIncludesForTopLevelKey,
+  resolveConfigIncludeWritePath,
+} from "../config/includes.js";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
+import { coerceConfig } from "../config/io.read-helpers.js";
 import { projectLegacyAgentRosterEntries } from "../config/legacy.roster.js";
 import { resolveIncludeRoots } from "../config/paths.js";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
@@ -126,7 +131,10 @@ export function parseSecretsConfigBackup(
   params: Parameters<typeof parseSecretsConfigBackupSource>[0] & { env: NodeJS.ProcessEnv },
 ) {
   const original = parseSecretsConfigBackupSource(params);
-  const targets: (DiscoveredConfigSecretTarget & { sourcePath: string[]; retired?: true })[] = [];
+  const targets: (DiscoveredConfigSecretTarget & {
+    sourcePath: string[];
+    dropIfShadowed?: boolean;
+  })[] = [];
   const liveConfig = params.snapshot.config;
   const normalizedConfig = normalizePluginsConfig(liveConfig.plugins);
   const registry = resolveConfigWidePluginManifestRegistry({ config: liveConfig, env: params.env });
@@ -148,7 +156,7 @@ export function parseSecretsConfigBackup(
       targets.push({ ...target, sourcePath: target.pathSegments });
     }
   }
-  function alias(source: string[], target: string[]) {
+  function alias(source: string[], target: string[], precedence: "current" | "legacy" = "current") {
     const value = getPath(original, source);
     if (value === undefined) {
       return;
@@ -159,7 +167,7 @@ export function parseSecretsConfigBackup(
       if (found.value !== undefined && target.every((part, i) => found.pathSegments[i] === part)) {
         targets.push({
           ...found,
-          retired: true,
+          dropIfShadowed: precedence === "current",
           sourcePath: [...source, ...found.pathSegments.slice(target.length)],
         });
       }
@@ -204,7 +212,7 @@ export function parseSecretsConfigBackup(
   const chat = ["channels", "googlechat"];
   const accounts = getPath(original, [...chat, "accounts"]);
   function serviceAccount(prefix: string[]) {
-    alias([...prefix, "serviceAccountRef"], [...prefix, "serviceAccount"]);
+    alias([...prefix, "serviceAccountRef"], [...prefix, "serviceAccount"], "legacy");
   }
   serviceAccount(chat);
   if (isRecord(accounts)) {
@@ -246,6 +254,7 @@ function scrubSecretsConfigBackupSource(
 ): string {
   const { config, targets } = parseSecretsConfigBackup(params);
   let changed = false;
+  let restored: OpenClawConfig | undefined;
   for (const target of targets) {
     const ref = params.backupRefs.get(JSON.stringify(target.pathSegments));
     if (
@@ -263,7 +272,7 @@ function scrubSecretsConfigBackupSource(
         : params.snapshot.config;
       if (
         target.entry.secretShape === "sibling_ref" ||
-        (target.retired && getPath(owner, target.pathSegments) !== undefined)
+        (target.dropIfShadowed && getPath(owner, target.pathSegments) !== undefined)
       ) {
         changed = deletePathStrict(config, target.sourcePath) || changed;
         continue;
@@ -271,7 +280,13 @@ function scrubSecretsConfigBackupSource(
       changed = setPathExistingStrict(config, target.sourcePath, ref) || changed;
       const root = params.source.prefix.length === 0;
       const authored = params.snapshot.authoredConfig;
-      const restored = root ? config : (authored ?? params.snapshot.config);
+      restored ??= root
+        ? coerceConfig(
+            resolveConfigIncludesForTopLevelKey(config, params.source.path, "secrets", undefined, {
+              allowedRoots: resolveIncludeRoots(params.env),
+            }),
+          )
+        : (authored ?? params.snapshot.config);
       const existing = restored.secrets?.providers?.[ref.provider];
       const provider =
         params.providerUpserts?.[ref.provider] ?? authored?.secrets?.providers?.[ref.provider];
@@ -302,6 +317,13 @@ function scrubSecretsConfigBackupSource(
   ) {
     throw new ConfigBackupInspectionError(
       `Cannot scrub backups of external config include ${params.source.path}: ${params.backupPath} failed the internal include write-target containment check. Migrate that file with its owner or securely move its backup outside this backup set, then rerun secrets apply.`,
+    );
+  }
+  if (
+    params.sources.some((other) => other !== params.source && other.path === params.source.path)
+  ) {
+    throw new ConfigBackupInspectionError(
+      `Cannot rewrite shared include backup ${params.backupPath}. Separate the shared settings before migrating an individual config path.`,
     );
   }
   const value =

@@ -602,6 +602,7 @@ export async function runSecretsAudit(
     });
   }
 
+  const seenBackupFields = new Set<string>();
   for (const source of listSecretsConfigBackupSources(snapshot, { env })) {
     let backupPaths: string[];
     try {
@@ -631,7 +632,14 @@ export async function runSecretsAudit(
         );
         collectConfigSecrets({
           config: backup.config,
-          backupTargets: [...bySource.values()],
+          backupTargets: [...bySource.values()].filter(({ sourcePath }) => {
+            const key = JSON.stringify([backupPath, ...sourcePath.slice(source.prefix.length)]);
+            if (seenBackupFields.has(key)) {
+              return false;
+            }
+            seenBackupFields.add(key);
+            return true;
+          }),
           configPath: backupPath,
           collector,
           env,

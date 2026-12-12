@@ -341,6 +341,19 @@ module.exports = { secretTargetRegistryEntries: [] };`,
     expect(JSON.stringify(report)).not.toContain("synthetic-private-value");
   });
 
+  it("counts a shared include backup field once across agents", async () => {
+    const file = path.join(fixture.stateDir, "shared.json");
+    const agent = { sandbox: { ssh: { $include: "shared.json" } } };
+    await writeConfig({
+      agents: { ownership: "explicit", entries: { first: agent, second: agent } },
+    });
+    await writeJsonFile(file, { identityData: ENV_REF });
+    await writeJsonFile(file + ".bak", { identityData: "shared-old" });
+    const report = await audit();
+    expectFinding(report, { file: file + ".bak", code: "PLAINTEXT_FOUND" });
+    expect(report.summary.plaintextCount).toBe(1);
+  });
+
   async function auditIncludeBackups(aliased: boolean) {
     const source = path.join(fixture.stateDir, "providers.json");
     await writeJsonFile(source, { openai: modelProvider() });
