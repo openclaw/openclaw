@@ -238,9 +238,10 @@ export function projectSessionTree(params: {
       if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
         return false;
       }
-      // A category admits a fallback root, not an independent branch. A cached
-      // parent or folded run can still attach it under a projected ancestor.
-      if (row.category?.trim() || (parentKey && isSubagentSessionKey(parentKey))) {
+      // A category or unprojected parent admits a fallback root, not an independent
+      // branch. A cached parent, folded run, or another agent's loaded parent can
+      // still attach it under a projected ancestor.
+      if (row.category?.trim() || parentKey) {
         reattachedRoots.add(row.key);
       }
       return true;
