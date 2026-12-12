@@ -2,7 +2,10 @@ import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbea
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { isExplicitChatFork } from "../../../config/sessions/session-entry-lineage.js";
-import { readSessionEntrySummariesInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import {
+  readSessionEntryInWorker,
+  readSessionEntrySummariesInWorker,
+} from "../../../config/sessions/session-entry-read-runtime.js";
 import {
   selectBoundedModelRequests,
   type ModelContextRequest,
@@ -328,11 +331,25 @@ export async function prepareEmbeddedAttemptHistory(
     // session's own turns cached. Other forks, including an idle summary, read the history whole.
     const cacheReadFork = attempt.sessionForkRequest?.cachePrewarm === true;
     const viewSessionKey = cacheReadFork ? attempt.sandboxSessionKey : attempt.sessionKey;
+    // A copied chat fork's own turns bypass the view, so its prewarm does too.
+    const sourceEntry =
+      cacheReadFork && viewSessionKey
+        ? await readSessionEntryInWorker(
+            { agentId: sessionAgentId, storePath, sessionKey: viewSessionKey },
+            assertActive,
+          )
+        : undefined;
+    const sourceCopiedFork =
+      viewSessionKey !== undefined &&
+      sourceEntry?.forkSource !== undefined &&
+      sourceEntry.forkSource.entryId === undefined &&
+      isExplicitChatFork(viewSessionKey, sourceEntry.createdVia, sourceEntry.spawnDepth);
     if (
       !isSettledTurnFinalization &&
       viewSessionKey &&
       (cacheReadFork || attempt.sessionPersistence !== "detached") &&
       !explicitChatFork &&
+      !sourceCopiedFork &&
       (!activeContextEngine || activeContextEngine.info.id === "legacy")
     ) {
       const sessionKey = viewSessionKey;
@@ -384,12 +401,9 @@ export async function prepareEmbeddedAttemptHistory(
           resolveMaxActiveTranscriptBytes(attempt.config),
         ),
         pointer: () => {
-          // A prewarm executes no tool; its source's pinned tools decide the lookup guidance,
-          // so it renders the pointer and stubs its source's turns cached.
-          const pin = cacheReadFork ? attempt.sessionForkRequest?.pin : undefined;
-          const lookupTools = pin
-            ? new Set(pin.tools.map((tool) => tool.name))
-            : capabilityToolNames;
+          // A prewarm may execute no tool, so its lookup guidance comes from the tools its
+          // source's policy builds (deferred ones included), as its source's turns rendered it.
+          const lookupTools = cacheReadFork ? replayAllowedToolNames : capabilityToolNames;
           return {
             sessionKey,
             historyTool: lookupTools.has("sessions_history"),

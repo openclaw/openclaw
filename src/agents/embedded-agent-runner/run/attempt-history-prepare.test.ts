@@ -276,9 +276,13 @@ it("publishes restored assistant history without rehashing it on later model req
 });
 
 it("rebuilds the switch view for a cache-read fork under its source session", async () => {
-  const run = async (fork: Record<string, unknown>, tools: string[] = []) => {
+  const run = async (
+    fork: Record<string, unknown>,
+    tools: { capability?: string[]; built?: string[] } = {},
+    entry?: Record<string, unknown>,
+  ) => {
     const fixture = createFixture();
-    mocks.readEntry.mockResolvedValue(undefined);
+    mocks.readEntry.mockResolvedValue(entry);
     const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
     for (let turn = 0; turn < 40; turn++) {
       const assistant = createAssistantOutput(previous);
@@ -289,7 +293,8 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
     });
     Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
-      capabilityToolNames: new Set(tools),
+      capabilityToolNames: new Set(tools.capability),
+      replayAllowedToolNames: new Set(tools.built),
     });
     Object.assign(fixture.input.attempt, {
       sessionKey: "agent:main:fork-1",
@@ -309,18 +314,29 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
     storePath: "/tmp/s11-hierarchy/sessions.json",
   };
   const heldGet = vi.spyOn(promptCacheKeepWarmState.held, "get");
-  const pin = { prefix: "pinned", tools: [{ name: "sessions_history" }] };
-  const prewarm = await run({ sessionForkRequest: { cachePrewarm: true, sourceTarget, pin } });
+  // Tool Search defers sessions_history, so the pin lacks it; the prewarm executes nothing.
+  const pin = { prefix: "pinned", tools: [{ name: "tool_search" }] };
+  const prewarmFork = { sessionForkRequest: { cachePrewarm: true, sourceTarget, pin } };
+  const prewarm = await run(prewarmFork, { built: ["sessions_history", "tool_search"] });
   expect(JSON.stringify(prewarm[0])).toContain("Session agent:main:main.");
   expect(prewarm.length).toBeLessThan(81);
   // The prewarm executes no tool, yet renders the lookup guidance its source's turn sent.
-  const foreground = await run({ sessionKey: "agent:main:main", sessionPersistence: undefined }, [
-    "sessions_history",
-  ]);
+  const foreground = await run(
+    { sessionKey: "agent:main:main", sessionPersistence: undefined },
+    { capability: ["sessions_history", "tool_search"] },
+  );
   expect(JSON.stringify(foreground[0])).toContain("sessions_history");
   expect(prewarm[0]).toEqual(foreground[0]);
   expect(prewarm.length).toBe(foreground.length);
   expect(heldGet).toHaveBeenCalledWith(expect.any(String), sourceTarget);
+  // A copied chat fork's turns bypass the view, so its prewarm does too.
+  const copiedFork = {
+    sessionId: "parent-session",
+    updatedAt: 1,
+    forkSource: { sessionId: "p", sessionKey: "parent" },
+    createdVia: "operator",
+  };
+  expect(await run(prewarmFork, {}, copiedFork)).toHaveLength(81);
   // An idle summary (cached reply) and other detached forks read the whole history.
   expect(await run({ sessionForkRequest: { cachedReply: true } })).toHaveLength(81);
   expect(await run({})).toHaveLength(81);
