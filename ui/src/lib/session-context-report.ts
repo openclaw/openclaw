@@ -48,7 +48,7 @@ type Entry = {
   target: SessionContextReportTarget;
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
-  computing: boolean;
+  incomplete: boolean;
   retry: ReturnType<typeof createGatewayRetryOwner>;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
@@ -179,8 +179,10 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           known.delete(known.keys().next().value!);
         }
         entry.resolved = entry.target.used === target.used;
-        entry.computing = Boolean(sameInstance && row?.computing && entry.resolved);
-        if (entry.computing) {
+        entry.incomplete = Boolean(
+          sameInstance && (row?.computing || unhydrated) && entry.resolved,
+        );
+        if (entry.incomplete) {
           entry.retry.schedule(() => {
             if (entries.get(key) === entry && demanded(key) && visible()) {
               void load(key, entry);
@@ -210,7 +212,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           offline: false,
         };
         entry.resolved = true;
-        entry.computing = false;
+        entry.incomplete = false;
         if (transient) {
           entry.retry.schedule(
             () => {
@@ -323,7 +325,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           target: { ...target },
           snapshot: empty(key),
           resolved: false,
-          computing: false,
+          incomplete: false,
           retry: createGatewayRetryOwner(),
         };
         entries.set(key, entry);
@@ -332,8 +334,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       if (usageChanged) {
         entry.target = { ...target };
         entry.resolved = false;
-        if (entry.computing) {
-          entry.computing = false;
+        if (entry.incomplete) {
+          entry.incomplete = false;
           entry.retry.cancel();
         }
       }

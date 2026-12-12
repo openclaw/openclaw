@@ -427,6 +427,45 @@ it("refreshes a still-computing total while demanded without another token chang
   expect(request).toHaveBeenCalledTimes(3);
 });
 
+it("recovers a breakdown after a time-budget row without another token change", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => vi.useRealTimers());
+  const { request, store } = setup();
+  const fresh = { ...report, systemPrompt: { ...report.systemPrompt, chars: 999 } };
+  const withWeight = (contextWeight: unknown) => {
+    const body = computingRow(1.5, false);
+    const [row] = body.sessions;
+    return { ...body, sessions: [{ ...row, contextWeight }] };
+  };
+  const unhydrated = () => {
+    const body = withWeight(undefined);
+    const [{ contextWeight: _omitted, ...row }] = body.sessions;
+    return { ...body, partial: { reason: "time-budget" }, sessions: [row] };
+  };
+  request
+    .mockResolvedValueOnce(withWeight(report))
+    .mockResolvedValueOnce(unhydrated())
+    .mockResolvedValueOnce(withWeight(fresh))
+    .mockResolvedValueOnce(unhydrated())
+    .mockResolvedValueOnce(withWeight(null));
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  await store.refresh(target);
+  await store.refresh(target);
+  expect(store.get(target).report).toEqual(report);
+  expect(request).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(store.get(target).report).toEqual(fresh);
+  await store.refresh(target);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(store.get(target).report).toBeNull();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(request).toHaveBeenCalledTimes(5);
+});
+
 it("lets a token change replace a pending still-computing poll", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   onTestFinished(() => vi.useRealTimers());
