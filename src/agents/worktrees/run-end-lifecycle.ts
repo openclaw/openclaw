@@ -10,7 +10,7 @@ import { GatewayRetainedWorkScope, trackAsyncWork } from "../../shared/async-wor
 import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
-import type { ForegroundSweep } from "./capacity-owner.js";
+import type { ForegroundSweep } from "./capacity-contract.js";
 import { createPreparedWorktreePathIndex } from "./gc-dependencies.js";
 import {
   worktreeTemplateMutationKey,

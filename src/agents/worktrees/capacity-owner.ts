@@ -8,15 +8,17 @@ import {
   withWorktreeMutationLease,
   type WorktreeAllocationGuard,
 } from "./allocation.js";
+import type {
+  EvictionPosition,
+  ForegroundSweep,
+  RepositoryInventory,
+} from "./capacity-contract.js";
 import { WorktreePendingContentionError } from "./errors.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { indexWorktreeEvictionDependencies } from "./gc-dependencies.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import type { ManagedWorktreeGcParams } from "./gc-removal.js";
-import type {
-  GitWorktreeOperations,
-  WorktreeEvictionCandidate,
-} from "./git-worktree-operations.js";
+import type { WorktreeEvictionCandidate } from "./git-worktree-operations.js";
 import { readPendingWorktrees, readWorktreeSlotCount } from "./pending-slots.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import {
@@ -35,15 +37,6 @@ type WorktreeCapacityGuard = Pick<
   ManagedWorktreeGcParams,
   "signal" | "commitGuard" | "retryDeferred"
 >;
-type RepositoryInventory =
-  GitWorktreeOperations["worktree.eviction-repositories"]["output"][number];
-type EvictionPosition = Pick<ManagedWorktreeRecord, "lastActiveAt" | "id">;
-export type ForegroundSweep = {
-  users: number;
-  repositories: Map<string, RepositoryInventory>;
-  settled?: Promise<void>;
-  resumeAt?: EvictionPosition;
-};
 
 function compareAge(a: EvictionPosition, b: EvictionPosition) {
   return a.lastActiveAt - b.lastActiveAt || a.id.localeCompare(b.id);
