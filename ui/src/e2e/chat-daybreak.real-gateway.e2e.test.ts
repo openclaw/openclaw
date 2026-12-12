@@ -37,6 +37,7 @@ let reasoningEfforts = ["medium"];
 const receipts: Array<{ model: string; access?: unknown; tier?: string; credential: string }> = [];
 let preparationGate: ServerResponse | undefined;
 const unentitledKey = "sk-synthetic-unentitled-fixture";
+const redOnlyKey = "sk-synthetic-red-only-fixture";
 const held = new Map<number, ServerResponse>();
 let holdNext = false;
 let inferenceRequests = 0;
@@ -76,8 +77,13 @@ const suite = createControlUiE2eSuite({
               preparationGate = response;
               return;
             }
+            const authorization = request.headers.authorization;
             const advertised =
-              request.headers.authorization === "Bearer " + unentitledKey ? [] : programs;
+              authorization === "Bearer " + unentitledKey
+                ? []
+                : authorization === "Bearer " + redOnlyKey
+                  ? ["daybreak_red"]
+                  : programs;
             if (url.pathname === "/v1/models") {
               response.setHeader("content-type", "application/json");
               response.end(JSON.stringify({ data: [{ id: "gpt-6.1-sol", object: "model" }] }));
@@ -133,9 +139,11 @@ const suite = createControlUiE2eSuite({
                     ? "configured"
                     : request.headers.authorization === "Bearer " + unentitledKey
                       ? "unentitled"
-                      : request.headers.authorization === "Bearer sk-synthetic-platform-fixture"
-                        ? "saved-profile"
-                        : "subscription",
+                      : request.headers.authorization === "Bearer " + redOnlyKey
+                        ? "red-only"
+                        : request.headers.authorization === "Bearer sk-synthetic-platform-fixture"
+                          ? "saved-profile"
+                          : "subscription",
               });
               if (holdNext) {
                 holdNext = false;
@@ -481,6 +489,17 @@ suite.define(() => {
       expect(receipts.slice(initialRequests)).toEqual([
         expect.objectContaining({ credential: "configured", access: { cyber: "daybreak_blue" } }),
       ]);
+      await configureKey(unentitledKey);
+      expect(await catalog(control)).toEqual([]);
+      expect(await catalog(donor)).toEqual(["standard", "daybreak_blue"]);
+      const beforeFallback = inferenceRequests;
+      const fallbackIndex = receipts.length;
+      const fallback = await send(control, "Continue on Standard with the selected credential.");
+      expect((await wait(fallback.runId)).status).toBe("ok");
+      expect(inferenceRequests).toBe(beforeFallback + 1);
+      expect(receipts.slice(fallbackIndex)).toEqual([
+        expect.objectContaining({ credential: "unentitled", access: { cyber: "standard" } }),
+      ]);
       const trace = [];
       const rejection = "Daybreak setting";
       for (const phase of ["before-admission", "during-preparation"] as const) {
@@ -496,19 +515,19 @@ suite.define(() => {
           await expect.poll(() => Boolean(preparationGate)).toBe(true);
           expect(inferenceRequests).toBe(before);
         }
-        await configureKey(unentitledKey);
+        await configureKey(redOnlyKey);
         const selectedPrograms = await catalog(key);
         const foreignPrograms = await catalog(donor);
-        expect(selectedPrograms).toEqual([]);
+        expect(selectedPrograms).toEqual(["daybreak_red"]);
         expect(foreignPrograms).toEqual(["standard", "daybreak_blue"]);
         if (phase === "during-preparation") {
           preparationGate!.end("released");
           preparationGate = undefined;
         } else {
-          runId = (await send(key, "Reject the unentitled configured credential.")).runId;
+          runId = (await send(key, "Reject Access without a permitted downgrade.")).runId;
         }
         const terminal = await wait(runId!);
-        expect(inferenceRequests).toBe(before);
+        expect(inferenceRequests, phase).toBe(before);
         // A safe retry after replacement must still check the new credential before dispatch.
         expect(terminal).toMatchObject({
           status: "error",
@@ -524,7 +543,7 @@ suite.define(() => {
           outboundResponsesRequests: inferenceRequests - before,
         });
       }
-      proof.directCredentialAuthority = { complete: true, positiveRequests: 1, cases: trace };
+      proof.directCredentialAuthority = { complete: true, positiveRequests: 2, cases: trace };
     });
   }, 90_000);
 
