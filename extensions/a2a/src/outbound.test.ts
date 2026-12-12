@@ -130,7 +130,16 @@ describe("A2A outbound channel delivery", () => {
     expect(first?.id).toEqual(expect.any(String));
     expect(retry?.id).toEqual(expect.any(String));
     expect(retry?.id).not.toBe(first?.id);
-    expect(retry?.params).toEqual(first?.params);
+    expect(first?.params).toMatchObject({
+      message: { role: "ROLE_USER", parts: [{ text: "hello" }] },
+    });
+    expect(retry?.params).toMatchObject({
+      message: { kind: "message", role: "user", parts: [{ kind: "text", text: "hello" }] },
+      configuration: { blocking: false },
+    });
+    expect(
+      fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("a2a-version")),
+    ).toEqual(["1.0", "0.3"]);
     expect(handoff).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("authorization");
   });
@@ -178,6 +187,48 @@ describe("A2A outbound channel delivery", () => {
     );
 
     await expect(send()).resolves.toMatchObject({ messageId: "current-task" });
+  });
+
+  it("accepts a correlated 0.3 direct Task after a version rejection", async () => {
+    fetchMock
+      .mockImplementationOnce(
+        async (_url, init) =>
+          new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parseA2aRequestBody(init?.body).id,
+              error: { code: -32009, message: "Version not supported" },
+            }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          ),
+      )
+      .mockImplementationOnce(async (_url, init) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id: parseA2aRequestBody(init?.body).id,
+          result: { kind: "task", id: "legacy-direct", contextId: "legacy-context" },
+        }),
+      );
+
+    await expect(send()).resolves.toMatchObject({
+      messageId: "legacy-direct",
+      taskId: "legacy-direct",
+      contextId: "legacy-context",
+      readAvailable: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry an uncorrelated version rejection", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        jsonrpc: "2.0",
+        id: "other-request",
+        error: { code: -32009, message: "Version not supported" },
+      }),
+    );
+    await expect(send()).rejects.toThrow("mismatched request ID");
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it.each(["", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(
@@ -242,6 +293,58 @@ describe("A2A outbound channel delivery", () => {
       expect(fetchMock).toHaveBeenCalledOnce();
     },
   );
+
+  it("revokes an older receipt when an uncorrelated direct Task reuses its ID", async () => {
+    const scope = a2aPeerScope({
+      accountId: "default",
+      peerName: "hermes",
+      url: "https://hermes.example/a2a/v1",
+      outboundToken: undefined,
+    });
+    recordAcceptedSend({
+      peerScope: scope,
+      taskId: "shared-direct",
+      source: "prior-session",
+      contextId: "ctx",
+      generation: currentReceiptGeneration(),
+    });
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ jsonrpc: "2.0", result: { kind: "task", id: "shared-direct" } }),
+    );
+
+    await expect(send()).resolves.toMatchObject({
+      messageId: "shared-direct",
+      taskId: undefined,
+      readAvailable: false,
+    });
+    expect(getTaskReceipt(scope, "shared-direct")).toBeUndefined();
+  });
+
+  it("revokes a reported ID even when its peer context is malformed", async () => {
+    const scope = a2aPeerScope({
+      accountId: "default",
+      peerName: "hermes",
+      url: "https://hermes.example/a2a/v1",
+      outboundToken: undefined,
+    });
+    recordAcceptedSend({
+      peerScope: scope,
+      taskId: "shared-malformed",
+      source: "prior-session",
+      contextId: "ctx",
+      generation: currentReceiptGeneration(),
+    });
+    fetchMock.mockImplementationOnce(async (_url, init) =>
+      Response.json({
+        jsonrpc: "2.0",
+        id: parseA2aRequestBody(init?.body).id,
+        result: { task: { id: "shared-malformed", contextId: 42 } },
+      }),
+    );
+
+    await expect(send()).rejects.toThrow("invalid A2A SendMessage result");
+    expect(getTaskReceipt(scope, "shared-malformed")).toBeUndefined();
+  });
 
   it("rejects missing outbound peer URLs as a permanent pre-dispatch rejection", async () => {
     const failure = await send(createA2aOutboundConfig({ url: undefined })).catch(

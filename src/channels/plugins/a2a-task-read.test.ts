@@ -128,88 +128,155 @@ function fixture(taskIdOverride?: string) {
 }
 
 describe("A2A task reads through real host action admission", () => {
-  it("uses an HTTP peer and rejects task-ID reassignment before read I/O", async () => {
-    const f = fixture();
-    vi.restoreAllMocks();
-    const taskId = f.readContext.params.messageId;
-    const requests: string[] = [];
-    let contextId = "";
-    const peer = createServer(async (req, res) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) {
-        chunks.push(Buffer.from(chunk));
-      }
-      const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-        id: string;
-        method: string;
-        params: { message?: { contextId: string } };
-      };
-      requests.push(rpc.method);
-      contextId = rpc.params.message?.contextId ?? contextId;
-      const task = {
-        id: taskId,
-        contextId,
-        status: { state: "TASK_STATE_COMPLETED" },
-        artifacts: [{ parts: [{ text: "Synthetic HTTP answer" }] }],
-      };
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: rpc.id,
-          result: rpc.method === "SendMessage" ? { task } : task,
-        }),
-      );
-    });
-    await new Promise<void>((resolve, reject) => {
-      peer.once("error", reject);
-      peer.listen(0, "127.0.0.1", resolve);
-    });
-    try {
-      const address = peer.address();
-      if (!address || typeof address === "string") {
-        throw new Error("HTTP peer did not bind a TCP port");
-      }
-      const cfg = {
-        channels: {
-          a2a: {
-            enabled: true,
-            peers: {
-              peer: { token: "fixture-inbound", url: `http://127.0.0.1:${address.port}/a2a` },
+  it.each(["v1", "legacy"] as const)(
+    "uses a %s HTTP peer and rejects task-ID reassignment before read I/O",
+    async (protocol) => {
+      const f = fixture();
+      vi.restoreAllMocks();
+      const taskId = f.readContext.params.messageId;
+      const requests: { method: string; version: string | undefined; historyLength?: number }[] =
+        [];
+      let contextId = "";
+      const peer = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.from(chunk));
+        }
+        const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id: string;
+          method: string;
+          params: {
+            message?: {
+              kind?: string;
+              contextId: string;
+              role: string;
+              parts: { kind?: string }[];
+            };
+            historyLength?: number;
+          };
+        };
+        const versionHeader = req.headers["a2a-version"];
+        const version = typeof versionHeader === "string" ? versionHeader : undefined;
+        requests.push({ method: rpc.method, version, historyLength: rpc.params.historyLength });
+        if (protocol === "legacy" && version === "1.0") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpc.id,
+              error: { code: -32601, message: "Method not found" },
+            }),
+          );
+          return;
+        }
+        const expectedVersion = protocol === "legacy" ? "0.3" : "1.0";
+        const expectedSend = protocol === "legacy" ? "message/send" : "SendMessage";
+        const expectedRead = protocol === "legacy" ? "tasks/get" : "GetTask";
+        if (
+          version !== expectedVersion ||
+          ![expectedSend, expectedRead].includes(rpc.method) ||
+          (protocol === "legacy" &&
+            rpc.params.message &&
+            (rpc.params.message.kind !== "message" ||
+              rpc.params.message.role !== "user" ||
+              rpc.params.message.parts[0]?.kind !== "text"))
+        ) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpc.id,
+              error: { code: -32602, message: "Invalid wire contract" },
+            }),
+          );
+          return;
+        }
+        contextId = rpc.params.message?.contextId ?? contextId;
+        const task = {
+          id: taskId,
+          contextId,
+          status: { state: protocol === "legacy" ? "completed" : "TASK_STATE_COMPLETED" },
+          artifacts: [{ parts: [{ text: "Synthetic HTTP answer" }] }],
+          ...(rpc.method === expectedRead && rpc.params.historyLength !== 0
+            ? { history: "h".repeat(1024 * 1024 + 1) }
+            : {}),
+        };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result:
+              rpc.method === expectedSend
+                ? protocol === "v1"
+                  ? { task }
+                  : { ...task, kind: "task" }
+                : task,
+          }),
+        );
+      });
+      await new Promise<void>((resolve, reject) => {
+        peer.once("error", reject);
+        peer.listen(0, "127.0.0.1", resolve);
+      });
+      try {
+        const address = peer.address();
+        if (!address || typeof address === "string") {
+          throw new Error("HTTP peer did not bind a TCP port");
+        }
+        const cfg = {
+          channels: {
+            a2a: {
+              enabled: true,
+              peers: {
+                peer: { token: "fixture-inbound", url: `http://127.0.0.1:${address.port}/a2a` },
+              },
             },
           },
-        },
-      };
-      const send = { ...f.context, cfg };
-      const read = { ...f.readContext, cfg };
-      await expect(dispatchChannelMessageAction(send)).resolves.toMatchObject({
-        details: { readAvailable: true },
-      });
-      await expect(dispatchChannelMessageAction(read)).resolves.toMatchObject({
-        details: { terminal: true, text: "Synthetic HTTP answer" },
-      });
-      await expect(
-        dispatchChannelMessageAction({ ...read, sessionKey: "agent:main:other" }),
-      ).rejects.toThrow("exact agent/session");
-      expect(requests).toEqual(["SendMessage", "GetTask"]);
-      await expect(
-        dispatchChannelMessageAction({ ...send, sessionKey: "agent:main:other" }),
-      ).resolves.toMatchObject({ details: { readAvailable: false } });
-      await expect(dispatchChannelMessageAction(read)).rejects.toThrow("exact agent/session");
-      expect(requests).toEqual(["SendMessage", "GetTask", "SendMessage"]);
-    } finally {
-      peer.closeAllConnections();
-      await new Promise<void>((resolve, reject) => {
-        peer.close((error) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
+        };
+        const send = { ...f.context, cfg };
+        const read = { ...f.readContext, cfg };
+        await expect(dispatchChannelMessageAction(send)).resolves.toMatchObject({
+          details: { readAvailable: true },
         });
-      });
-    }
-  });
+        await expect(dispatchChannelMessageAction(read)).resolves.toMatchObject({
+          details: { terminal: true, text: "Synthetic HTTP answer" },
+        });
+        await expect(
+          dispatchChannelMessageAction({ ...read, sessionKey: "agent:main:other" }),
+        ).rejects.toThrow("exact agent/session");
+        const expected =
+          protocol === "v1"
+            ? ["SendMessage", "GetTask"]
+            : ["SendMessage", "message/send", "GetTask", "tasks/get"];
+        expect(requests.map((request) => request.method)).toEqual(expected);
+        expect(
+          requests
+            .filter((request) => request.method === "GetTask" || request.method === "tasks/get")
+            .every((request) => request.historyLength === 0),
+        ).toBe(true);
+        await expect(
+          dispatchChannelMessageAction({ ...send, sessionKey: "agent:main:other" }),
+        ).resolves.toMatchObject({ details: { readAvailable: false } });
+        await expect(dispatchChannelMessageAction(read)).rejects.toThrow("exact agent/session");
+        expect(requests.map((request) => request.method)).toEqual([
+          ...expected,
+          ...(protocol === "v1" ? ["SendMessage"] : ["SendMessage", "message/send"]),
+        ]);
+      } finally {
+        peer.closeAllConnections();
+        await new Promise<void>((resolve, reject) => {
+          peer.close((error) => {
+            if (error) {
+              reject(error);
+            } else {
+              resolve();
+            }
+          });
+        });
+      }
+    },
+  );
 
   it.each(["peer-task", "", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(
     "settles an accepted send with task ID %j when the caller closes after peer acceptance",
@@ -329,7 +396,9 @@ describe("A2A task reads through real host action admission", () => {
     await awaitGateBeforeSettlement(started.promise, read, "read settled before provider I/O");
     revokePluginRecord(f.registry, f.record);
     release.resolve(undefined);
-    await expect(read).rejects.toThrow("Plugin a2a was reloaded during the read. Retry the action.");
+    await expect(read).rejects.toThrow(
+      "Plugin a2a was reloaded during the read. Retry the action.",
+    );
   });
 
   it("keeps a timed-out read on the original task without sending another message", async () => {

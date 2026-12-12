@@ -279,7 +279,9 @@ describe("A2A source-bound task reads", () => {
       });
     }
     f.fetchMock.mockRejectedValueOnce(new DOMException("synthetic read timeout", "TimeoutError"));
-    await expect(f.read()).rejects.toThrow("synthetic read timeout");
+    await expect(f.read()).rejects.toThrow(
+      /synthetic read timeout.*Retry reading the same task ID; do not resend/,
+    );
     const task = f.tasks.get("task-1")!;
     task.status.state = "TASK_STATE_COMPLETED";
     task.artifacts = [{ parts: [{ text: "Synthetic late answer" }] }];
@@ -383,7 +385,27 @@ describe("A2A source-bound task reads", () => {
     );
     expect(requests.map((request) => request.method)).toEqual(["GetTask", "tasks/get"]);
     expect(requests[0]!.id).toBe(requests[1]!.id);
-    expect(requests[0]!.params).toEqual({ id: "task-1" });
+    expect(requests[0]!.params).toEqual({ id: "task-1", historyLength: 0 });
+    expect(requests[1]!.params).toEqual(requests[0]!.params);
+  });
+
+  it("gives a safe read-only next action for a peer RPC error", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
+      return Response.json({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        error: { code: -32001, message: "private peer detail" },
+      });
+    });
+    const error = await f.read().catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("JSON-RPC error -32001");
+    expect((error as Error).message).toContain("Retry reading the same task ID; do not resend");
+    expect((error as Error).message).not.toContain("private peer detail");
+    expect(f.methods).toEqual(["SendMessage"]);
   });
 
   it.each(["rpc-id", "task-id", "context-id", "invalid-state"])(

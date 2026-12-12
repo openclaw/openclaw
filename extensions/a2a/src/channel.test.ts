@@ -139,11 +139,11 @@ describe("A2A channel message adapter", () => {
   );
 
   it("keeps authority current through preferred and legacy registered sends", async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async () =>
-        Response.json({ jsonrpc: "2.0", id: "response-id", result: { task: { id: "task-42" } } }),
-      );
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      assert(typeof init?.body === "string", "expected a serialized A2A request body");
+      const { id } = JSON.parse(init.body) as { id: string };
+      return Response.json({ jsonrpc: "2.0", id, result: { task: { id: "task-42" } } });
+    });
 
     const adapter = a2aChannelPlugin.message;
     expect(adapter?.durableFinal?.capabilities).toEqual({ text: true });

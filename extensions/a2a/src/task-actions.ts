@@ -4,13 +4,7 @@ import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { z } from "zod";
 import { requestA2aPeer, resolveA2aOutboundPeer, sendA2aChannelText } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import {
-  a2aPeerScope,
-  currentReceiptGeneration,
-  getTaskReceipt,
-  pruneTaskReceipts,
-  recordAcceptedSend,
-} from "./task-receipts.js";
+import { a2aPeerScope, getTaskReceipt, pruneTaskReceipts } from "./task-receipts.js";
 
 export { clearA2aTaskReadReceipts } from "./task-receipts.js";
 
@@ -53,11 +47,8 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     if (!text.trim()) {
       throw new Error("A2A task text is required");
     }
-    const source = sourceKey(ctx);
-    const generation = currentReceiptGeneration();
-    // Resolve before I/O; later configuration cannot rebind this accepted task.
-    const scope = peerScope(ctx, to);
     if (ctx.dryRun) {
+      resolveA2aOutboundPeer({ cfg: ctx.cfg, accountId: ctx.accountId, to });
       return jsonResult({ to, dryRun: true, readAvailable: false });
     }
     const sent = await sendA2aChannelText({
@@ -65,21 +56,8 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
       accountId: ctx.accountId,
       to,
       text,
-      // This path mints the read receipt itself once the peer's task ID is known, so the
-      // plain send surface must not revoke the collision evidence first.
-      deferReceiptReconcile: true,
+      receiptSource: sourceKey(ctx),
       assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
-    });
-    // Any accepted send reconciles the receipt store: a peer that reuses a task ID for
-    // another source (or a send that cannot mint a receipt at all) must not leave the
-    // earlier session able to read the replacement task. Every send to a peer shares one
-    // remote context, so the context check alone cannot separate them.
-    const readAvailable = recordAcceptedSend({
-      peerScope: scope,
-      taskId: sent.reportedTaskId,
-      source: sent.taskId ? source : undefined,
-      contextId: sent.contextId,
-      generation,
     });
     return jsonResult({
       ok: true,
@@ -87,7 +65,7 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
       messageId: sent.messageId,
       taskId: sent.taskId,
       contextId: sent.contextId,
-      readAvailable,
+      readAvailable: sent.readAvailable,
     });
   }
   if (ctx.action !== "read") {
@@ -122,14 +100,24 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   if (ctx.dryRun) {
     return jsonResult({ to, taskId, dryRun: true });
   }
-  const response = await requestA2aPeer({
-    cfg: ctx.cfg,
-    accountId: ctx.accountId,
-    to,
-    method: "GetTask",
-    rpcParams: { id: taskId },
-    assertCurrent,
-  });
+  let response: Awaited<ReturnType<typeof requestA2aPeer>>;
+  try {
+    response = await requestA2aPeer({
+      cfg: ctx.cfg,
+      accountId: ctx.accountId,
+      to,
+      method: "GetTask",
+      rpcParams: { id: taskId, historyLength: 0 },
+      assertCurrent,
+    });
+  } catch (error) {
+    // Preserve an authority failure rather than suggesting a retry without access.
+    assertCurrent();
+    throw new Error(
+      `${error instanceof Error ? error.message : "A2A task read failed"}. Retry reading the same task ID; do not resend the task. If access is unavailable, ask an operator to reconcile.`,
+      { cause: error },
+    );
+  }
   assertCurrent();
   const task = TaskSchema.safeParse(response.result);
   if (
@@ -137,7 +125,9 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     task.data.id !== taskId ||
     (!directOperator && receipt && task.data.contextId !== receipt.contextId)
   ) {
-    throw new Error("A2A peer returned an invalid or mismatched task/context");
+    throw new Error(
+      "A2A peer returned an invalid or mismatched task/context. Do not resend the task; ask an operator to reconcile.",
+    );
   }
   const state = task.data.status.state
     .replace(/^TASK_STATE_/, "")
