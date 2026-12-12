@@ -99,6 +99,7 @@ it(
             awaitResults: true,
             code: 'const result = await MCP.liveHeapDraft7.probe({}); if (!JSON.stringify(result).includes("live_heap-validated")) throw Error("Missing MCP result"); return "MCP-RESULT-VERIFIED";',
           });
+          return undefined;
         },
       });
       await runQaGatewayFixture(
