@@ -295,6 +295,12 @@ it("publishes a digest from a utility model that answers after 15s", async () =>
 
   await advance(12_000);
   expect(completeModel).toHaveBeenCalledOnce();
+  expect(completeModel.mock.calls[0]?.[0]).toMatchObject({
+    purpose: "session-observer",
+    answerTokenBudget: 300,
+    streamParams: { temperature: 0.2 },
+    streamParamsMode: "preferred",
+  });
   await advance(15_000);
 
   expect(completeModel.mock.calls[0]?.[0].abortSignal?.aborted).toBe(false);
