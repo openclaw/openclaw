@@ -1096,8 +1096,8 @@ describe("org-scoped accountId persistence", () => {
       accountId: formatKilocodeAccountId("account-123", ""),
     });
 
-    const roundTrippedOrganization = JSON.parse(JSON.stringify(organizationCredential)) as unknown;
-    const roundTrippedPersonal = JSON.parse(JSON.stringify(personalCredential)) as unknown;
+    const roundTrippedOrganization = structuredClone(organizationCredential) as unknown;
+    const roundTrippedPersonal = structuredClone(personalCredential) as unknown;
     expectDocumentedOAuthCredential(roundTrippedOrganization as object);
     expectDocumentedOAuthCredential(roundTrippedPersonal as object);
     expect(
