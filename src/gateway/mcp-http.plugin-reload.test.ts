@@ -448,6 +448,7 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
           messageProvider: "slack",
           accountId: "default",
           currentChannelId: "user:U123",
+          currentThreadTs: "1700000000.123456",
           nativeChannelId: "D01234567",
           channelContext: { sender: { id: "U123" } },
           senderIsOwner: false,
@@ -468,7 +469,12 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
     rpc(mcp.toolCall("dm_signin_link", {}, id), ok).then((r) => r.result);
   expect(await call(2)).toMatchObject({ isError: false, content: [{ text: "sent:D01234567" }] });
   expect(sendText).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ to: "user:U123", text: "signin:D01234567", accountId: "default" }),
+    expect.objectContaining({
+      to: "user:U123",
+      text: "signin:D01234567",
+      accountId: "default",
+      threadId: "1700000000.123456",
+    }),
   );
   turnCap.revokeMessageActionTurnCapability(token);
   expect(await call(3)).toMatchObject({
