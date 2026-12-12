@@ -174,6 +174,18 @@ describe("ordinary session agent turns", () => {
       expect(
         (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
       ).toMatchObject({ ownerTransferPending: true });
+      await cron.update(
+        job.id,
+        { enabled: false },
+        {
+          operatorSource: source,
+          operatorSourceCaptured: true,
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(
+            cron.getJob(job.id)!,
+          ),
+        },
+      );
+      expect(cron.getJob(job.id)).toMatchObject({ ownerTransferPending: true });
       // The reauthorizing enable captures a fresh operator source and releases the job.
       await cron.update(
         job.id,

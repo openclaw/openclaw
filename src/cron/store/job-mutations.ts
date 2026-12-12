@@ -92,7 +92,19 @@ export function planCronJobMutation(
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
   } else {
-    const options = mutation.options;
+    const options =
+      mutation.kind === "update" &&
+      mutation.patch.enabled === false &&
+      Object.keys(mutation.patch).length === 1
+        ? {
+            ...mutation.options,
+            operatorSource: undefined,
+            operatorSourceCaptured: undefined,
+            operatorSourceExecutionRevision: undefined,
+            captured: false,
+            runtimeAuthority: undefined,
+          }
+        : mutation.options;
     const validation = { ...options, defaultAgentId, cronConfig, configuredChannels };
     let previousJob: CronStoredJob | undefined;
     let nextJob: CronStoredJob;

@@ -13,6 +13,7 @@ import { admitScheduledOccurrence } from "../../cron/execution-context-admission
 import { readScheduledSenderBit } from "../../cron/execution-context-registry.js";
 import { CronService } from "../../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronSchedule } from "../../cron/types.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
@@ -592,6 +593,7 @@ it("keeps owner-only standing within the retained scope and fences control edits
     setOpenClawIdTunnelPrincipalLookup(() => device);
     const context = createContext();
     const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     const fixture = (scopes: string[]) =>
       recoveryFixture(stateDir, profile.id, { context, openclawIdPrincipal: device, scopes });
     const broad = await fixture(["operator.admin"]);
@@ -649,7 +651,41 @@ it("keeps owner-only standing within the retained scope and fences control edits
           operatorSource: source(narrow.snapshot),
         },
       );
-      await cron.update(job.id, { enabled: false });
+      for (const [patch, client] of [
+        [{ description: "Refreshed sign-in" }, broad.client],
+        [{ enabled: false, name: job.name, payload: job.payload }, narrow.client],
+      ] as const) {
+        const storePath = path.join(stateDir, "cron", "jobs.json");
+        const stored = await loadCronStore(storePath);
+        const staleJob = expectDefined(
+          stored.jobs.find((row) => row.id === job.id),
+          "saved job",
+        );
+        const staleSource = expectDefined(staleJob.operatorSource, "saved sign-in");
+        staleJob.enabled = true;
+        staleSource.executionRevision = "retained-stale-execution";
+        await saveCronStore(storePath, stored);
+        await dispatchGatewayRequestInProcess(
+          "cron.update",
+          { id: job.id, patch: { enabled: false } },
+          { client: broad.client, context, hasCurrentClientAuthority: () => true },
+        );
+        expect((await cron.readJob(job.id))?.operatorSource).toEqual(staleSource);
+        await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(
+          /sign-in.*Automations/i,
+        );
+        await dispatchGatewayRequestInProcess(
+          "cron.update",
+          { id: job.id, patch },
+          { client, context, hasCurrentClientAuthority: () => true },
+        );
+        job = expectDefined(await cron.readJob(job.id), "saved authorization");
+        expect(job.enabled).toBe(false);
+        expect(job.operatorSource?.executionRevision).toBe(
+          resolveCronOperatorExecutionRevision(job),
+        );
+        expect(job.operatorSource?.source.snapshot.scopes).toEqual(narrow.snapshot.scopes);
+      }
       await dispatchGatewayRequestInProcess(
         "cron.update",
         { id: job.id, patch: { enabled: true } },
