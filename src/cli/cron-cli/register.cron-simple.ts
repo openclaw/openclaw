@@ -16,13 +16,14 @@ import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { parseDurationMs } from "../parse-duration.js";
 import { parseTimeoutMs } from "../parse-timeout.js";
 import { CronCliError } from "./cron-cli-error.js";
-import { findCronJobByIdOrName } from "./list-jobs.js";
+import { findCronJobByIdOrName, findCronJobByName, listCronJobsFromGateway } from "./list-jobs.js";
 import { createCronOutputCommand } from "./output-mode.js";
 import {
   enrichCronJsonWithStatus,
   exitForCronLookupMiss,
   handleCronCliError,
   parseCronIntegerOption,
+  parseCronStringOption,
   printCronJson,
   printCronShow,
   requireCronJobId,
@@ -182,6 +183,7 @@ export function registerCronSimpleCommands(cron: Command) {
       .description("Show automation run history")
       .argument("[id]", "Job id")
       .option("--id <id>", "Job id (alternative to positional argument)")
+      .option("--name <name>", "Exact job name (case-insensitive, includes disabled jobs)")
       .option("--all", "Show run history across all visible automations", false)
       .option("--run-id <runId>", "Filter by cron run id")
       .addOption(
@@ -213,16 +215,28 @@ export function registerCronSimpleCommands(cron: Command) {
               `Conflicting job ids: positional "${argId}" and --id "${flagId}".`,
             );
           }
-          if (opts.all && (idArg !== undefined || opts.id !== undefined)) {
+          const hasId = idArg !== undefined || opts.id !== undefined;
+          if (opts.all && hasId) {
             throw new CronCliError("--all cannot be combined with a job id");
           }
-          const id = opts.all
-            ? undefined
-            : requireCronJobId(argId ?? flagId, "Pass it positionally or with --id.");
+          const name = parseCronStringOption(opts.name, "--name");
+          if (name && (opts.all || hasId)) {
+            throw new CronCliError("--name cannot be combined with a job id, --id, or --all");
+          }
           const limit = parseCronIntegerOption(opts.limit ?? "50", "--limit");
           const offset = parseCronIntegerOption(opts.offset, "--offset", "non-negative");
           if (typeof opts.runId === "string" && !opts.runId.trim()) {
             throw new CronCliError("--run-id must not be blank");
+          }
+          let id: string | undefined;
+          if (name) {
+            const { jobs } = await listCronJobsFromGateway(opts, {
+              includeDisabled: true,
+              query: name,
+            });
+            id = findCronJobByName(jobs, name)?.id ?? exitForCronLookupMiss(name);
+          } else if (!opts.all) {
+            id = requireCronJobId(argId ?? flagId, "Use a positional ID, --id, --name, or --all.");
           }
           const res = await callGatewayFromCli("cron.runs", opts, {
             ...(opts.all ? { scope: "all" } : { id }),
