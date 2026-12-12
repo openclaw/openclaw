@@ -21,19 +21,22 @@ it("disambiguates channel labels in linear work and updates retained rows", asyn
     senderIds: [],
   }));
   const request = mockRpc({ "users.channelIdentity": () => ({ status: "ok", accounts }) });
-  const { context, emitHello, emitEvent } = createConnectedContext(
-    request as GatewayBrowserClient["request"],
-    { id: "alice" },
-  );
-  emitHello(gatewayHelloForMethods(["users.channelIdentity"], ["operator.sessions.read"]));
-  const { wrapper } = createSolidApplicationContextProvider(context);
+  const fixture = createConnectedContext(request as GatewayBrowserClient["request"], {
+    id: "alice",
+  });
+  fixture.emitHello(gatewayHelloForMethods(["users.channelIdentity"], ["operator.sessions.read"]));
+  const { wrapper } = createSolidApplicationContextProvider(fixture.context);
   const { container } = mountSolid(() => <ChannelAccounts />, { wrapper });
   const title = () => container.querySelector(".settings-subrows .settings-row__title");
   await waitForSolid(() => expect(title()?.textContent).toBe("Slack · 0"));
   expect(reads).toBeLessThan(10 * accounts.length);
   const retained = title();
   accounts = accounts.slice(0, 1);
-  emitEvent({ type: "event", event: "sessions.changed", payload: { reason: "profile-identity" } });
+  fixture.emitEvent({
+    type: "event",
+    event: "sessions.changed",
+    payload: { reason: "profile-identity" },
+  });
   await waitForSolid(() => expect(title()?.textContent).toBe("Slack"));
   expect(title()).toBe(retained);
 });
