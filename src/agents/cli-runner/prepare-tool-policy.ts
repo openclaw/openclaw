@@ -9,9 +9,11 @@ import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/att
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
+import { copyToolAllowlist } from "../tool-policy-shared.js";
+import { expandToolGroups } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
+import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
 /**
@@ -46,10 +48,10 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (params.cliToolAvailability !== undefined) {
       throw new Error(`CLI backend ${input.backendId} received conflicting runtime tool policies`);
     }
-    if (params.toolsAllow.some((toolName) => normalizeToolPolicyName(toolName) === "*")) {
+    if (resolveCliRuntimeToolsAllow(params.toolsAllow) === undefined) {
       params = { ...params, toolsAllow: undefined };
     } else {
-      runtimeToolsAllowPolicy = [...params.toolsAllow];
+      runtimeToolsAllowPolicy = copyToolAllowlist(params.toolsAllow);
       const fallbackOpenClawTools = expandToolGroups(params.toolsAllow);
       if (
         fallbackOpenClawTools.includes("write") &&
