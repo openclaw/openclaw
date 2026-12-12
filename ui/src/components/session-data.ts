@@ -94,7 +94,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   private stopSources: (() => void) | undefined;
   private stopRoster: (() => void) | undefined;
-  private stopChipUnread: (() => void) | undefined;
   private roster: ReturnType<typeof rosterActivityStore> | undefined;
   private renderFrame: number | undefined;
   private active = false;
@@ -162,6 +161,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       sessions.subscribeCreated((key) => this.inputs.promoteCreatedSession(key)),
       subscribeSessionDataGatewayEvents(gateway, this),
       subscribeSidebarAgentSessionCaches(agents, this, this.requestSessionDataUpdate),
+      rosterActivityStore(this.context).subscribe(this.requestSessionDataUpdate),
       agentSelection.subscribe(() => this.synchronizeSessionScope()),
       subscribeSessionCatalogBrowserEvents((event) => {
         const { detail } = event as CustomEvent<CatalogSessionContinuedDetail>;
@@ -278,14 +278,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.requestSessionDataUpdate();
       void this.scheduleSidebarSessions();
     }
-    if (this.inputs.sidebarAgentsMode === "chip") {
-      this.stopChipUnread ??= rosterActivityStore(this.context).subscribe(
-        this.requestSessionDataUpdate,
-      );
-    } else {
-      this.stopChipUnread?.();
-      this.stopChipUnread = undefined;
-    }
     this.lineage.synchronize();
     const scope = this.readPresentationScope();
     if (scope.some((value, index) => value !== this.presentationScope[index])) {
@@ -336,8 +328,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.stopSources = undefined;
     this.stopRoster?.();
     this.stopRoster = undefined;
-    this.stopChipUnread?.();
-    this.stopChipUnread = undefined;
     this.roster?.setInvolvingMe(false);
     this.roster = undefined;
     // A provider replacement releases the view while retaining its sidebar owner.
