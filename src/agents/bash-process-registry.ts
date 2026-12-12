@@ -781,13 +781,19 @@ export function listExecSessionsForCancellation(
 export function listExecSessionsForCancellation(
   includeRetainedCleanup = true,
 ): ExecSessionForCancellation[] {
-  const sessions = new Map([...activeExecSessions].map(([id, { session }]) => [id, session]));
-  for (const [id, session] of finishedSessions) {
-    sessions.set(id, session);
+  const sessions: ExecSessionForCancellation[] = [];
+  for (const [id, { session }] of activeExecSessions) {
+    const current = finishedSessions.get(id) ?? session;
+    if (includeRetainedCleanup || "output" in current) {
+      sessions.push(current);
+    }
   }
-  return includeRetainedCleanup
-    ? [...sessions.values()]
-    : [...sessions.values()].filter((session): session is ProcessSession => "output" in session);
+  for (const [id, session] of finishedSessions) {
+    if (!activeExecSessions.has(id)) {
+      sessions.push(session);
+    }
+  }
+  return sessions;
 }
 
 export async function waitForExecSession(session: ExecSessionForCancellation): Promise<void> {
