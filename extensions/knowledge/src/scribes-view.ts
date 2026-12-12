@@ -125,9 +125,14 @@ function activeMeta(snapshot: ScribeSnapshot) {
   const { status, job, result } = snapshot;
   const meta = el("span", undefined, "scribe-meta");
   const dot = el("span", undefined, "scribe-dot");
-  if (status === "failing" || status === "missing" || status === "attention") {
+  if (
+    status === "failing" ||
+    status === "missing" ||
+    status === "attention" ||
+    status === "waiting"
+  ) {
     dot.classList.add("scribe-dot-warn");
-  } else if (status !== "on") {
+  } else if (status !== "on" && status !== "importing") {
     dot.classList.add("scribe-dot-idle");
   }
   meta.append(dot);
@@ -151,9 +156,16 @@ function activeMeta(snapshot: ScribeSnapshot) {
       parts.push(t("knowledge.scribes.lastRunAt", { time: when(job.state.lastRunAtMs) }));
     }
   }
-  if (status === "failing" && job?.state.lastError) {
+  if (status === "waiting") {
+    parts.push(t("knowledge.scribes.slowReply"));
+  } else if (status === "failing" && job?.state.lastError) {
     parts.push(job.state.lastError);
-  } else if (result?.summary && status !== "starting") {
+  } else if (
+    result?.summary &&
+    status !== "starting" &&
+    status !== "stopped" &&
+    status !== "importing"
+  ) {
     parts.push(resultSummary(snapshot));
   }
   parts.forEach((part, i) => {
@@ -442,8 +454,8 @@ function detail(
   const { scribe, job, session, status } = snapshot;
   const host = ui.s.context.host;
   const { agentId, agentName, storeName } = pageNames(ui);
-  // Every automation control is an administrator's write.
   const canAdmin = host.connection.canAdmin;
+  const canControl = job ? canAdmin : host.connection.canWrite;
   const root = el("div", undefined, "scribe-detail");
   const crumb = button("", () => openScribe(ui, ""), "knowledge-quiet knowledge-crumb");
   crumb.append(icon("arrowLeft", 14), el("span", t("knowledge.page.tabs.scribes")));
@@ -459,27 +471,32 @@ function detail(
   const actions = el("span", undefined, "scribe-actions");
   const controls: HTMLButtonElement[] = [];
   // Run one control at a time, then reload the detail to show the Gateway's state.
-  const control = (
-    text: string,
-    run: () => Promise<unknown>,
-    done: string,
-    className = "knowledge-button knowledge-small",
-  ) => {
+  const control = (text: string, run: () => Promise<unknown>, done?: string) => {
     const node = button(
       text,
       () => {
         controls.forEach((other) => (other.disabled = true));
         feedback.textContent = "";
         feedback.className = "knowledge-dialog-feedback";
-        const restore = () => controls.forEach((other) => (other.disabled = !canAdmin));
+        const restore = () => controls.forEach((other) => (other.disabled = !canControl));
         run().then(
           () => {
             restore();
-            ui.announce(done);
+            if (done) {
+              ui.announce(done);
+            }
             void ui.load();
           },
           (error: unknown) => {
             restore();
+            if (snapshot.importRunId) {
+              host.ui.showToast({
+                message: t("knowledge.scribes.stopFailed"),
+                severity: "error",
+                placement: "action",
+              });
+              return;
+            }
             feedback.textContent =
               error instanceof ScribeActionError
                 ? error.message
@@ -488,10 +505,10 @@ function detail(
           },
         );
       },
-      className,
+      "knowledge-button knowledge-small",
     );
-    node.disabled = !canAdmin;
-    if (!canAdmin) {
+    node.disabled = !canControl;
+    if (job && !canAdmin) {
       node.title = needsAdmin();
     }
     controls.push(node);
@@ -568,10 +585,16 @@ function detail(
     turnOff.disabled = !canAdmin;
     actions.append(turnOff);
   }
-  if (!job && status !== "starting") {
+  const importing = status === "importing" || status === "waiting";
+  const retryImport =
+    status === "stopped" ||
+    (scribe.id === "memory" &&
+      status === "available" &&
+      Boolean(session?.lastRunId || session?.activeRunIds?.length));
+  if (!job && status !== "starting" && !importing) {
     const again = button(
       t(
-        status === "failing"
+        status === "failing" || retryImport
           ? "knowledge.scribes.startAgain"
           : `knowledge.scribes.catalog.${scribe.id}.start`,
       ),
@@ -729,9 +752,38 @@ function detail(
   } else if (job && snapshot.runMessage?.state === "differs") {
     root.append(updateNotice(ui, snapshot, job, agentId, snapshot.runMessage.current));
   }
-  root.append(
-    grid,
-    renderScribeRunHistory(snapshot, runs, host.basePath, runHistoryFailed, ui.errorText),
-  );
+  root.append(grid);
+  const runId = snapshot.importRunId;
+  if (session && runId) {
+    const stop = control(t("knowledge.scribes.stop"), async () => {
+      const result = await host.request<{ aborted: boolean }>("chat.abort", {
+        agentId,
+        sessionKey: session.key,
+        runId,
+        userInitiated: true,
+      });
+      host.ui.showToast({
+        message: result.aborted
+          ? t("knowledge.scribes.importStopped")
+          : t("knowledge.scribes.nothingStopped"),
+        severity: "info",
+        placement: "action",
+      });
+    });
+    if (status === "waiting") {
+      const notice = el("div", undefined, "knowledge-notice scribe-update");
+      const message = el("span", t("knowledge.scribes.slowReply"));
+      message.setAttribute("role", "status");
+      notice.append(message, stop);
+      root.append(notice);
+    } else {
+      actions.append(stop);
+    }
+  }
+  if (snapshot.result || (!importing && !retryImport)) {
+    root.append(
+      renderScribeRunHistory(snapshot, runs, host.basePath, runHistoryFailed, ui.errorText),
+    );
+  }
   return root;
 }

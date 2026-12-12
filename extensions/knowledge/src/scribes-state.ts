@@ -8,6 +8,7 @@ import {
   SCRIBES,
   scribeDeclarationKey,
   scribeLabel,
+  setupIdempotencyKey,
   type RunMessageCheck,
   type ScribeDefinition,
   type ScribePlugin,
@@ -16,6 +17,9 @@ import {
 export type ScribeStatus =
   | "available"
   | "starting"
+  | "importing"
+  | "waiting"
+  | "stopped"
   | "on"
   | "attention"
   | "paused"
@@ -27,6 +31,9 @@ export type ScribeStatus =
 type ScribeSession = {
   key: string;
   sessionId?: string;
+  activeRunIds?: string[];
+  lastRunId?: string;
+  startedAt?: number;
   displayName?: string;
   agentId?: string;
   archived?: boolean;
@@ -100,6 +107,7 @@ type ScribeResult = {
 export type ScribeSnapshot = {
   scribe: ScribeDefinition;
   status: ScribeStatus;
+  importRunId?: string;
   session?: ScribeSession;
   /** The automation shown: the one in the scribe's conversation, or another when none is. */
   job?: ScribeJob;
@@ -215,6 +223,51 @@ const isRunMessage = (sent: string) =>
 const lastSent = (messages: readonly unknown[]) =>
   messages.findLastIndex((message) => isRecord(message) && message.role === "user");
 
+type ScribeHistory = {
+  messages?: unknown[];
+  inFlightRun?: { runId: string; startedAt?: number };
+};
+
+function memoryImportState(
+  session: ScribeSession,
+  history: ScribeHistory | undefined,
+  hasCurrentResult: boolean,
+): Pick<ScribeSnapshot, "status" | "importRunId"> | undefined {
+  const key = setupIdempotencyKey("memory", session.key, "");
+  const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
+  if (runs?.length === 1) {
+    const [importRunId] = runs;
+    const live = history?.inFlightRun;
+    const lastMessage = history?.messages?.at(-1);
+    const at = messageTime(lastMessage);
+    const timedOut =
+      live?.runId.startsWith(key) &&
+      live.startedAt !== undefined &&
+      at !== undefined &&
+      at >= live.startedAt &&
+      isRecord(lastMessage) &&
+      lastMessage.role === "assistant" &&
+      lastMessage.stopReason === "aborted" &&
+      typeof lastMessage.errorMessage === "string" &&
+      lastMessage.errorMessage.includes("(first-event timeout)");
+    return { status: timedOut ? "waiting" : "importing", importRunId };
+  }
+  if (runs?.length) {
+    return { status: "importing" };
+  }
+  if (hasCurrentResult) {
+    return undefined;
+  }
+  const lastWasImport = session.lastRunId?.startsWith(key);
+  if (session.status === "killed" && lastWasImport) {
+    return { status: "stopped" };
+  }
+  if (session.activeRunIds?.length || lastWasImport === false) {
+    return { status: "available" };
+  }
+  return undefined;
+}
+
 /** Session run states that mean its last turn stopped before it could answer. */
 const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
 
@@ -227,7 +280,6 @@ const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeou
  *   answers its setup, and Failing when that turn stopped without an answer.
  */
 function deriveStatus(input: {
-  scribe: ScribeDefinition;
   session?: ScribeSession;
   job?: ScribeJob;
   result?: ScribeResult;
@@ -255,8 +307,6 @@ function deriveStatus(input: {
     return result?.state === "needs-attention" ? "attention" : "on";
   }
   if (!result) {
-    // No message: the start never reached the conversation (its send failed), so it can be
-    // started again there. A start turn that ended without a status line needs a new start.
     if (!setupSent) {
       return "available";
     }
@@ -355,16 +405,14 @@ async function findJobs(host: ScribeReader, agentId: string) {
   return jobs;
 }
 
-/** Recent messages of a scribe conversation; empty when the transcript can't be read. */
-async function readMessages(host: ScribeReader, session: ScribeSession, agentId: string) {
-  const history = await host
-    .request<{ messages?: unknown[] }>("chat.history", {
+function readHistory(host: ScribeReader, session: ScribeSession, agentId: string) {
+  return host
+    .request<ScribeHistory>("chat.history", {
       sessionKey: session.key,
       agentId,
       limit: 100,
     })
     .catch(() => undefined);
-  return history?.messages ?? [];
 }
 
 // When a message was written, when the transcript records it.
@@ -446,7 +494,8 @@ export async function loadScribes(
     SCRIBES.map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
-      const messages = session ? await readMessages(host, session, agentId) : [];
+      const chat = session ? await readHistory(host, session, agentId) : undefined;
+      const messages = chat?.messages ?? [];
       const { result: said, index: resultIndex } = parseScribeResult(messages);
       const sentIndex = lastSent(messages);
       // A status line older than the latest message sent answers an earlier turn.
@@ -468,9 +517,24 @@ export async function loadScribes(
           current = run.result;
         }
       }
+      let memory;
+      if (scribe.id === "memory" && session && !session.archived && !job) {
+        const at = messageTime(messages[resultIndex]);
+        const fromThisTurn =
+          at !== undefined && session.startedAt !== undefined
+            ? at >= session.startedAt
+            : sentIndex >= 0;
+        memory = memoryImportState(
+          session,
+          chat,
+          Boolean(current) && (session.status !== "killed" || fromThisTurn),
+        );
+      }
       const snapshot: ScribeSnapshot = {
         scribe,
-        status: deriveStatus({ scribe, session, job, result: current, setupSent: sentIndex >= 0 }),
+        ...(memory ?? {
+          status: deriveStatus({ session, job, result: current, setupSent: sentIndex >= 0 }),
+        }),
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });

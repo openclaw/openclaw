@@ -36,6 +36,7 @@ export function fixture(world: {
   >;
   jobs?: unknown[];
   history?: Record<string, unknown[]>;
+  inFlightRun?: { runId: string; startedAt: number };
   runs?: unknown[];
   missingTools?: string[];
   canWrite?: boolean;
@@ -64,6 +65,7 @@ export function fixture(world: {
         };
       case "chat.history":
         return {
+          inFlightRun: world.inFlightRun,
           messages:
             typeof params?.sessionKey === "string"
               ? (world.history?.[params.sessionKey] ?? [])
@@ -82,6 +84,8 @@ export function fixture(world: {
         };
       case "agents.files.list":
         return { files: [{ name: "MEMORY.md", missing: false, size: 8192 }] };
+      case "chat.abort":
+        return { ok: true, aborted: true, runIds: [params?.runId] };
       case "cron.run":
         return { ok: true, enqueued: true, runId: "run-1" };
       // A declarative add answers `{ created, job }`; an update answers the job.
@@ -119,7 +123,13 @@ export function fixture(world: {
   };
   // Tried updates are kept per Gateway, by base path: each fixture is its own Gateway.
   const basePath = `/gateway-${++gateways}`;
-  const host = { request, connection, sessions: { create, open }, basePath };
+  const host = {
+    request,
+    connection,
+    sessions: { create, open },
+    basePath,
+    ui: { showToast: vi.fn() },
+  };
   const load = vi.fn(async () => true);
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();

@@ -834,6 +834,142 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
   });
 });
 
+it.each([
+  { history: "empty", messages: [] },
+  {
+    history: "an old result",
+    messages: [{ ...statusLine("done", "One file read."), timestamp: 1000 }],
+  },
+])("keeps Memory import controls when history shows $history", async ({ messages }) => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:attempt";
+  const session = { key: "memory", displayName: label, status: "running", activeRunIds: [runId] };
+  const { render, ui } = fixture({ sessions: { [label]: session }, history: { memory: messages } });
+  ui.s.scribe = "memory";
+  const active = await render();
+  expect(active.querySelector(".scribe-status")?.textContent).toBe("Importing");
+  expect(buttonNamed(active, "Stop").disabled).toBe(false);
+  expect(buttonNamed(active, "Import…")).toBeUndefined();
+  Object.assign(session, { status: "killed", activeRunIds: [], lastRunId: runId, startedAt: 2000 });
+  expect(buttonNamed(await render(), "Start again…").disabled).toBe(false);
+});
+
+it("stops only the waiting Memory import from its notice", async () => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:attempt";
+  const session = {
+    key: "memory",
+    displayName: label,
+    status: "running",
+    activeRunIds: ["followup", runId],
+  };
+  const inFlightRun = { runId, startedAt: 1000 };
+  const timeout = {
+    role: "assistant",
+    timestamp: 2000,
+    stopReason: "aborted",
+    errorMessage: "No response (first-event timeout).",
+  };
+  const start = userText("Import from Memory");
+  const messages = [start, statusLine("done", "One file read."), start, timeout];
+  const { render, ui, calls, load, request } = fixture({
+    canAdmin: false,
+    inFlightRun,
+    sessions: { [label]: session },
+    history: { memory: messages },
+  });
+  ui.s.scribe = "memory";
+  const view = await render();
+  expect(view.textContent).toContain("The assistant didn’t reply in time.");
+  expect(view.textContent).toContain("Scribe reported: One file read.");
+  expect(buttonNamed(view, "Start again…")).toBeUndefined();
+  expect(buttonNamed(view, "Import…")).toBeUndefined();
+  const stop = buttonNamed(view, "Stop");
+  expect(stop).toBeDefined();
+  stop.click();
+  expect(calls.at(-1)).toEqual([
+    "chat.abort",
+    { agentId: "main", sessionKey: session.key, runId, userInitiated: true },
+  ]);
+  await vi.waitFor(() => expect(load).toHaveBeenCalled());
+  Object.assign(session, { status: "killed", activeRunIds: [], lastRunId: runId });
+  const stopped = await render();
+  expect(stopped.querySelector(".scribe-status")?.textContent).toBe("Stopped");
+  expect(buttonNamed(stopped, "Start again…").disabled).toBe(false);
+  messages.push(statusLine("done", "One file read."));
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.push(statusLine("failed", "Store was not writable."));
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
+  messages.splice(-2);
+  Object.assign(inFlightRun, { runId: `${runId}-retry`, startedAt: 3000 });
+  Object.assign(session, { status: "running", activeRunIds: [inFlightRun.runId] });
+  const retry = await render();
+  expect(retry.querySelector(".scribe-status")?.textContent).toBe("Importing");
+  request.mockResolvedValueOnce({ ok: true, aborted: false, runIds: [] });
+  buttonNamed(retry, "Stop").click();
+  await flush();
+  expect(ui.s.context.host.ui.showToast).toHaveBeenLastCalledWith({
+    message: "Nothing was stopped. Open the session to see what happened.",
+    severity: "info",
+    placement: "action",
+  });
+  const refusal = Promise.withResolvers<never>();
+  request.mockReturnValueOnce(refusal.promise);
+  buttonNamed(retry, "Stop").click();
+  await render();
+  refusal.reject(new Error("refused"));
+  await flush();
+  expect(ui.s.context.host.ui.showToast).toHaveBeenCalledWith({
+    message: "Couldn’t stop the import. Try again or open the session.",
+    severity: "error",
+    placement: "action",
+  });
+  Object.assign(session, { status: "running", activeRunIds: ["question"], lastRunId: undefined });
+  messages.push(statusLine("done", "One file read."), userText("What did you find?"), timeout);
+  expect((await render()).textContent).not.toContain("Waiting for a reply");
+  Object.assign(session, { status: "done", activeRunIds: [], lastRunId: "question" });
+  messages.push(statusLine("failed", "Store was not writable."));
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Failing");
+  messages.push(statusLine("done", "One file read."));
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+});
+
+it("confirms stopping an import queued behind a running question", async () => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:queued";
+  const session = {
+    key: "memory",
+    displayName: label,
+    status: "running",
+    activeRunIds: ["question", runId],
+  };
+  const { render, ui, calls } = fixture({
+    sessions: { [label]: session },
+    history: { memory: [userText("What did you find?")] },
+    inFlightRun: { runId: "question", startedAt: 1000 },
+  });
+  ui.s.scribe = "memory";
+  buttonNamed(await render(), "Stop").click();
+  expect(calls.at(-1)).toEqual(["chat.abort", expect.objectContaining({ runId })]);
+  await flush();
+  expect(ui.s.context.host.ui.showToast).toHaveBeenCalledWith({
+    message: "Import stopped.",
+    severity: "info",
+    placement: "action",
+  });
+  session.activeRunIds = ["question"];
+  const view = await render();
+  expect(view.querySelector(".scribe-status")?.textContent).toBe("Available");
+  expect(buttonNamed(view, "Stop")).toBeUndefined();
+  expect(buttonNamed(view, "Start again…").disabled).toBe(false);
+  Object.assign(session, { status: "done", activeRunIds: [], lastRunId: "question" });
+  expect(buttonNamed(await render(), "Start again…").disabled).toBe(false);
+  session.status = "failed";
+  const failedQuestion = await render();
+  expect(failedQuestion.querySelector(".scribe-status")?.textContent).toBe("Available");
+  expect(buttonNamed(failedQuestion, "Start again…").disabled).toBe(false);
+});
+
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {
   const memoryLabel = "Scribe · Learn from Memory";
   const reviewLabel = "Scribe · Knowledge Consolidation";
