@@ -532,6 +532,8 @@ export const ChatAbortParamsSchema = closedObject({
 export const ChatInjectParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  sessionId: Type.Optional(NonEmptyString),
+  expectedLifecycleRevision: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   message: NonEmptyString,
   label: Type.Optional(Type.String({ maxLength: 100 })),
 });

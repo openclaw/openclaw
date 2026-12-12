@@ -78,6 +78,7 @@ import * as gatewaySessionWorker from "../session-utils-store-worker.js";
 import { STALE_WORKER_BUILD_REASON } from "../worker-environments/admission.js";
 import { agentWaitHandler } from "./agent.js";
 import { createScopedCliClient } from "./chat-client.test-support.js";
+import { injectGatewayAssistantMessage } from "./chat-inject.js";
 import {
   createFileAttachment,
   createImageAttachment,
@@ -114,6 +115,7 @@ import {
   readChatDirectiveConfig,
   seedChatDirectiveFileTranscript,
 } from "./chat.directive-tags.test-support.js";
+import { registerChatInjectSessionFenceTests } from "./chat.inject-session-fence.suite.js";
 import { createActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
@@ -3799,19 +3801,144 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     expect(JSON.stringify(payload?.message)).not.toContain(`MEDIA:${inlineUrl}`);
   });
 
-  it("chat.inject rechecks archive state after lifecycle admission waits", async () => {
-    await createTranscriptFixture("openclaw-chat-inject-archive-race-");
-    const storePath = mockState.storePath;
+  it.each<{
+    name: string;
+    stored: string | undefined;
+    expected: string | null | undefined;
+    ok: boolean;
+    staleId?: boolean;
+    revisionOnly?: boolean;
+    physicalOnly?: boolean;
+  }>([
+    {
+      name: "matching revision",
+      stored: "revision-current",
+      expected: "revision-current",
+      ok: true,
+    },
+    {
+      name: "stale revision with the same session ID",
+      stored: "revision-current",
+      expected: "revision-old",
+      ok: false,
+    },
+    { name: "observed missing revision", stored: undefined, expected: null, ok: true },
+    { name: "missing revision after reset", stored: "revision-current", expected: null, ok: false },
+    { name: "legacy call", stored: "revision-current", expected: undefined, ok: true },
+    {
+      name: "matching physical ID",
+      stored: "revision-current",
+      expected: undefined,
+      physicalOnly: true,
+      ok: true,
+    },
+    {
+      name: "stale physical ID",
+      stored: "revision-current",
+      expected: undefined,
+      staleId: true,
+      ok: false,
+    },
+    {
+      name: "revision without physical ID",
+      stored: "revision-current",
+      expected: "revision-current",
+      revisionOnly: true,
+      ok: true,
+    },
+  ])(
+    "chat.inject fences $name",
+    async ({ stored, expected, staleId, revisionOnly, physicalOnly, ok }) => {
+      await createTranscriptFixture("openclaw-chat-inject-revision-");
+      if (stored !== undefined) {
+        await seedSqliteSessionEntry({ lifecycleRevision: stored });
+      }
+      const entry = expectDefined(readSqliteMainSessionEntry(), "fixture session");
+      expect(entry.lifecycleRevision).toBe(stored);
+      const actual = await vi.importActual<typeof import("../session-utils-store-worker.js")>(
+        "../session-utils-store-worker.js",
+      );
+      const readSession = vi
+        .spyOn(gatewaySessionWorker, "loadGatewaySessionEntryReadOnlyInWorker")
+        .mockImplementationOnce(actual.loadGatewaySessionEntryReadOnlyInWorker);
+      const { context, respond, inject } = createChatRequestFixture();
+      try {
+        await inject({
+          sessionKey: "main",
+          ...(expected !== undefined ? { expectedLifecycleRevision: expected } : {}),
+          ...(staleId
+            ? { sessionId: "old-session" }
+            : (expected !== undefined && !revisionOnly) || physicalOnly
+              ? { sessionId: entry.sessionId }
+              : {}),
+          message: "lifecycle fixture",
+        });
+        const response = lastRespondCall(respond);
+        expect(response?.[0]).toBe(ok);
+        if (ok) {
+          expect(context.broadcast).toHaveBeenCalledTimes(1);
+          expect(readTranscriptJsonLines(mockState.transcriptPath)).toHaveLength(2);
+        } else {
+          expect(response?.[2]).toMatchObject({
+            code: ErrorCodes.INVALID_REQUEST,
+            details: { reason: "session-changed" },
+          });
+          expect(context.broadcast).not.toHaveBeenCalled();
+          expect(context.nodeSendToSession).not.toHaveBeenCalled();
+          expect(readTranscriptJsonLines(mockState.transcriptPath)).toHaveLength(1);
+        }
+      } finally {
+        readSession.mockRestore();
+      }
+    },
+  );
+
+  it("chat.inject preserves the internal expectedTarget check alongside matching public fences", async () => {
+    await createTranscriptFixture("openclaw-chat-inject-internal-target-");
+    await seedSqliteSessionEntry({ lifecycleRevision: "revision-current" });
+    const entry = expectDefined(readSqliteMainSessionEntry(), "fixture session");
+    const actual = await vi.importActual<typeof import("../session-utils-store-worker.js")>(
+      "../session-utils-store-worker.js",
+    );
+    const readSession = vi
+      .spyOn(gatewaySessionWorker, "loadGatewaySessionEntryReadOnlyInWorker")
+      .mockImplementationOnce(actual.loadGatewaySessionEntryReadOnlyInWorker);
+    const { context } = createChatRequestFixture();
+    try {
+      const result = await injectGatewayAssistantMessage(context, {
+        sessionKey: "main",
+        sessionId: entry.sessionId,
+        expectedLifecycleRevision: "revision-current",
+        expectedTarget: {
+          agentId: "main",
+          storePath: mockState.storePath,
+          sessionId: "previous-session",
+          lifecycleRevision: "revision-current",
+        },
+        message: "must not enter the selected session",
+      });
+      expect(result).toMatchObject({ ok: false, error: { code: ErrorCodes.INVALID_REQUEST } });
+      expect(context.broadcast).not.toHaveBeenCalled();
+      expect(context.nodeSendToSession).not.toHaveBeenCalled();
+      expect(readTranscriptJsonLines(mockState.transcriptPath)).toHaveLength(1);
+    } finally {
+      readSession.mockRestore();
+    }
+  });
+
+  it("chat.inject rejects a reset while waiting for admission with the same session ID", async () => {
+    await createTranscriptFixture("openclaw-chat-inject-revision-race-");
+    await seedSqliteSessionEntry({ lifecycleRevision: "revision-before" });
     const mutationStarted = createDeferred();
     const releaseMutation = createDeferred();
     const sessionSelected = createDeferred();
-    const { loadGatewaySessionEntryReadOnlyInWorker } = await vi.importActual<
-      typeof import("../session-utils-store-worker.js")
-    >("../session-utils-store-worker.js");
+    const actual = await vi.importActual<typeof import("../session-utils-store-worker.js")>(
+      "../session-utils-store-worker.js",
+    );
     const readSession = vi
       .spyOn(gatewaySessionWorker, "loadGatewaySessionEntryReadOnlyInWorker")
-      .mockImplementationOnce(async (params) =>
-        loadGatewaySessionEntryReadOnlyInWorker({
+      .mockImplementationOnce((params) =>
+        actual.loadGatewaySessionEntryReadOnlyInWorker({
           ...params,
           onSelected: (target) => {
             params.onSelected?.(target);
@@ -3820,44 +3947,53 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         }),
       );
     const mutation = runSessionMutation({
-      scope: storePath,
+      scope: mockState.storePath,
       identities: ["main", mockState.sessionId],
       run: async () => {
         mutationStarted.resolve();
         await releaseMutation.promise;
-        await seedSqliteSessionEntry({ archivedAt: Date.now() });
+        await seedSqliteSessionEntry({ lifecycleRevision: "revision-after" });
       },
     });
     await mutationStarted.promise;
-    const { context, respond } = createChatRequestFixture();
-
+    const { context, respond, inject } = createChatRequestFixture();
     try {
-      const inject = expectDefined(
-        chatHandlers["chat.inject"],
-        'chatHandlers["chat.inject"] test invariant',
-      )({
-        params: { sessionKey: "main", message: "must lose the archive race" },
-        respond,
-        req: {} as never,
-        client: null as never,
-        isWebchatConnect: () => false,
-        context,
+      const pending = inject({
+        sessionKey: "main",
+        sessionId: mockState.sessionId,
+        expectedLifecycleRevision: "revision-before",
+        message: "must not enter the next lifecycle",
       });
       await withinTest(sessionSelected.promise, testSignal);
       releaseMutation.resolve();
       await mutation;
-      await inject;
-
-      const response = lastRespondCall(respond);
-      expect(response?.[0]).toBe(false);
-      expect(response?.[2]?.message).toMatch(/archived/i);
+      await pending;
+      expect(readSqliteMainSessionEntry()).toMatchObject({
+        sessionId: mockState.sessionId,
+        lifecycleRevision: "revision-after",
+      });
+      expect(lastRespondCall(respond)?.[2]).toMatchObject({
+        code: ErrorCodes.INVALID_REQUEST,
+        details: { reason: "session-changed" },
+      });
+      expect(lastRespondCall(respond)?.[0]).toBe(false);
       expect(context.broadcast).not.toHaveBeenCalled();
+      expect(context.nodeSendToSession).not.toHaveBeenCalled();
       expect(readTranscriptJsonLines(mockState.transcriptPath)).toHaveLength(1);
     } finally {
       releaseMutation.resolve();
       await mutation;
       readSession.mockRestore();
     }
+  });
+
+  registerChatInjectSessionFenceTests({
+    mockState,
+    createTranscriptFixture,
+    createChatRequestFixture,
+    readTranscriptJsonLines,
+    seedSqliteSessionEntry,
+    signal: () => testSignal,
   });
 
   it.each([
