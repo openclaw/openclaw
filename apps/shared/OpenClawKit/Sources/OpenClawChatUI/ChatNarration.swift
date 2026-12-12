@@ -147,9 +147,17 @@ extension OpenClawChatViewModel {
     func updateCLIAssistantText(_ text: String, runID: String) {
         let prior = self.cliAssistantStream
         let prefix = prior?.runID == runID ? prior?.sealedPrefix ?? "" : ""
-        let sealed = text.hasPrefix(prefix) ? prefix : ""
-        self.cliAssistantStream = (runID, text, sealed)
-        let suffix = sealed.isEmpty ? text : String(text.dropFirst(sealed.count).drop(while: { $0.isNewline }))
+        let remaining: Substring? = if prefix.isEmpty {
+            nil
+        } else if text.utf8.starts(with: prefix.utf8),
+                  let end = String.Index(text.utf8.index(text.startIndex, offsetBy: prefix.utf8.count), within: text)
+        {
+            text[end...]
+        } else {
+            text.hasPrefix(prefix) ? text.dropFirst(prefix.count) : nil
+        }
+        self.cliAssistantStream = (runID, text, remaining == nil ? "" : prefix)
+        let suffix = remaining.map { String($0.drop(while: \.isNewline)) } ?? text
         self.updateStreamingAssistantText(suffix.isEmpty ? nil : suffix, runID: runID)
     }
 
