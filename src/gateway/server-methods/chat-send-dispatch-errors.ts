@@ -18,6 +18,10 @@ import {
   readAgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
+import {
+  recordFailedSessionInput,
+  type SessionPendingInputReceipt,
+} from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { ProjectCloneError } from "../../projects/project-clone-runtime.js";
@@ -200,9 +204,48 @@ type ChatSendJobAdmission = Pick<
 > &
   Partial<Pick<AdmittedChatSend, "initialSessionEntry" | "recordFailureNotice">>;
 
+function captureChatFailureGuard(
+  admission: ChatSendJobAdmission,
+  runId: string,
+  context: GatewayRequestContext,
+) {
+  const isSourceCurrent = captureChatAbortRegistrationGuard([
+    { runId, entry: admission.activeRunAbort.entry },
+  ]);
+  const assertCommitAllowed = () => {
+    if (!isSourceCurrent()) {
+      throw new Error("Chat input was replaced before its failure could be persisted");
+    }
+  };
+  const recordInputFailure = async (
+    recorder: Partial<Pick<UserTurnTranscriptRecorder, "getAdmissionReceipt">>,
+    pendingInput?: SessionPendingInputReceipt,
+  ) => {
+    const input = recorder.getAdmissionReceipt?.() ?? pendingInput;
+    if (!input) {
+      return;
+    }
+    try {
+      await recordFailedSessionInput(
+        input,
+        runId,
+        admission.lifecycleGeneration,
+        assertCommitAllowed,
+      );
+    } catch (error) {
+      context.logGateway.warn(`Failed to record chat input failure: ${formatForLog(error)}`);
+    }
+  };
+  return { isSourceCurrent, assertCommitAllowed, recordInputFailure };
+}
+
 export async function handleChatSendSetupError(params: {
   cacheResult?: boolean;
-  committedInput?: { sessionId: string; lifecycleRevision?: string };
+  committedInput?: {
+    sessionId: string;
+    lifecycleRevision?: string;
+    recorder: Pick<UserTurnTranscriptRecorder, "getAdmissionReceipt">;
+  };
   admission: ChatSendJobAdmission;
   context: GatewayRequestContext;
   error: unknown;
@@ -238,14 +281,18 @@ export async function handleChatSendSetupError(params: {
     getAgentRunContext(clientRunId)?.projectSessionLifecycle !== false
   ) {
     const endedAt = Date.now();
+    const { recorder, ...writer } = params.committedInput;
+    const guard = captureChatFailureGuard(params.admission, clientRunId, params.context);
+    await guard.recordInputFailure(recorder);
     try {
       await persistGatewaySessionLifecycleEvent({
         sessionKey,
         agentId,
-        expectedWriter: { runId: clientRunId, ...params.committedInput },
+        expectedWriter: { runId: clientRunId, ...writer },
+        assertCommitAllowed: guard.assertCommitAllowed,
         event: {
           runId: clientRunId,
-          sessionId: params.committedInput.sessionId,
+          sessionId: writer.sessionId,
           lifecycleGeneration,
           ts: endedAt,
           data: {
@@ -316,6 +363,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
   isReplyDispatchRun?: () => boolean;
   injectionDisposition?: ReturnType<typeof createChatSendInjectionDisposition>;
   persistUserTurnTranscript: () => Promise<unknown>;
+  pendingInput?: SessionPendingInputReceipt;
   session: Pick<
     PreparedChatSendSession,
     "agentId" | "cfg" | "clientRunId" | "now" | "rawSessionKey" | "sessionKey" | "storePath"
@@ -328,7 +376,8 @@ export function createChatSendDispatchErrorLifecycle(params: {
     | "getPendingInputMessage"
     | "isPendingInputConsumed"
     | "relinquishPendingInput"
-  >;
+  > &
+    Partial<Pick<UserTurnTranscriptRecorder, "getAdmissionReceipt">>;
 }) {
   const {
     admission,
@@ -340,9 +389,11 @@ export function createChatSendDispatchErrorLifecycle(params: {
   } = params;
   const { activeRunAbort, cleanupAdmittedRun, lifecycleGeneration } = admission;
   const { agentId, clientRunId, now, sessionKey } = session;
-  const isSourceCurrent = captureChatAbortRegistrationGuard([
-    { runId: clientRunId, entry: activeRunAbort.entry },
-  ]);
+  const { isSourceCurrent, assertCommitAllowed, recordInputFailure } = captureChatFailureGuard(
+    admission,
+    clientRunId,
+    context,
+  );
   const captureJobSession = () =>
     captureAgentJobSession({
       ...getRpcSourceIdentity(activeRunAbort.entry),
@@ -399,6 +450,12 @@ export function createChatSendDispatchErrorLifecycle(params: {
           ...error,
         });
       }
+    }
+  };
+
+  const recordCommittedFailure = async () => {
+    if (!suppressLifecycle) {
+      await recordInputFailure(userTurnRecorder, params.pendingInput);
     }
   };
 
@@ -508,13 +565,14 @@ export function createChatSendDispatchErrorLifecycle(params: {
       params.isReplyDispatchRun?.() ||
       activeRunAbort.entry.adapter.chatErrorDispatchOwned === true
     ) {
-      // Native lifecycle owns its replay result; dispatched runtimes leave
-      // failure projection to this owner, including transcript-write failures.
+      const restart = terminationFields.stopReason === "restart";
+      if (agentTerminalOwnedAtDispatchReject && !restart && !terminationFields.aborted) {
+        await recordCommittedFailure();
+      }
       const publish = () => {
         if (!isSourceCurrent()) {
           return;
         }
-        const restart = terminationFields.stopReason === "restart";
         const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, err, { message: errorMessage });
         setGatewayDedupeEntry({
           dedupe: context.dedupe,
@@ -551,6 +609,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
   };
 
   const persistLifecycleError = async (dispatchError: PendingDispatchLifecycleError) => {
+    if (!dispatchError.terminationFields.aborted) {
+      await recordCommittedFailure();
+    }
     try {
       let failureNoticeRecorded = false;
       // A yielded source can still hold its own controller claim. The
@@ -564,11 +625,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           sessionId: dispatchError.sessionId,
           lifecycleRevision: dispatchError.lifecycleRevision,
         },
-        assertCommitAllowed: () => {
-          if (!isSourceCurrent()) {
-            throw new Error("Chat input was replaced before its failure could be persisted");
-          }
-        },
+        assertCommitAllowed,
         recordFailureNotice: dispatchError.recordFailureNotice,
         onFailureNoticeRecorded: () => {
           failureNoticeRecorded = true;
@@ -636,8 +693,11 @@ export function createChatSendDispatchErrorLifecycle(params: {
     notice?: string;
     recordFailureNotice?: false;
   }) => {
-    if (suppressLifecycle || params.isAgentRunStarted()) {
+    if (suppressLifecycle) {
       return;
+    }
+    if (params.isAgentRunStarted()) {
+      return recordCommittedFailure();
     }
     await persistLifecycleError({
       allowUnstartedFailure: true,
@@ -733,6 +793,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
     classifyFailure,
     finalize,
     handleError,
+    recordCommittedFailure,
     recordUnstartedFailure,
     settleTerminalPersistence,
   };

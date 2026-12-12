@@ -192,6 +192,7 @@ export async function installScheduledTask(
   let recovery: ScheduledTaskFileRecovery | undefined;
   const warn = args.warn ?? ((message: string) => args.stdout.write(`${message}\n`));
   let activationAttempted = false;
+  let restoreStartup: (() => Promise<void>) | undefined;
   const install = async () => {
     const installedCommand = await readScheduledTaskCommand(args.env).catch(() => null);
     const fallbackEnv = resolveScheduledTaskActivationEnv(args.env, installedCommand?.environment);
@@ -310,6 +311,9 @@ export async function installScheduledTask(
     const { stdout, definitionTransaction } = args;
     const { scriptPath, taskLaunchPath, taskDescription: description } = staged;
     const registration = restoreTask;
+    const takeoverRuntime = startupRuntime
+      ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+      : null;
     const activation = await (async (): Promise<ScheduledTaskActivation | "startup-fallback"> => {
       const taskDescription = description ?? "OpenClaw Gateway";
       const taskName = resolveTaskName(activationEnv);
@@ -432,12 +436,7 @@ export async function installScheduledTask(
         }
 
         async function activateLoginItem(startupEntryPath: string): Promise<"startup-fallback"> {
-          // Reinstalling a login item replaces its supervisor, not just its serving child.
-          // Match the old command: the launcher on disk already names the new port.
-          const previous =
-            startupEntryInstalled && registration && !registration.registered
-              ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
-              : null;
+          const previous = registration && !registration.registered ? takeoverRuntime : null;
           if (previous?.pid) {
             await registration?.assertCurrent();
             await terminateGatewayProcessTree(previous.pid, args.assertCurrent);
@@ -467,6 +466,14 @@ export async function installScheduledTask(
       await registration?.recordRegistration();
       await definitionTransaction?.beforeWrite();
       assertGatewayServiceUpdateCurrent();
+      if (registration && !registration.registered && takeoverRuntime?.pid) {
+        restoreStartup = async () => {
+          const current = await resolveControllableFallbackRuntime(fallbackEnv, installedCommand);
+          if (current.status === "stopped") {
+            await launchFallbackTaskScript(fallbackEnv, installedCommand);
+          }
+        };
+      }
       activationAttempted = true;
       const taskActivation = await runScheduledTaskOrThrow({
         taskName,
@@ -499,36 +506,15 @@ export async function installScheduledTask(
     if (activation !== "scheduled-task") {
       return { scriptPath: staged.scriptPath };
     }
-    // Re-probe the captured command so a config-reload fallback is not hidden by the staged script.
-    const takeoverRuntime =
-      startupRuntime?.status === "stopped"
-        ? await resolveFallbackRuntime(fallbackEnv, installedCommand, "control").catch(
-            () => startupRuntime,
-          )
-        : startupRuntime;
     if (takeoverRuntime?.status === "running" && takeoverRuntime.pid) {
       // The old launcher can still own the listener; terminate it and prove the replacement.
       await terminateGatewayProcessTree(takeoverRuntime.pid);
-      let scheduledTaskRunAccepted = false;
-      try {
-        // Re-reading ownership now would inspect the replacement command, not the captured fallback.
-        await restartRegisteredScheduledTask({
-          env: activationEnv,
-          beforeMutation: args.beforeMutation,
-          stdout: args.stdout,
-          mode: { kind: "fallback-takeover" },
-          onRunMutation: () => {
-            scheduledTaskRunAccepted = true;
-          },
-        });
-      } catch (err) {
-        // An accepted /Run can still start later. Replacing it with a detached Gateway
-        // would defeat Scheduler's single-instance policy and create a duplicate listener.
-        if (!scheduledTaskRunAccepted) {
-          await launchFallbackTaskScript(fallbackEnv, installedCommand);
-        }
-        throw err;
-      }
+      await restartRegisteredScheduledTask({
+        env: activationEnv,
+        beforeMutation: args.beforeMutation,
+        stdout: args.stdout,
+        mode: { kind: "fallback-takeover" },
+      });
     } else if (
       takeoverRuntime?.status === "stopped" &&
       (await waitForScheduledTaskRunningEvidence(activationEnv))
@@ -556,6 +542,9 @@ export async function installScheduledTask(
     });
     if (hookFailure) {
       throw hookFailure.error;
+    }
+    if (restored) {
+      await restoreStartup?.();
     }
     return restored;
   }).catch((error: unknown) => {
