@@ -4057,20 +4057,25 @@ prepare_stopped_git_gateway() {
     elif [[ "$changes" == dirty ]]; then
         selection=dirty
     else
-        local receipt
-        mktempfile receipt
-        if ! "$node" "$owner/dist/entry.js" update --sha "$revision" --no-restart --yes --json >"$receipt" ||
-            ! "$node" -e '
-                const fs = require("node:fs");
-                const [revision, file] = process.argv.slice(1);
-                const run = JSON.parse(fs.readFileSync(0, "utf8"));
-                const trial = fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
-                const pending = trial?.phase === "pending" && run.runId && trial.runId === run.runId &&
-                    run.status === "running" && run.phase === "activating" && trial.buildId && trial.buildId === run.after?.buildId;
-                const current = (!trial || trial.phase === "committed" || trial.phase === "rolled-back") &&
-                    run.reason === "already-current" && run.before?.sha === revision;
-                if (run.target?.sha !== revision || !(pending || current)) process.exit(1);
-            ' "$revision" "${owner%/releases/*}/releases/.trial" < "$receipt"; then
+        if ! "$node" -e '
+            const fs = require("node:fs"), path = require("node:path");
+            const [owner, revision, prefix] = process.argv.slice(1);
+            const read = file => fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
+            const build = root => read(path.join(root, "dist/build-info.json"));
+            const selected = build(owner)?.commit;
+            function matches() {
+                const trial = read(path.join(prefix, "releases/.trial"));
+                if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") return selected === revision;
+                if (trial.phase !== "pending" || !trial.buildId || !trial.target) return false;
+                const next = build(path.resolve(prefix, trial.target));
+                return next?.commit === revision && next.buildId === trial.buildId;
+            }
+            if (matches()) process.exit(0);
+            if (!selected || revision.startsWith(selected)) process.exit(1);
+            const run = require("node:child_process").spawnSync(process.execPath,
+                [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"], {stdio:"inherit"});
+            if (run.status !== 0 || !matches()) process.exit(1);
+        ' "$owner" "$revision" "${owner%/releases/*}"; then
             ui_error "The installed updater could not confirm this Git revision. Run openclaw update status before retrying."
             return 1
         fi
