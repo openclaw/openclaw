@@ -182,24 +182,98 @@ describe("Windows process start identity", () => {
       },
     );
 
+    const shellPath = "D:\\Native\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    const wmicPath = "D:\\Native\\System32\\wbem\\wmic.exe";
     it.each([
-      ["exhausted budget", 1000, 1000, null, [1000]],
-      ["remaining budget", 600, 1000, expectedTime, [1000, 400]],
-      ["default fallback", 5000, undefined, expectedTime, [5000, 5000]],
-      ["unavailable creation time", 0, 1000, null, [1000, 1000]],
-    ] as const)("handles %s", (_name, elapsed, timeout, expected, budgets) => {
+      {
+        name: "exhausted budget",
+        elapsed: 1000,
+        timeout: 1000,
+        answers: false,
+        expected: null,
+        budgets: [1000],
+        commands: [shellPath],
+      },
+      {
+        name: "remaining budget",
+        elapsed: 600,
+        timeout: 1000,
+        answers: true,
+        expected: expectedTime,
+        budgets: [1000, 400],
+        commands: [shellPath, shellPath],
+      },
+      {
+        name: "default fallback",
+        elapsed: 5000,
+        timeout: undefined,
+        answers: true,
+        expected: expectedTime,
+        budgets: [5000, 5000],
+        commands: [shellPath, shellPath],
+      },
+      {
+        name: "unavailable creation time",
+        elapsed: 0,
+        timeout: 1000,
+        answers: false,
+        expected: null,
+        budgets: [1000, 1000, 1000],
+        commands: [shellPath, shellPath, wmicPath],
+      },
+    ])("handles $name", ({ elapsed, timeout, answers, expected, budgets, commands }) => {
       failAfter(elapsed);
-      spawn.mockReturnValueOnce(
-        expected === null ? { status: 1, stdout: Buffer.alloc(0) } : creationDate,
-      );
+      spawn.mockReturnValueOnce(answers ? creationDate : { status: 1, stdout: Buffer.alloc(0) });
+      // Every later attempt answers nothing, so the chain runs to its end.
+      spawn.mockReturnValue({ status: 1, stdout: Buffer.alloc(0) });
       expect(readWindowsProcessStartTimeSync(123, timeout, { SystemRoot: "D:\\Native" })).toBe(
         expected,
       );
       expect(spawn.mock.calls.map((call) => call[2].timeout)).toEqual(budgets);
-      expect(spawn.mock.calls.map((call) => call[0])).toEqual([
-        "D:\\Native\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-        ...budgets.slice(1).map(() => "D:\\Native\\System32\\wbem\\wmic.exe"),
-      ]);
+      expect(spawn.mock.calls.map((call) => call[0])).toEqual(commands);
+    });
+
+    it("reads the creation time of a process whose handle this account cannot open", () => {
+      // A reused PID normally belongs to another account (here a SYSTEM service).
+      // Process.StartTime then fails, and WMIC is gone on current Windows builds,
+      // so Win32_Process.CreationDate is the only readable identity left.
+      identity.mockImplementation(() => {
+        throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
+      });
+      spawn
+        .mockReturnValueOnce({ status: 1, stdout: "" })
+        .mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.404Z" });
+
+      expect(readWindowsProcessStartTimeSync(6888, 5000)).toBe(
+        Date.parse("2026-11-27T15:12:01.404Z"),
+      );
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(spawn.mock.calls[1]?.[1]?.join(" ")).toContain(
+        "Get-CimInstance Win32_Process -Filter 'ProcessId=6888'",
+      );
+    });
+
+    it("serializes the Win32_Process creation time on an invariant calendar", () => {
+      // "yyyy" is a culture pattern, not a fixed year: under th-TH the same instant
+      // renders as 2569 and Date.parse() lands 543 years away, so a live owner whose
+      // saved timestamp came from the native or round-trip path would read as dead.
+      identity.mockImplementation(() => {
+        throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
+      });
+      spawn.mockReturnValueOnce({ status: 1, stdout: "" });
+      spawn.mockReturnValueOnce({ status: 1, stdout: "" });
+      spawn.mockReturnValue({ status: 1, stdout: Buffer.alloc(0) });
+
+      expect(readWindowsProcessStartTimeSync(6888, 5000)).toBeNull();
+      const cimCommand = spawn.mock.calls[1]?.[1]?.join(" ") ?? "";
+      expect(cimCommand).toContain('ToString("o"');
+      expect(cimCommand).toContain("InvariantCulture");
+      expect(cimCommand).not.toContain("HH:mm:ss.fffK");
+    });
+
+    it("keeps a reused PID provable when the Win32_Process query rejects the PID", () => {
+      spawn.mockReturnValue({ status: 1, stdout: "" });
+      expect(readWindowsProcessStartTimeSync(6888, 5000)).toBeNull();
     });
   });
 

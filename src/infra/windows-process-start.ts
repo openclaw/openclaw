@@ -141,6 +141,35 @@ export function readWindowsProcessStartTimeSync(
       return startTime;
     }
   }
+  const cimBudgetMs = Math.ceil(deadline - performance.now());
+  if (cimBudgetMs > 0) {
+    // A reused PID normally belongs to another account — a SYSTEM service — and
+    // `Process.StartTime` needs a handle this account cannot open (access denied),
+    // which used to leave the lease owner unverifiable and block every start.
+    // Win32_Process reports the same kernel creation time through the CIM provider,
+    // which stays readable without that handle.
+    const cim = spawnSync(
+      windowsPowerShellPath(env),
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$process = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction SilentlyContinue; if ($process -ne $null) { [Console]::Out.Write($process.CreationDate.ToUniversalTime().ToString("o", [System.Globalization.CultureInfo]::InvariantCulture)) }`,
+      ],
+      {
+        encoding: "utf8",
+        env: resolveDiagnosticProcessEnv(env, "win32"),
+        timeout: Math.min(cimBudgetMs, DEFAULT_TIMEOUT_MS),
+        windowsHide: true,
+      },
+    );
+    if (!cim.error && cim.status === 0) {
+      const startTime = parseWindowsProcessStartTime(cim.stdout);
+      if (startTime !== null) {
+        return startTime;
+      }
+    }
+  }
   const remainingMs = Math.ceil(deadline - performance.now());
   if (remainingMs <= 0) {
     return null;
