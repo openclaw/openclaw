@@ -197,8 +197,9 @@ export async function prepareCliSessionHistoryInput(
     params.prompt,
     "</next_user_message>",
   ].join("\n");
-  const media = images.map((image, i) => ({
-    ...image,
+  const media = images.map(({ kind, url }, i) => ({
+    kind,
+    url,
     hydrationSuppressed: i < images.length - MAX_CLI_FORK_IMAGES,
   }));
   const historyImages = media.some((image) => !image.hydrationSuppressed)

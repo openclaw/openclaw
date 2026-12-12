@@ -1642,6 +1642,7 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
     }
+    const historyToolAvailable = promptTools.some((tool) => tool.name === "sessions_history");
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
           history: sessionPromptContext,
@@ -1651,7 +1652,7 @@ async function prepareCliRunContextWithinReadFence(
             resolveMaxActiveTranscriptBytes(runConfig),
           ),
           sessionKey: params.sessionKey,
-          historyToolAvailable: promptTools.some((tool) => tool.name === "sessions_history"),
+          historyToolAvailable,
           workspaceDir,
           config: runConfig,
           abortSignal: params.abortSignal,
@@ -1769,6 +1770,7 @@ async function prepareCliRunContextWithinReadFence(
       normalizedModel,
       providerThinkingLevel,
       contextWindowInfo,
+      historyToolAvailable,
       systemPrompt,
       systemPromptReport,
       cliMcpCatalog: cliMcpSchemaHash

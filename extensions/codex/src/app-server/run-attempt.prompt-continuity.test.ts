@@ -6,6 +6,7 @@ import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtim
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { appendSessionTranscriptMessagesByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, vi } from "vitest";
+import { turnStartResult } from "./codex-app-server.test-fixtures.js";
 import {
   assistantMessage,
   createParams,
@@ -189,7 +190,11 @@ describe("Codex resumed-thread delta", () => {
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
     const params = createParams(sessionFile, workspaceDir);
-    await writeExistingBinding(sessionFile, workspaceDir, { dynamicToolsFingerprint: "[]" });
+    // Transcript rows never postdate the run that acknowledges them.
+    await writeExistingBinding(sessionFile, workspaceDir, {
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(Date.now() - 60_000).toISOString(),
+    });
     const watermark = (await readCodexAppServerBinding(sessionFile))?.historyCoveredThrough ?? "";
     const coveredThrough = Date.parse(watermark);
     const session = openFileBackedSessionManagerForTest(sessionFile, { sessionId: "session-1" });
@@ -262,11 +267,17 @@ describe("Codex resumed-thread delta", () => {
 
   it("delivers a pointer-only delta and covers the turns it names", async () => {
     const { sessionFile, params, prepareBoundedSeed, deltaAssistant } = await resumeWithDelta();
-    // No missed history fits the allowance: the host returns only its pointer.
-    prepareBoundedSeed.mockResolvedValue([
-      userMessage("[OpenClaw context handoff] POINTER_ONLY_DELTA", 0),
-    ]);
-    const harness = createResumeHarness();
+    // No missed history fits the allowance: the host returns only its pointer, and only for
+    // turns after the watermark.
+    prepareBoundedSeed.mockImplementation(async (request) =>
+      Date.parse(request.historyCoveredThrough ?? "") < deltaAssistant.timestamp
+        ? [userMessage("[OpenClaw context handoff] POINTER_ONLY_DELTA", 0)]
+        : [],
+    );
+    let turns = 0;
+    const harness = createResumeHarness("thread-existing", async (method) =>
+      method === "turn/start" ? turnStartResult(`turn-${++turns}`) : undefined,
+    );
 
     const run = runCodexAppServerAttempt(params);
     await harness.waitForMethod("turn/start");
@@ -279,5 +290,22 @@ describe("Codex resumed-thread delta", () => {
     );
     expect(injected).toContain("POINTER_ONLY_DELTA");
     expect(binding?.historyCoveredThrough).toBe(new Date(deltaAssistant.timestamp).toISOString());
+
+    // The named turns stay in the transcript for lookup; the next turn does not inject again.
+    const before = harness.requests.length;
+    const nextParams = createParams(params.sessionFile, params.workspaceDir, {
+      runId: "run-2",
+      prompt: "and now?",
+    });
+    nextParams.hostCapabilities = params.hostCapabilities;
+    nextParams.contextTokenBudget = params.contextTokenBudget;
+    nextParams.sessionTarget = params.sessionTarget;
+    const second = runCodexAppServerAttempt(nextParams);
+    await second.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-existing", turnId: "turn-2" });
+    await second;
+    expect(
+      harness.requests.slice(before).filter((request) => request.method === "thread/inject_items"),
+    ).toEqual([]);
   });
 });

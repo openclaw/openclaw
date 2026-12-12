@@ -1,8 +1,10 @@
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
+import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 
-/** Hard ceiling for every handoff: fresh native thread or fresh CLI session. */
-const HANDOFF_CEILING_BYTES = 256_000;
+/** Hard ceiling for every handoff: direct switch, fresh native thread or fresh CLI session. */
+const HANDOFF_CEILING_BYTES = 64_000;
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
 const HANDOFF_WINDOW_SHARE = 0.08;
 /** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
@@ -58,10 +60,24 @@ function historyText(content: unknown): string {
     .trim();
 }
 
+function messageRoute(message: AgentMessage): string | undefined {
+  return message.role === "assistant" &&
+    message.provider &&
+    message.model &&
+    !isTranscriptArtifactProvider(message.provider)
+    ? `${message.provider}/${message.model}`
+    : undefined;
+}
+
 /** The model that wrote the newest assistant reply, as `provider/model`. */
 export function previousHandoffModel(messages: readonly AgentMessage[]): string | undefined {
-  const last = messages.findLast((message) => message.role === "assistant");
-  return last?.provider && last.model ? `${last.provider}/${last.model}` : undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const route = messageRoute(messages[index]!);
+    if (route) {
+      return route;
+    }
+  }
+  return undefined;
 }
 
 // Room for the role and sender label and separators a native renderer adds per message.
@@ -183,39 +199,52 @@ export function selectHandoff<T>(input: {
   const priorIds = input.priorOmittedIds ?? [];
   const total = priorOmitted + items.length + (summary ? 1 : 0);
   const pointerBytes = input.pointerBytes ?? ((text: string) => Buffer.byteLength(text) + 1);
-  // The widest pointer: nothing included, newest ids listed.
+  // The widest pointer: nothing included, newest ids listed. An allowance it does not fit
+  // gets the pointer without ids.
   const allIds = [...priorIds, ...items.flatMap((item) => item.id ?? [])];
-  const reserve = pointerBytes(
-    renderPointer(pointer, 0, total, allIds.slice(-MAX_POINTER_IDS), Boolean(summary)),
-  );
-  let bytes = input.maxBytes - reserve;
-  const take = (item: HandoffItem<T> | undefined) => {
-    if (!item || item.bytes > bytes) {
+  const widest = (ids: readonly string[]) =>
+    pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary)));
+  const idLimit = widest(allIds.slice(-MAX_POINTER_IDS)) <= input.maxBytes ? MAX_POINTER_IDS : 0;
+  let bytes = input.maxBytes - widest(idLimit ? allIds.slice(-idLimit) : []);
+  const take = (size: number) => {
+    if (size > bytes) {
       return false;
     }
-    bytes -= item.bytes;
+    bytes -= size;
     return true;
   };
-  const keepSummary = take(summary);
-  const selected = new Set<number>();
+  const keepSummary = summary !== undefined && take(summary.bytes);
+  // Selection units: a tool result never leaves the call before it.
+  const units: number[][] = [];
+  items.forEach((item, index) => {
+    if (item.role === "toolResult" && units.length) {
+      units.at(-1)!.push(index);
+    } else {
+      units.push([index]);
+    }
+  });
+  const unitBytes = (unit: number[]) => unit.reduce((sum, index) => sum + items[index]!.bytes, 0);
+  const roleOf = (unit: number[]) => items[unit[0]!]!.role;
+  const chosen = new Set<number>();
   const pins = [
-    pointer.resumed ? -1 : items.findIndex((item) => item.role === "user"),
-    items.findLastIndex((item) => item.role === "user"),
-    items.findLastIndex((item) => item.role === "assistant"),
+    pointer.resumed ? -1 : units.findIndex((unit) => roleOf(unit) === "user"),
+    units.findLastIndex((unit) => roleOf(unit) === "user"),
+    units.findLastIndex((unit) => roleOf(unit) === "assistant"),
   ];
   for (const index of pins) {
-    if (index >= 0 && !selected.has(index) && take(items[index])) {
-      selected.add(index);
+    if (index >= 0 && !chosen.has(index) && take(unitBytes(units[index]!))) {
+      chosen.add(index);
     }
   }
-  for (let index = items.length - 1; index >= 0; index--) {
-    if (!selected.has(index)) {
-      if (!take(items[index])) {
+  for (let index = units.length - 1; index >= 0; index--) {
+    if (!chosen.has(index)) {
+      if (!take(unitBytes(units[index]!))) {
         break;
       }
-      selected.add(index);
+      chosen.add(index);
     }
   }
+  const selected = new Set([...chosen].flatMap((index) => units[index]!));
   const values = [
     ...(keepSummary && summary ? [summary.value] : []),
     ...items.filter((_, index) => selected.has(index)).map((item) => item.value),
@@ -235,8 +264,156 @@ export function selectHandoff<T>(input: {
             pointer,
             values.length,
             total,
-            pointer.historyTool ? omittedIds.slice(-MAX_POINTER_IDS) : [],
+            pointer.historyTool && idLimit ? omittedIds.slice(-idLimit) : [],
             Boolean(summary && !keepSummary),
           ),
+  };
+}
+
+/**
+ * Replayed size of one message on a direct provider request. Unlike `handoffMessageBytes`,
+ * thinking and images are sent again, so they count.
+ */
+function replayMessageBytes(message: AgentMessage): number {
+  const content = Reflect.get(message, "content");
+  const images = Array.isArray(content)
+    ? content.filter((part) => part && typeof part === "object" && part.type === "image").length
+    : 0;
+  const thinking = Array.isArray(content)
+    ? content.reduce(
+        (sum, part) =>
+          sum +
+          (part && typeof part === "object" && part.type === "thinking"
+            ? Buffer.byteLength(String(Reflect.get(part, "thinking") ?? ""))
+            : 0),
+        0,
+      )
+    : 0;
+  return handoffMessageBytes(message) + thinking + images * IMAGE_BLOCK_TOKENS * 4;
+}
+
+type ReplayTurn = { start: number; end: number; route?: string; bytes: number };
+
+/**
+ * Bounded read-only view of replayed history for a direct provider request after a model
+ * switch, explicit or automatic fallback alike. A pure function of the transcript: every
+ * later turn on the same route rebuilds the same prefix, so nothing is stored and the
+ * canonical transcript is never compacted.
+ *
+ * Turns start at a user message that follows a non-user row; a turn's route is its last
+ * model-written reply, and a turn without one inherits the previous route. The pending turn
+ * (from `pendingStart`, the same boundary the next turn sees as a turn start) is never
+ * selected from. The anchor is where this route's run began, or where its previous run
+ * began when the turns it missed since fit the cap (a warm return reuses its prefix).
+ * History before the anchor that fits the cap is replayed whole; otherwise it becomes the
+ * pointer plus `selectHandoff` over whole turn groups, so tool pairs never split.
+ */
+export function selectSwitchView(params: {
+  /** Sanitized replay history, oldest first; may end with the pending turn. */
+  messages: readonly AgentMessage[];
+  /** First row of the pending turn, or `messages.length` when it is not in history yet. */
+  pendingStart: number;
+  /** `provider/model` of this request. */
+  route: string;
+  maxBytes: number;
+  /** Read only when a view is produced. */
+  pointer: () => Omit<HandoffPointer, "previousModel" | "resumed">;
+  /** Transcript entry id of a message, for the pointer's lookup ids; read only for a view. */
+  entryId: (message: AgentMessage) => string | undefined;
+}): { messages: AgentMessage[]; omitted: number; switched: boolean } | undefined {
+  const { messages, route, maxBytes } = params;
+  const hasSummary = messages[0]?.role === "compactionSummary";
+  const first = hasSummary ? 1 : 0;
+  let pendingStart = params.pendingStart;
+  while (pendingStart > first && messages[pendingStart - 1]?.role === "user") {
+    pendingStart--;
+  }
+  const turns: ReplayTurn[] = [];
+  for (let index = first; index < pendingStart; index++) {
+    const message = messages[index]!;
+    const opens =
+      !turns.length || (message.role === "user" && messages[index - 1]?.role !== "user");
+    if (opens) {
+      turns.push({ start: index, end: index, route: turns.at(-1)?.route, bytes: 0 });
+    }
+    const turn = turns.at(-1)!;
+    turn.end = index + 1;
+    turn.bytes += replayMessageBytes(message);
+    turn.route = messageRoute(message) ?? turn.route;
+  }
+  const bytesBetween = (from: number, to: number) =>
+    turns.slice(from, to).reduce((sum, turn) => sum + turn.bytes, 0);
+  const runs: { start: number; end: number; route?: string }[] = [];
+  turns.forEach((turn, index) => {
+    const run = runs.at(-1);
+    if (run && run.route === turn.route) {
+      run.end = index + 1;
+    } else {
+      runs.push({ start: index, end: index + 1, route: turn.route });
+    }
+  });
+  const anchorOf = (runIndex: number, start: number): number => {
+    const previous = runs.findLastIndex((run, index) => index < runIndex && run.route === route);
+    return previous >= 0 && bytesBetween(runs[previous]!.end, start) <= maxBytes
+      ? anchorOf(previous, runs[previous]!.start)
+      : start;
+  };
+  const current = runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
+  const anchor = anchorOf(current, runs[current]?.start ?? turns.length);
+  const historyEnd = turns[anchor]?.start ?? pendingStart;
+  // A route that has read this context from its start keeps it; small histories replay whole.
+  if (
+    anchor === 0 ||
+    bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes
+  ) {
+    return undefined;
+  }
+  // Whole groups: a user row, or a reply with the tool results and rows that follow it.
+  const items: HandoffItem<AgentMessage[]>[] = [];
+  for (let index = first; index < historyEnd; index++) {
+    const message = messages[index]!;
+    const group = items.at(-1);
+    const stubbed = stubHandoffToolResult(message, params.entryId(message));
+    if (group && message.role !== "user" && message.role !== "assistant") {
+      group.value.push(stubbed);
+      group.bytes += replayMessageBytes(stubbed);
+      continue;
+    }
+    items.push({
+      value: [stubbed],
+      role: message.role,
+      bytes: replayMessageBytes(stubbed),
+      id: params.entryId(message),
+    });
+  }
+  const summary = hasSummary
+    ? { value: [messages[0]!], role: "compactionSummary", bytes: replayMessageBytes(messages[0]!) }
+    : undefined;
+  const selection = selectHandoff({
+    items,
+    summary,
+    maxBytes,
+    pointer: {
+      ...params.pointer(),
+      previousModel: previousHandoffModel(messages.slice(first, historyEnd)),
+    },
+  });
+  const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
+  return {
+    messages: [
+      ...(selection.pointer
+        ? [
+            {
+              role: "user" as const,
+              content: [{ type: "text" as const, text: selection.pointer }],
+              timestamp: typeof timestamp === "number" ? timestamp : 0,
+            },
+          ]
+        : []),
+      ...selection.values.flat(),
+      ...messages.slice(historyEnd),
+    ],
+    omitted: selection.omitted,
+    switched: current === runs.length,
   };
 }

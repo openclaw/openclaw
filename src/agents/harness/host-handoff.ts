@@ -34,7 +34,10 @@ type BoundedContextObserver = Pick<
 >;
 
 /** Tell the run's observers that the model sees a bounded view of this session. */
-async function emitBoundedContextNotice(observer: BoundedContextObserver, sessionKey: string) {
+export async function emitBoundedContextNotice(
+  observer: BoundedContextObserver,
+  sessionKey: string,
+) {
   const data = { phase: "context_bounded" as const, message: BOUNDED_CONTEXT_NOTICE };
   // Host-prepared notices bypass the native projector that publishes run events
   // (#181835), so channel conversations' Control UI panes still see the warning.

@@ -7,7 +7,7 @@ import { BOUNDED_CONTEXT_NOTICE } from "../../context-engine/transcript-byte-lim
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { parseCliReseedPrompt } from "../cli-runner/reseed-envelope.js";
-import { buildCliSessionHistoryPrompt } from "../cli-runner/session-history.js";
+import { prepareCliSessionHistoryInput } from "../cli-runner/session-history.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
@@ -15,6 +15,7 @@ import {
   handoffMessageBytes,
   renderHandoffText,
   selectHandoff,
+  selectSwitchView,
   stubHandoffToolResult,
   type HandoffItem,
 } from "./context-handoff.js";
@@ -140,8 +141,9 @@ it("keeps a visible trace of images and tool calls in the text form", () => {
   ).toBe('Assistant: [tool call exec {"command":"ls"}]');
 });
 
-it("puts the pointer first in a CLI envelope the reseed parser accepts", () => {
-  const rendered = buildCliSessionHistoryPrompt({
+it("puts the pointer first in a CLI envelope the reseed parser accepts", async () => {
+  const rendered = (await prepareCliSessionHistoryInput({
+    workspaceDir: "/tmp",
     history: {
       reseedMessages: [
         { id: "e-1", role: "user", content: "Original goal" },
@@ -153,7 +155,7 @@ it("puts the pointer first in a CLI envelope the reseed parser accepts", () => {
     prompt: "Current question",
     sessionKey: "agent:main:cli",
     historyToolAvailable: true,
-  })!;
+  }))!.openClawHistoryPrompt;
   expect(parseCliReseedPrompt(rendered)).toEqual({
     kind: "legacy",
     userMessage: "Current question",
@@ -166,8 +168,9 @@ it("puts the pointer first in a CLI envelope the reseed parser accepts", () => {
   expect(rendered).toContain("tool result elided: 90000 bytes; messageId e-2");
 });
 
-it("narrows a CLI handoff to a small model's allowance", () => {
-  const rendered = buildCliSessionHistoryPrompt({
+it("narrows a CLI handoff to a small model's allowance", async () => {
+  const rendered = (await prepareCliSessionHistoryInput({
+    workspaceDir: "/tmp",
     history: {
       reseedMessages: Array.from({ length: 10 }, (_, index) => ({
         id: `e-${index}`,
@@ -178,7 +181,7 @@ it("narrows a CLI handoff to a small model's allowance", () => {
     prompt: "Current question",
     sessionKey: "agent:main:small",
     maxBytes: 8_000,
-  })!;
+  }))!.openClawHistoryPrompt;
   const history = rendered.slice(
     rendered.indexOf("<conversation_history>"),
     rendered.indexOf("</conversation_history>"),
@@ -430,8 +433,8 @@ it("gives a resumed thread only the turns after its coverage watermark", async (
 
 it("scales the handoff cap with the target window, narrowed by the configured limit", () => {
   expect(handoffMaxBytes(200_000)).toBe(64_000);
-  expect(handoffMaxBytes(1_000_000)).toBe(256_000);
-  expect(handoffMaxBytes(2_000_000)).toBe(256_000);
+  expect(handoffMaxBytes(1_000_000)).toBe(64_000);
+  expect(handoffMaxBytes(2_000_000)).toBe(64_000);
   expect(handoffMaxBytes(32_000)).toBe(10_240);
   expect(handoffMaxBytes(200_000, 5_000)).toBe(5_000);
 });
@@ -461,4 +464,159 @@ it("refuses once at start when the run authority is gone", async () => {
       "revoked at start",
     );
   });
+});
+
+let clock = 1_000;
+const userTurn = (text: string): AgentMessage => ({ ...makeUserMessage(text), timestamp: clock++ });
+const reply = (route: string, text: string, toolCall?: string): AgentMessage => {
+  const [provider, model] = route.split("/") as [string, string];
+  return makeAssistantMessageFixture({
+    provider,
+    model,
+    stopReason: toolCall ? "toolUse" : "stop",
+    errorMessage: undefined,
+    timestamp: clock++,
+    content: [
+      { type: "text", text },
+      ...(toolCall
+        ? [{ type: "toolCall" as const, id: toolCall, name: "exec", arguments: { command: "ls" } }]
+        : []),
+    ],
+  });
+};
+const toolResult = (toolCallId: string, text: string): AgentMessage => ({
+  role: "toolResult",
+  toolCallId,
+  toolName: "exec",
+  isError: false,
+  content: [{ type: "text", text }],
+  timestamp: clock++,
+});
+const exchange = (route: string, index: number, size = 3_000): AgentMessage[] => [
+  userTurn(`question ${index}`),
+  reply(route, `answer ${index} ${"a".repeat(size)}`),
+];
+const viewOf = (messages: AgentMessage[], route: string, pendingStart = messages.length) =>
+  selectSwitchView({
+    messages,
+    pendingStart,
+    route,
+    maxBytes: 20_000,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+  });
+const A = "anthropic/opus";
+const B = "openai/gpt";
+
+it("replays a small history whole after a switch", () => {
+  expect(viewOf([...exchange(A, 0), ...exchange(A, 1)], B)).toBeUndefined();
+});
+
+it("keeps one bounded, byte-stable prefix on the switched model's later turns", () => {
+  const history = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat(),
+  ];
+  const first = viewOf(history, B)!;
+  expect(first.switched).toBe(true);
+  expect(first.omitted).toBeGreaterThan(0);
+  const head = first.messages[0]!;
+  expect(JSON.stringify(head)).toContain(`Previous: ${A}.`);
+  expect(JSON.stringify(first.messages[1])).toContain("GOAL: ship the handoff");
+  const next = [...history, ...exchange(B, 100), ...exchange(B, 101)];
+  const later = viewOf(next, B)!;
+  expect(later.switched).toBe(false);
+  expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  expect(later.messages.slice(first.messages.length)).toEqual(next.slice(history.length));
+});
+
+it("keeps a fallback's pending turn and completed tool call verbatim and stable", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  // A ran a tool for the pending request, then failed; B takes the turn.
+  const pending = [
+    userTurn("PENDING: deploy once"),
+    reply(A, "deploying", "call-1"),
+    toolResult("call-1", "deployed"),
+  ];
+  const fallback = viewOf([...history, ...pending], B, history.length)!;
+  expect(fallback.messages.slice(-3)).toEqual(pending);
+  const pendingCopies = fallback.messages.filter((message) =>
+    JSON.stringify(message).includes("PENDING: deploy once"),
+  ).length;
+  expect(pendingCopies).toBe(1);
+  const sticky = viewOf([...history, ...pending, reply(B, "done"), ...exchange(B, 50)], B)!;
+  expect(sticky.messages.slice(0, fallback.messages.length)).toEqual(fallback.messages);
+});
+
+it("never splits a tool call from its result", () => {
+  const history = Array.from({ length: 12 }, (_, index) => [
+    userTurn(`run ${index}`),
+    reply(A, `calling ${index}`, `call-${index}`),
+    toolResult(`call-${index}`, "r".repeat(2_500)),
+    reply(A, `done ${index}`),
+  ]).flat();
+  const view = viewOf(history, B)!;
+  const calls = new Set<string>();
+  for (const message of view.messages) {
+    if (message.role === "assistant") {
+      for (const part of message.content) {
+        if (part.type === "toolCall") {
+          calls.add(part.id);
+        }
+      }
+    }
+    if (message.role === "toolResult") {
+      expect(calls.has(message.toolCallId)).toBe(true);
+      calls.delete(message.toolCallId);
+    }
+  }
+  expect(calls.size).toBe(0);
+});
+
+it("reuses a returning model's prefix when the missed turns fit, and re-anchors when not", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  const onB = [...history, ...exchange(B, 40), ...exchange(B, 41)];
+  const bView = viewOf(onB, B)!;
+  const backOnA = [...onB, ...exchange(A, 42)];
+  // A read the whole context from its start, so its return replays it with B's turns.
+  expect(viewOf(onB, A)).toBeUndefined();
+  const onC = [...backOnA, ...exchange(B, 43)];
+  // B's earlier run was followed by one A turn: B keeps its earlier prefix.
+  expect(viewOf(onC, B)!.messages.slice(0, bView.messages.length)).toEqual(bView.messages);
+  const longAway = [
+    ...onB,
+    ...Array.from({ length: 10 }, (_, index) => exchange(A, 60 + index)).flat(),
+  ];
+  const cold = viewOf(longAway, B)!;
+  expect(cold.switched).toBe(true);
+  expect(cold.messages[0]).not.toEqual(bView.messages[0]);
+});
+
+it("keeps each tool result with its call through pins and the fill boundary", () => {
+  const items = [
+    item("u-1", "user", "goal"),
+    item("a-1", "assistant", "calling"),
+    item("t-1", "toolResult", "x".repeat(400)),
+    item("t-2", "toolResult", "y".repeat(400)),
+    item("u-2", "user", "next"),
+    item("a-2", "assistant", "calling again"),
+    item("t-3", "toolResult", "z".repeat(900)),
+  ];
+  for (const maxBytes of [600, 1_200, 1_600, 2_200, 4_000]) {
+    const { values } = selectHandoff({ items, maxBytes: maxBytes + 1_000, pointer });
+    const has = (id: string) => values.includes(items.find((i) => i.id === id)!.value);
+    expect(has("t-1")).toBe(has("a-1"));
+    expect(has("t-2")).toBe(has("a-1"));
+    expect(has("t-3")).toBe(has("a-2"));
+  }
+});
+
+it("drops pointer ids instead of overrunning a tiny allowance", () => {
+  const items = Array.from({ length: 12 }, (_, index) =>
+    item(`message-id-${index}`, index % 2 ? "assistant" : "user", "w".repeat(200)),
+  );
+  const selection = selectHandoff({ items, maxBytes: 420, pointer });
+  expect(selection.values).toEqual([]);
+  expect(selection.pointer).not.toContain("message-id-");
+  expect(Buffer.byteLength(selection.pointer!) + 1).toBeLessThanOrEqual(420);
 });

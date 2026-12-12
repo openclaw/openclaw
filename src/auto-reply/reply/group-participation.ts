@@ -179,7 +179,6 @@ export async function prepareGroupParticipation(params: Params & { operation: Re
             seed: {
               // Bound hydration separately; model caps apply to the projected evidence above.
               maxBytes: decisionJsonLimits.maxBytes,
-              tokenBudget: decisionJsonLimits.maxBytes / 4,
               beforeAdmittedUser: true,
               admittedKey: candidate.recorder.message?.idempotencyKey,
             },

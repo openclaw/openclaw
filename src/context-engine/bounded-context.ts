@@ -15,7 +15,10 @@ export function boundContextEngineAssembly(
   const { messages } = assembled;
   const cut = selectBoundedContextStart(messages, maxBytes, tokenBudget, (index) => {
     const message = messages[index]!;
-    return { bytes: Buffer.byteLength(JSON.stringify(message), "utf8"), tokens: estimateTokens(message) };
+    return {
+      bytes: Buffer.byteLength(JSON.stringify(message), "utf8"),
+      tokens: estimateTokens(message),
+    };
   });
   if (!cut) {
     return assembled;

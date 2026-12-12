@@ -260,6 +260,8 @@ it("reuses restored tool history fragments across turns without changing request
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
   const target = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+  // The same model continues its own history, so no switch view applies.
+  Object.assign(fixture.input.attempt, { provider: target.provider, modelId: target.id });
   const appendTurn = (turn: number) => {
     const assistant = createAssistantOutput(target);
     assistant.content = [{ type: "toolCall", id: `call_${turn}`, name: "lookup", arguments: {} }];

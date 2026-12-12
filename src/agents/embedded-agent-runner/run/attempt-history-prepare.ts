@@ -13,9 +13,13 @@ import {
 } from "../../../config/sessions/session-source-authority.js";
 import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-json.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
+import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcript-byte-limit.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
+import { handoffMaxBytes, selectSwitchView } from "../../harness/context-handoff.js";
+import { emitBoundedContextNotice } from "../../harness/host-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
@@ -274,6 +278,57 @@ export async function prepareEmbeddedAttemptHistory(
             shouldMergeConsecutiveTurns(attempt.model.api),
         },
       );
+    }
+    // After a model switch (explicit or fallback), a large history becomes a bounded,
+    // deterministic view; the transcript is unchanged. Context engines own their assembly.
+    if (
+      !isSettledTurnFinalization &&
+      attempt.sessionKey &&
+      attempt.sessionPersistence !== "detached" &&
+      !explicitChatFork &&
+      (!activeContextEngine || activeContextEngine.info.id === "legacy")
+    ) {
+      const sessionKey = attempt.sessionKey;
+      let entryIds: Map<unknown, string> | undefined;
+      const view = selectSwitchView({
+        messages: limited,
+        pendingStart: historyLengthBeforeUser(limited, admission?.idempotencyKey),
+        route: `${attempt.provider}/${attempt.modelId}`,
+        maxBytes: handoffMaxBytes(
+          attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
+          resolveMaxActiveTranscriptBytes(attempt.config),
+        ),
+        pointer: () => ({
+          sessionKey,
+          historyTool: capabilityToolNames.has("sessions_history"),
+        }),
+        entryId: (message) => {
+          if (!entryIds) {
+            entryIds = new Map();
+            for (const entry of sessionManager.getBranch()) {
+              if (entry.type === "message") {
+                entryIds.set(entry.message, entry.id);
+                entryIds.set(`${entry.message.role}:${entry.message.timestamp}`, entry.id);
+              }
+            }
+          }
+          return (
+            entryIds.get(message) ??
+            entryIds.get(`${message.role}:${Reflect.get(message, "timestamp")}`)
+          );
+        },
+      });
+      if (view) {
+        limited = view.messages;
+        if (view.switched) {
+          log.info(
+            `model switch view for ${attempt.provider}/${attempt.modelId}: ${view.omitted} turns omitted`,
+          );
+          if (view.omitted) {
+            await emitBoundedContextNotice(attempt, sessionKey);
+          }
+        }
+      }
     }
     input.setup.prepStages.mark("history-window");
     cacheTrace?.recordStage("session:limited", { messages: limited });
