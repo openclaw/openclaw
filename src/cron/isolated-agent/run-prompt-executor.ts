@@ -357,6 +357,7 @@ export function createCronPromptExecutor(
           agentId: params.agentId,
           sessionEntry: params.cronSession.sessionEntry,
           sessionModel: speedModel,
+          agentRuntimeId: cliExecution ? executionProvider : undefined,
         });
         const buildCommonRunParams = () =>
           ({

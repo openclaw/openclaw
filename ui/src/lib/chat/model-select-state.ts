@@ -599,11 +599,12 @@ export function resolveChatFastModeSelectState(input: {
     : undefined;
   return {
     active,
-    currentOverride,
+    // A declined Fast runs at Standard; the saved choice stays in persistedOverride for retry.
+    currentOverride: declinedHint ? "off" : currentOverride,
     fastUnavailable,
     persistedOverride: configuredOverride,
     disabled: !supported || !input.connected || input.loading || !input.gatewayAvailable,
-    label,
+    label: declinedHint ? "Standard" : label,
     ...(declinedHint ? { declined: true as const } : {}),
     hint: declinedHint
       ? declinedHint
