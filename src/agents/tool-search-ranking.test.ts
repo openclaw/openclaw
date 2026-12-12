@@ -374,14 +374,18 @@ it.each(["openclaw", "mcp"] as const)(
   },
 );
 
-it("distinguishes a collection request from a single item", async () => {
+it.each([
+  ["Show my current services", "services_list"],
+  ["Show my current service", "inspect"],
+  ["Show current service details", "inspect"],
+  ["Show my current services please", "services_list"],
+])("matches collection intent to the requested noun in %s", async (query, expected) => {
   const search = catalogRuntime([
     { name: "services_list", description: "Enumerate services by owner, activity and labels." },
     { name: "inspect", description: "Show current service details." },
     { name: "dashboard", description: "Show current account details." },
   ]);
-  expect((await names(search, "show my current services"))[0]).toBe("services_list");
-  expect((await names(search, "show my current service"))[0]).toBe("inspect");
+  expect((await names(search, query))[0]).toBe(expected);
 });
 
 it("keeps task descriptions ahead of incidental single-term name matches", async () => {

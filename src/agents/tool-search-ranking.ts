@@ -328,13 +328,36 @@ export function tokenizeQuery(input: string) {
     }
   }
   const text = [...weights].map(([term, weight]) => ({ term, weight }));
-  const noun = words.at(-1);
-  const collection =
-    (words[0] === "show" || words[0] === "display") &&
-    noun?.endsWith("s") &&
-    stripOneSuffix(noun) !== noun &&
-    !weights.has("list");
-  return { text, names: collection ? [...text, { term: "list", weight: 1 }] : text };
+  return { text, words };
+}
+
+export function collectionTargets(words: readonly string[], names: LexicalIndex<number>) {
+  const lists = names.postings.get("list");
+  if (!lists || words.includes("list") || (!words.includes("show") && !words.includes("display"))) {
+    return;
+  }
+  const nouns = words.filter((word) => word.endsWith("s") && stripOneSuffix(word) !== word);
+  if (!nouns.length) {
+    return;
+  }
+  const listPositions = new Set<number>();
+  for (let i = 0; i < lists.length; i += 2) {
+    listPositions.add(lists[i]!);
+  }
+  const matches = new Set<number>();
+  for (const noun of new Set(nouns.flatMap(stemVariants))) {
+    if (noun === "list") {
+      continue;
+    }
+    const postings = names.postings.get(noun) ?? [];
+    for (let i = 0; i < postings.length; i += 2) {
+      const position = postings[i]!;
+      if (listPositions.has(position)) {
+        matches.add(names.documents[position]!.value);
+      }
+    }
+  }
+  return matches;
 }
 
 type RankedDocument<T> = { value: T; terms: ReadonlyMap<string, number> };
