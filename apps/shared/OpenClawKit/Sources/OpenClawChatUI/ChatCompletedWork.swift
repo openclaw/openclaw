@@ -639,25 +639,26 @@ extension OpenClawChatMessage {
 
     var workPhase: String? {
         if self.streamSegmentID != nil { return "commentary" }
+        if self.phase == "final_answer" { return "final_answer" }
         struct Signature: Decodable {
             let v: Int?
             let phase: String?
         }
-        let blocks = self.content.filter { ChatMessageVisibleText.isVisibleContentType($0.type, role: "assistant") }
-        let phases = blocks.map { block -> String? in
+        var explicit = Set<String>()
+        for block in self.content {
             guard let text = block.textSignature,
+                  ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant"),
                   let signature = try? JSONDecoder().decode(Signature.self, from: Data(text.utf8)),
                   signature.v == 1,
                   let phase = signature.phase,
                   ["commentary", "final_answer"].contains(phase)
-            else { return nil }
-            return phase
+            else { continue }
+            if phase == "final_answer", ChatPayloadDecoding.trimmedNonEmptyString(block.text) != nil {
+                return phase
+            }
+            explicit.insert(phase)
         }
-        if zip(blocks, phases).contains(where: { block, phase in
-            phase == "final_answer" && !(block.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        }) { return "final_answer" }
-        if let phase = self.phase, ["commentary", "final_answer"].contains(phase) { return phase }
-        let explicit = Set(phases.compactMap(\.self))
+        if self.phase == "commentary" { return "commentary" }
         return explicit.count == 1 ? explicit.first : nil
     }
 
@@ -681,8 +682,10 @@ extension OpenClawChatMessage {
         guard !self.isForwardedTurnBoundary, !self.isRealtimeVoiceTranscript, !self.hasWorkMedia else { return false }
         let role = self.role.lowercased()
         if ["tool", "toolresult", "tool_result"].contains(role) { return true }
-        guard role == "assistant", self.workPhase != "final_answer" else { return false }
-        return !self.hasWorkReplyContent || self.workPhase == "commentary" || self.stoppedForToolUse ||
+        guard role == "assistant" else { return false }
+        let phase = self.workPhase
+        guard phase != "final_answer" else { return false }
+        return !self.hasWorkReplyContent || phase == "commentary" || self.stoppedForToolUse ||
             self.content.contains { $0.isToolCall || $0.isToolResult }
     }
 
@@ -707,9 +710,10 @@ extension OpenClawChatMessage {
     /// for tool use is commentary. Failures do not disqualify it: a stopped or errored reply still
     /// closes its turn (web isFinalReplyGroup and assistantMessageKind, chat-assistant-reply.ts:93-125).
     fileprivate var isFinalReply: Bool {
-        self.role.lowercased() == "assistant" && !self.isForwardedTurnBoundary && !self.isRealtimeVoiceTranscript &&
-            self.hasWorkReplyContent && self.workPhase != "commentary" &&
-            (self.workPhase != nil || !self.stoppedForToolUse)
+        guard self.role.lowercased() == "assistant", !self.isForwardedTurnBoundary, !self.isRealtimeVoiceTranscript,
+              self.hasWorkReplyContent else { return false }
+        let phase = self.workPhase
+        return phase != "commentary" && (phase != nil || !self.stoppedForToolUse)
     }
 
     /// The row that ended its run in failure: an error, or an interruption by its owner, a cancel,
