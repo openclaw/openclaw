@@ -3,7 +3,11 @@ import {
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
-import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
+import {
+  RUNTIME_FAILURE_COPY,
+  renderCodexAppServerFailureCopy,
+  renderFailoverCodeUserCopy,
+} from "../agents/failover/user-copy.js";
 import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
 import {
   appendSessionTranscriptReport,
@@ -57,6 +61,9 @@ export async function recordGatewaySessionRunFailure(
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
   const cause = readRunFailureCause(params.errorObservation);
+  const observedNotice =
+    RUNTIME_FAILURE_COPY.get(observation?.providerRuntimeFailureKind) ??
+    renderFailoverCodeUserCopy(observation?.providerErrorCode);
   const content =
     params.errorKind === "state_contention"
       ? STATE_CONTENTION_SUMMARY
@@ -81,6 +88,7 @@ export async function recordGatewaySessionRunFailure(
           },
           { includeRawFormatDetails: false },
         ) ??
+        observedNotice ??
         "Your request couldn't be completed.");
   const report: CustomMessageReportAppend = {
     customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
@@ -90,8 +98,8 @@ export async function recordGatewaySessionRunFailure(
     details: {
       runId,
       error,
-      // A missing answer is not a failure: its own sentence is the card's title, as on channels.
       ...(params.summaryAsTitle ||
+      content === observedNotice ||
       isHostMissingReplyNoticeText(content) ||
       (cyberPolicyNotice && !params.notice && !params.errorKind)
         ? { summaryAsTitle: true }

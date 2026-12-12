@@ -47,9 +47,7 @@ import { resolveExecutionApprovalFailureMessage } from "../failover/message-patt
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import {
   ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT,
-  AUTH_INVALID_TOKEN_USER_TEXT,
-  OAUTH_REFRESH_CONTENTION_USER_TEXT,
-  TLS_CERTIFICATE_ERROR_USER_TEXT,
+  RUNTIME_FAILURE_COPY,
   formatBillingErrorMessage,
   formatDiskSpaceErrorCopy,
   isInvalidStreamingEventOrderError,
@@ -71,31 +69,6 @@ const TOOL_REPEAT_LIMIT_FALLBACK =
 const sandboxToolPolicyAuditMessages = new WeakSet<AssistantHistoryMessage>();
 export const GENERIC_ASSISTANT_ERROR_TEXT = "LLM request failed.";
 export const SYNTHESIZED_TIMEOUT_ERROR_TEXT = "LLM request timed out.";
-const MODEL_NOT_FOUND_USER_TEXT =
-  "This model was not found. Choose another model in the OpenClaw app.";
-const RUNTIME_FAILURE_COPY: Partial<
-  Record<ReturnType<typeof classifyProviderRuntimeFailureKind>, string>
-> = {
-  auth_unavailable: "OpenClaw couldn't check your sign-in. Wait a moment, then try again.",
-  auth_refresh:
-    "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
-  refresh_contention: OAUTH_REFRESH_CONTENTION_USER_TEXT,
-  refresh_timeout:
-    "Signing in took too long. Try again in a moment. If it keeps happening, sign in again under Models in the OpenClaw app.",
-  callback_timeout:
-    "Sign-in wasn't completed. Try signing in again. If asked for a link, paste the full link from your browser.",
-  auth_scope:
-    "This login doesn't have the access OpenClaw needs. Sign in again under Models in the OpenClaw app.",
-  auth_html:
-    "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
-  auth_invalid_token: AUTH_INVALID_TOKEN_USER_TEXT,
-  upstream_html:
-    "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-  proxy:
-    "Couldn't connect to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-  tls_certificate: TLS_CERTIFICATE_ERROR_USER_TEXT,
-  model_not_found: MODEL_NOT_FOUND_USER_TEXT,
-};
 const TOOL_CALL_INPUT_MISSING_RE =
   /tool_(?:use|call)\.(?:input|arguments).*?(?:field required|required)/i;
 const TOOL_CALL_INPUT_PATH_RE =
@@ -192,7 +165,7 @@ export function formatAssistantErrorText(
   if (diskSpaceCopy) {
     return diskSpaceCopy;
   }
-  const runtimeCopy = RUNTIME_FAILURE_COPY[providerRuntimeFailureKind];
+  const runtimeCopy = RUNTIME_FAILURE_COPY.get(providerRuntimeFailureKind);
   if (runtimeCopy) {
     return runtimeCopy;
   }
