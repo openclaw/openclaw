@@ -231,6 +231,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       : [];
   };
   const host = () => (schedule()?.install?.kind === "host" ? schedule()?.install : undefined);
+  const pending = () => !props.connected && !schedule();
+  const statusBody = () =>
+    pending() ? t("updates.history.now.reconnecting") : host()?.owner?.updateHint;
   const retryBlocked = () =>
     !props.connected ||
     !props.canAdmin ||
@@ -372,9 +375,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       return { tone: "ok", available: false, title: t("updates.history.now.upToDate") } as const;
     }
     const owner = host()?.owner?.displayName;
-    const title = owner
-      ? t("updates.history.now.managedBy", { owner })
-      : t(host() ? "updates.page.hostManaged" : "updates.page.statusUnavailable");
+    const title = pending()
+      ? t("updates.page.checking")
+      : owner
+        ? t("updates.history.now.managedBy", { owner })
+        : t(host() ? "updates.page.hostManaged" : "updates.page.statusUnavailable");
     return { tone: "muted", available: false, title } as const;
   });
   const statusTitle = () => {
@@ -636,7 +641,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   ? "check"
                   : statusTitle().tone === "warn"
                     ? "alertTriangle"
-                    : host()
+                    : host() || pending()
                       ? undefined
                       : "download"
             }
@@ -684,7 +689,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           })}
                     </p>
                   </Show>
-                  <Show when={host()?.owner?.updateHint}>
+                  <Show when={statusBody()}>
                     {(hint) => <p class="updates-event__body">{hint()}</p>}
                   </Show>
                   <Show when={props.canUpdate}>
@@ -837,7 +842,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             <Show
               when={props.historyClient}
               fallback={
-                <Show when={!props.connected}>
+                <Show when={!props.connected && (props.full || !pending())}>
                   <li class="updates-more muted">{t("updates.history.now.reconnecting")}</li>
                 </Show>
               }
@@ -902,7 +907,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 </span>
               }
             />
-            <Show when={installKind()}>
+            <Show when={installKind() ?? (pending() ? "pending" : undefined)}>
               {(kind) => (
                 <SettingsRow
                   info
@@ -913,7 +918,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           kind: t("updates.installKind.git"),
                           branch: branch(),
                         })
-                      : (host()?.owner?.displayName ?? t(`updates.installKind.${kind()}`))
+                      : kind() === "pending"
+                        ? t("common.na")
+                        : (host()?.owner?.displayName ?? t(`updates.installKind.${kind()}`))
                   }
                 />
               )}

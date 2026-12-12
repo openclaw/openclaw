@@ -87,7 +87,6 @@ vi.mock("../../infra/update-startup.js", () => ({
 }));
 
 vi.mock("../../infra/update-status-schedule.js", () => ({
-  ensureGatewayUpdateInstallStatus: async () => {},
   getGatewayUpdateSchedule: () => getUpdateSchedule(),
   refreshGatewayUpdateStatus: async () => {},
 }));

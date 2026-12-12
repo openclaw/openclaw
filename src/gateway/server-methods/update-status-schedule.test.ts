@@ -15,6 +15,7 @@ let { resolveDevGitCommits } = await import("../../infra/update-git-metadata.js"
 let { createDevGitStatus } = await import("../../infra/update-startup-git.test-support.js");
 let { getUpdateAvailable, getUpdateSchedule, setUpdateScheduleCache } =
   await import("../../infra/update-status-state.js");
+let { seedHostUpdateSchedule } = await import("../../infra/update-status-schedule.js");
 let { createTestGatewayScheduler } = await import("../../test-utils/gateway-scheduler-clock.js");
 let { updateStatusHandlers } = await import("./update-status.js");
 
@@ -26,6 +27,7 @@ async function importUpdateFixtureModules() {
   ({ createDevGitStatus } = await import("../../infra/update-startup-git.test-support.js"));
   ({ getUpdateAvailable, getUpdateSchedule, setUpdateScheduleCache } =
     await import("../../infra/update-status-state.js"));
+  ({ seedHostUpdateSchedule } = await import("../../infra/update-status-schedule.js"));
   ({ createTestGatewayScheduler } = await import("../../test-utils/gateway-scheduler-clock.js"));
   ({ updateStatusHandlers } = await import("./update-status.js"));
 }
@@ -218,7 +220,7 @@ it.each([
       expect(currentConfig.update?.auto?.enabled).toBe(enabled);
       expect(getUpdateSchedule()).toBeNull();
     }
-    expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
+    expect(install).not.toHaveBeenCalled();
   },
 );
 
@@ -356,15 +358,17 @@ it("preserves host-managed policy when authored automatic updates are enabled", 
   expect(config.update?.auto?.enabled).toBe(true);
 });
 
-it("resolves host owner on cold checkOnStart=false and gates legacy clients", async () => {
-  install.mockResolvedValueOnce(installAt("host", "/app", { installOwner: host().owner }));
+it("serves seeded host owner on cold checkOnStart=false and gates legacy clients", async () => {
   const cfg = makeConfig("stable", false, false);
+  seedHostUpdateSchedule(cfg, host().owner);
   expect((await status(cfg)).schedule).toEqual({ ...stableHost, install: host() });
+  const beta = { channel: "beta", autoEnabled: false, install: host() };
+  expect((await status(makeConfig("beta", true, false))).schedule).toEqual(beta);
   expectPartialReply(await requestStatus(() => cfg, {}, undefined, []), { schedule: stableHost });
-  expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
+  expect(install).not.toHaveBeenCalled();
 });
 
-it("reports host install ownership while stripping stale package targets from the protocol schedule", async () => {
+it("omits app-owned install and stale package targets from the protocol schedule", async () => {
   stalePackageSchedule("dev", false);
   install.mockResolvedValue(
     installAt("host", "/opt/OpenClaw.app/openclaw", {

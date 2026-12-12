@@ -595,16 +595,21 @@ describe("renderUpdates", () => {
     [false, true, "Managed by OpenClaw.app", "OpenClaw.app"],
     [true, true, "Managed by OpenClaw.app", "OpenClaw.app"],
     [true, false, "Updates are managed by the app or host that runs this Gateway.", "Host-managed"],
-  ] as const)("renders host-managed status (%s, %s)", (canUpdate, hasOwner, title, label) => {
+    [null, false, "Checking for updates…", "n/a"],
+  ] as const)("renders host/pending status (%s, %s)", (canUpdate, hasOwner, title, label) => {
+    const ok = canUpdate !== null;
     const app = { schemaVersion: 1, owner: "macos-app", displayName: "OpenClaw.app" } as const;
     const owner = hasOwner ? { ...app, updateHint: "Update OpenClaw.app." } : undefined;
-    const s = { channel: "stable", autoEnabled: false, install: { kind: "host" as const, owner } };
-    renderUpdates({ canUpdate, update: { updateSchedule: s, updateAvailable: null } });
+    const install = { kind: "host" as const, owner };
+    const s = ok ? { channel: "stable", autoEnabled: false, install } : null;
+    const update = { updateSchedule: s, updateAvailable: null };
+    renderUpdates({ connected: ok, canUpdate: Boolean(canUpdate), update });
     const q = (k: string) => now().querySelector(`.updates-event__${k}`);
     expect([now().dataset.tone, q("mark svg")]).toEqual(["quiet", null]);
-    expect([q("title")?.textContent, q("body")?.textContent]).toEqual([title, owner?.updateHint]);
+    const body = ok ? owner?.updateHint : "Reconnecting to the Gateway";
+    expect([q("title")?.textContent, q("body")?.textContent]).toEqual([title, body]);
     expect(text("Installed as")).toContain(label);
-    expect(text("Automatic updates")).toContain("managed by the app or host");
+    expect(text("Automatic updates")).toContain(ok ? "managed by" : "Reconnecting");
     expect(button("Update anyway") ?? button("Update and restart")).toBeUndefined();
   });
 

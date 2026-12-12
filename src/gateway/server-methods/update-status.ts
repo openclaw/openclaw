@@ -28,7 +28,6 @@ import {
 import { toPublicUpdateRun } from "../../infra/update-run-record.js";
 import { getUpdateEffectiveChannel } from "../../infra/update-startup.js";
 import {
-  ensureGatewayUpdateInstallStatus,
   getGatewayUpdateSchedule,
   refreshGatewayUpdateStatus,
 } from "../../infra/update-status-schedule.js";
@@ -145,8 +144,6 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         currentConfig = context?.getRuntimeConfig?.() ?? currentConfig;
         effectiveChannel =
           normalizeUpdateChannel(currentConfig?.update?.channel) ?? effectiveChannel;
-      } else if (currentConfig && !lifecycle.installStatus) {
-        await ensureGatewayUpdateInstallStatus().catch((e: unknown) => warn("install identity", e));
       }
       const schedule = currentConfig
         ? effectiveChannel

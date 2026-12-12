@@ -226,15 +226,13 @@ describe("buildGatewaySnapshot update metadata", () => {
 
     expect(snapshot.updateAvailable).toBe(updateAvailable);
     expect(snapshot.updateSchedule).toBe(updateSchedule);
-    const o = { schemaVersion: 1, owner: "macos-app", displayName: "A", updateHint: "H" } as const;
     const base = { channel: "stable", autoEnabled: false };
-    const host = { ...base, install: { kind: "host" as const, owner: o } };
+    const host = { ...base, install: { kind: "host" as const } };
     getUpdateScheduleMock.mockReturnValue(host);
     const opt = { includeUpdateDetails: true, revisionProjector };
-    const snap = (caps: string[]) =>
+    const s = (caps: string[]) =>
       healthState.buildGatewaySnapshot({ ...opt, client: { connect: { caps } } as never });
-    expect(snap(["update-host-install"]).updateSchedule).toEqual(host);
-    expect(snap([]).updateSchedule).toEqual(base);
+    expect([s(["update-host-install"]).updateSchedule, s([]).updateSchedule]).toEqual([host, base]);
   });
 });
 

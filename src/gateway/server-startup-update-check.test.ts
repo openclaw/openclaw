@@ -202,9 +202,8 @@ it.each(["background", "early manual"])(
       broadcast({ updateAvailable, schedule }, ["operator-read"]),
       publicBroadcast,
     ]);
-    const o = { schemaVersion: 1, owner: "macos-app", displayName: "A", updateHint: "H" } as const;
     const base = { channel: "stable", autoEnabled: false };
-    const host = { ...base, install: { kind: "host" as const, owner: o } };
+    const host = { ...base, install: { kind: "host" as const } };
     const cap = { ...clients[2]!.connect, caps: ["update-host-install"] };
     clients.push({ connId: "host", connect: cap } as never);
     broadcastToConnIds.mockClear();
