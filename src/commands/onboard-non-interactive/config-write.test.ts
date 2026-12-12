@@ -27,7 +27,7 @@ describe("commitNonInteractiveOnboardConfig", () => {
         baseConfig: {},
         baseHash: "verified-config-hash",
       }),
-    ).resolves.toBe(nextConfig);
+    ).resolves.toMatchObject({ nextConfig });
 
     expect(writeWizardConfigFile).toHaveBeenCalledWith(nextConfig, {
       allowConfigSizeDrop: false,

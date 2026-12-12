@@ -490,6 +490,21 @@ describe("healthCommand", () => {
     },
   );
 
+  it("keeps a still-starting diagnostic from completing onboarding", async () => {
+    vi.mocked(waitForGatewayDiagnosticReadiness).mockResolvedValueOnce({
+      healthy: false,
+      waitOutcome: "still-starting",
+      startupPhase: "startup-sidecars",
+      runtime: { status: "running", pid: 42 },
+      portUsage: { port: 18789, status: "busy", listeners: [{ pid: 42 }], hints: [] },
+      staleGatewayPids: [],
+    });
+    await expect(healthCommand({ config: {}, requireReady: true }, runtime)).rejects.toThrow(
+      "still starting",
+    );
+    expect(rpc.callGateway).not.toHaveBeenCalled();
+  });
+
   it("reports a connected scope denial without calling it startup or timeout", async () => {
     const warning =
       "Gateway connected, but this CLI lacks operator.read. Reconnect with credentials granted operator.read, then run openclaw gateway status --deep.";

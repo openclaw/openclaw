@@ -146,6 +146,7 @@ export async function healthCommand(
     json?: boolean;
     timeoutMs?: number;
     verbose?: boolean;
+    requireReady?: boolean;
     config?: OpenClawConfig;
     token?: string;
     password?: string;
@@ -161,6 +162,9 @@ export async function healthCommand(
   try {
     const remainingMs = await waitForGatewayDiagnostic({ ...opts, config: cfg }, runtime);
     if (remainingMs === undefined) {
+      if (opts.requireReady) {
+        throw new Error("Gateway is still starting; readiness has not been confirmed.");
+      }
       return;
     }
     summary = await withProgress(

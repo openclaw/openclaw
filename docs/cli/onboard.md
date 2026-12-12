@@ -439,7 +439,7 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 ### Local gateway health
 
-- Unless you pass `--skip-health`, onboarding waits for a reachable local gateway before exiting successfully.
+- The local health check confirms that the reachable Gateway is serving the configuration saved by onboarding. A healthy listener still serving the previous configuration does not count as ready; a hot reload can satisfy the check without restarting.
 - `--install-daemon` starts the managed gateway install path first. With no daemon flag, a local gateway must already be running (for example `openclaw gateway run`).
 - Explicit `--skip-daemon` or `--no-install-daemon` performs one reachability check without waiting for Gateway startup. If none is listening, setup reports that the gateway was not started and exits successfully; a reachable but unhealthy gateway still fails the health check.
 - `--skip-health` skips the wait if you only want config/workspace/bootstrap writes in automation.

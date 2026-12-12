@@ -18,7 +18,10 @@ import { createNonInteractiveLoggingPrompter } from "./non-interactive-prompter.
 import { applySkipBootstrapConfig } from "./onboard-config.js";
 import { applyWizardMetadata } from "./onboard-helpers.js";
 import { commitNonInteractiveOnboardConfig } from "./onboard-non-interactive/config-write.js";
-import { runNonInteractiveLocalSetup } from "./onboard-non-interactive/local.js";
+import {
+  finishNonInteractiveLocalSetup,
+  prepareNonInteractiveLocalSetup,
+} from "./onboard-non-interactive/local.js";
 import { rejectOnboardingOption } from "./onboard-options.js";
 import type { OnboardOptions } from "./onboard-types.js";
 
@@ -38,7 +41,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
       runtime,
       `Config invalid. Run \`${formatCliCommand("openclaw doctor --fix")}\` to apply supported repairs, then re-run setup.`,
     );
-    return;
+    return undefined;
   }
 
   const baseConfig: OpenClawConfig =
@@ -58,7 +61,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
         runtime,
         `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
       );
-      return;
+      return undefined;
     }
     const { detectSetupMigrationSources, runSetupMigrationImport } =
       await import("../wizard/setup.migration-import.js");
@@ -108,7 +111,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
       throw new Error("Non-interactive migration import cannot navigate back.");
     }
     await outcome.acknowledgePromotion?.();
-    return;
+    return undefined;
   }
 
   if (mode === "remote") {
@@ -180,10 +183,10 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
         `Tip: run \`${formatCliCommand("openclaw configure --section web")}\` to store your Brave API key for web_search. Docs: https://docs.openclaw.ai/tools/web`,
       );
     }
-    return;
+    return undefined;
   }
 
-  await runNonInteractiveLocalSetup({
+  return await prepareNonInteractiveLocalSetup({
     opts,
     runtime,
     baseConfig,
@@ -213,7 +216,15 @@ export async function runNonInteractiveSetup(
         leaseLabel: "non-interactive onboarding lease",
         operationLabel: "onboarding.non-interactive.lease",
       },
-      () => withPluginLifecycleLease({}, () => runNonInteractiveSetupExclusive(opts, runtime)),
+      async () => {
+        const local = await withPluginLifecycleLease({}, () =>
+          runNonInteractiveSetupExclusive(opts, runtime),
+        );
+        // The Gateway needs the same plugin lease to apply our file write.
+        if (local) {
+          await finishNonInteractiveLocalSetup(local);
+        }
+      },
     );
   });
 }
