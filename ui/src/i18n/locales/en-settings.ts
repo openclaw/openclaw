@@ -2467,6 +2467,7 @@ const enSettings = {
       description: "These plugins add features to your memory engine. You can use more than one.",
       activeMemory: {
         title: activeMemoryPresentation.memoryAddon.label,
+        offToast: "Active Memory off",
         knowledgeDescription:
           "Recalls relevant Knowledge records before a reply. Knowledge does not support private conversation transcript recall.",
       },
