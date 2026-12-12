@@ -1,0 +1,2 @@
+42
+# Folds two focused regressions into existing suites: the durable model-fallback transition test now covers ordinary and private completion persistence (+7), the ordinary arm asserts the notice is not projected as display:false so the visibility contract cannot silently regress (+6), and the existing outer CLI fallback fixture gains one command-to-entry forwarding case plus a spy (+29). No new test files.
