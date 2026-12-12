@@ -127,30 +127,28 @@ export function planDiaryBatch(
   return diary.observations.map((observation, index) => {
     const subject = resolveRememberSubject(data, input.items[index]!, withdrawn);
     const { entry, quote, offset } = observation;
-    const sameAs = diary.observations
-      .slice(0, index)
-      .findIndex(
-        (earlier) =>
-          earlier.entry === entry &&
-          earlier.offset <= offset &&
-          earlier.offset + earlier.quote.length >= offset + quote.length,
-      );
-    if (sameAs >= 0) {
-      return { ...subject, sameAs };
+    let enclosing = index;
+    for (const [otherIndex, other] of diary.observations.entries()) {
+      const otherEnd = other.offset + other.quote.length;
+      if (other.entry !== entry || otherEnd <= offset || offset + quote.length <= other.offset) {
+        continue;
+      }
+      if (other.offset <= offset && otherEnd >= offset + quote.length) {
+        const length = diary.observations[enclosing]!.quote.length;
+        if (
+          other.quote.length > length ||
+          (other.quote.length === length && otherIndex < enclosing)
+        ) {
+          enclosing = otherIndex;
+        }
+      } else if (other.offset < offset || otherEnd > offset + quote.length) {
+        throw new Error(
+          "Two diary observations overlap. Submit separate assertions or one exact quote for the same observation.",
+        );
+      }
     }
-    if (
-      diary.observations
-        .slice(0, index)
-        .some(
-          (earlier) =>
-            earlier.entry === entry &&
-            earlier.offset < offset + quote.length &&
-            offset < earlier.offset + earlier.quote.length,
-        )
-    ) {
-      throw new Error(
-        "Two diary observations overlap. Submit separate assertions or one exact quote for the same observation.",
-      );
+    if (enclosing !== index) {
+      return { ...subject, sameAs: enclosing };
     }
     let withdrawnId: string | undefined,
       ambiguous = false;

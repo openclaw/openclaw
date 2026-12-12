@@ -712,9 +712,6 @@ export class StorageIngestion extends StorageLifecycle {
         );
       }
     }
-    if (diary) {
-      this.resumeAcceptedMemoryImport(access);
-    }
     const { plan, fingerprint, documentEvidence, attribution } = await this.run(
       access,
       async (vault) => {

@@ -473,6 +473,9 @@ export function createKnowledgeService(
                       : "Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.";
                   throw new Error(`Cannot complete ${path} without a source outcome. ${outcome}`);
                 }
+                if (diary || emptyDiary) {
+                  await runtime.client.call("resumeAcceptedMemoryImport", access);
+                }
                 let counts;
                 const batch = diary
                   ? {
@@ -509,9 +512,6 @@ export function createKnowledgeService(
                 }
                 if (!checkpointHash) {
                   return { completed: [], ...counts };
-                }
-                if (emptyDiary) {
-                  await runtime.client.call("resumeAcceptedMemoryImport", access);
                 }
                 await progress.register(sourceKey, checkpointHash);
                 return {

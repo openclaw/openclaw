@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { expect, it } from "vitest";
+import { verifyDiaryBatch } from "./diary-passage.js";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import { KnowledgeStorage } from "./storage.js";
 import { accessFor, toolContext } from "./test-support.js";
@@ -309,6 +310,48 @@ it("uses all retained legacy citations and preserves withdrawals and distinct da
   expect(ids).not.toContain(pref.id);
 });
 
+it("preserves a withdrawal when the same instant is written in ISO format", async () => {
+  const { diaryPath, progress, tool, write } = selectDiary(await registered());
+  const quote = "The west gate stuck during rehearsal.";
+  writeFileSync(diaryPath, "*December 1, 2026 at 8:00 AM UTC*\n" + quote);
+  await progress(diaryReview(undefined, review(1, quote)));
+  const [claim] = (await tool("knowledge_grep", { query: "west gate", kind: "claim" })).hits;
+  await write("knowledge_withdraw", { ...fence(claim), reason: "Retire this observation." });
+  const source = "*2026-12-01T08:00:00Z*\n" + quote;
+  writeFileSync(diaryPath, source);
+  expect(await progress(diaryReview(sha(source), review(1, quote)))).toMatchObject({
+    saved: 0,
+    alreadyKnown: 1,
+    completed: ["DREAMS.md"],
+  });
+  const later = source + "\n*2026-12-01T09:00:00Z*\n" + quote;
+  writeFileSync(diaryPath, later);
+  expect(await progress(diaryReview(sha(later), review(1, quote), review(2, quote)))).toMatchObject(
+    {
+      saved: 1,
+      alreadyKnown: 1,
+    },
+  );
+});
+
+it("reviews only the managed diary before a Deep Sleep report", async () => {
+  const { diaryPath, progress } = selectDiary(await registered());
+  const quote = "The old diary entry stays.";
+  const source =
+    "# Dream Diary\n\n<!-- openclaw:dreaming:diary:start -->\n---\n\n" +
+    quote +
+    "\n\n<!-- openclaw:dreaming:diary:end -->\n## Deep Sleep\n" +
+    "<!-- openclaw:dreaming:deep:start -->\n- Old summary.\n<!-- openclaw:dreaming:deep:end -->\n";
+  writeFileSync(diaryPath, source);
+  await expect(progress(diaryReview(undefined, review(2, "Old summary.")))).rejects.toThrow(
+    /entry/i,
+  );
+  expect(await progress(diaryReview(sha(source), review(1, quote)))).toMatchObject({
+    saved: 1,
+    completed: ["DREAMS.md"],
+  });
+});
+
 it("retains shorter re-quotes across an append, date reformat and withdrawal", async () => {
   const { diaryPath, progress, tool, write } = selectDiary(await registered());
   const quote = "The west gate stuck during rehearsal.",
@@ -426,10 +469,31 @@ it("keeps a bounded diary anchor across an append to a file with a long Unicode 
   });
 });
 
+it.each(["short first", "long first"])(
+  "saves the enclosing diary quote once (%s)",
+  async (order) => {
+    const { diaryPath, progress, tool } = selectDiary(await registered());
+    const short = "The pump held",
+      full = "The pump held during rehearsal.";
+    writeFileSync(diaryPath, full);
+    const quotes = order === "short first" ? [short, full] : [full, short];
+    expect(await progress(diaryReview(sha(full), review(1, ...quotes)))).toMatchObject({
+      saved: 1,
+      alreadyKnown: 1,
+      completed: ["DREAMS.md"],
+    });
+    const [claim] = (await tool("knowledge_grep", { query: "pump", kind: "claim" })).hits;
+    expect((await tool("knowledge_record", { id: claim.id })).record.text).toBe(full);
+  },
+);
+
 it("leaves a partially overlapping re-quote pending across saves", async () => {
   const { diaryPath, progress } = selectDiary(await registered());
   const source = "*December 1, 2026*\nThe pump held during rehearsal.";
   writeFileSync(diaryPath, source);
+  await expect(
+    progress(diaryReview(undefined, review(1, "The pump held", "pump held during rehearsal."))),
+  ).rejects.toThrow(/overlap/);
   expect(await progress(diaryReview(undefined, review(1, "The pump held")))).toMatchObject({
     saved: 1,
   });
@@ -495,6 +559,45 @@ it("saves a second assertion from a broader legacy diary citation", async () => 
     ),
   );
   expect(claims).toContain(gate);
+});
+
+it("publishes an interrupted diary save before checkpointing a replay", async () => {
+  const { f, diaryPath, progress } = selectDiary(await registered());
+  const first = "The pump held.",
+    second = "The gate stuck.";
+  const source = first + "\n" + second;
+  writeFileSync(diaryPath, source);
+  await progress(diaryReview(undefined, review(1, first)));
+  const access = accessFor(toolContext(f.api), true);
+  const storage = new KnowledgeStorage(f.config, undefined, (stage) => {
+    if (stage === "after-accept") {
+      throw new Error("Interrupted diary");
+    }
+  });
+  const requestId = randomUUID();
+  const batch = verifyDiaryBatch(source, sha(source), [review(1, second)], false);
+  await expect(
+    storage.remember(
+      {
+        requestId,
+        attribution: "DREAMS.md",
+        excerpt: second,
+        items: [{ kind: "belief", text: second }],
+      },
+      access,
+      "agent",
+      undefined,
+      undefined,
+      undefined,
+      batch,
+    ),
+  ).rejects.toThrow("Interrupted diary");
+  expect(storage.mutation(access, requestId).receipt?.state).toBe("accepted");
+  expect(await progress(diaryReview(sha(source), review(1, first)))).toMatchObject({
+    alreadyKnown: 1,
+    completed: ["DREAMS.md"],
+  });
+  expect(storage.mutation(access, requestId).receipt?.state).toBe("published");
 });
 
 it.each([

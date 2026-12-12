@@ -33,19 +33,38 @@ export function diaryHeading(label: string): string {
   return normalized.replace(/^(\d{4}-\d{2}-\d{2})(?:,? at |, |T)/i, "$1 ").trim();
 }
 
+function diaryInstant(heading: string) {
+  return /(?:\dZ| [A-Z]{3,5}|[+-]\d{2}:?\d{2}|GMT[+-]\d{1,2}(?::\d{2})?)$/i.test(heading)
+    ? Date.parse(heading)
+    : Number.NaN;
+}
+
 export function sameDiaryHeading(left: string, right: string) {
   return (
     !left ||
     !right ||
     left === right ||
-    (left.slice(0, 10) === right.slice(0, 10) && (left.length === 10 || right.length === 10))
+    (left.slice(0, 10) === right.slice(0, 10) && (left.length === 10 || right.length === 10)) ||
+    diaryInstant(left) === diaryInstant(right)
   );
 }
 
 export function diaryEntries(source: string): DiaryEntry[] {
+  const file = source
+    .replace(/^\uFEFF/, "")
+    .replaceAll("\r\n", "\n")
+    .split("\n");
+  const start = file.findIndex((line) =>
+    /^<!--\s*openclaw:dreaming:diary:start\s*-->$/.test(line.trim()),
+  );
+  const end = file.findIndex((line) =>
+    /^<!--\s*openclaw:dreaming:diary:end\s*-->$/.test(line.trim()),
+  );
+  const managed = start >= 0 && end > start;
+  const limit = managed ? end : file.length;
   const entries: DiaryEntry[] = [];
   let heading = "",
-    firstLine = 1;
+    firstLine = managed ? start + 2 : 1;
   let lines: string[] = [];
   const finish = () => {
     if (lines.some((line) => line.trim())) {
@@ -53,11 +72,8 @@ export function diaryEntries(source: string): DiaryEntry[] {
     }
     lines = [];
   };
-  for (const [index, line] of source
-    .replace(/^\uFEFF/, "")
-    .replaceAll("\r\n", "\n")
-    .split("\n")
-    .entries()) {
+  for (let index = firstLine - 1; index < limit; index++) {
+    const line = file[index]!;
     const marker = line.trim();
     const dated = /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:[,T\s][^*]*)?\*$/.test(
       marker,
