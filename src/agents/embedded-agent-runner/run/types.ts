@@ -10,6 +10,7 @@ import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-con
 import type { MessagePresentation } from "../../../interactive/payload.js";
 import type { AssistantHistoryMessage, Model } from "../../../llm/types.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
+import type { AccessProgramFallback } from "../../../shared/access-program-notice.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { AgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -113,7 +114,8 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
     dispatcher?: "tool-search" | "code-mode";
   };
   /** Resume an admitted turn's history without re-admitting its original input after steering. */
-  replayCurrentTranscript?: true;
+  replayCurrentTranscript?: true | "with_tool_failure_instruction";
+  afterRepetition?: true;
   /** Set only by prompt admission after validating an already-delivered input. */
   inputAlreadyDelivered?: true;
   /** Transport hooks follow the current endpoint without changing admitted request policy. */
@@ -333,6 +335,11 @@ export type EmbeddedRunAttemptResult = {
   /** Exact historical input acknowledged without another model turn. */
   inputAlreadyDelivered?: true;
   cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
+  cyberAccessProgramFallback?: AccessProgramFallback;
+  cyberAccessProgramRepair?: {
+    previous: "standard" | "daybreak_blue" | "daybreak_red";
+    program: "standard" | "daybreak_blue" | "daybreak_red";
+  };
   terminal: AgentRunAttemptTerminal;
   preparedTerminalReply?: PreparedAgentRunTerminalReply;
   /** Prepared policy that explains unavailable tools without another session read. */

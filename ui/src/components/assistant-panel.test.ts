@@ -160,7 +160,7 @@ describe("assistant panel", () => {
     vi.stubGlobal(
       "matchMedia",
       vi.fn(() => ({
-        matches: true,
+        matches: false,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
       })),
@@ -550,7 +550,8 @@ describe("assistant panel", () => {
     async (replacement) => {
       const { panel, provider, context } = await restoreHomePanel();
       expect(panel.assistantPanelOpen).toBe(true);
-      expect(reserveRight()).toBe("440px");
+      const loadingReservation = reserveRight();
+      expect(loadingReservation).not.toBe("0px");
       expect(home(panel)).toBeNull();
 
       const render = createDeferred();
@@ -593,7 +594,7 @@ describe("assistant panel", () => {
         pane.dispatchEvent(new Event(CHAT_ROUTE_READY_EVENT, { bubbles: true }));
       }
       await vi.waitFor(() => expect(home(panel)).not.toBeNull());
-      expect(reserveRight()).toBe("440px");
+      expect(reserveRight()).toBe(loadingReservation);
 
       await update(panel, { pageSessionKey: "agent:main:next-task" });
       expect(home(panel)).not.toBeNull();
@@ -654,7 +655,7 @@ describe("assistant panel", () => {
     expect(store.activeVariant).toBe("onboarding");
     expect(chatRequests()).toHaveLength(1);
     expect(panel.textContent).toContain(userText);
-    expect(reserveRight()).toBe("440px");
+    expect(reserveRight()).toContain("400px");
     await click(panel, ".assistant-panel-actions .assistant-panel-icon:last-child");
     expect(panel.assistantPanelOpen).toBe(false);
     await update(panel, { custodianSuppressed: true });
@@ -704,9 +705,35 @@ describe("assistant panel", () => {
     expect(restored.assistantPanelOpen).toBe(true);
   });
 
-  it.each(["right", "bottom"])("drags only passive header chrome when docked %s", async (dock) => {
+  it("restores both built-in sidebars on the right without replacing a plugin dock's saved layout", async () => {
+    localStorage.setItem(
+      "openclaw.custodian.panel.v1",
+      JSON.stringify({ open: true, dock: "bottom", height: 350, width: 720 }),
+    );
+    const { panel, context, dom } = await mountPanel({ homeAvailable: true });
+    expect(dom.query<HTMLElement>(".assistant-panel--right")?.style.width).toContain("400px");
+    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
+    expect(dom.query(".assistant-panel--bottom")).toBeNull();
+    await toggle(panel, HOME_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
+    expect(dom.query(".assistant-panel--right")).not.toBeNull();
+    const divider = dom.query<HTMLElement>(".assistant-panel-resizer--right")!;
+    divider.dispatchEvent(new CustomEvent("resize", { detail: { splitRatio: 0.1 } }));
+    divider.dispatchEvent(new CustomEvent("resize-end"));
+    await panel.updateComplete;
+    expect(dom.query<HTMLElement>(".assistant-panel--right")?.style.width).toContain("480px");
+    expect(document.documentElement.style.getPropertyValue("--oc-assistant-reserve-bottom")).toBe(
+      "0px",
+    );
+    openReview(context.assistantDock);
+    await panel.updateComplete;
+    expect(dom.query<HTMLElement>(".assistant-panel--bottom")?.style.height).toBe("350px");
+    await click(panel, ".assistant-panel-actions button:first-child");
+    expect(reserveRight()).toBe("720px");
+  });
+
+  it("drags only passive header chrome in Ask OpenClaw", async () => {
     const { panel, dom } = await mountPanel({ custodianSuppressed: false });
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true, dock });
+    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true });
 
     const postMessage = vi.fn();
     vi.stubGlobal("webkit", { messageHandlers: { openclawWindowDrag: { postMessage } } });
@@ -737,8 +764,6 @@ describe("assistant panel", () => {
       expect(event.defaultPrevented, selector).toBe(draggable);
     }
 
-    await click(panel, ".assistant-panel-actions button:first-child");
-    expect(dom.query(`.assistant-panel--${dock === "right" ? "bottom" : "right"}`)).not.toBeNull();
     await click(panel, ".assistant-panel-actions button:last-child");
     expect(panel.assistantPanelOpen).toBe(false);
   });

@@ -15,6 +15,7 @@ import {
   compactionDeadlineAt,
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
+import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import {
   matchesIdleCompactionHistory,
   resolveIdleCompactionAppend,
@@ -218,7 +219,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     onReplaced: typeof this.onContextReplaced,
     messages = this.sessionManager.buildSessionContext().messages,
   ) {
-    this.agent.state.messages = sanitizeCompactionReplayMessages(messages);
+    this.agent.state.messages = sanitizeCompactionReplayMessages(messages, {
+      preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction,
+    });
     const tokensAfter = estimate(this.agent.state.messages);
     onReplaced?.(tokensAfter, result.tokensBefore, result.details);
     return tokensAfter;
@@ -415,16 +418,19 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     // Each streamed event resets one request's timeout; every request, regeneration and cold
     // retry of this compaction shares one ceiling.
     const deadlineAt = timeoutMs === undefined ? undefined : compactionDeadlineAt(timeoutMs);
-    const bound = (request: CheckpointRequest): CheckpointRequest =>
-      timeoutMs === undefined
-        ? request
-        : (instruction, signal) =>
-            compactWithSafetyTimeout(
-              (timeoutSignal, resetTimeout) =>
-                request(instruction, timeoutSignal ?? signal, resetTimeout),
-              timeoutMs,
-              { abortSignal: signal, deadlineAt },
-            );
+    const bound =
+      (request: CheckpointRequest): CheckpointRequest =>
+      (instruction, signal, onProgress) =>
+        checkpointSummaryRequest.run(true, () =>
+          timeoutMs === undefined
+            ? request(instruction, signal, onProgress)
+            : compactWithSafetyTimeout(
+                (timeoutSignal, resetTimeout) =>
+                  request(instruction, timeoutSignal ?? signal, resetTimeout),
+                timeoutMs,
+                { abortSignal: signal, deadlineAt },
+              ),
+        );
     const warmSummary = options.warmSummary && bound(options.warmSummary);
     let compactionResult: CompactionResult | undefined;
     let fromExtension = false;
@@ -606,6 +612,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
       const replacementMessages = sanitizeCompactionReplayMessages(
         projectReplacement(completedCompaction, completedCompaction.summary),
+        { preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction },
       );
       const estimateTokensAfter = (messages: AgentMessage[]) =>
         requestBudget

@@ -136,8 +136,8 @@ it("registers as the Home dock selection target only while active as Home and wr
   expect(dock.resolveHomeSelection(outsideNode)).toBeTypeOf("function");
   expect(dock.resolveHomeSelection(homeHost)).toBeUndefined();
 
-  view.getByRole("button", { name: "Remove work context" }).click();
-  await waitForSolid(() => expect(view.container.querySelector("pre")).toBeNull());
+  expect(homeHost.querySelector(".assistant-panel-context")).toBeNull();
+  expect(homeHost.querySelector("openclaw-chat-pane")?.workContext).toBeUndefined();
   chatInputOwnerForContext(context).claim("page");
   const annotation = {
     text: "Quoted from work chat",

@@ -27,7 +27,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
-import { bindChatGoalActions, chatGoalRecovery, submitChatGoalDraft } from "./chat-goals.ts";
+import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
@@ -81,6 +81,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
   render(
     readProviderReview?: () => ChatProviderReviewOwner | undefined,
     readRealtimeTalkConversation?: ChatProps["readRealtimeTalkConversation"],
+    retryTimer?: ChatProps["retryTimer"],
   ) {
     const state = this.state;
     if (!state) {
@@ -96,6 +97,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : undefined;
     const providerPaused = Boolean(selectedSession?.providerReview);
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());
+    const isHomeDock = this.inputRegion === "dock" && !this.subagentReader;
     const progressPresentation = this.progressCardPresentation;
     const cachedSessionStatePending = Boolean(this.cachedSessionStatePending());
     const cachedSession = cachedSessionStatePending ? this.cachedSessionState() : undefined;
@@ -209,6 +211,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
+    const canAbortRun =
+      Boolean(state.chatRunId) || (cachedSession?.runActive ?? hasAbortableSessionRun(state));
     const sessionActionCallbacks = createChatPaneSessionActionCallbacks({
       getSnapshot: () => this.context.gateway.snapshot,
       state,
@@ -335,20 +339,22 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         gatewaySnapshot.client?.instanceId,
         state.sessionKey,
       );
+    const blockingComposerReason =
+      catalogReason?.text ??
+      (!composerAccess ? t("chat.sessionSharing.scopeReadOnlyNotice") : null) ??
+      disabledReason ??
+      placementComposer.busyMessage ??
+      (placementComposer.state.kind === "failed" && !placementComposer.state.recoveryAction
+        ? (placementComposer.failedUnavailableMessage ?? null)
+        : null);
+    // Offline sending stays available for the outbox; this band explains pending recovery.
+    const offlinePendingReason = state.connected ? null : pendingReason;
     const composerAvailability = {
       canCompose: composerAccess && available,
       canSend: composerAccess && available,
       modelRequiredReason: catalog || suggestionViewer ? undefined : requiredReason,
-      disabledReason:
-        catalogReason?.text ??
-        (!composerAccess ? t("chat.sessionSharing.scopeReadOnlyNotice") : null) ??
-        disabledReason ??
-        placementComposer.busyMessage ??
-        (placementComposer.state.kind === "failed" && !placementComposer.state.recoveryAction
-          ? placementComposer.failedUnavailableMessage
-          : null) ??
-        // Offline sending stays available for the outbox; this band explains pending recovery.
-        (state.connected ? null : pendingReason),
+      disabledReason: blockingComposerReason ?? offlinePendingReason,
+      disabledReasonExpandable: blockingComposerReason === null && offlinePendingReason !== null,
       disabledReasonTone:
         !composerAccess ||
         disabledReason ||
@@ -411,9 +417,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDiscardSessionPlacementStartup: placementStartup?.initialTurn
         ? this.discardSessionPlacementStartup
         : undefined,
-      canAbort: sessionParticipationBlocked
-        ? false
-        : Boolean(state.chatRunId) || (cachedSession?.runActive ?? hasAbortableSessionRun(state)),
+      canAbort: !sessionParticipationBlocked && canAbortRun,
+      onCancelScheduledRetry: !canAbortRun && retryTimer?.runId ? retryTimer.cancel : undefined,
       runActive,
       runStatus: state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
@@ -421,10 +426,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         placement?.state === "provisioning" ? placement.startStatus : undefined,
       waitingApproval: state.waitingApprovalStatuses.size > 0,
       compactionStatus: state.compactionStatus,
-      fallbackStatus: state.fallbackStatus,
+      fallbackStatus: isHomeDock ? null : state.fallbackStatus,
       providerPolicyNotice: catalogKey ? null : state.providerPolicyNotice,
       readProviderReview,
-      hideComposerSessionCards: this.inputRegion === "dock" && !this.subagentReader,
+      hideComposerSessionCards: isHomeDock,
       progressCard: progressPresentation?.card ?? null,
       progressCardIdentity: progressPresentation?.identity,
       progressCardLifetime: progressPresentation?.lifetime,
@@ -619,8 +624,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...this.chatState.attachmentInputProps(state),
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
+      retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
       ...this.runRecoveryActions(state, {
         canSend: composerAvailability.canSend && !catalogKey && !suggestionViewer,
+        cancelRetry: retryTimer?.cancel,
+        model: () => {
+          const selected = selectedChatSessionRow(state);
+          return [selected?.modelProvider, selected?.model];
+        },
         isCurrent: () =>
           this.state === state && this.connectionGeneration === selectionConnectionGeneration,
         latestFailedRunId: () =>
@@ -643,12 +654,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
-        sessionParticipationBlocked || providerPaused
+        !runActive || sessionParticipationBlocked || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,
       queuedEdit: createChatPaneQueuedEditProps(state, sessionParticipationBlocked),
-      goalRecovery: chatGoalRecovery(state),
+      goalPending: chatGoalPending(state),
       onGoalAction: bindChatGoalActions(state, selectedSession?.goal, isCurrentAgent),
       goalDraftMode: state.chatGoalDraftMode ?? null,
       currentSessionId: state.currentSessionId,
