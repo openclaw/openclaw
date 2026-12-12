@@ -581,6 +581,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/acp/control-plane/manager.cancel-session.locator.worker.test.ts",
   "src/acp/control-plane/manager.cancel-session.setup.worker.test.ts",
   "src/acp/control-plane/manager.cancel-session.incognito.worker.test.ts",
+  "src/acp/control-plane/manager.runtime-handle-ensure.persist.worker.test.ts",
   "src/acp/runtime/session-meta-control.worker.test.ts",
   "src/config/sessions/disk-budget.physical-usage.test.ts",
   "src/config/sessions/session-logical-entry-read.worker.test.ts",

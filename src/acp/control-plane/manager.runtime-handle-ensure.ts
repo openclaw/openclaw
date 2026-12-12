@@ -302,22 +302,26 @@ export async function ensureManagerRuntimeHandle(
     lastActivityAt: now,
     ...(previousMeta.lastError ? { lastError: previousMeta.lastError } : {}),
   };
+  const identityChanged = !identityEquals(persistedIdentity, nextIdentity);
   const shouldPersistMeta =
     previousMeta.backend !== nextMeta.backend ||
     previousMeta.runtimeSessionName !== nextMeta.runtimeSessionName ||
-    !identityEquals(persistedIdentity, nextIdentity) ||
+    identityChanged ||
     previousMeta.agent !== nextMeta.agent ||
     previousMeta.cwd !== nextMeta.cwd ||
     !runtimeOptionsEqual(previousMeta.runtimeOptions, nextMeta.runtimeOptions) ||
     hasLegacyAcpIdentityProjection(previousMeta);
+  let persistingIdentity = false;
+  let acpControl: ReturnType<NonNullable<typeof params.readAcpControl>>;
+  let assertPublicationCurrent: (() => void) | undefined;
+  const publication: { refusal?: { error: unknown } } = {};
   try {
     assertCurrent();
     if (shouldPersistMeta) {
       const control = params.readAcpControl?.();
       const writeLocator = control?.runtimeLocator ?? setupLocator;
-      const acpControl = control ? { ...control, runtimeLocator: writeLocator } : undefined;
-      const publication: { refusal?: { error: unknown } } = {};
-      const assertPublicationCurrent = () => {
+      acpControl = control ? { ...control, runtimeLocator: writeLocator } : undefined;
+      assertPublicationCurrent = () => {
         try {
           assertCurrent();
           params.assertMetadataCommitAllowed?.(writeLocator);
@@ -333,8 +337,10 @@ export async function ensureManagerRuntimeHandle(
         }
       };
       assertPublicationCurrent();
-      await params.writeSessionMeta({
+      persistingIdentity = identityChanged;
+      const persisted = await params.writeSessionMeta({
         assertCommitAllowed: assertPublicationCurrent,
+        ...(identityChanged ? { failOnError: true } : {}),
         ...(expectedControlBinding ? { expectedControlBinding, failOnError: true } : {}),
         ...(acpControl ? { acpControl, failOnError: true } : {}),
         cfg: params.cfg,
@@ -342,7 +348,12 @@ export async function ensureManagerRuntimeHandle(
         agentId: params.agentId,
         isCurrentActor,
         mutate: (_current, entry) => {
-          assertCurrent();
+          try {
+            assertCurrent();
+          } catch (error) {
+            publication.refusal ??= { error };
+            throw error;
+          }
           return entry ? nextMeta : null;
         },
       });
@@ -350,6 +361,14 @@ export async function ensureManagerRuntimeHandle(
       if (publication.refusal) {
         throw publication.refusal.error;
       }
+      if (identityChanged && !persisted?.acp) {
+        assertPublicationCurrent();
+        throw new AcpRuntimeError(
+          "ACP_SESSION_INIT_FAILED",
+          `Could not persist ACP metadata for ${params.sessionKey}.`,
+        );
+      }
+      persistingIdentity = false;
     }
     assertCurrent();
     params.runtimeHandles.set(params, {
@@ -374,6 +393,31 @@ export async function ensureManagerRuntimeHandle(
         handle: nextHandle,
         sessionKey: params.sessionKey,
       });
+    } else if (
+      persistingIdentity &&
+      !publication.refusal &&
+      !expectedControlBinding &&
+      !acpControl &&
+      !params.readAcpControl?.()
+    ) {
+      let closeAllowed = true;
+      try {
+        assertPublicationCurrent?.();
+      } catch {
+        closeAllowed = false;
+      }
+      if (closeAllowed) {
+        await runtime
+          .close({
+            handle: nextHandle,
+            reason: "ensure-meta-failed",
+          })
+          .catch((closeError: unknown) => {
+            logVerbose(
+              `acp-manager: failed closing runtime handle after metadata persistence failure (${params.sessionKey}): ${String(closeError)}`,
+            );
+          });
+      }
     }
     throw error;
   }

@@ -365,6 +365,41 @@ describe("AcpSessionManager runtime handles", () => {
     expect(f.persisted.currentMeta.identity?.acpxSessionId).toBe("acpx-sid-fresh");
     expect(f.persisted.currentMeta.identity?.agentSessionId).toBeUndefined();
   });
+
+  it.each(["rejected", "null"] as const)(
+    "fails closed and closes uncached handle when identity persistence returns %s",
+    async (failureMode) => {
+      const f = fixture({
+        identity: resolvedIdentity({ acpxSessionId: "acpx-sid-stale" }),
+      });
+      f.ensureSession.mockImplementation(async (input) => {
+        if (input.resumeSessionId) {
+          throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "stale resume");
+        }
+        return {
+          ...runtimeHandle(input.sessionKey, "fresh-runtime"),
+          backendSessionId: "acpx-sid-fresh",
+        };
+      });
+      if (failureMode === "rejected") {
+        hoisted.upsertAcpSessionMetaMock.mockRejectedValueOnce(new Error("disk full"));
+      } else {
+        hoisted.upsertAcpSessionMetaMock.mockResolvedValueOnce(null);
+      }
+      await expect(f.run()).rejects.toMatchObject({
+        code: "ACP_SESSION_INIT_FAILED",
+      });
+      expect(f.runTurn).not.toHaveBeenCalled();
+      expect(f.close).toHaveBeenCalledOnce();
+      expect(f.close).toHaveBeenCalledWith({
+        handle: expect.objectContaining({ backendSessionId: "acpx-sid-fresh" }),
+        reason: "ensure-meta-failed",
+      });
+      expect(f.close.mock.calls[0]?.[0]).not.toHaveProperty("discardPersistentState");
+      expect(f.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
+      expect(f.persisted.currentMeta.identity?.acpxSessionId).toBe("acpx-sid-stale");
+    },
+  );
 });
 
 function failoverFixture(primaryUnavailableError?: Error) {
