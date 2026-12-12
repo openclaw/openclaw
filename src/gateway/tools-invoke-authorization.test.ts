@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -133,7 +134,8 @@ describe("WebSocket tools.invoke waits for Gateway startup", () => {
             {
               agentId: "main",
               sessionKey: "agent:main:main",
-              operationalRunInstance: { instanceId: "startup-run-instance", runId: "startup-run" },
+              operationalRunInstance: createOperationalRunInstanceRef("startup-run"),
+              receiptAuthority: () => true,
             },
             dispatch,
           )

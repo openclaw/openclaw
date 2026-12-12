@@ -517,7 +517,7 @@ describe("runSetupWizard", () => {
       using db = openNodeSqliteDatabase(path.join(agentDir, "openclaw-agent.sqlite"));
       db.exec(
         "CREATE TABLE schema_meta(meta_key TEXT, role TEXT, schema_version INTEGER, agent_id TEXT);" +
-          "INSERT INTO schema_meta VALUES ('primary','agent',43,'main'); PRAGMA user_version=43",
+          "INSERT INTO schema_meta VALUES ('primary','agent',41,'main'); PRAGMA user_version=41",
       );
     }
     readExistingModel();
