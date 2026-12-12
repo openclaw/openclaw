@@ -376,6 +376,21 @@ describe("cron trigger evaluation", () => {
     },
   );
 
+  it("keeps a paused once watcher out of History after a successful manual run", async () => {
+    const h = await createHarness({ evaluateCronTrigger: async () => evaluated(true) });
+    const job = await h.cron.add(
+      watcher({
+        enabled: false,
+        trigger: { script: "fire", once: true },
+        delivery: { mode: "none" },
+      }),
+    );
+    await h.cron.run(job.id, "force");
+    const stored = await readStoredJob(h.storePath, job.id);
+    expect(stored).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+    expect(stored?.state.oneShotEnded).toBeUndefined();
+  });
+
   it("skips a manual payload when active hours end during its condition", async () => {
     vi.setSystemTime(new Date("2026-11-29T11:21:55Z"));
     const h = await createHarness({
