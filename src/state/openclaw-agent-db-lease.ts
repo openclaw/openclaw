@@ -23,7 +23,10 @@ import {
   assertAgentDeletionPathFence,
   prepareAgentDeletionPathFence,
 } from "./agent-deletion-journal.js";
-import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
+import {
+  TRANSCRIPT_PLANNER_LEASE_PREFIX,
+  type OpenClawAgentDatabase,
+} from "./openclaw-agent-db-contract.js";
 import { withExistingAgentLeaseWrite } from "./openclaw-agent-db-existing-write.js";
 import {
   createAgentDatabaseLeaseStaleReasonReader,
@@ -315,6 +318,13 @@ export function releaseOpenClawAgentDatabaseLease(
           : "verification-missing";
     }
     const publish = () => {
+      const blockingLeaseKind =
+        blockingLease &&
+        (blockingLease.lease_id.startsWith(TRANSCRIPT_PLANNER_LEASE_PREFIX)
+          ? "transcript-planner"
+          : blockingLease.opened_at > 0
+            ? "agent-database-writer"
+            : "unclassified-admission");
       const totalMs = timing ? performance.now() - timing.startedAt : 0;
       const slowClose = totalMs >= 500;
       const phases = slowClose
@@ -349,7 +359,7 @@ export function releaseOpenClawAgentDatabaseLease(
         });
       }
       log.info(
-        `agent database clean-close receipt: ${receipt}; agent=${held?.agent_id ?? "unknown"}${blockingLease ? `; blockingLeaseId=${blockingLease.lease_id}; ownerPid=${blockingLease.owner_pid}` : ""}${phases ? `; db=${dbHash}; thread=${threadId}; close=${JSON.stringify(phases)}` : ""}`,
+        `agent database clean-close receipt: ${receipt}; agent=${held?.agent_id ?? "unknown"}${blockingLease ? `; blockingLeaseId=${blockingLease.lease_id}; ownerPid=${blockingLease.owner_pid}; blockingLeaseKind=${blockingLeaseKind}` : ""}${phases ? `; db=${dbHash}; thread=${threadId}; close=${JSON.stringify(phases)}` : ""}`,
         {
           agentId: held?.agent_id,
           path: held?.path,
@@ -362,6 +372,7 @@ export function releaseOpenClawAgentDatabaseLease(
             ? { checkpoint: timing.checkpoint }
             : {}),
           blockingLease: blockingLease && {
+            kind: blockingLeaseKind,
             leaseId: blockingLease.lease_id,
             ownerPid: blockingLease.owner_pid,
             ownerStartTime: blockingLease.owner_start_time,

@@ -9,6 +9,7 @@ import {
 } from "../infra/agent-database-readers.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getGatewayShutdownCleanupSignal } from "../process/gateway-work-admission.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { reserveAgentCreationClaimAdmission } from "./agent-creation-claim.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "./agent-database-admission-error.js";
@@ -21,6 +22,7 @@ export type OpenClawAgentDatabaseAsyncResource = {
   path: string;
   revoke: () => void;
   close: () => Promise<void>;
+  retireBeforeIdleWriter?: true;
   /** A native executor retains its database lease until dependent readers and publications settle. */
   retireAfterResources?: true;
 };
@@ -55,12 +57,25 @@ const resources = resolveGlobalSingleton<{
 /** Query existing close custody without admitting or revoking another resource. */
 export function hasOpenClawAgentDatabaseAsyncResources(
   selection?: AgentDatabaseCloseSelection,
+  options?: { beforeIdleWriter: true },
 ): boolean {
   return selection
-    ? [...resources.active, ...resources.closing.keys()].some((resource) =>
-        matchesAgentDatabaseClose(selection, resource),
+    ? [...resources.active, ...resources.closing.keys()].some(
+        (resource) =>
+          (!options?.beforeIdleWriter || resource.retireBeforeIdleWriter) &&
+          matchesAgentDatabaseClose(selection, resource),
       )
     : resources.active.size > 0 || resources.closing.size > 0;
+}
+
+export function shouldDeferAgentDatabaseIdleWriter(idle: boolean, aliases: Iterable<string>) {
+  return (
+    getGatewayShutdownCleanupSignal().aborted &&
+    (idle ||
+      [...aliases].some((alias) =>
+        hasOpenClawAgentDatabaseAsyncResources({ path: alias }, { beforeIdleWriter: true }),
+      ))
+  );
 }
 
 /** The writable lifecycle owns idle handles; retirement only notifies that owner. */

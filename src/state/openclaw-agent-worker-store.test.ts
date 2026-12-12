@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -13,6 +15,8 @@ import {
 import { withinTest } from "../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runSessionTranscriptReconcileOperation } from "../config/sessions/session-transcript-reconcile-pool.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
@@ -28,6 +32,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import { TRANSCRIPT_PLANNER_LEASE_PREFIX } from "./openclaw-agent-db-contract.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { revokeAgentDatabaseResources } from "./openclaw-agent-db-resources.js";
 import { withOpenClawAgentDatabaseWrite } from "./openclaw-agent-db-write.js";
@@ -747,5 +752,57 @@ it("attributes cold worker reservations to bounded commands and actual outer tra
     expect(serialized).not.toContain(options.path);
   } finally {
     diagnostics.unsubscribe(observe);
+  }
+});
+
+it("seals the writer after the transcript planner releases its shutdown lease", async () => {
+  proofDatabase();
+  await closeOpenClawAgentDatabasesAsync(root);
+  const writer = await openV2Worker();
+  await writer.execute(append("committed"), allow);
+  const shared = openOpenClawStateDatabase();
+  const releaseState = retainOpenClawStateDatabaseForIdle(shared);
+  const leases = leaseReader(shared);
+  const leaseId = `${TRANSCRIPT_PLANNER_LEASE_PREFIX}${randomUUID()}`;
+  const planned = createDeferredCore();
+  const finish = createDeferredCore();
+  const planner = runSessionTranscriptReconcileOperation(async (owner) => {
+    const task = await owner.startTask({
+      mode: "disk",
+      ...options,
+      stateDir: resolveStateDir(),
+      externallySupervised: false,
+      leaseId,
+      sessionIds: [],
+    });
+    try {
+      const [message] = await once(task.port, "message");
+      expect(message).toMatchObject({ type: "done" });
+      planned.resolve();
+      await finish.promise;
+    } finally {
+      task.port.postMessage({ type: "release" }, []);
+      expect(await task.leaseRelease).toMatchObject({ released: true });
+    }
+  }, options);
+  try {
+    await Promise.race([planned.promise, planner]);
+    expect(leases()).toHaveLength(2);
+    expect(leases()).toContainEqual({ lease_id: leaseId });
+    markGatewayRestartDraining();
+    beginGatewayShutdownCleanup();
+    await writer.close();
+    expect(leases()).toHaveLength(2);
+    finish.resolve();
+    await planner;
+    await closeOpenClawAgentDatabasesAsync(root);
+    expect(leases()).toEqual([]);
+    expect(readSqliteDatabaseCleanClose(options.path)).toBe(true);
+  } finally {
+    finish.resolve();
+    await planner.catch(() => {});
+    await writer.close();
+    resetGatewayWorkAdmission();
+    releaseState();
   }
 });

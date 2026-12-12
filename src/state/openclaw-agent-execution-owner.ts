@@ -30,6 +30,7 @@ import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.
 import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import {
   drainAgentDatabaseResources,
+  shouldDeferAgentDatabaseIdleWriter,
   registerOpenClawAgentDatabaseAsyncResource,
 } from "./openclaw-agent-db-resources.js";
 import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
@@ -621,8 +622,7 @@ export function createAgentDatabaseExecution(
       return borrowed;
     },
     async closeIdle() {
-      // Shutdown drains retained idle owners after readers; active borrowers still join close.
-      if (getGatewayShutdownCleanupSignal().aborted && executionState.idle.has(owner)) {
+      if (shouldDeferAgentDatabaseIdleWriter(executionState.idle.has(owner), aliases.keys())) {
         return;
       }
       await closeNative();
