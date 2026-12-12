@@ -121,7 +121,7 @@ const AskUserQuestionSchema = Type.Object(
     question: {
       ...QuestionRequestQuestionSchema.properties.question,
       description:
-        "The question only. Markdown is supported. Send context separately before asking.",
+        "The question only. Markdown is supported. Send context separately before asking. Never request credentials in chat.",
     },
     options: Type.Array(QuestionOptionSchema, {
       minItems: 2,
