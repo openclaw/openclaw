@@ -29,11 +29,9 @@ vi.mock("../../shared/deferred.js", async (original) => {
       const subscriptions = { pending: true, count: 0 };
       io.subscriptions.push(subscriptions);
       const then = deferred.promise.then.bind(deferred.promise);
-      Object.defineProperty(deferred.promise, "then", {
-        value: (...args: Parameters<typeof then>) => {
-          subscriptions.count += 1;
-          return then(...args);
-        },
+      vi.spyOn(deferred.promise, "then").mockImplementation((...args) => {
+        subscriptions.count += 1;
+        return then(...args);
       });
       void then(
         () => {
