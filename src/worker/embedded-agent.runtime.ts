@@ -622,7 +622,10 @@ export async function runWorkerEmbeddedTurn(
           allowEmptyStopContinuation: !answer.silent,
           payloadCount: answer.visibleText || answer.hasMedia ? 1 : 0,
         });
-        if (continuation && terminalAssistant?.stopReason === "stop") {
+        if (
+          continuation &&
+          (terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length")
+        ) {
           if (continuation.disableTools) {
             session.agent.state.tools = [];
           }

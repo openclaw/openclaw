@@ -512,6 +512,8 @@ type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
     inferencePlans: Array<
       | "background-tool"
       | "empty-terminal"
+      | "empty-length"
+      | "length"
       | "media-text"
       | "voice-media-text"
       | "voice-tag-text"
@@ -690,6 +692,34 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
     }
     expect(workerSessions()).toHaveLength(0);
   });
+  it.each([
+    ["empty-length", 3],
+    ["length", 2],
+  ] as const)(
+    "keeps the answer after a %s stop following a background command",
+    async (plan, requests) => {
+      const { gateway, launch } = await setup({
+        inferencePlans: ["background-tool", plan, "text"],
+      });
+      const { send, waitResults, results, close } = managedCommand();
+      try {
+        send(launch);
+        await waitResults(1);
+        expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+        expect(gateway.inferenceRequests).toHaveLength(requests);
+        if (requests === 3) {
+          expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+        }
+        expect(gateway.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "worker reply" }],
+        });
+      } finally {
+        await close();
+      }
+      expect(workerSessions()).toHaveLength(0);
+    },
+  );
   it("finalizes a voice tag without media after a background command", async () => {
     const { gateway, launch } = await setup({
       inferencePlans: ["background-tool", "voice-tag-text", "text"],
