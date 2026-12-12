@@ -1058,7 +1058,9 @@ appropriate access.
 
 Worktree creation waits up to 30 seconds for a title, then proceeds while naming
 finishes in the background. A late title still updates the session without
-renaming its existing Git branch. Concurrent naming requests share the same work;
+renaming its local Git branch. If the checkout kept its fallback name, the
+session's first publication uses the title for the pushed branch
+([managed worktrees](/concepts/managed-worktrees)). Concurrent naming requests share the same work;
 if that request fails, a waiting dashboard request retries once. Naming starts
 when the first reply begins; if it fails while that reply is still running, as on
 a model server that handles one request at a time, it retries once after the turn
