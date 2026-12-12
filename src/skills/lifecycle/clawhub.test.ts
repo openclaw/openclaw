@@ -185,6 +185,23 @@ describe("skills-clawhub", () => {
     );
   });
 
+  it("reports a directory blocking the canonical skill file before installation", async () => {
+    const source = path.join(workspaceDir, "extracted-skill");
+    await fs.unlink(path.join(source, "SKILL.md"));
+    await fs.mkdir(path.join(source, "SKILL.md"));
+    await fs.writeFile(path.join(source, "SKILL.md/resource.txt"), "resource\n");
+    await fs.writeFile(path.join(source, "skills.md"), "# Plural skill\n");
+
+    expect(await install("agentreceipt")).toMatchObject({
+      ok: false,
+      error: "ClawHub skill has a directory where SKILL.md must go. Choose another version.",
+    });
+    expect(mocks.install).not.toHaveBeenCalled();
+    expect(await fs.readFile(path.join(source, "SKILL.md/resource.txt"), "utf8")).toBe(
+      "resource\n",
+    );
+  });
+
   it.each(["directory receipt", "ClawHub receipt", "rollback failure"] as const)(
     "preserves incomplete recovery from %s",
     async (failure) => {

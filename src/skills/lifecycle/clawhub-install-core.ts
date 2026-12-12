@@ -69,6 +69,19 @@ async function prepareClawHubSkillRoot(rootDir: string): Promise<string> {
   if (singular.length > 1) {
     throw new Error("ClawHub skill has conflicting root filenames. Publish one SKILL.md file.");
   }
+  if (marker && marker !== "SKILL.md") {
+    const canonicalEntry = await fs.lstat(canonical).catch((error: unknown) => {
+      if (isMissingPathError(error)) {
+        return null;
+      }
+      throw error;
+    });
+    if (canonicalEntry?.isDirectory()) {
+      throw new Error(
+        "ClawHub skill has a directory where SKILL.md must go. Choose another version.",
+      );
+    }
+  }
   if (marker === "skills.md") {
     await fs.copyFile(path.join(rootDir, marker), canonical, constants.COPYFILE_EXCL);
   } else if (marker && marker !== "SKILL.md") {
