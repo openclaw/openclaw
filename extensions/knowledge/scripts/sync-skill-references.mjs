@@ -31,10 +31,15 @@ for (const name of (await readdir(root)).filter((entry) => entry.startsWith("kno
   if (name === "knowledge-automation") {
     continue;
   }
-  const files = [
-    ...(name === "knowledge-recall" ? ["conventions.md"] : ["conventions.md", "publication.md"]),
-    ...topics,
-  ];
+  const files =
+    name === "knowledge-gbrain-ingest"
+      ? ["recovery.md"]
+      : [
+          ...(name === "knowledge-recall"
+            ? ["conventions.md"]
+            : ["conventions.md", "publication.md"]),
+          ...topics,
+        ];
   for (const file of files) {
     const source = await readFile(path.join(root, "shared", file), "utf8");
     const content =

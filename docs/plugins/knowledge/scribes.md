@@ -3,6 +3,7 @@ summary: "Knowledge scribes: sessions Knowledge starts for you that keep a store
 read_when:
   - You want Knowledge to learn from your chat history or from Memory without asking each time
   - You are turning on the scheduled consolidation of unlinked claims
+  - You want Knowledge to learn from selected GBrain servers
   - You want Granola meetings ingested into Knowledge automatically
   - You want Knowledge to learn from your Notion pages
   - You want Knowledge to learn from your Slack channels
@@ -39,6 +40,7 @@ checks.
 | ----------------------- | --------------- | -------------------------------------------------------------------------------- | ------------------------------- |
 | Knowledge Consolidation | Ongoing         | Weekly or nightly                                                                | `knowledge-claim-consolidation` |
 | Learn from chat history | Once or ongoing | Active only, or active and archived; starting 30 days, 90 days, all, or today    | `knowledge-ingest`              |
+| Learn from GBrain       | Once or ongoing | Selected GBrain servers; every page, last 30 days, or from today                 | `knowledge-gbrain-ingest`       |
 | Learn from Granola      | Once or ongoing | Your meetings, or every meeting you can read; starting 7 days, 30 days, or today | `knowledge-meeting-ingest`      |
 | Learn from Mail         | Once or ongoing | Starting 7 days, 30 days, or today; threads you wrote in                         | `knowledge-source-ingest`       |
 | Learn from Memory       | Once            | `MEMORY.md`, daily notes, and the Dreaming diary (`DREAMS.md`)                   | `knowledge-ingest`              |
@@ -76,6 +78,9 @@ checks.
   Existing Markdown checkpoints retain their cursor, and incremental reads stop
   at the last learned message. Defaults
   are active sessions from the last 30 days.
+- **Learn from GBrain** reads pages from the MCP servers you select and retains
+  their original Markdown in private Knowledge. It saves evidence-backed
+  claims and resumes from a per-server cursor. See [Connect GBrain](#connect-gbrain).
 - **Learn from Granola** turns each Granola meeting into a meeting page, updates
   the people, companies, and projects it discusses, and saves its decisions and
   commitments, through the [Granola plugin](#the-granola-plugin). Ongoing runs
@@ -423,6 +428,40 @@ workspace and model settings, but not earlier runs' history, so it reads the
 skills that ship with the installed Knowledge rather than copies from earlier
 runs. Open a run from **Recent runs** to read what it did. Ongoing scribes also
 appear on the Automations page.
+
+### Connect GBrain
+
+In **Settings → MCP**, connect each GBrain server and make `list_pages` and
+`get_page` available to the agent that runs the scribe. These are the only
+GBrain tools the scribe calls. In **Knowledge → Scribes**, select
+**Learn from GBrain → Set up…**, check the servers you want, and choose
+**Once** or **Keep learning**. No server is selected by default. The scribe
+needs OpenClaw Code Mode and write access to a private Knowledge store. A run
+with only Codex’s native exec is not supported by the bundled scribe.
+
+**Keep learning** checks every minute while catching up and can wait up to one
+hour when all selected servers are caught up. Choose a custom interval in the
+scribe settings, or use **Choose sources…** to edit the selection. The date
+range is the initial window for each newly added server; changing it does not
+reset a server’s existing cursor. Removing a server stops future reads without
+deleting anything already in Knowledge. An unreadable or unverified page stays
+pending and does not count as imported.
+
+If you already use the standalone Learn from GBrain plugin and your scribe
+can use Code Mode, use **Choose sources…** on its existing scribe to switch
+to the bundled run instructions.
+Check the selection and pause the job before switching if a run is active.
+The bundled scribe reuses the checkpoint and does not require uninstalling the
+standalone plugin or creating a second automation.
+
+If the old run stopped with an accepted publication, settle that publication
+before running the bundled scribe. In the same private vault, use
+`knowledge_history` to find its original request ID and `knowledge_mutation` to confirm
+that the pending write belongs to the interrupted run. Use `knowledge_resume`
+with that ID only for an identified, accepted write. Verify the published
+receipt and exact record before restarting the scribe. If you cannot identify
+the write, or the receipt says `conflict`, leave it untouched for review.
+Do not reset the checkpoint or submit a replacement request.
 
 <a id="example-prompt" />
 

@@ -10,6 +10,7 @@ import {
   runCheckText,
   scribeTile,
 } from "./scribe-dialog.js";
+import { findGBrainSources } from "./scribe-gbrain-fields.js";
 import {
   plural,
   renderScribeRunHistory,
@@ -286,6 +287,7 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
     scribe: snapshot.scribe,
     agentName,
     detection,
+    loadGBrainSources: () => findGBrainSources(host, agentId, snapshot.session?.key),
     canWrite: host.connection.canWrite,
     canAdmin: host.connection.canAdmin,
     basePath: host.basePath,
