@@ -11,8 +11,10 @@ import {
   cronTestJob,
 } from "../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../cron/service.js";
+import { applyJobResultAndDrainNotifications } from "../cron/service/notification.test-helpers.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
+import { wake } from "../cron/service/wake.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
@@ -95,6 +97,46 @@ it("delivers a deferred webhook to the unconditional turn after a condition chec
   } finally {
     cron.stop();
   }
+});
+
+it("delivers a webhook received during a run at its next paced check, not an early manual run", async () => {
+  const adapter = gateway();
+  const start = Date.now();
+  const job = cronTestJob({
+    ...receiver,
+    id: "paced",
+    schedule: { kind: "every", everyMs: 86_400_000 },
+    pacing: { min: "1m", max: "1h" },
+    state: { nextRunAtMs: start, runningAtMs: start },
+  });
+  const state = createCronServiceState(
+    cronTestDeps({
+      storePath: "unused",
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+    }),
+  );
+  state.store = { version: 1, jobs: [job] };
+  const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);
+  expect(
+    await wake(state, {
+      mode: "next-heartbeat",
+      hookAction: "wake",
+      text: "Ready",
+      expectedTarget,
+    }),
+  ).toEqual({ ok: true });
+  await applyJobResultAndDrainNotifications(state, job, {
+    status: "ok",
+    startedAt: start,
+    endedAt: start + 30_000,
+    nextCheck: { delayMs: 300_000 },
+  });
+  const check = job.state.nextRunAtMs!;
+  expect(await occurrenceNotices(job, check - 1, true, adapter)).toEqual([]);
+  expect(await occurrenceNotices(job, check, true, adapter)).toEqual(["Ready"]);
+  resetSystemEventsForTest();
+  expect(await occurrenceNotices(job, start + 86_400_000)).toEqual([]);
 });
 
 it("retains the notice until adoption, not preparation, and never replays it after restart", async () => {

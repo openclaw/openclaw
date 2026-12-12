@@ -30,11 +30,13 @@ import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
 import { preparesCronSessionEvents } from "./timer-session-route.js";
 
-export function resolveDeferredReceiverRunAt(
+type Receiver = { job: CronJob; runAtMs: number; notBeforeRunAtMs: number };
+
+export function resolveDeferredReceiver(
   job: CronJob,
   nowMs: number,
   userTimezone?: string,
-): number | undefined {
+): Receiver | undefined {
   const next = job.state.nextRunAtMs;
   if (
     !isJobEnabled(job) ||
@@ -44,8 +46,9 @@ export function resolveDeferredReceiverRunAt(
   ) {
     return undefined;
   }
-  let runAt = next;
-  if (typeof job.state.runningAtMs === "number" || isCronJobActive(job.id)) {
+  let runAtMs = next;
+  const { runningAtMs } = job.state;
+  if (typeof runningAtMs === "number" || isCronJobActive(job.id)) {
     // Running jobs retain their current slot until settlement; only a later occurrence can receive.
     const future =
       job.schedule.kind === "at"
@@ -54,17 +57,24 @@ export function resolveDeferredReceiverRunAt(
     if (!hasScheduledNextRunAtMs(future) || future <= nowMs) {
       return undefined;
     }
-    runAt = Math.max(next, future);
+    runAtMs = Math.max(next, future);
   }
-  return job.activeHours &&
+  if (
+    job.activeHours &&
     !canCronScheduleReachActiveHours(
       job.schedule,
       job.activeHours,
-      Math.max(nowMs, runAt),
+      Math.max(nowMs, runAtMs),
       userTimezone,
     )
-    ? undefined
-    : runAt;
+  ) {
+    return undefined;
+  }
+  const notBeforeRunAtMs =
+    job.pacing && job.schedule.kind !== "at" && runningAtMs !== undefined
+      ? Math.max(next, runningAtMs + 1)
+      : runAtMs;
+  return { job, runAtMs, notBeforeRunAtMs };
 }
 
 /** Keeps safety notices with their creator and limits failure routes to explicit origins. */
@@ -202,7 +212,6 @@ export async function wake(
   }
   const nowMs = state.deps.nowMs();
   const userTimezone = state.deps.resolveUserTimezone?.();
-  type Receiver = { job: CronJob; runAtMs: number };
   const earlierThan = (a: Receiver, b: Receiver | undefined) =>
     !b || a.runAtMs < b.runAtMs || (a.runAtMs === b.runAtMs && a.job.id < b.job.id);
   let receiver: Receiver | undefined;
@@ -213,13 +222,13 @@ export async function wake(
     if (opts.hookAction === "wake" && candidate.trigger) {
       continue;
     }
-    const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
+    const slot = resolveDeferredReceiver(candidate, nowMs, userTimezone);
     if (
       !target?.agentId ||
       !target.sessionKey ||
       !preparesCronSessionEvents(candidate) ||
       (candidate.payload.kind === "systemEvent" && candidate.sessionTarget !== "main") ||
-      runAtMs === undefined
+      !slot
     ) {
       continue;
     }
@@ -232,11 +241,10 @@ export async function wake(
     if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
       continue;
     }
-    const slot = { job: candidate, runAtMs };
     if (earlierThan(slot, receiver)) {
       receiver = slot;
     }
-    const pendingMs = Math.max(nowMs, runAtMs);
+    const pendingMs = Math.max(nowMs, slot.runAtMs);
     const active = candidate.activeHours;
     if (!active || isCronWithinActiveHours(active, pendingMs, userTimezone)) {
       if (earlierThan(slot, inWindow)) {
@@ -304,7 +312,7 @@ export async function wake(
         "No enabled ordinary scheduled session job can receive this wake. Choose mode now or create an automation with a scheduled session turn.",
     } as const;
   }
-  const { job, runAtMs } = receiver;
+  const { job, notBeforeRunAtMs } = receiver;
   const generation = state.lifecycleGeneration;
   const revision = resolveCronJobConfigRevision(job);
   const assertReceiverCurrent = () => {
@@ -314,7 +322,7 @@ export async function wake(
       !state.deps.cronEnabled ||
       state.stopped ||
       !currentJob ||
-      resolveDeferredReceiverRunAt(currentJob, state.deps.nowMs(), userTimezone) === undefined ||
+      !resolveDeferredReceiver(currentJob, state.deps.nowMs(), userTimezone) ||
       resolveCronJobConfigRevision(currentJob) !== revision
     ) {
       throw new Error("Scheduled wake receiver changed during admission; retry the wake");
@@ -347,7 +355,7 @@ export async function wake(
       ? await opts.captureWakeTarget(target.agentId, target.sessionKey)
       : opts.expectedTarget,
     assertCurrent,
-    runAtMs,
+    notBeforeRunAtMs,
     opts.coalescing
       ? { ...opts.coalescing, revision, assertCurrent: assertReceiverCurrent }
       : undefined,
