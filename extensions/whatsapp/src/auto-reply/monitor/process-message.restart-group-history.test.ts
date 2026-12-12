@@ -760,6 +760,55 @@ describe("WhatsApp queued followup group context across restart", () => {
     expect(recovered[0]?.body).toContain("@123 When is delivery?");
   });
 
+  it.each(["combined", "split"])(
+    "keeps Saturday when a Friday edit traveled with another deferred question (%s replay)",
+    async (replay) => {
+      const cfg = makeGroupConfig();
+      const queue = createTestDurableInboundQueue();
+      const seen: Array<string[] | undefined> = [];
+      const first = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 500 });
+      try {
+        await sendNote(first, "msg-cross-note", "Delivery: Thursday", 1_700_000_044);
+        sendQuestion(first, "msg-cross-a", "@123 When is delivery?", 1_700_000_045);
+        await waitForInboundWorkDrained();
+        sendQuestion(first, "msg-cross-b", "@123 Where is delivery?", 1_700_000_046);
+        await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(2), {
+          timeout: 5_000,
+        });
+        sendQuietEdit(first, "msg-cross-note", SENDER_JID);
+        await waitForInboundWorkDrained();
+        expect(seen).toEqual([["Delivery: Thursday"], undefined]);
+        expect((await queue.listClaims())[0]?.metadata?.admittedGroupHistory?.[0]?.body).toBe(
+          "Delivery: Friday",
+        );
+        sendQuietEdit(first, "msg-cross-note", SENDER_JID, "Saturday");
+        await waitForInboundWorkDrained();
+        const claims = await queue.listClaims();
+        expect(claims[0]?.metadata?.admittedGroupHistory?.[0]?.body).toBe("Delivery: Saturday");
+        expect.soft(claims).toHaveLength(2);
+      } finally {
+        await first.listener.close();
+      }
+
+      if (replay === "split") {
+        const deferred: Array<string[] | undefined> = [];
+        const second = await startMonitor(cfg, queue, deferTurns(deferred), { debounceMs: 0 });
+        try {
+          await vi.waitFor(() => expect(deferred).toHaveLength(2), { timeout: 5_000 });
+          await waitForInboundWorkDrained();
+          expect(deferred).toEqual([["Delivery: Saturday"], undefined]);
+        } finally {
+          await second.listener.close();
+        }
+      }
+
+      const { recovered } = await restartAndRecover(cfg, queue, 1, { debounceMs: 500 });
+      expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Saturday"]]);
+      expect(recovered[0]?.body).toContain("@123 When is delivery?");
+      expect(recovered[0]?.body).toContain("@123 Where is delivery?");
+    },
+  );
+
   it("saves a queued edit that arrives while the first checkpoint write is pending", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();

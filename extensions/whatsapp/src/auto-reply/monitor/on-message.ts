@@ -42,6 +42,7 @@ import {
 } from "../../identity.js";
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
+import { resolveWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
 import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
@@ -263,12 +264,15 @@ export function createWebOnMessageHandler(params: {
       if (!edit) {
         return;
       }
-      await edit.refreshed;
+      const refreshed = await edit.refreshed;
       cacheInboundMessageEdit(admission.accountId, msg.platform.chatJid, editId, {
         body: msg.payload.body,
         participant: msg.platform.senderJid,
       });
       if (msg.wasMentioned === false) {
+        if (refreshed?.every(Boolean)) {
+          await resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
+        }
         return;
       }
     }

@@ -393,11 +393,11 @@ export async function processMessage(params: {
       checkpointClosed ||
       ingressLifecycle.abortSignal.aborted
     ) {
-      return;
+      return false;
     }
     const admittedGroupHistory = checkpointRows();
     if (!admittedGroupHistory.length && !hasRestoredCheckpoints) {
-      return;
+      return false;
     }
     // A split sibling can defer again after another already used the saved rows.
     const metadata = admittedGroupHistory.length
@@ -426,9 +426,10 @@ export async function processMessage(params: {
     if (!updated) {
       closeCheckpointRegistration();
     }
+    return updated;
   };
-  let checkpointWrite: Promise<void> | undefined;
-  const checkpointGroupHistory = (): Promise<void> => {
+  let checkpointWrite: Promise<boolean> | undefined;
+  const checkpointGroupHistory = (): Promise<boolean> => {
     checkpointWrite = checkpointWrite
       ? checkpointWrite.then(writeCheckpoint, writeCheckpoint)
       : writeCheckpoint();

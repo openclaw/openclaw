@@ -27,7 +27,7 @@ const restoredHistory = new WeakSet<GroupHistoryEntry>();
 type PendingWindow = () => readonly HistoryEntry[];
 type GroupHistoryCheckpoint = {
   rows: () => readonly GroupHistoryEntry[];
-  refresh: () => Promise<void>;
+  refresh: () => Promise<boolean>;
 };
 type GroupHistoryOwner = {
   id: symbol;
@@ -232,7 +232,7 @@ export function editGroupHistory(
   if (!edited) {
     return undefined;
   }
-  const refreshes: Promise<void>[] = [];
+  const refreshes: Promise<boolean>[] = [];
   for (const checkpoint of activeCheckpoints ?? []) {
     if (checkpoint.rows().some((row) => editedRows.has(row))) {
       refreshes.push(checkpoint.refresh());

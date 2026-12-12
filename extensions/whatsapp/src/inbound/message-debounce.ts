@@ -104,6 +104,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           participant: entry.platform.senderJid,
         });
       } else {
+        if (isHistoryOnlyEdit(entry)) {
+          attachWhatsAppIngressLifecycle(entry, entry.turnAdoptionLifecycle);
+        }
         await deliverMessage(entry, replayCheckpoints);
       }
     }
