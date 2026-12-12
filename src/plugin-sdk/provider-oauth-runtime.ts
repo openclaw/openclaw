@@ -11,7 +11,7 @@ import {
   providerAuthFailureFromOAuthError,
 } from "../plugins/provider-auth-failure.js";
 import { generatePkceVerifierChallenge } from "./oauth-utils.js";
-export { oauthErrorHtml, oauthSuccessHtml, renderOAuthPage } from "../shared/oauth-page.js";
+export { oauthErrorHtml, oauthPendingHtml, oauthSuccessHtml } from "../shared/oauth-page.js";
 export {
   createOAuthRefreshError,
   createOAuthRefreshResponseError,

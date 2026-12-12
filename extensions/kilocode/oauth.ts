@@ -18,7 +18,7 @@ import {
   generateOAuthState,
   generatePKCE,
   oauthErrorHtml,
-  renderOAuthPage,
+  oauthPendingHtml,
   throwIfOAuthLoginAborted,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
@@ -464,11 +464,7 @@ async function loginLoopback(
       signal: ctx.signal,
       deferResponse: true,
       renderSuccess: () => ({
-        body: renderOAuthPage({
-          title: "Authorization received",
-          heading: "Authorization received",
-          message: "Return to OpenClaw while it finishes connecting your account.",
-        }),
+        body: oauthPendingHtml("Return to OpenClaw while it finishes connecting your account."),
         contentType: "text/html; charset=utf-8",
       }),
       renderError: (message) => ({
@@ -546,19 +542,8 @@ async function loginLoopback(
       await completeWith(oauthErrorHtml("Kilo Gateway sign-in was not completed."), 400);
       throw providerAuthFailureFromOAuthError(result.error);
     }
-    const parameters = result.parameters;
-    const issuers = parameters.getAll("iss");
-    const codes = parameters.getAll("code");
-    const states = parameters.getAll("state");
-    const code = codes.length === 1 ? readNonBlankString(codes[0]) : undefined;
-    if (
-      issuers.length !== 1 ||
-      issuers[0] !== KILOCODE_OAUTH_ISSUER ||
-      states.length !== 1 ||
-      states[0] !== state ||
-      result.state !== state ||
-      !code
-    ) {
+    const issuers = result.parameters.getAll("iss");
+    if (issuers.length !== 1 || issuers[0] !== KILOCODE_OAUTH_ISSUER) {
       await completeWith(oauthErrorHtml("Kilo Gateway sign-in was not completed."), 400);
       throw new Error("Kilo Gateway sign-in callback did not match this sign-in. Sign in again.");
     }
@@ -567,7 +552,7 @@ async function loginLoopback(
       const exchanged = await postTokenForm({
         form: {
           grant_type: "authorization_code",
-          code,
+          code: result.code,
           redirect_uri: redirectUrl,
           code_verifier: verifier,
         },
@@ -589,11 +574,7 @@ async function loginLoopback(
     }
     const login = await finishLogin(tokens, ctx, assertCurrent);
     await completeWith(
-      renderOAuthPage({
-        title: "Authorization received",
-        heading: "Authorization received",
-        message: "Return to OpenClaw to finish connecting your account.",
-      }),
+      oauthPendingHtml("Return to OpenClaw to finish connecting your account."),
       200,
     );
     completed = true;

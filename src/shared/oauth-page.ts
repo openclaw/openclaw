@@ -62,6 +62,15 @@ export function renderOAuthPage(options: {
 </html>`;
 }
 
+/** Renders the local OAuth callback page after authorization is received and while OpenClaw saves the account. */
+export function oauthPendingHtml(message: string): string {
+  return renderOAuthPage({
+    title: "Authorization received",
+    heading: "Authorization received",
+    message,
+  });
+}
+
 /** Renders the local OAuth callback success page after provider authentication completes. */
 export function oauthSuccessHtml(message: string): string {
   return renderOAuthPage({

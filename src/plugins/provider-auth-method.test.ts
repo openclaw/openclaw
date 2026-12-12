@@ -4,10 +4,12 @@ import { createNonExitingRuntime } from "../runtime.js";
 import { runProviderPluginAuthMethodUnpersisted } from "./provider-auth-method.js";
 import type { ProviderAuthContext, ProviderAuthMethod } from "./provider-authentication.types.js";
 
-const { openHostBrowser } = vi.hoisted(() => ({
+const { openHostBrowser, detectRemoteEnvironment } = vi.hoisted(() => ({
   openHostBrowser: vi.fn(async () => true),
+  detectRemoteEnvironment: vi.fn(() => false),
 }));
 vi.mock("../infra/browser-open.js", () => ({ openUrl: openHostBrowser }));
+vi.mock("../infra/remote-env.js", () => ({ isRemoteEnvironment: detectRemoteEnvironment }));
 
 afterEach(() => vi.clearAllMocks());
 
@@ -112,5 +114,23 @@ describe("runProviderPluginAuthMethodUnpersisted", () => {
       },
     });
     expect(remoteTryOpen).toBeUndefined();
+
+    detectRemoteEnvironment.mockReturnValueOnce(true);
+    let detectedRemote = false;
+    let detectedRemoteTryOpen: ProviderAuthContext["tryOpenUrl"];
+    await runProviderPluginAuthMethodUnpersisted({
+      ...options,
+      prompter: createWizardPrompter(),
+      method: {
+        ...browserMethod,
+        run: async (ctx) => {
+          detectedRemote = ctx.isRemote;
+          detectedRemoteTryOpen = ctx.tryOpenUrl;
+          return { profiles: [] };
+        },
+      },
+    });
+    expect(detectedRemote).toBe(true);
+    expect(detectedRemoteTryOpen).toBeUndefined();
   });
 });

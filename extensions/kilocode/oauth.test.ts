@@ -188,7 +188,7 @@ type MockServer = {
 function mockLoopbackServer(
   params: {
     iss?: string;
-    duplicateCode?: boolean;
+    duplicateIss?: boolean;
     bindError?: boolean;
     type?: "authorization_code" | "oauth_error";
   } = {},
@@ -213,11 +213,11 @@ function mockLoopbackServer(
           const iss = params.iss === undefined ? ISSUER : params.iss;
           if (iss) {
             parameters.set("iss", iss);
+            if (params.duplicateIss) {
+              parameters.append("iss", iss);
+            }
           }
           parameters.append("code", "auth-code-123");
-          if (params.duplicateCode) {
-            parameters.append("code", "auth-code-456");
-          }
           parameters.set("state", state);
           return {
             type: "authorization_code" as const,
@@ -353,8 +353,8 @@ describe("loopback login", () => {
     expect(server.close).toHaveBeenCalled();
   });
 
-  it("refuses a callback with duplicate codes before exchange", async () => {
-    mockLoopbackServer({ duplicateCode: true });
+  it("refuses a callback with duplicate iss parameters before exchange", async () => {
+    mockLoopbackServer({ duplicateIss: true });
     const { ctx } = authContext();
     await expect(loginKilocodeOAuth(ctx)).rejects.toThrow(/callback did not match/u);
     expect(guardedFetch).not.toHaveBeenCalled();
