@@ -3,8 +3,8 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
-import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isDeviceTokenIssuerCurrent } from "../infra/device-pairing-token-policy.js";
 import { withCurrentDevicePairingSnapshot } from "../infra/device-pairing-worker.js";
 import { hasEffectivePairedDeviceRole, type PairedDevice } from "../infra/device-pairing.js";
 import {
@@ -12,11 +12,9 @@ import {
   resolveEffectiveWebPushPreferences,
 } from "../infra/push-web-preferences.js";
 import { withBoundWebPushSubscriptions, type BoundWebPushSubscription } from "../infra/push-web.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { getUserPreferenceValues } from "../state/user-preferences.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
-import { resolveGatewayAuth } from "./auth-resolve.js";
 import {
   withNotificationSessionFacts,
   type NotificationAuthoritySnapshot,
@@ -34,8 +32,6 @@ import {
 } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
-import { isGatewayAdmin, resolveSessionVisibility } from "./session-sharing-policy.js";
 
 const OPERATOR_ROLE = "operator";
 
@@ -50,37 +46,22 @@ export type CurrentWebPushTarget = {
 };
 
 export type WebPushAuthority = NotificationAuthoritySnapshot & {
-  sharedOwnerGeneration: string | null;
+  sharedGatewaySessionGeneration?: string;
   subscriptions: readonly BoundWebPushSubscription[];
   pairedDevices: readonly PairedDevice[];
-  profile:
-    | Pick<Awaited<ReturnType<typeof prepareUserProfileCatalog>>, "readCurrentIdentity">
-    | undefined;
+  profile: Awaited<ReturnType<typeof prepareUserProfileCatalog>> | undefined;
   preferences: Map<string, unknown>;
   devicePeer: Awaited<ReturnType<typeof prepareDeviceTokenBindingLookup>>;
   principal: Awaited<ReturnType<typeof prepareOpenClawIdTunnelPrincipalLookup>>;
 };
 
-function resolveDefaultSharedOwnerGeneration(cfg: OpenClawConfig): string | null {
-  const auth = resolveGatewayAuth({
-    authConfig: cfg.gateway?.auth,
-    tailscaleMode: cfg.gateway?.tailscale?.mode,
-  });
-  return auth.mode === "token" || auth.mode === "password"
-    ? (resolveSharedGatewaySessionGeneration(auth, cfg.gateway?.trustedProxies) ?? null)
-    : null;
-}
+/** Resolve current recipients from the pairing owner's prepared authority facts. */
 export function listCurrentWebPushTargets(
-  params: Omit<WebPushAuthority, "sharedOwnerGeneration"> & {
-    sharedOwnerGeneration?: string | null;
+  params: WebPushAuthority & {
     requiredScopes: readonly string[];
     visibilityScopes?: readonly string[];
   },
 ): CurrentWebPushTarget[] {
-  const sharedOwnerGeneration =
-    params.sharedOwnerGeneration !== undefined
-      ? params.sharedOwnerGeneration
-      : resolveDefaultSharedOwnerGeneration(params.cfg);
   const pairedByDeviceId = new Map(params.pairedDevices.map((device) => [device.deviceId, device]));
   return params.subscriptions.flatMap((subscription) => {
     const device = pairedByDeviceId.get(subscription.deviceId);
@@ -126,13 +107,13 @@ export function listCurrentWebPushTargets(
     );
     const roleEnforced = isOperatorRoleEnforcedFor(cfg, operatorRoleSubject(profile));
     const isLocalOwner =
-      !principal &&
+      roleEnforced &&
+      !peerKey &&
       userProfileId === GATEWAY_OWNER_PROFILE_ID &&
-      typeof sharedOwnerGeneration === "string" &&
       operatorToken.issuer?.kind === "shared-gateway-auth" &&
-      operatorToken.issuer.generation === sharedOwnerGeneration;
-    const isOwner = principal?.kind === "owner" || isLocalOwner;
-    if (roleEnforced && !rolePolicy && !isOwner) {
+      isDeviceTokenIssuerCurrent(operatorToken, params.sharedGatewaySessionGeneration) &&
+      !operatorToken.person;
+    if (roleEnforced && !rolePolicy && principal?.kind !== "owner" && !isLocalOwner) {
       return [];
     }
     const scopesAllowed = (requestedScopes: readonly string[]) =>
@@ -153,7 +134,7 @@ export function listCurrentWebPushTargets(
     // Only targeted callers request extra visibility. Both current authorities must
     // grant it; generic pushes retain their deliberately narrow required scopes.
     const visibilityScopes =
-      rolePolicy || isOwner
+      rolePolicy || principal?.kind === "owner"
         ? (requestedVisibilityScopes ?? []).filter((scope) => scopesAllowed([scope]))
         : [];
     return [
@@ -163,7 +144,7 @@ export function listCurrentWebPushTargets(
         userProfileId,
         profile,
         principal,
-        ...(isLocalOwner && roleEnforced ? { localOwner: true as const } : {}),
+        ...(isLocalOwner ? { localOwner: true as const } : {}),
         preferences: resolveEffectiveWebPushPreferences({
           user: userProfileId ? preferences.get(userProfileId) : undefined,
           device: subscription.devicePreferences,
@@ -178,7 +159,7 @@ export async function withCurrentWebPushAuthority<T>(
   params: {
     stateDir?: string;
     getRuntimeConfig: () => OpenClawConfig;
-    resolveSharedOwnerGeneration?: (cfg: OpenClawConfig) => string | null;
+    readSharedGatewaySessionGeneration?: () => string | undefined;
     sessionKeys?: readonly string[];
     agentId?: string;
     preparePublication?: () => Promise<void>;
@@ -233,9 +214,7 @@ export async function withCurrentWebPushAuthority<T>(
               const cfg = params.getRuntimeConfig();
               const action = prepare({
                 cfg,
-                sharedOwnerGeneration: params.resolveSharedOwnerGeneration
-                  ? params.resolveSharedOwnerGeneration(cfg)
-                  : resolveDefaultSharedOwnerGeneration(cfg),
+                sharedGatewaySessionGeneration: params.readSharedGatewaySessionGeneration?.(),
                 devicePeer,
                 principal,
                 subscriptions,
@@ -374,22 +353,4 @@ export function webPushTargetClient(target: CurrentWebPushTarget): GatewayClient
         }
       : {}),
   };
-}
-
-export function canLocalOwnerReceiveOfflineSessionTarget(params: {
-  sessionKeys: readonly string[];
-  sessions: NotificationAuthoritySnapshot["sessions"];
-  client: GatewayClient;
-}): boolean {
-  return params.sessionKeys.every((sessionKey) => {
-    const target = params.sessions.get(sessionKey)?.target;
-    if (!target || target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey)) {
-      return false;
-    }
-    return (
-      resolveSessionVisibility(target.entry) !== "draft" ||
-      isGatewayAdmin(params.client) ||
-      sessionCreatorProfileId(target.entry.createdActor) === GATEWAY_OWNER_PROFILE_ID
-    );
-  });
 }

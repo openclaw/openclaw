@@ -2,7 +2,6 @@ import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
 } from "../../packages/gateway-protocol/src/client-info.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 // This state is transport-fed but can be constructed without HTTP or WebSocket servers.
@@ -37,9 +36,9 @@ export function createGatewayConnectionState(params: {
   scheduler: GatewayScheduler;
   bootId: string;
   resolveGatewayContext?: GatewayContextResolver;
-  cfg: OpenClawConfig;
-  getRuntimeConfig?: () => OpenClawConfig;
-  resolveSharedOwnerGeneration?: (cfg: OpenClawConfig) => string | null;
+  cfg: import("../config/config.js").OpenClawConfig;
+  getRuntimeConfig?: () => import("../config/config.js").OpenClawConfig;
+  readSharedGatewaySessionGeneration?: () => string | undefined;
 }) {
   const loadRuntimeConfig = params.getRuntimeConfig ?? (() => params.cfg);
   let sessionRowProjection: SessionRowProjection | undefined;
@@ -127,7 +126,7 @@ export function createGatewayConnectionState(params: {
             sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
         },
         () => sessionRowProjection,
-        params.resolveSharedOwnerGeneration,
+        params.readSharedGatewaySessionGeneration,
       ),
     ],
     createNotificationSummarizer({ getRuntimeConfig: loadRuntimeConfig }),

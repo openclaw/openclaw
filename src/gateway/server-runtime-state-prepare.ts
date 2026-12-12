@@ -379,12 +379,6 @@ export async function prepareGatewayKernelState(params: {
     current: resolveCurrentSharedGatewaySessionGeneration(),
     required: null,
   });
-  const resolveSharedOwnerGeneration = (): string | null => {
-    const auth = getResolvedAuth();
-    return auth.mode === "token" || auth.mode === "password"
-      ? (sharedGatewaySessionGenerationState.requiredGeneration ?? null)
-      : null;
-  };
   const initialHooksConfig = runtimeConfig.hooksConfig;
   // Publish before startup prepares plugins and other host exec owners.
   publishHooksTokenEnvKey(initialHooksConfig);
@@ -517,12 +511,12 @@ export async function prepareGatewayKernelState(params: {
   log.info("starting HTTP server...");
   const connectionState = await startupTrace.measure("runtime.state", () =>
     createGatewayConnectionState({
-      resolveSharedOwnerGeneration,
       resolveGatewayContext: resolvePluginGatewayContext,
       scheduler,
       bootId,
       cfg: cfgAtStart,
       getRuntimeConfig,
+      readSharedGatewaySessionGeneration: sharedGatewaySessionGenerationState.reader,
     }),
   );
   const transportBridge = createGatewayTransportBridge();
@@ -650,7 +644,6 @@ export async function prepareGatewayKernelState(params: {
     resolveSharedGatewaySessionGenerationForConfig,
     resolveSharedGatewaySessionGenerationForRuntimeSnapshot,
     sharedGatewaySessionGenerationState,
-    resolveSharedOwnerGeneration,
     initialHooksConfig,
     initialHookClientIpConfig,
     authRateLimiter,
