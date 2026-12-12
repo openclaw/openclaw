@@ -6,7 +6,8 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/provider-auth";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { buildAnthropicCliBackend } from "./cli-backend.js";
 import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
 import {
   installClaudeSubscriptionRuntime,
@@ -18,6 +19,10 @@ const mocks = vi.hoisted(() => ({ fetch: vi.fn(), run: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({ fetchWithSsrFGuard: mocks.fetch }));
 // mock-isolation: process effects are simulated only inside a temporary home.
 vi.mock("openclaw/plugin-sdk/process-runtime", () => ({ runUtf8CommandWithTimeout: mocks.run }));
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 beforeEach(() => {
   mocks.fetch.mockReset();
@@ -70,6 +75,12 @@ it.skipIf(process.platform === "win32")(
     withTempDir("claude-install-", async (home) => {
       const env = { HOME: home, PATH: "/usr/bin:/bin" };
       const ctx = context(true);
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("PATH", env.PATH);
+      const backend = buildAnthropicCliBackend();
+      const command = () =>
+        backend.normalizeConfig?.(backend.config, { backendId: backend.id }).command;
+      expect(command()).toBe("claude");
       expect(
         resolveClaudeTerminalExecutable(env, { pathStrategy: "direct", refresh: true }),
       ).toBeUndefined();
@@ -86,6 +97,7 @@ it.skipIf(process.platform === "win32")(
         return { code: 0, termination: "exit" };
       });
       await installClaudeSubscriptionRuntime(ctx, env);
+      expect(command()).toBe(path.join(home, ".local/bin/claude"));
       expect(release).toHaveBeenCalledOnce();
       expect(resolveClaudeTerminalExecutable(env, { pathStrategy: "direct" })?.executable).toBe(
         path.join(home, ".local/bin/claude"),

@@ -380,7 +380,7 @@ export function createModelProviderLogin(options: {
         label: t("modelProviders.login.useClaude"),
         onClick: () => {
           connectionOutcome = undefined;
-          signIn.restart();
+          signIn.selectForNewChats();
         },
       };
     }

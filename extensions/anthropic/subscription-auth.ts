@@ -263,7 +263,8 @@ export async function runClaudeSubscriptionAuth(
       status.orgId &&
       (!remembered ||
         (status.email.toLowerCase() === remembered.email.toLowerCase() &&
-          status.orgId === remembered.orgId))
+          status.orgId === remembered.orgId &&
+          status.configDirectory === remembered.directory))
         ? {
             email: status.email,
             configDirectory: status.configDirectory,
@@ -342,28 +343,33 @@ export async function runClaudeSubscriptionAuth(
     reauthorizedRemembered = Boolean(remembered);
     status = await probeClaudeCliAuthStatus({ env, signal: ctx.signal });
   }
-  const profiles: ProviderAuthResult["profiles"] = [
-    {
-      profileId: `claude-cli:${randomUUID()}`,
-      credential: {
-        type: "api_key",
-        provider: "claude-cli",
-        key: CLAUDE_CLI_NATIVE_AUTH_MARKER,
-        email: account.email,
-        displayName: "Claude subscription · native login",
-        copyToAgents: false,
-        metadata: {
-          nativeRuntime: "claude-cli",
-          modelFallback: "stop",
-          access: "subscription",
-          claudeConfigDirectory: account.configDirectory,
-          claudeOrgId: account.orgId,
-          ...(account.defaultDirectory ? { claudeConfigSelector: "default" } : {}),
-          ...(account.subscriptionType ? { subscriptionType: account.subscriptionType } : {}),
+  const existing =
+    remembered &&
+    ctx.existingProfiles?.find((profile) => profile.profileId === remembered.profileId);
+  const profiles: ProviderAuthResult["profiles"] = existing
+    ? [existing]
+    : [
+        {
+          profileId: `claude-cli:${randomUUID()}`,
+          credential: {
+            type: "api_key",
+            provider: "claude-cli",
+            key: CLAUDE_CLI_NATIVE_AUTH_MARKER,
+            email: account.email,
+            displayName: "Claude subscription · native login",
+            copyToAgents: false,
+            metadata: {
+              nativeRuntime: "claude-cli",
+              modelFallback: "stop",
+              access: "subscription",
+              claudeConfigDirectory: account.configDirectory,
+              claudeOrgId: account.orgId,
+              ...(account.defaultDirectory ? { claudeConfigSelector: "default" } : {}),
+              ...(account.subscriptionType ? { subscriptionType: account.subscriptionType } : {}),
+            },
+          },
         },
-      },
-    },
-  ];
+      ];
   const connection = {
     label: `${account.email} · ${account.orgName ?? account.orgId}`,
     detail: reauthorizedRemembered

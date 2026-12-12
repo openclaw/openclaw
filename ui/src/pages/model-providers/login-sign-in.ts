@@ -62,7 +62,7 @@ export function createLoginSignIn(
   let authProviderId: string | undefined;
   let authProviderLabel: string | undefined;
   // The last started sign-in, so a typed failure can offer to start it again.
-  let lastSignIn: { selectModel: boolean; restart: () => void } | undefined;
+  let lastSignIn: { selectModel: boolean; restart: () => void; choice: LoginChoice } | undefined;
   // Who started the running sign-in. Only the same owner resumes it after a reconnect.
   let owner: { recoveryScope: string | null; agentId: string | null } | undefined;
   // The record of the running sign-in, cleared once the Gateway no longer has it.
@@ -136,6 +136,7 @@ export function createLoginSignIn(
     mode = selected.requiresSetup ? (selectModel ? "activate" : "access") : "auth";
     const { id, label, brandId } = selected;
     lastSignIn = {
+      choice: selected,
       selectModel,
       restart: () => {
         runner.prepareSignIn(kind, label, brandId);
@@ -304,6 +305,12 @@ export function createLoginSignIn(
       lastSignIn?.restart();
     },
     restart: () => lastSignIn?.restart(),
+    selectForNewChats() {
+      if (lastSignIn) {
+        adopt(lastSignIn.choice, true);
+        lastSignIn.restart();
+      }
+    },
     get kind() {
       return authKind;
     },

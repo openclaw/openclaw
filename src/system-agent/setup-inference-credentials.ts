@@ -749,11 +749,16 @@ export async function stageProviderAuthCandidate(
             ],
           };
         }
+        const returned = result.profiles.length === 1 ? result.profiles[0] : undefined;
+        const reuse =
+          result.connection &&
+          returned &&
+          store?.profiles[returned.profileId] === returned.credential;
         return await stagePreparedCandidate(ctx, {
           result,
           config,
           choice,
-          credentialState: "new",
+          credentialState: reuse ? "saved" : "new",
           ...(choice.appGuidedDiscovery ? {} : { provider: loaded.provider }),
           agentRuntimeId,
           pendingPluginInstalls: config.plugins?.installs,

@@ -103,15 +103,21 @@ it.each([{ selected: false }, { selected: true }, { selected: true, afterVerifyO
     const loginRequest = request.getMockImplementation()!;
     let restarting = false;
     request.mockImplementation(async (method, ...args) =>
-      method === "models.list"
+      method === "config.get" && afterVerifyOnly
         ? {
-            models: [
-              { provider: "meta", id: "example-model", name: "Example model", available: true },
-            ],
+            config: { agents: { defaults: { model: { primary: "anthropic/existing" } } } },
+            hash: "hash",
+            valid: true,
           }
-        : method === "wizard.next" && restarting
-          ? selectedAnswer.promise
-          : loginRequest(method, ...args),
+        : method === "models.list"
+          ? {
+              models: [
+                { provider: "meta", id: "example-model", name: "Example model", available: true },
+              ],
+            }
+          : method === "wizard.next" && restarting
+            ? selectedAnswer.promise
+            : loginRequest(method, ...args),
     );
     const create = vi.fn(async () => null);
     Object.assign(context, { sessions: { create, state: {} } });
@@ -137,6 +143,11 @@ it.each([{ selected: false }, { selected: true }, { selected: true, afterVerifyO
       if (afterVerifyOnly) {
         const action = () => page.querySelector<HTMLButtonElement>("[data-login-start-chat]");
         await waitForSolid(() => expect(action()?.textContent).toBe("Use Claude for this Claw"));
+        expect(request.mock.calls.find(([method]) => method === "models.authLogin")).toMatchObject([
+          "models.authLogin",
+          expect.not.objectContaining({ selectModel: true }),
+          expect.anything(),
+        ]);
         restarting = true;
         action()!.click();
         await waitForSolid(() =>
@@ -144,6 +155,13 @@ it.each([{ selected: false }, { selected: true }, { selected: true, afterVerifyO
             request.mock.calls.filter(([method]) => method === "models.authLogin"),
           ).toHaveLength(2),
         );
+        expect(
+          request.mock.calls.findLast(([method]) => method === "models.authLogin"),
+        ).toMatchObject([
+          "models.authLogin",
+          expect.objectContaining({ selectModel: true }),
+          expect.anything(),
+        ]);
         const reads = request.mock.calls.filter(([method]) => method === "models.list").length;
         publishEvent({ type: "event", event: "chat.metadata.changed", payload: {} });
         await waitForSolid(() =>

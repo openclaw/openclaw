@@ -106,7 +106,7 @@ function resolveClaudeDesktopExecutable(
 function resolveNativeReplacement(env: NodeJS.ProcessEnv): string | undefined {
   const homeDir = resolveClaudeCatalogHomeDir(env);
   const cacheKey = `${process.platform}\0${homeDir}`;
-  if (cachedNativeReplacement?.key === cacheKey) {
+  if (cachedNativeReplacement?.key === cacheKey && cachedNativeReplacement.executable) {
     return cachedNativeReplacement.executable;
   }
   const executable =

@@ -33,6 +33,7 @@ import {
 } from "./cli-shared.js";
 import { appendClaudeCliToolNamingGuidance } from "./cli-tool-naming.js";
 import { failClaudeNativeAccount, readClaudeNativeAccount } from "./native-account.js";
+import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
 
 type ClaudeCliAuthCredential =
   | { type: "oauth"; access: string; expires: number }
@@ -280,7 +281,14 @@ export function buildAnthropicCliBackend(
       clearEnv: [...CLAUDE_CLI_CLEAR_ENV],
       serialize: true,
     },
-    normalizeConfig: normalizeClaudeBackendConfig,
+    normalizeConfig(config) {
+      const normalized = normalizeClaudeBackendConfig(config);
+      if (normalized.command !== CLAUDE_CLI_COMMAND) {
+        return normalized;
+      }
+      const resolved = resolveClaudeTerminalExecutable(process.env, { pathStrategy: "direct" });
+      return resolved ? { ...normalized, command: resolved.executable } : normalized;
+    },
     encodeInput: ({ prompt, images }) =>
       images.length > 0
         ? {

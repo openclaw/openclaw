@@ -375,6 +375,7 @@ if (args[0] === "auth" && args[1] === "login") {
           expect(openUrl).not.toHaveBeenCalled();
         } else {
           const connected = await result;
+          expect(connected.profiles[0]!.profileId === profile.profileId).toBe(!different);
           const credential = connected.profiles[0]!.credential;
           if (credential.type !== "api_key") {
             throw new Error("Expected a native account reference");
