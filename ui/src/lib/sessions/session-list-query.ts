@@ -659,7 +659,11 @@ export function sessionListReadNeedsEventRefresh(
 }
 
 export function isPrimarySessionListQuery(options: SessionListScope): boolean {
-  if (options.includeDerivedTitles === false || options.includeLastMessage === false) {
+  if (
+    options.backgroundOnly ||
+    options.includeDerivedTitles === false ||
+    options.includeLastMessage === false
+  ) {
     return false;
   }
   const query = normalizeManagedSessionListQuery(options);
