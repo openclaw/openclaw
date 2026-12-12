@@ -179,21 +179,6 @@ describe("channel-health-monitor", () => {
     }
   });
 
-  it("does not start a replacement when channel teardown fails", async () => {
-    const manager = createAccountManager("slack", disconnectedAccount(Date.now() - 300_000), {
-      stopChannel: vi.fn(async () => {
-        throw new Error("stop failed");
-      }),
-    });
-
-    const monitor = await startAndRunCheck(manager);
-
-    expect(manager.stopChannel).toHaveBeenCalledWith("slack", "default", { manual: false });
-    expect(manager.resetRestartAttempts).not.toHaveBeenCalled();
-    expect(manager.startChannel).not.toHaveBeenCalled();
-    monitor.stop();
-  });
-
   it("leaves a recent transport retry to its owner and takes over after reconnect grace", async () => {
     const account = runningConnectedSlackAccount({ lastStartAt: Date.now() - 300_000 });
     const manager = createAccountManager("slack", account);

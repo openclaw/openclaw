@@ -517,6 +517,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       resolveCronEventPatch(current, patch),
     );
     cron.cronForm = next;
+    if (cron.cronEditingJob) {
+      cron.cronFormEdited = true;
+    }
     cron.cronFieldErrors = validateCronForm(cron.cronForm, cron.cronEditingJob);
     if (requiresDirectoryReload(current, next)) {
       void deliveryDirectory.load();
