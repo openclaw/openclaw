@@ -168,23 +168,26 @@ sandbox policies include creator-role-required sandboxes when the agent's sandbo
 mode is `off`. After each completed pass, the Gateway checks again after one idle
 minute. Background preparation does not renew the 24-hour eligibility window;
 template generations keep the existing cleanup policy. Background dependency installs
-use `ionice -c 3` inside the Linux guest. Images without `ionice` skip background
-dependency installation. Background passes
-run serially and defer for foreground work or host I/O pressure; each build keeps
-the existing disk admission and generation retention. Each pass selects the newest
-default base rather than queuing intervening commits. A sandbox dependency build
-can finish after the default branch advances. The next idle pass selects the
-latest tip.
+use `ionice -c 3` when available inside the Linux guest and normal I/O priority
+otherwise. Background passes run serially and defer for foreground work or host
+I/O pressure. Each build keeps the existing disk admission and generation
+retention. Each pass selects the newest default base. A sandbox dependency build
+can finish after the default branch advances. The next idle pass selects the latest tip.
 
 Chat startup uses an exact ready template when one exists. Otherwise, it can clone
 the newest compatible ready ancestor template and advance that private clone to
 the session's selected commit. Compatibility requires the same sandbox image and
 build settings, identical pnpm lockfile contents, and unchanged package manifests
 and pnpm configuration. Local file dependencies, patches, pnpm hooks, and project
-install scripts also require unchanged source. A cold or incompatible start uses a source-only checkout
-while eligible default commits prepare in the background. The first chat in a
-source-only checkout can install dependencies explicitly if it needs them. Existing
-projections continue through their normal reconciliation path.
+install scripts also require unchanged source. A cold or incompatible start uses a
+source-only checkout and requests a template for the selected commit, including a
+non-default branch or pinned commit. The existing idle preparation pass builds it
+when host pressure allows and keeps preparing eligible default commits.
+
+When the private checkout has a pnpm lockfile and no `node_modules`, the current
+turn tells the agent which `pnpm install` command to run from the repository root.
+Later chats can clone the completed template. An existing checkout keeps its own
+dependencies, including any the agent installs during the session.
 
 When Git attributes are unchanged, OpenClaw clones a prepared template into a separate generation,
 imports only the new Git objects, and checks out the source delta before reinstalling
