@@ -87,7 +87,7 @@ it("shows a fixed retry headline when the model connection drops mid-request", a
               },
             },
           },
-          plugins: { slots: { memory: "none" } },
+          plugins: { enabled: false, slots: { memory: "none" } },
           skills: { load: { watch: false } },
           tools: { deny: ["*"] },
         };
