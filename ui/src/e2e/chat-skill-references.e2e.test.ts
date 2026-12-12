@@ -185,7 +185,8 @@ suite.define(() => {
       await active().fill("/review-pr");
       const slashPicker = page.getByRole("listbox", { name: "Slash commands" });
       await slashPicker.waitFor({ state: "visible" });
-      await active().press("Tab");
+      // Enter selects the skill and leaves room for its prompt; Tab only completes the name.
+      await active().press("Enter");
       await draft("/review-pr ");
       await rich.and(page.locator(":focus")).waitFor();
       await expect.poll(() => composerChips.allTextContents()).toEqual(["Review PR"]);
