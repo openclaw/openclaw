@@ -21,7 +21,6 @@ export {
   formatFastModeAutoProgressText,
   formatFastModeCommandOptions,
   formatFastModeCurrentStatus,
-  formatFastModeDeclined,
   formatFastModeSourceSuffix,
   formatFastModeStatusValue,
   formatFastModeValue,
