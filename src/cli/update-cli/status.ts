@@ -326,45 +326,31 @@ async function inspectUpdateStatus(
     isDefaultInstallIdentity(process.env) &&
     !resolveIsNixMode(process.env)
   ) {
-    try {
-      const command = await inspect(
-        "service command",
-        () =>
-          resolveGatewayService().readCommand(process.env, {
-            requireEffective: true,
-            timeoutMs: remainingMs(),
-          }),
-        null,
-        (message) => {
-          serviceDefinition = {
-            drift: [],
-            warnings: [safeMessage(`Service definition inspection failed: ${message}`)],
-          };
-        },
-      );
-      if (command) {
-        const audit = await inspect(
+    const command = await inspect(
+      "service command",
+      () =>
+        resolveGatewayService().readCommand(process.env, {
+          requireEffective: true,
+          timeoutMs: remainingMs(),
+        }),
+      null,
+    );
+    const audit = command
+      ? await inspect(
           "service definition",
           () => auditGatewayServiceConfig({ env: process.env, command, timeoutMs: remainingMs() }),
           undefined,
-        );
-        if (!audit) {
-          throw new Error("Service definition inspection unavailable");
-        }
-        serviceDefinition = {
-          drift: audit.definitionDrift ?? [],
-          warnings: [
-            ...(audit.definitionDrift ?? []).map((fact) => fact.message),
-            ...(audit.definitionDriftError ? [audit.definitionDriftError] : []),
-          ].map(safeMessage),
-        };
-      }
-    } catch (error) {
+        )
+      : undefined;
+    if (audit) {
       serviceDefinition = {
-        drift: [],
+        drift: audit.definitionDrift ?? [],
         warnings: [
-          safeMessage(`Service definition inspection failed: ${formatErrorMessage(error)}`),
-        ],
+          ...(audit.definitionDrift ?? []).map((fact) => fact.message),
+          ...(audit.definitionDriftError && !audit.definitionUnmanaged
+            ? [audit.definitionDriftError]
+            : []),
+        ].map(safeMessage),
       };
     }
   }

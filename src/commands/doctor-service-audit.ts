@@ -144,7 +144,9 @@ export function formatGatewayServiceRepairPreview(params: {
 export function reportServiceDefinitionDrift(audit: ServiceConfigAudit) {
   const messages = [
     ...(audit.definitionDrift ?? []).map((fact) => fact.message),
-    ...(audit.definitionDriftError ? [audit.definitionDriftError] : []),
+    ...(audit.definitionDriftError && !audit.definitionUnmanaged
+      ? [audit.definitionDriftError]
+      : []),
   ];
   if (messages.length > 0) {
     note(messages.map((message) => `- ${message}`).join("\n"), "Gateway service definition");

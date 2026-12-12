@@ -18,7 +18,11 @@ import { auditLaunchdDefinition } from "./service-audit-launchd.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
 import { auditGatewayRuntime, SERVICE_RUNTIME_AUDIT_CODES } from "./service-audit-runtime.js";
 import { auditScheduledTaskDefinition } from "./service-audit-schtasks.js";
-import { auditSystemdUnit, SYSTEMD_SERVICE_AUDIT_CODES } from "./service-audit-systemd.js";
+import {
+  auditSystemdUnit,
+  isUnmanagedSystemdDefinition,
+  SYSTEMD_SERVICE_AUDIT_CODES,
+} from "./service-audit-systemd.js";
 import type {
   GatewayServiceCommand,
   GatewayServiceExpectedCommand,
@@ -53,6 +57,7 @@ export type ServiceConfigAudit = {
   runtimeNote?: string;
   definitionDrift?: ServiceDefinitionDrift[];
   definitionDriftError?: string;
+  definitionUnmanaged?: true;
 };
 export const SERVICE_AUDIT_CODES = {
   ...SERVICE_RUNTIME_AUDIT_CODES,
@@ -422,6 +427,7 @@ export async function auditGatewayServiceConfig(params: {
   const issues: ServiceConfigIssue[] = [];
   const definitionDrift: ServiceDefinitionDrift[] = [];
   let definitionDriftError: string | undefined;
+  let definitionUnmanaged = false;
   const platform = params.platform ?? process.platform;
   if (params.expectedCommand) {
     auditGatewayInstallPreservation(
@@ -506,6 +512,7 @@ export async function auditGatewayServiceConfig(params: {
       definitionDrift,
       Boolean(params.expectedCommand),
     );
+    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command);
   }
 
   try {
@@ -541,5 +548,6 @@ export async function auditGatewayServiceConfig(params: {
     ...(runtimeNote ? { runtimeNote } : {}),
     ...(definitionDrift.length ? { definitionDrift } : {}),
     ...(definitionDriftError ? { definitionDriftError } : {}),
+    ...(definitionUnmanaged ? { definitionUnmanaged: true as const } : {}),
   };
 }
