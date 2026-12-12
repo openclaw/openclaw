@@ -321,17 +321,20 @@ function defineEdits(program, definitions) {
     return primitive(node, scope);
   };
   const isConstantExit = (node) => {
-    if (node.type !== "IfStatement" || node.alternate) {
+    if (
+      node.type !== "IfStatement" ||
+      node.alternate ||
+      node.consequent.type !== "BlockStatement" ||
+      !["ReturnStatement", "ThrowStatement"].includes(node.consequent.body.at(-1)?.type)
+    ) {
       return false;
     }
-    const exit =
-      node.consequent.type === "BlockStatement" ? node.consequent.body.at(-1) : node.consequent;
     const test = constant(node.test, scopes.get(node));
-    return (
-      ["ReturnStatement", "ThrowStatement"].includes(exit?.type) &&
-      Boolean(test?.defined && test.value)
-    );
+    return Boolean(test?.defined && test.value);
   };
+  const mentions = (node, names) =>
+    (node.type === "Identifier" && names.has(node.name)) ||
+    children(node).some(([, child]) => mentions(child, names));
   function visit(node, parent, key, inPattern = false) {
     const scope = scopes.get(node);
     if (node.type.startsWith("TS")) {
@@ -422,12 +425,17 @@ function defineEdits(program, definitions) {
       // Bun still loads imports that follow a constant exit. The completed build
       // dropped them, so move those statements into a branch Bun also drops.
       const exit = node.body.findIndex(isConstantExit);
+      const reachable = node.body.slice(0, exit + 1);
       const unreachable = exit < 0 ? [] : node.body.slice(exit + 1);
-      if (
-        unreachable.length &&
-        !unreachable.some((statement) => statement.type === "FunctionDeclaration")
-      ) {
-        const start = node.body[exit].end;
+      const declared = new Set();
+      for (const statement of unreachable) {
+        for (const { id } of statement.declarations ?? [statement]) {
+          bindingNames(id, declared);
+        }
+      }
+      // Hoisted functions and types must stay visible to the code before the exit.
+      if (unreachable.length && !reachable.some((statement) => mentions(statement, declared))) {
+        const start = reachable.at(-1).end;
         const end = unreachable.at(-1).end;
         edits.push({ start, end: start, value: " else {" }, { start: end, end, value: " }" });
       }

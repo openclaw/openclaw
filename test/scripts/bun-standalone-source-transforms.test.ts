@@ -132,9 +132,23 @@ export async function choose(): Promise<number> {
   return lazy;
 }
 export function hoisted(): number {
-  if (SEALED) return late();
+  if (SEALED) {
+    return late();
+  }
   function late(): number { return 3; }
   return late();
+}
+export function typed(): number {
+  const value: Late = 4;
+  if (SEALED) {
+    return value;
+  }
+  type Late = number;
+  return value;
+}
+export function unbraced(): number {
+  if (SEALED) return 5
+  return 5
 }
 `;
     const { contents } = await adapter.transform({
@@ -144,12 +158,17 @@ export function hoisted(): number {
     });
     expect(dynamicImports(contents)).toEqual(imports);
     expect(typeCheckSources({ [write("main.ts", contents)]: contents })).toEqual([]);
-    const { choose, hoisted } = vm.runInNewContext(
+    const { choose, hoisted, typed, unbraced } = vm.runInNewContext(
       stripTypeScriptTypes(contents.replaceAll("export ", "").replace("import(", "load(")) +
-        "\n({ choose, hoisted });",
+        "\n({ choose, hoisted, typed, unbraced });",
       { load: async () => ({ lazy: 2 }) },
     );
-    expect([await choose(), hoisted()]).toEqual([value === "true" ? 1 : 2, 3]);
+    expect([await choose(), hoisted(), typed(), unbraced()]).toEqual([
+      value === "true" ? 1 : 2,
+      3,
+      4,
+      5,
+    ]);
   });
 
   it("replaces config values only at unshadowed value references, retaining TypeScript and strings", async () => {
