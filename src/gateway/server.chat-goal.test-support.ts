@@ -226,7 +226,6 @@ export function registerGoalChatSpawnCases(fixture: {
     runEmbeddedAgent.mockImplementationOnce(async (params) => {
       await createCreateGoalTool({
         agentSessionKey: sessionKey,
-        runId: params.runId,
         config: getRuntimeConfig(),
       }).execute("create-task-goal", { objective });
       await patchSessionEntryCore(scope(), (entry) => ({
