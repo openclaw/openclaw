@@ -65,6 +65,10 @@ type PromptCacheTracker = {
   declaredRewrites?: Set<PromptHistoryRewriteReason>;
   snapshot: PromptCacheSnapshot;
   lastCacheRead: number | null;
+  /** Prefix the last measured request stored; the next request can reuse it with its read. */
+  lastCacheWrite: number;
+  /** Prefix the last measured request made reusable; null when its usage cannot tell. */
+  lastReusable: number | null;
   /** Missing usage must not bind an older hit to a new request fingerprint. */
   lastCacheReadSnapshot?: PromptCacheSnapshot;
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
@@ -396,6 +400,8 @@ export function beginPromptCacheObservation(
     historyBytes,
     snapshot,
     lastCacheRead: previous?.lastCacheRead ?? null,
+    lastCacheWrite: previous?.lastCacheWrite ?? 0,
+    lastReusable: previous?.lastReusable ?? null,
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
     lastProviderPrompt: previous?.lastProviderPrompt,
     requestedAt,
@@ -444,6 +450,7 @@ export function beginPromptCacheObservation(
     prefixUnchanged: previous !== undefined && divergence < 0,
     changes: tracker.pendingChanges,
     previousCacheRead: previous?.lastCacheRead ?? null,
+    previousCacheWrite: previous?.lastCacheWrite,
     requestGapMs: previous ? Math.max(0, requestedAt - previous.requestedAt) : undefined,
   };
 }
@@ -567,35 +574,59 @@ export function completePromptCacheObservation(
   tracker.pendingChanges = null;
 
   const cacheRead = params.usage?.cacheRead;
-  if (params.usage?.cacheTelemetry?.state === "unavailable" || cacheRead === undefined) {
+  if (
+    params.usage?.cacheTelemetry?.state === "unavailable" ||
+    cacheRead === undefined ||
+    // A blank usage report measures no prompt; it is not a miss and not a new baseline.
+    ((params.usage?.input ?? 0) + cacheRead + (params.usage?.cacheWrite ?? 0) === 0 &&
+      !(
+        params.usage?.contextUsage?.state === "available" &&
+        params.usage.contextUsage.promptTokens > 0
+      ))
+  ) {
     // Keep cause evidence paired with the last measured cache hit, not a usage-less request.
     tracker.unmeasuredChanges = changes;
     return null;
   }
   tracker.unmeasuredChanges = null;
   const previousCacheRead = tracker.lastCacheRead;
+  const previousReusable = tracker.lastReusable;
   const previousSnapshot = tracker.lastCacheReadSnapshot;
   const previousProviderPrompt = tracker.lastProviderPrompt;
   tracker.lastCacheRead = cacheRead;
+  tracker.lastCacheWrite = params.usage?.cacheWrite ?? 0;
+  // A cold write is reusable by the next request even though its own read was zero.
+  // Multi-iteration responses report cumulative cache totals, larger than their final prompt or
+  // beside an unreadable final iteration; they do not say which prefix the next request can reuse.
+  // Explicit cache telemetry stays exact when only the context totals are incomplete.
+  const contextUsage = params.usage?.contextUsage;
+  const reusable = cacheRead + tracker.lastCacheWrite;
+  tracker.lastReusable =
+    (contextUsage?.state === "unavailable" &&
+      params.usage?.cacheTelemetry?.state !== "available") ||
+    (contextUsage?.state === "available" &&
+      contextUsage.promptTokens < (params.usage?.input ?? 0) + reusable)
+      ? null
+      : reusable;
   tracker.lastCacheReadSnapshot = tracker.snapshot;
   tracker.lastProviderPrompt = params.providerPrompt;
 
-  if (previousCacheRead == null || previousCacheRead <= 0) {
+  if (previousReusable == null || previousReusable <= 0) {
     return null;
   }
 
-  const tokenDrop = previousCacheRead - cacheRead;
+  const tokenDrop = previousReusable - cacheRead;
   const hasMeaningfulDrop =
-    cacheRead < previousCacheRead * MAX_STABLE_CACHE_READ_RATIO &&
+    cacheRead < previousReusable * MAX_STABLE_CACHE_READ_RATIO &&
     tokenDrop >= MIN_CACHE_BREAK_TOKEN_DROP;
   const completeMiss =
     cacheRead === 0 &&
-    (params.usage?.input ?? 0) > 0 &&
     previousSnapshot !== undefined &&
     diffSnapshots(previousSnapshot, tracker.snapshot) === null;
   return hasMeaningfulDrop || completeMiss
     ? {
         previousCacheRead,
+        previousReusable,
         cacheRead,
         changes: describeDropFacts(changes, previousSnapshot, tracker.snapshot),
         ...(previousProviderPrompt?.wire || params.providerPrompt?.wire

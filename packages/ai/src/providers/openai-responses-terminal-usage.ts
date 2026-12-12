@@ -64,12 +64,22 @@ function readCount(value: number | null | undefined): number {
 export function mapResponsesTerminalUsage(
   usage: ResponsesTerminalUsagePayload | undefined | null,
 ):
-  | Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "contextUsage" | "totalTokens">
+  | Pick<
+      Usage,
+      | "input"
+      | "output"
+      | "cacheRead"
+      | "cacheWrite"
+      | "cacheTelemetry"
+      | "contextUsage"
+      | "totalTokens"
+    >
   | undefined {
   if (!usage) {
     return undefined;
   }
-  const cacheRead = readCount(usage.input_tokens_details?.cached_tokens);
+  const reportedCacheRead = readReportedCount(usage.input_tokens_details?.cached_tokens);
+  const cacheRead = reportedCacheRead ?? 0;
   const cacheWrite = readCount(usage.input_tokens_details?.cache_write_tokens);
   const input = Math.max(0, readCount(usage.input_tokens) - cacheRead - cacheWrite);
   const output = readCount(usage.output_tokens);
@@ -88,6 +98,8 @@ export function mapResponsesTerminalUsage(
     output,
     cacheRead,
     cacheWrite,
+    // A write does not show that nothing was read; only a reported read count measures reuse.
+    ...(reportedCacheRead === undefined ? { cacheTelemetry: { state: "unavailable" } } : {}),
     contextUsage: hasCoherentContext
       ? {
           state: "available",

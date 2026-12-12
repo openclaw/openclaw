@@ -103,7 +103,7 @@ describe("prompt cache observability", () => {
       });
       return completePromptCacheObservation({
         ...identity,
-        usage: { cacheRead },
+        usage: { input: 100, cacheRead },
         providerPrompt: { scopeDigest: "same-provider-scope", ...fingerprint },
       });
     };
