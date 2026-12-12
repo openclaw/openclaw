@@ -162,9 +162,11 @@ arriving; they do not have a fixed total download deadline. Registry metadata
 checks also default to five minutes.
 
 On macOS, rerunning the installer for the same npm installation or Git checkout
-keeps a manually stopped Gateway idle. If its unloaded LaunchAgent names the
-release launcher directly, reinstalling its clean Git checkout prepares the
-requested commit for the Gateway’s next start. The CLI can use the rebuilt
+keeps a manually stopped Gateway idle. If its LaunchAgent names the release
+launcher directly, reinstalling its clean Git checkout prepares the requested
+commit for the Gateway’s next start. This also works when launchd still has the
+stopped job registered. The installer checks the build ID of a pending release
+against the build on disk. The CLI can use the rebuilt
 checkout immediately. The updater uses the Gateway’s saved runtime, state directory,
 and configuration. The launcher checks the release on the next start. A branch or tag reinstall with local
 edits rebuilds the CLI and leaves the saved Gateway selection in place. If
@@ -442,6 +444,10 @@ system Node packages.
 Quote `--prefix` and `--git-dir` values containing spaces or shell characters when invoking the installer. The generated launcher preserves those literal paths when called from another working directory.
 
 ### Flow (install-cli.sh)
+
+For Git installs, the script checks the checkout for local changes before writing
+Node files under `<prefix>`. You can use a new prefix inside a clean checkout.
+Existing non-ignored untracked files there still block an exact-commit install.
 
 <Steps>
   <Step title="Install local Node runtime">
