@@ -12,7 +12,10 @@ import { buildSessionContext } from "../../../../packages/agent-core/src/harness
 import type { CompactionError, Result } from "../../../../packages/agent-core/src/harness/types.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "../context-token-pressure.js";
-import { preflightManualCompactionPreparation } from "../manual-compaction-preflight.js";
+import {
+  estimateCompactionInputTokens,
+  preflightManualCompactionPreparation,
+} from "../manual-compaction-preflight.js";
 import type { SessionEntry } from "../session-manager-types.js";
 import type {
   AgentCompactionPreparationOptions,
@@ -100,6 +103,7 @@ export function prepareAgentCompactionWork(
               }
             : undefined,
           onMessageProjection,
+          estimateCompactionInputTokens,
         ),
       emptyReplacementTokens: (preparation, budget) =>
         estimateCompactedRequestTokens(projectReplacement(preparation, ""), budget),

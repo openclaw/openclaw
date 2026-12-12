@@ -13,6 +13,7 @@ import {
   COMPACTION_SUMMARY_SUFFIX,
 } from "../../../packages/agent-core/src/harness/messages.js";
 import type { AgentMessage, BashExecutionMessage } from "../../../packages/agent-core/src/types.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import {
   isDeeplyFrozenPlainData,
   memoizeFrozenPlainDataProjection,
@@ -380,7 +381,9 @@ export function estimateCompactionHistoryTokens(
   budget?: CompactionPendingBudget,
 ): number {
   return estimateCompactionHistoryTokensFromFacts(
-    collectMessageTokenPressureFacts(messages),
+    collectMessageTokenPressureFacts(messages, false, (message) =>
+      estimateMessageTokenPressure(projectRecordedModelPrompt(message)),
+    ),
     budget,
   );
 }

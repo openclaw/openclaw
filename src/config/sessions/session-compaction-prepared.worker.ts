@@ -4,6 +4,7 @@ import {
   prepareCompactionEntryFacts,
   type CompactionPreparationEntryFact,
 } from "../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
+import { estimateCompactionInputTokens } from "../../agents/sessions/manual-compaction-preflight.js";
 import type { SessionHeader } from "../../agents/sessions/session-manager-types.js";
 import { assertOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -56,7 +57,11 @@ export async function readPreparedSessionCompaction(
               reads.extractedBytes += row.serializedBytes;
               if (isIndexedSessionEntry(event)) {
                 facts.set(row.rawSeq, {
-                  ...collectCompactionPreparationEntryFact(event, row.rawSeq),
+                  ...collectCompactionPreparationEntryFact(
+                    event,
+                    row.rawSeq,
+                    estimateCompactionInputTokens,
+                  ),
                   parentId: event.parentId,
                 });
               } else {

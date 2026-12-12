@@ -1,3 +1,4 @@
+import { estimateTokens } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import {
   prepareCompactionEntries,
   type CompactionMessageProjection,
@@ -7,7 +8,12 @@ import type {
   CompactionSettings,
 } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { CompactionError, Result } from "../../../packages/agent-core/src/harness/types.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { SessionEntry } from "./session-manager.js";
+
+export function estimateCompactionInputTokens(message: Parameters<typeof estimateTokens>[0]) {
+  return estimateTokens(projectRecordedModelPrompt(message));
+}
 
 type ManualCompactionPreflight<P = CompactionPreparation> =
   | { compactable: true; preparation: P }
@@ -29,6 +35,7 @@ export function preflightManualSessionCompaction(
         undefined,
         undefined,
         onMessageProjection,
+        estimateCompactionInputTokens,
       ),
   );
 }

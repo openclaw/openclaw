@@ -7,6 +7,10 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { createFileOps } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import {
+  prepareModelPromptProjection,
+  projectRecordedModelPrompt,
+} from "../../../sessions/user-turn-transcript.message.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 import {
@@ -564,6 +568,73 @@ describe("checkpoint compaction", () => {
     expect(sent.at(-2)).toMatchObject({ role: "user", content: expect.stringMatching(/^Ask 11:/) });
     expect(result.details).toMatchObject({ qualityDegraded: true });
   });
+
+  it.each([false, true])(
+    "fits cold document input without changing the caption (oversized=%s)",
+    async (oversized) => {
+      const message = prepareModelPromptProjection(
+        { role: "user", content: "Review this file", timestamp: 1 },
+        oversized ? "Document fact Q7".repeat(4000) : "Review this file\nDocument fact Q7",
+      );
+      if (!message) {
+        throw new Error("Expected a frozen document projection");
+      }
+      const cold = createColdCheckpointRequest({
+        pathEntries: [
+          {
+            type: "message",
+            id: "earlier",
+            parentId: null,
+            timestamp: "2026-01-01T00:00:00.000Z",
+            message: { role: "user", content: "Earlier context", timestamp: 0 },
+          },
+          {
+            type: "message",
+            id: "doc",
+            parentId: "earlier",
+            timestamp: "2026-01-01T00:00:00.000Z",
+            message,
+          },
+        ],
+        model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+        streamFn: (model, context) => {
+          expect(context.messages[0]).toMatchObject({ content: "Earlier context" });
+          expect(context.messages[1]).toMatchObject({
+            content: oversized ? "Review this file" : "Review this file\nDocument fact Q7",
+          });
+          const stream = createAssistantMessageEventStream();
+          const response = {
+            role: "assistant",
+            content: [{ type: "text", text: checkpointText() }],
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+            stopReason: "stop",
+            timestamp: 1,
+          } as AssistantMessage;
+          stream.push({ type: "done", reason: "stop", message: response });
+          stream.end(response);
+          return stream;
+        },
+        convertToLlm: (messages) =>
+          messages.map((item) => projectRecordedModelPrompt(item)) as never,
+        systemPrompt: "",
+        options: {},
+        promptTokens: 4000,
+      });
+      const entry = { id: "doc" };
+      const messages = collectCheckpointMessages(
+        [entry],
+        { messagesToSummarize: [message], turnPrefixMessages: [] },
+        () => entry,
+      );
+      const { summary } = await run({ cold, messages });
+      expect(summary).toContain("Review this file");
+      expect(summary).not.toContain("Document fact Q7");
+      expect(message.content).toBe("Review this file");
+    },
+  );
 
   it("sends earlier images to the cold request as text stubs", async () => {
     const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" };

@@ -21,7 +21,7 @@ import {
 import { copyString } from "../utils/truncate.js";
 import {
   estimateTokens,
-  findCutPoint,
+  findCutPointWithEstimator,
   collectCompactionCutEntryFact,
   findCutPointFromFacts,
   type CompactionCutEntryFact,
@@ -200,7 +200,7 @@ type PreparationSource<T, M> = {
     start: number,
     end: number,
     keepTokens: number,
-  ) => ReturnType<typeof findCutPoint>;
+  ) => ReturnType<typeof findCutPointWithEstimator>;
   files: (messages: M[], fileOps: FileOperations) => void;
   observe?: (entry: T, message: M) => void;
 };
@@ -212,6 +212,7 @@ export function prepareCompactionEntries(
   requestState?: "unresolved",
   constraints?: CompactionRetentionConstraints,
   onMessageProjection?: CompactionMessageProjection,
+  estimateMessageTokens = estimateTokens,
 ): Result<CompactionPreparation | undefined, CompactionError> {
   const result = prepareCompactionSource(pathEntries, settings, requestState, constraints, {
     message: getMessageFromEntryForCompaction,
@@ -226,9 +227,16 @@ export function prepareCompactionEntries(
         : {},
     latestRequest: extractLatestUserRequest,
     usage: collectCompactionContextUsageFact,
-    estimate: estimateTokens,
+    estimate: estimateMessageTokens,
     cut: (entries, start, end, keepTokens) =>
-      findCutPoint(entries, start, end, keepTokens, constraints),
+      findCutPointWithEstimator(
+        entries,
+        start,
+        end,
+        keepTokens,
+        constraints,
+        estimateMessageTokens,
+      ),
     files: extractFileOpsFromMessages,
     observe: onMessageProjection,
   });
@@ -262,6 +270,7 @@ export type CompactionPreparationEntryFact = SessionContextEntryFact &
 export function collectCompactionPreparationEntryFact(
   entry: SessionTreeEntry,
   sourceIndex: number,
+  estimateMessageTokens = estimateTokens,
 ): CompactionPreparationEntryFact {
   const context = collectSessionContextEntryFact(entry);
   const message = getMessageFromEntryForCompaction(entry);
@@ -275,7 +284,7 @@ export function collectCompactionPreparationEntryFact(
     return {
       sourceIndex,
       role: value.role,
-      tokens: estimateTokens(value),
+      tokens: estimateMessageTokens(value),
       usage: collectCompactionContextUsageFact(value),
       latestUserRequest: request ? copyString(request) : undefined,
       fileOps: collectFileOperationMessageFact(value),

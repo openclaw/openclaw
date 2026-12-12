@@ -9,6 +9,7 @@ import { SqliteTranscriptMutationConflictError } from "../../config/sessions/ses
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import {
@@ -293,7 +294,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       (messages) =>
         budget
           ? estimateCompactedRequestTokens(messages, { ...budget, pendingTokens: 0 })
-          : estimateContextTokens(messages).tokens,
+          : estimateContextTokens(messages.map((message) => projectRecordedModelPrompt(message)))
+              .tokens,
       this.onContextReplaced,
       "entry" in checkpoint ? checkpoint.messages : undefined,
     );
@@ -623,7 +625,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               ...requestBudget,
               pendingTokens: 0,
             })
-          : estimateContextTokens(messages).tokens;
+          : estimateContextTokens(messages.map((message) => projectRecordedModelPrompt(message)))
+              .tokens;
       const tokensAfter = estimateTokensAfter(replacementMessages);
       const assertCommitCurrent = () => {
         options.signal.throwIfAborted();
