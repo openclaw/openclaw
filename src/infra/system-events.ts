@@ -83,7 +83,6 @@ const wakeEvents = resolveGlobalSingleton(
   () => new WeakSet<SystemEvent>(),
 );
 
-/** Duplicate-detection identity for occurrences whose text differs from it (`dedupeText`). */
 const systemEventIdentities = resolveGlobalSingleton(
   Symbol.for("openclaw.systemEvents.identities"),
   () => new WeakMap<SystemEvent, string>(),
@@ -182,10 +181,6 @@ type SystemEventOptions = {
   deliveryContext?: DeliveryContext;
   /** Replace the pending event for this context and delivery route. Requires contextKey. */
   replace?: boolean;
-  /**
-   * Text that identifies this event for duplicate detection when `text` varies per call, for
-   * example because it carries a random external-content boundary id. Defaults to `text`.
-   */
   dedupeText?: string;
 };
 

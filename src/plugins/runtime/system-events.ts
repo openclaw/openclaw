@@ -23,14 +23,12 @@ function resolveSystemEventSessionKey(sessionKey: string, agentId?: string): str
   );
 }
 
-/** `dedupeText` stays host-internal: it is not part of the published Plugin SDK options. */
 type SdkSystemEventOptions = Omit<Parameters<typeof events.enqueueSystemEvent>[1], "dedupeText">;
 type SdkSystemEventEntryOptions = Omit<
   Parameters<typeof events.enqueueSystemEventEntry>[1],
   "dedupeText"
 >;
 
-/** Drops `dedupeText` that an untyped caller passes, so it never reaches the host queue. */
 function withoutDedupeText<T extends object>(options: T): T {
   const { dedupeText: _hostOnly, ...rest } = options as T & { dedupeText?: unknown };
   return rest as T;

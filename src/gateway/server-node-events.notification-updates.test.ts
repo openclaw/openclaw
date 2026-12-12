@@ -19,8 +19,6 @@ const realQueue = await vi.importActual<typeof import("../infra/system-events.js
 
 const sessionKey = "agent:ops:main";
 
-// Posted notifications carry their title and text inside an external-content boundary whose id
-// is random per call; compare the line with the boundary folded back to its body.
 function pendingLines() {
   return peekSystemEvents(sessionKey).map((line) =>
     line.replace(
