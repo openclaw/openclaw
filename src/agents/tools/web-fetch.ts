@@ -535,16 +535,26 @@ export function createWebFetchTool(options?: {
       if (executionFetch?.enabled === false) {
         throw new Error("web_fetch is disabled.");
       }
-      if (providerSelectionId) {
-        assertSecretOwnerAvailable(
-          "capability",
-          runtimeWebSecretOwnerId("fetch", providerSelectionId),
-        );
+      // A sandbox can filter out the host's configured provider, including a cold owner.
+      const sandboxSelection =
+        options?.sandboxed && providerSelectionId
+          ? (await loadWebFetchRuntime()).selectWebFetchProvider({
+              config,
+              sandboxed: true,
+              runtimeWebFetch,
+            })
+          : undefined;
+      const ownerId =
+        sandboxSelection === undefined ? providerSelectionId : sandboxSelection?.providerId;
+      if (ownerId) {
+        assertSecretOwnerAvailable("capability", runtimeWebSecretOwnerId("fetch", ownerId));
       }
       const providerCacheKey =
-        normalizeOptionalLowercaseString(runtimeWebFetch?.selectedProvider) ??
-        normalizeOptionalLowercaseString(runtimeWebFetch?.providerConfigured) ??
-        normalizeOptionalLowercaseString(executionFetch?.provider);
+        sandboxSelection !== undefined
+          ? sandboxSelection?.providerId
+          : (normalizeOptionalLowercaseString(runtimeWebFetch?.selectedProvider) ??
+            normalizeOptionalLowercaseString(runtimeWebFetch?.providerConfigured) ??
+            normalizeOptionalLowercaseString(executionFetch?.provider));
       const readabilityEnabled = executionFetch?.readability !== false;
       const userAgent =
         (typeof executionFetch?.userAgent === "string" && executionFetch.userAgent) ||
@@ -555,6 +565,9 @@ export function createWebFetchTool(options?: {
         { min: FETCH_MAX_RESPONSE_BYTES_MIN, max: FETCH_MAX_RESPONSE_BYTES_MAX },
       );
       const resolveProviderFallback = createLazyPromise(async () => {
+        if (sandboxSelection !== undefined) {
+          return sandboxSelection?.createDefinition() ?? null;
+        }
         const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
         return resolveWebFetchDefinition({
           config,

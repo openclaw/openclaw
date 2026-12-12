@@ -65,6 +65,11 @@ export function listWebFetchProviders(params?: {
 export function resolveWebFetchDefinition(
   options?: ResolveWebFetchDefinitionParams,
 ): WebFetchDefinitionResolution {
+  return selectWebFetchProvider(options)?.createDefinition() ?? null;
+}
+
+/** Select once so callers can check the effective owner before constructing a tool. */
+export function selectWebFetchProvider(options?: ResolveWebFetchDefinitionParams) {
   /** Auto-detects a web_fetch provider after explicit selections have been resolved. */
   function resolveAutoWebFetchProviderId(): string {
     const config = options?.config;
@@ -107,7 +112,8 @@ export function resolveWebFetchDefinition(
     options?.sandboxed &&
     configuredProviderId &&
     !configured &&
-    runtimeWebFetch?.selectedProvider === configuredProviderId;
+    (runtimeWebFetch?.selectedProvider ?? runtimeWebFetch?.providerConfigured) ===
+      configuredProviderId;
   const runtimeMetadata = filteredSelection ? undefined : runtimeWebFetch;
   const providerId =
     options?.providerId ??
@@ -118,10 +124,15 @@ export function resolveWebFetchDefinition(
   if (!provider) {
     return null;
   }
-  const definition = provider.createTool({
-    config: options?.config,
-    fetchConfig: fetch as Record<string, unknown> | undefined,
-    runtimeMetadata,
-  });
-  return definition ? { provider, definition } : null;
+  return {
+    providerId: provider.id,
+    createDefinition(): WebFetchDefinitionResolution {
+      const definition = provider.createTool({
+        config: options?.config,
+        fetchConfig: fetch as Record<string, unknown> | undefined,
+        runtimeMetadata,
+      });
+      return definition ? { provider, definition } : null;
+    },
+  };
 }

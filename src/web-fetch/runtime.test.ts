@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/types.js";
+import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
 import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import { withEnv } from "../test-utils/env.js";
@@ -160,6 +161,62 @@ describe("web fetch runtime", () => {
     expect(pluginProviders).toHaveBeenCalledWith({ config: options.config, sandboxed: true });
     expect(resolveWebFetchDefinition({ ...options, providerId: "thirdparty" })).toBeNull();
     expect(resolveWebFetchDefinition({ ...options, sandboxed: false })).toBeNull();
+  });
+
+  it("checks the sandbox fallback owner instead of a cold host owner before construction", async () => {
+    const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
+    const guard = await import("../agents/tools/web-guarded-fetch.js");
+    const direct = vi.spyOn(guard, "fetchWithWebToolsNetworkGuard").mockResolvedValue({
+      response: new Response("<html>fixture</html>", { headers: { "content-type": "text/html" } }),
+      finalUrl: "https://example.com/",
+      release: async () => {},
+    });
+    const createTool = vi.fn(() => ({
+      description: "fixture",
+      parameters: {},
+      execute: async () => ({ text: "fixture-scrape-ok", extractor: "firecrawl" }),
+    }));
+    useFirecrawl({ ...firecrawlCredential, createTool });
+    const cold = (id: string) =>
+      setActiveDegradedSecretOwners([
+        {
+          ownerKind: "capability",
+          ownerId: `web-fetch:${id}`,
+          state: "unavailable",
+          degradationState: "cold",
+          paths: [`plugins.entries.${id}.config.webFetch.apiKey`],
+          refKeys: ["file:fixture:/missing"],
+          reason: "missing test ref",
+        },
+      ]);
+    const run = (sandboxed: boolean) =>
+      createWebFetchTool({
+        sandboxed,
+        config: { tools: { web: { fetch: { provider: "thirdparty", readability: false } } } },
+        runtimeWebFetch: {
+          providerConfigured: "thirdparty",
+          providerSource: "configured",
+          diagnostics: [],
+        },
+      })!.execute("fixture", { url: "https://example.com/" });
+    try {
+      cold("thirdparty");
+      await expect(run(false)).rejects.toMatchObject({ ownerId: "web-fetch:thirdparty" });
+      await expect(run(true)).resolves.toMatchObject({
+        details: { extractor: "firecrawl", text: expect.stringContaining("fixture-scrape-ok") },
+      });
+      expect(pluginProviders).toHaveBeenCalledWith(expect.objectContaining({ sandboxed: true }));
+      expect(createTool).toHaveBeenCalledWith(
+        expect.objectContaining({ runtimeMetadata: undefined }),
+      );
+      cold("firecrawl");
+      await expect(run(true)).rejects.toMatchObject({ ownerId: "web-fetch:firecrawl" });
+      expect(createTool).toHaveBeenCalledTimes(1);
+      expect(direct).toHaveBeenCalledTimes(1);
+    } finally {
+      direct.mockRestore();
+      setActiveDegradedSecretOwners([]);
+    }
   });
 
   it("keeps sandboxed web fetch on trusted providers", () => {
