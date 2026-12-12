@@ -66,9 +66,10 @@ function loadDefaultCredentialProvider(): Promise<AwsCredentialProvider | null> 
   // would otherwise report "no credentials" before memory setup reaches the wrapper.
   return (credentialProviderPromise ??= import("@aws-sdk/credential-provider-node")
     .then(({ defaultProvider }) => {
-      const wrapped = bedrockCredentialDefaultProvider({});
-      // hasAwsCredentials calls the SDK factory shape: factory(options) returns the provider.
-      return ((options) => () => wrapped(options)) as typeof defaultProvider;
+      // A fresh wrapped provider per probe: setup must observe current credentials,
+      // not a chain memoized by an earlier successful check.
+      return ((options) => () =>
+        bedrockCredentialDefaultProvider({})(options)) as typeof defaultProvider;
     })
     .catch(() => null));
 }

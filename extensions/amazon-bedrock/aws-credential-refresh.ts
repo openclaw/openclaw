@@ -12,20 +12,23 @@ const CREDENTIAL_RETRY_DELAYS_MS = [200, 600] as const;
 // failures retry; configuration failures must fail on the first attempt.
 const TRANSIENT_CREDENTIAL_ERROR =
   /imds|metadata (?:token|credentials|service)|token.*(?:failed|fetch)|could not load credentials from any providers|econnreset|etimedout|timed out|timeout/i;
+// Permanent SDK failures that must not retry (they share CredentialsProviderError):
+// MFA-required profiles, expired SSO sessions, missing/invalid profiles and access errors.
 const PERMANENT_CREDENTIAL_ERROR =
-  /mfa|multi-?factor|profile .*not found|profile .*does not exist|missing credentials|assume ?role|accessdenied|invalidclienttokenid|unrecognizedclient/i;
+  /mfa|multi-?factor|sso|session .*expired|expired.*session|profile .*not found|profile .*does not exist|missing credentials|assume ?role|accessdenied|invalidclienttokenid|unrecognizedclient|reauthenticate|please log ?in/i;
 
 export function isTransientCredentialError(error: unknown): boolean {
-  const name =
-    typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
   const message = error instanceof Error ? error.message : String(error);
   if (PERMANENT_CREDENTIAL_ERROR.test(message)) {
     return false;
   }
+  // Retry only transport-shaped failures: the SDK error class alone also represents
+  // permanent configuration failures that must surface on the first attempt.
   return (
     TRANSIENT_CREDENTIAL_ERROR.test(message) ||
-    name === "CredentialsProviderError" ||
-    name === "TimeoutError"
+    (typeof error === "object" &&
+      error !== null &&
+      (error as { name?: unknown }).name === "TimeoutError")
   );
 }
 
