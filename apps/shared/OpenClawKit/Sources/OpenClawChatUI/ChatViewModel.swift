@@ -207,7 +207,7 @@ public final class OpenClawChatViewModel {
     var readerHistoryDeletionRevision: UInt64 = 0
 
     public private(set) var streamingAssistantText: String?
-    @ObservationIgnored private(set) var streamingAssistantRunID: String?
+    private(set) var streamingAssistantRunID: String?
     @ObservationIgnored private(set) var streamingPriorMessageIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredFinalIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredSource: (finalID: UUID, raw: String, displayed: String?)?
@@ -936,7 +936,7 @@ extension OpenClawChatViewModel {
             self.streamingRetiredFinalIDs.removeAll()
             self.streamingRetiredSource = nil
         }
-        self.streamingAssistantRunID = owner
+        if ownerChanged { self.streamingAssistantRunID = owner }
         guard self.streamingAssistantText != text || ownerChanged else { return }
         self.streamingAssistantText = text
         self.scheduleStreamingAssistantDisplay(text)
