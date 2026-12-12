@@ -802,13 +802,19 @@ describe("gateway guard", () => {
         ...base,
         model: { baseUrl: "https://api.kilo.ai/api/gateway/" },
       }),
-    ).resolves.toEqual({ baseUrl: "https://ai-gateway.kilo.ai/api/v1" });
+    ).resolves.toEqual({
+      apiKey: "inference-access",
+      baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+    });
     await expect(
       prepareKilocodeRuntimeAuth({
         ...base,
         model: { baseUrl: "https://api.kilo.ai/api/gateway" },
       }),
-    ).resolves.toEqual({ baseUrl: "https://ai-gateway.kilo.ai/api/v1" });
+    ).resolves.toEqual({
+      apiKey: "inference-access",
+      baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+    });
     await expect(
       prepareKilocodeRuntimeAuth({
         ...base,

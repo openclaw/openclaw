@@ -1024,6 +1024,6 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
   }
   const normalizedBaseUrl = assertKilocodeOAuthGatewayBase(ctx.model.baseUrl);
   return normalizedBaseUrl === LEGACY_GATEWAY_BASE_URL
-    ? { baseUrl: OAUTH_GATEWAY_BASE_URL }
+    ? { apiKey: ctx.apiKey, baseUrl: OAUTH_GATEWAY_BASE_URL }
     : undefined;
 }
