@@ -10,10 +10,14 @@ import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { SystemAgentChatEngine } from "./chat-engine.js";
 import { resolveSystemAgentConfiguredRouteFromConfig } from "./inference-route.js";
 import { runSystemAgent } from "./system-agent.js";
 import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
-import { createSystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
+import {
+  createSystemAgentVerifiedInferenceBinding,
+  resolveSystemAgentVerifiedInferenceRoute,
+} from "./verified-inference.js";
 
 it.each([false, true])(
   "owns the private harness until the conversation settles (throws: %s)",
@@ -116,6 +120,24 @@ it.each([false, true])(
             );
           });
         })();
+        expect(process.listenerCount(nativeEvent)).toBe(before);
+        expect(getRegisteredAgentHarness(id)).toBeUndefined();
+        const engine = new SystemAgentChatEngine({
+          surface: "gateway",
+          verifiedInference: binding,
+        });
+        try {
+          expect((await engine.loadOverview()).defaultModel).toBe(route.modelLabel);
+        } finally {
+          await engine.dispose();
+        }
+        expect(
+          await resolveSystemAgentVerifiedInferenceRoute({
+            ...binding,
+            auth: { ...binding.auth, runtimeArtifactFingerprint: "stale" },
+          }),
+        ).toBeNull();
+        expect(getRegisteredAgentHarness(id)).toBeUndefined();
         expect(process.listenerCount(nativeEvent)).toBe(before);
         const started = createDeferredCore();
         const release = createDeferredCore();

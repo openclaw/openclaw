@@ -15,7 +15,7 @@ import {
 } from "./operations.js";
 import { formatSystemAgentOverview, loadSystemAgentOverview } from "./overview.js";
 import {
-  hasCurrentSystemAgentOwnerPluginArtifacts,
+  withSystemAgentHarness,
   type SystemAgentVerifiedInferenceBinding,
 } from "./verified-inference.js";
 
@@ -79,48 +79,7 @@ export async function runSystemAgent(
   // mutates its input object cannot swap inference owners between planning and apply.
   const boundOpts: RunSystemAgentOptions = { ...opts, verifiedInference: binding };
   const run = () => runBoundSystemAgent(boundOpts, runtime);
-  const route = binding.execution;
-  if (route.runner !== "embedded" || route.agentHarnessRuntimeOverride === "openclaw") {
-    return await run();
-  }
-  const { resolveAgentWorkspaceDir } = await import("../agents/agent-scope.js");
-  const { loadAgentRuntimePluginRegistryHandle } = await import("../agents/runtime-plugins.js");
-  const { withPluginLifecycleLeaseAsync } = await import("../plugins/plugin-lifecycle-lease.js");
-  const { createPluginCache, withPluginCache } = await import("../plugins/plugin-cache.js");
-  const { withPluginRuntimeRegistryScope } =
-    await import("../plugins/runtime/gateway-request-scope.js");
-  await using cache = createPluginCache();
-  const { readConfigFileSnapshot } = await import("../config/config.js");
-  const registry = await withPluginLifecycleLeaseAsync({}, async (lease) => {
-    const snapshot = await readConfigFileSnapshot();
-    const currentArtifacts = await hasCurrentSystemAgentOwnerPluginArtifacts(binding, snapshot);
-    if (!currentArtifacts) {
-      throw new SystemAgentInferenceUnavailableError("conversation", [], "route-changed");
-    }
-    const config = snapshot.runtimeConfig ?? snapshot.config;
-    const workspaceDir = resolveAgentWorkspaceDir(config, route.agentId);
-    // Validate and import under the same lifecycle lease. Frozen probe config could
-    // otherwise re-enable a revoked owner or another configured harness during loading.
-    await lease.assertOwned();
-    return withPluginCache(cache, () =>
-      loadAgentRuntimePluginRegistryHandle({
-        basePluginIds: [],
-        config,
-        workspaceDir,
-        selections: [
-          {
-            provider: route.provider,
-            modelId: route.model,
-            runtime: route.agentHarnessRuntimeOverride,
-            agentId: route.agentId,
-          },
-        ],
-      }),
-    );
-  });
-  // Retain the private harness through the conversation, but do not pin metadata
-  // or hold the install lease across chat and its plugin/config mutations.
-  await withPluginRuntimeRegistryScope(registry, run);
+  return await withSystemAgentHarness(binding, run);
 }
 
 async function runBoundSystemAgent(

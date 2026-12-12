@@ -41,6 +41,7 @@ import {
   resolveOwningPluginIdsForModelRefs,
   resolveOwningPluginIdsForProviderRef,
 } from "../plugins/providers.js";
+import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
 import {
   projectInferenceRoute,
   resolveSystemAgentConfiguredRouteFromConfig,
@@ -690,6 +691,53 @@ export async function hasCurrentSystemAgentOwnerPluginArtifacts(
   }
 }
 
+export async function withSystemAgentHarness<T>(
+  binding: SystemAgentVerifiedInferenceBinding,
+  run: () => Promise<T>,
+): Promise<T> {
+  const route = binding.execution;
+  if (route.runner !== "embedded" || route.agentHarnessRuntimeOverride === "openclaw") {
+    return await run();
+  }
+  const { loadAgentRuntimePluginRegistryHandle } = await import("../agents/runtime-plugins.js");
+  const { withPluginLifecycleLeaseAsync } = await import("../plugins/plugin-lifecycle-lease.js");
+  const { createPluginCache, withPluginCache } = await import("../plugins/plugin-cache.js");
+  const { withPluginRuntimeRegistryScope } =
+    await import("../plugins/runtime/gateway-request-scope.js");
+  await using cache = createPluginCache();
+  const { readConfigFileSnapshot } = await import("../config/config.js");
+  const registry = await withPluginLifecycleLeaseAsync({}, async (lease) => {
+    const snapshot = await readConfigFileSnapshot();
+    const currentArtifacts = await hasCurrentSystemAgentOwnerPluginArtifacts(binding, snapshot);
+    if (!currentArtifacts) {
+      throw new SystemAgentInferenceUnavailableError("conversation", [], "route-changed");
+    }
+    const config = snapshot.runtimeConfig ?? snapshot.config;
+    const workspaceDir = resolveAgentWorkspaceDir(config, route.agentId);
+    // Validate and import under the same lifecycle lease. Frozen probe config could
+    // otherwise re-enable a revoked owner or another configured harness during loading.
+    await lease.assertOwned();
+    return withPluginCache(cache, () =>
+      loadAgentRuntimePluginRegistryHandle({
+        basePluginIds: [],
+        config,
+        workspaceDir,
+        selections: [
+          {
+            provider: route.provider,
+            modelId: route.model,
+            runtime: route.agentHarnessRuntimeOverride,
+            agentId: route.agentId,
+          },
+        ],
+      }),
+    );
+  });
+  // Retain the private harness through the conversation, but do not pin metadata
+  // or hold the install lease across chat and its plugin/config mutations.
+  return await withPluginRuntimeRegistryScope(registry, run);
+}
+
 /**
  * Re-check authored route ownership, then return only the frozen verified run.
  * Workspace/channel changes are excluded; broad plugin/env/tool config cannot
@@ -747,6 +795,22 @@ export async function resolveSystemAgentVerifiedInferenceState(
   ) {
     return null;
   }
+  const verify = () => verifyExecutionOwner(binding, currentExecution, config);
+  if (
+    currentExecution.runner === "embedded" &&
+    currentExecution.agentHarnessRuntimeOverride !== "openclaw" &&
+    !getRegisteredAgentHarness(currentExecution.agentHarnessRuntimeOverride)
+  ) {
+    return await withSystemAgentHarness(binding, verify).catch(() => null);
+  }
+  return await verify();
+}
+
+async function verifyExecutionOwner(
+  binding: SystemAgentVerifiedInferenceBinding,
+  currentExecution: SystemAgentVerifiedExecutionRoute,
+  config: OpenClawConfig,
+): Promise<SystemAgentVerifiedInferenceState | null> {
   let currentRuntimeArtifactFingerprint: string | undefined;
   if (binding.execution.runner === "cli") {
     currentRuntimeArtifactFingerprint = await resolveCliRuntimeArtifactFingerprint({
