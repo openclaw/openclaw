@@ -789,9 +789,6 @@ export async function admitScheduledRequesterGrant(
         captureResidentUserProfileAccess(profileId).readCurrentFacts(),
       );
       enforced = isOperatorRoleEnforcedFor(config, subject);
-      if (!enforced) {
-        return { grant: decideTurnGrant(["operator.admin"]) };
-      }
       facts = { kind: "person", snapshot: { profileId }, agentId };
     }
     const admitted = decideOperatorAdmission(
@@ -811,6 +808,15 @@ export async function admitScheduledRequesterGrant(
     };
     return { grant, ceiling: { profileId, scopes, role } };
   } catch (error) {
+    if (requester.kind === "profile") {
+      if (!enforced && error instanceof OperatorRefusalError && error.refusal === "role-denies") {
+        throw new OperatorRefusalError("automation-requester-source-required", {
+          action: "run this automation",
+          cause: error,
+        });
+      }
+      throw error;
+    }
     if (enforced) {
       throw error;
     }
