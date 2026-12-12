@@ -7,6 +7,7 @@ import { SessionRunStatusSchema } from "../../../packages/gateway-protocol/src/s
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deriveSessionTitle, prepareSessionTitleRead } from "../../gateway/session-utils-core.js";
+import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import {
   createSessionVisibilityDecisionChecker,
   renderCreatorReadAudienceRefusal,
@@ -123,6 +124,25 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
   return { type, id, label, identity };
 }
 
+/**
+ * `archived` selects `true`, `false` or "all". A backend that stringifies booleans
+ * (the claude-cli MCP loopback sends "true") must not silently fall back to the
+ * active list, and a value the tool does not understand is an error, not `false`.
+ */
+function readArchivedSelector(value: unknown): boolean | "all" {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  if (typeof value === "string" && value.trim().toLowerCase() === "all") {
+    return "all";
+  }
+  const parsed = readBooleanParam({ archived: value }, "archived");
+  if (parsed === undefined) {
+    throw new Error('archived must be true, false or "all"');
+  }
+  return parsed;
+}
+
 export function createSessionsListTool(opts?: {
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
@@ -191,7 +211,7 @@ export function createSessionsListTool(opts?: {
         ? requesterAgentId
         : readToolStringParam(params, "agentId");
       const search = readToolStringParam(params, "search");
-      const archived = params.archived === "all" ? "all" : params.archived === true;
+      const archived = readArchivedSelector(params.archived);
       const relationship = readToolStringParam(params, "relationship", {
         required: params.relationship !== undefined,
       });

@@ -268,6 +268,35 @@ describe("sessions-list-tool", () => {
     },
   );
 
+  it.each([
+    { name: "string true", input: "true", expected: true },
+    { name: "string false", input: "false", expected: false },
+    { name: "mixed-case all", input: " ALL ", expected: "all" },
+    { name: "boolean true", input: true, expected: true },
+    { name: "omitted", input: undefined, expected: false },
+  ])("reads archived for $name callers as $expected", async ({ input, expected }) => {
+    mocks.gatewayCall.mockResolvedValue({ path: "/tmp/sessions.json", sessions: [] });
+
+    await createTool().execute(
+      "call-archived-coercion",
+      input === undefined ? {} : { archived: input },
+    );
+
+    expect(mocks.gatewayCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "sessions.list",
+        params: expect.objectContaining({ archived: expected }),
+      }),
+    );
+  });
+
+  it("refuses an archived value it cannot read instead of listing active sessions", async () => {
+    await expect(
+      createTool().execute("call-archived-invalid", { archived: "yes" }),
+    ).rejects.toThrow('archived must be true, false or "all"');
+    expect(mocks.gatewayCall).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])("preserves fixed-store owner attribution (owned=%s)", async (owned) => {
     const store = owned ? "/tmp/shared-sessions.sqlite" : "/tmp/ownerless-shared.sqlite";
     mocks.gatewayCall.mockResolvedValueOnce({
