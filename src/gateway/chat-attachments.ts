@@ -24,7 +24,6 @@ import {
 import type { MediaFact } from "../media/media-facts.js";
 import { probeMediaFilesWithinBudget } from "../media/media-probe.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
-import { sniffMimeFromBase64 } from "../media/sniff-mime-from-base64.js";
 import { deleteMediaBuffer, saveMediaBuffer, type SavedMedia } from "../media/store.js";
 import { DEFAULT_CHAT_ATTACHMENT_MAX_BYTES } from "./chat-attachment-policy.js";
 import { registerMediaCleanupDrain } from "./server-media-cleanup-lifecycle.js";
@@ -305,33 +304,6 @@ function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttach
   return { label, mime, base64 };
 }
 
-// Covers file-type's signature window without decoding the whole payload.
-const IMAGE_SIGNATURE_BASE64_CHARS = 8192;
-
-/** Refuses the whole batch before any attachment is probed or saved. */
-async function assertImagesForModel(
-  attachments: readonly (ChatAttachment | undefined)[],
-  refusal: string,
-  supportsImages: () => Promise<boolean>,
-): Promise<void> {
-  for (const [idx, att] of attachments.entries()) {
-    if (!att) {
-      continue;
-    }
-    if (att.videoUploadId !== undefined) {
-      throw new Error(refusal);
-    }
-    const { base64 } = normalizeAttachment(att, idx);
-    const prefix = base64.slice(0, IMAGE_SIGNATURE_BASE64_CHARS);
-    if (base64.length > 0 && !(await sniffMimeFromBase64(prefix))?.startsWith("image/")) {
-      throw new Error(refusal);
-    }
-  }
-  if (attachments.some(Boolean) && !(await supportsImages())) {
-    throw new Error(refusal);
-  }
-}
-
 export async function parseMessageWithAttachments(
   message: string,
   attachments: ChatAttachment[] | undefined,
@@ -396,19 +368,15 @@ export async function parseMessageWithAttachments(
 
   try {
     opts?.assertCurrent?.();
-    if (opts?.imagesForModelOnly) {
-      await assertImagesForModel(
-        attachments,
-        opts.imagesForModelOnly.refusal,
-        resolveSupportsImages,
-      );
-    }
     for (const [idx, att] of attachments.entries()) {
       if (!att) {
         continue;
       }
 
       if (att.videoUploadId !== undefined) {
+        if (opts?.imagesForModelOnly) {
+          throw new Error(opts.imagesForModelOnly.refusal);
+        }
         const { claimVideo } = opts ?? {};
         if (!claimVideo) {
           throw new Error("This entry point cannot accept a video upload.");
@@ -443,6 +411,12 @@ export async function parseMessageWithAttachments(
         opts?.signal,
       );
       const { sizeBytes, mime: finalMime } = prepared;
+      if (
+        opts?.imagesForModelOnly &&
+        (!prepared.byteMime?.startsWith("image/") || !(await resolveSupportsImages()))
+      ) {
+        throw new Error(opts.imagesForModelOnly.refusal);
+      }
       const providedMime = normalizeMimeType(mime);
 
       if (providedMime && !isGenericContainerMime(providedMime) && finalMime !== providedMime) {

@@ -20,6 +20,8 @@ export type AttachmentInput = {
 export type PreparedAttachment = {
   sizeBytes: number;
   mime: string;
+  /** Type confirmed by the bytes alone; absent when only names or MIME hints suggest one. */
+  byteMime?: string;
   buffer?: Uint8Array<ArrayBuffer>;
   width?: number;
   height?: number;
@@ -70,6 +72,7 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
     facts.decodedBytes <= MAX_IMAGE_BYTES
       ? Buffer.from(input.base64, "base64")
       : undefined;
+  const byteMime = await sniffMimeFromBase64({ ...facts, buffer });
   const inputMime = normalizeMimeType(input.mime);
   const hints = [inputMime, mimeTypeFromFilePath(input.label)];
   let mime =
@@ -99,5 +102,11 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
         ? readImageMetadataFromHeader(buffer)
         : readAttachmentImageMetadata(input.base64)
       : null;
-  return { sizeBytes: facts.decodedBytes, mime, buffer, ...dimensions };
+  return {
+    sizeBytes: facts.decodedBytes,
+    mime,
+    ...(byteMime ? { byteMime } : {}),
+    buffer,
+    ...dimensions,
+  };
 }

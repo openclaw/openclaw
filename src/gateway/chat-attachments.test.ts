@@ -550,7 +550,12 @@ describe("parseMessageWithAttachments validation errors", () => {
         "base64",
       ),
     });
+    const png = Buffer.from(PNG_1x1, "base64");
+    const padded = Buffer.concat([png, Buffer.alloc(9001 + ((4 - ((png.length + 9001) % 3)) % 3))]);
+    const encoded = padded.toString("base64");
+    const offCanonical = pngAttachment({ content: `${encoded.slice(0, -3)}B==` });
     for (const [attachments, options] of [
+      [[offCanonical], {}],
       [[offloadSized, pdfAttachment()], {}],
       [[pngAttachment({ content: text, mimeType: "application/octet-stream" })], {}],
       [[pngAttachment(), pdfAttachment()], {}],
