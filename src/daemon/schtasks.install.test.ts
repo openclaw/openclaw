@@ -567,28 +567,34 @@ describe("installScheduledTask", () => {
 
   it.for([
     {
-      kind: "new",
-      responses: [
-        missingTaskResponse,
-        okSchtasksResponse,
-        okSchtasksResponse,
-        accessDeniedResponse,
-      ],
-      commands: ["/Query", "/Query", "/Create", "/Query", "/Run", "/Query", "/Change", "/End"],
-      runIndex: 4,
+      description: "with stderr",
+      response: accessDeniedResponse,
+      message: "schtasks run failed: ERROR: Access is denied.",
+    },
+    {
+      description: "with no output",
+      response: { code: 1, stdout: "", stderr: "" },
+      message: "schtasks run failed: exit code 1 with no output",
     },
   ])(
-    "propagates /Run failure after registering a $kind task",
-    async ({ responses, commands, runIndex }, { profile: { env } }) => {
-      schtasksResponses.push(...responses);
+    "propagates /Run failure $description after registering a new task",
+    async ({ response, message }, { profile: { env } }) => {
+      schtasksResponses.push(missingTaskResponse, okSchtasksResponse, okSchtasksResponse, response);
       await expect(installDefaultGatewayTask(env)).rejects.toMatchObject({
-        errors: expect.arrayContaining([
-          expect.objectContaining({ message: "schtasks run failed: ERROR: Access is denied." }),
-        ]),
+        errors: expect.arrayContaining([expect.objectContaining({ message })]),
       });
       expectInitialTaskQuery();
-      expect(schtasksCalls.map((call) => call[0])).toEqual(commands);
-      expectTaskRunCall(runIndex);
+      expect(schtasksCalls.map((call) => call[0])).toEqual([
+        "/Query",
+        "/Query",
+        "/Create",
+        "/Query",
+        "/Run",
+        "/Query",
+        "/Change",
+        "/End",
+      ]);
+      expectTaskRunCall(4);
     },
   );
 
