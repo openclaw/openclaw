@@ -412,6 +412,17 @@ const systemReply = [
   },
   { ...turn("a3", "assistant", "Report", { replyToId: "p1" }), runId: "run-b" },
 ];
+const deliveredSend = (automation?: object) => ({
+  role: "assistant",
+  api: "openclaw-transcript",
+  provider: "openclaw",
+  model: "automation-result",
+  stopReason: "stop",
+  content: "Has the payment been recorded?",
+  timestamp: 4,
+  __openclaw: { id: "a4", idempotencyKey: "outbound-delivery:delivery-1:0" },
+  ...(automation ? { openclawAutomation: automation } : {}),
+});
 type ContextSession = Pick<GatewaySessionRow, "owner" | "participants">;
 type ReplyContext = [string, ChatThreadProps["messages"], string[], ContextSession?];
 const outsideParticipant: ContextSession = {
@@ -432,6 +443,12 @@ it.each<ReplyContext>([
   ["ambiguous owners", [duplicatePrompt, prompt, unrelated, linkedAnswer], []],
   ["channel mirror", [prompt, unrelated, mirroredAnswer], []],
   ["system turn answers older human", systemReply, ["Alice"]],
+  [
+    "send from another conversation",
+    [prompt, unrelated, deliveredSend({ kind: "session", sessionKey: "agent:main:other" })],
+    [],
+  ],
+  ["send with no producing conversation", [prompt, unrelated, deliveredSend()], []],
   ["off-page participant", ownPromptReply, ["Alice"], outsideParticipant],
   ["reordered owner identity", ownPromptReply, [], ownerParticipant],
 ])(
