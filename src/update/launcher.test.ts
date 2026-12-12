@@ -232,16 +232,21 @@ describe("resident update launcher", () => {
     await fs.symlink(nested, legacy, "junction");
     if (switching) {
       await pending(prefix);
-      const block = path.join(prefix, "block-redirect.mjs");
-      await fs.writeFile(
-        block,
-        `import fs from "node:fs"; fs.mkdirSync(${JSON.stringify(legacy + ".follow-")} + process.pid);`,
-      );
-      const blocked = start(launcher, undefined, pathToFileURL(block).href);
-      expect((await blocked.exited)[0]).toBe(1);
-      expect(blocked.stderr()).toContain("EEXIST");
-      expect.soft(await readTrial(prefix)).toMatchObject({ phase: "pending", attempts: 0 });
     }
+    const block = path.join(prefix, "block-redirect.mjs");
+    await fs.writeFile(
+      block,
+      `import fs from "node:fs"; fs.mkdirSync(${JSON.stringify(legacy + ".follow-")} + process.pid);`,
+    );
+    const blocked = start(launcher, undefined, pathToFileURL(block).href);
+    await output(blocked.child, "READY", blocked.stdout);
+    expect(blocked.stdout()).toContain("OLD");
+    expect(blocked.stderr()).toContain("EEXIST");
+    if (switching) {
+      expect(await readTrial(prefix)).toMatchObject({ phase: "pending", attempts: 0 });
+    }
+    blocked.child.kill("SIGTERM");
+    await blocked.exited;
     const run = start(launcher, [
       "--profile",
       "test",

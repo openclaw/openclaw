@@ -196,9 +196,16 @@ if (!gatewayRun) {
       .then(({ run }) => run() ?? false)
       .catch(() => false);
     const stored = readTrial();
-    const owned = readOwnTrial(stored);
+    let owned = readOwnTrial(stored);
+    if (!stored || owned?.phase === "pending") {
+      try {
+        followLegacySlot();
+      } catch (error) {
+        console.warn("openclaw: starting the current release. Check the old installation link and its directory permissions before restarting: " + error.message);
+        owned = null;
+      }
+    }
     const switching = owned?.phase === "pending";
-    if (!stored || switching) followLegacySlot();
     const trial = startRule(owned);
     // The previous child stopped serving when it exited; this start switched to the candidate.
     if (switching && trial?.phase === "trial") trialStoppedAt = childExitedAt;

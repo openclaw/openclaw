@@ -506,8 +506,8 @@ export async function prepareUpdate(params: {
         !firstSwitch &&
         target.kind === "git" &&
         (await gitTargetIsCurrent(target, servingSha, remainingMs()));
-      if (gitCurrent && !serving.selection?.legacy) {
-        const explicit = params.sha || params.gitPin || params.tag;
+      const explicit = params.sha || params.gitPin || params.tag;
+      if (gitCurrent && (!serving.selection?.legacy || (trial && !explicit))) {
         return await current(target.version, explicit && superseded ? trial : null);
       }
       // Keep the final check: access can change after campaign admission.

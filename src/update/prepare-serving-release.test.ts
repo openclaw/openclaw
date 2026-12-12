@@ -734,6 +734,21 @@ describe("preparing the selected Git release", () => {
           }),
         );
       }
+      if (scenario === "keep") {
+        await fixture.git("tag", `v${servingVersion}`, fixture.servingSha);
+        const deferredTrial = await readTrial();
+        const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+        const implicit = await prepareUpdate({
+          runId,
+          runningRoot: fixture.updater,
+          runningVersion: targetVersion,
+          channel: "stable",
+          node,
+        });
+        expect(implicit.status).toBe("current");
+        expect(await readTrial()).toEqual(deferredTrial);
+        expect(await fs.readFile(launcher, "utf8")).toBe("// legacy launcher");
+      }
       if (scenario === "failed") {
         vi.spyOn(updateStore, "createTrialPending").mockRejectedValueOnce(
           new Error("publish failed"),
