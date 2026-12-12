@@ -325,32 +325,50 @@ describe("dream narrative publication", () => {
     return { subagent, logger, run };
   }
 
-  it("keeps one scheduled REM entry per local day across retries", async () => {
+  it("keeps legacy, backfill and scheduled REM entries across local-day retries", async () => {
     const { run, subagent } = narrativeHarness();
+    await fs.writeFile(dreamsPath, renderDiary("*April 5, 2026*\n\nLegacy reflection."));
+    await writeBackfill("Backfilled reflection.");
     let publication: Promise<unknown> | undefined;
     const runInBackground = <T>(job: () => Promise<T>) => {
       const pending = job();
       publication = pending;
       return pending;
     };
-    const sweep = async (time: string, text: string) => {
-      subagent.complete.mockResolvedValueOnce({ text });
+    const sweep = async (time: string, agentId: string | null = "main") => {
       await run({
+        agentId: agentId ?? undefined,
         runInBackground,
-        data: { phase: "rem", snippets: ["The archive."] },
+        data: {
+          phase: "rem",
+          snippets: ["The archive."],
+          recentDiaryEntries: await readRecentDreamDiaryEntries({ workspaceDir }),
+        },
         nowMs: Date.parse(time),
         timezone: "America/Los_Angeles",
       });
-      await publication;
+      return await publication;
     };
-    await sweep("2026-04-05T23:58:00Z", "First reflection.");
-    const first = await readDiary();
-    await sweep("2026-04-06T00:06:00Z", "Retry reflection.");
+    subagent.complete.mockResolvedValueOnce({ text: "First reflection." });
+    await sweep("2026-04-05T23:58:00Z");
+    const first = (await readDiary()).replaceAll("\n", "\r\n");
+    await fs.writeFile(dreamsPath, first);
+    expect(await sweep("2026-04-06T00:06:00Z")).toEqual({ status: "skipped" });
+    expect(subagent.complete).toHaveBeenCalledOnce();
+    expect(await sweep("2026-04-06T00:07:00Z", null)).toEqual({ status: "skipped" });
     expect(await readDiary()).toBe(first);
-    await sweep("2026-04-06T07:01:00Z", "Next local day.");
-    expect(await readRecentDreamDiaryEntries({ workspaceDir })).toEqual([
+    const expected = ["First reflection.", "Backfilled reflection.", "Legacy reflection."];
+    expect(await readRecentDreamDiaryEntries({ workspaceDir })).toEqual(expected);
+    subagent.complete.mockResolvedValueOnce({ text: "Next local day." });
+    await sweep("2026-04-06T07:01:00Z");
+    const prompt = subagent.complete.mock.calls[1]?.[0].message;
+    for (const quote of expected) {
+      expect(prompt).toContain(`  - ${quote}`);
+    }
+    expect(prompt).not.toContain("<!--");
+    expect(await readRecentDreamDiaryEntries({ workspaceDir, limit: 4 })).toEqual([
       "Next local day.",
-      "First reflection.",
+      ...expected,
     ]);
   });
 
@@ -381,7 +399,9 @@ describe("dream narrative publication", () => {
   it("cancels a pending scheduled REM completion when a same-day retry takes over", async () => {
     const { run, subagent } = narrativeHarness("Retry reflection.");
     const first = createDeferred<{ text: string }>();
+    const started = createDeferred<void>();
     subagent.complete.mockImplementationOnce(({ signal }) => {
+      started.resolve();
       signal?.addEventListener("abort", () => first.reject(signal.reason), { once: true });
       return first.promise;
     });
@@ -397,7 +417,8 @@ describe("dream narrative publication", () => {
     };
     try {
       await run(params);
-      await run(params);
+      await started.promise;
+      await run({ ...params, workspaceDir: `${workspaceDir}/.` });
       expect(subagent.complete.mock.calls[0]?.[0].signal?.aborted).toBe(true);
     } finally {
       first.resolve({ text: "Stale reflection." });
@@ -479,7 +500,11 @@ describe("dream narrative publication", () => {
   it("publishes a generic fallback when a detached completion rejects", async () => {
     const { subagent, run } = narrativeHarness();
     const completion = createDeferred<{ text: string }>();
-    subagent.complete.mockReturnValue(completion.promise);
+    const started = createDeferred<void>();
+    subagent.complete.mockImplementation(() => {
+      started.resolve();
+      return completion.promise;
+    });
     let publication: Promise<unknown> | undefined;
     try {
       await expect(
@@ -492,7 +517,7 @@ describe("dream narrative publication", () => {
           },
         }),
       ).resolves.toEqual({ status: "pending" });
-      expect(subagent.complete).toHaveBeenCalledOnce();
+      await started.promise;
       completion.reject(new Error("completion failed"));
       await publication;
       expect(await readDiary()).toContain("A memory trace surfaced");

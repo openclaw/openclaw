@@ -215,7 +215,7 @@ function replaceDiaryContent(existing: string, diaryContent: string): string {
 
 function splitDiaryBlocks(diaryContent: string): string[] {
   return diaryContent
-    .split(/\n---\n/)
+    .split(/\r?\n---\r?\n/)
     .map((block) => block.trim())
     .filter((block) => block.length > 0);
 }
@@ -444,6 +444,19 @@ export async function dedupeDreamDiaryEntries(params: {
   });
 }
 
+function scheduledRemMarker(day: string): string {
+  return `<!-- openclaw:dreaming:scheduled-rem day=${day} -->`;
+}
+
+function hasDiaryMarker(existing: string, marker: string): boolean {
+  return readDiaryBlocks(existing)?.some((block) => block.split(/\r?\n/).includes(marker)) ?? false;
+}
+
+export async function hasScheduledRemEntry(workspaceDir: string, day: string): Promise<boolean> {
+  const dreamsPath = await resolveDreamsPath(workspaceDir);
+  return hasDiaryMarker(await readDreamsFile(dreamsPath, workspaceDir), scheduledRemMarker(day));
+}
+
 export async function appendNarrativeEntry(params: {
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
@@ -455,20 +468,18 @@ export async function appendNarrativeEntry(params: {
   sourceEntryKeys?: readonly string[];
   recentDiaryEntries?: readonly string[];
 }): Promise<string | undefined> {
+  if (params.signal?.aborted) {
+    return undefined;
+  }
   const dateStr = formatNarrativeDate(params.nowMs, params.timezone);
-  const marker = params.scheduledRemDay
-    ? `<!-- openclaw:dreaming:scheduled-rem day=${params.scheduledRemDay} -->`
-    : undefined;
+  const marker = params.scheduledRemDay ? scheduledRemMarker(params.scheduledRemDay) : undefined;
   const entry = `\n---\n\n*${dateStr}*\n\n${marker ? `${marker}\n\n` : ""}${params.narrative}\n`;
   return await updateDreamsFile<string | undefined>({
     workspaceDir: params.workspaceDir,
     workspaceFileMode: params.workspaceFileMode,
     updater: async (existing, dreamsPath) => {
       // Only a tagged scheduled entry owns the day, not a manual or backfilled entry.
-      if (
-        marker &&
-        readDiaryBlocks(existing)?.some((block) => block.split("\n").includes(marker))
-      ) {
+      if (params.signal?.aborted || (marker && hasDiaryMarker(existing, marker))) {
         return { content: existing, result: undefined, shouldWrite: false };
       }
       const sourceKeys = params.sourceEntryKeys ?? [];

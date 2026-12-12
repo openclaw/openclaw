@@ -374,7 +374,7 @@ describe("dreaming sweep diary publication", () => {
     try {
       expectHandled(await sweep.run("cron"));
       expect(logText(sweep.logger.info)).toContain("narrativesPending=1");
-      expectNarrative(sweep);
+      await vi.waitFor(() => expectNarrative(sweep));
       stopping = Promise.resolve(sweep.service.stop?.(sweep.serviceContext)).then(() => {
         stopped = true;
       });

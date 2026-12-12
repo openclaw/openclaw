@@ -1,3 +1,4 @@
+import path from "node:path";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   extractErrorCode,
@@ -12,6 +13,7 @@ import {
   appendNarrativeEntry,
   clampDreamDiaryContextEntry,
   FALLBACK_NARRATIVE,
+  hasScheduledRemEntry,
 } from "./dreaming-dreams-file.js";
 import type { NarrativePhaseData, PreparedDreamNarrative } from "./dreaming-phase-types.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
@@ -78,7 +80,7 @@ export async function appendFallbackNarrativeEntry(params: {
   reason: string;
   scheduledRemDay?: string;
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<boolean> {
   try {
     const written = await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
@@ -92,15 +94,17 @@ export async function appendFallbackNarrativeEntry(params: {
       timezone: params.timezone,
     });
     if (!written) {
-      return;
+      return false;
     }
     params.logger.info(
       `memory-core: narrative generation used fallback for ${params.data.phase} phase because ${params.reason}.`,
     );
+    return true;
   } catch (fallbackErr) {
     params.logger.warn(
       `memory-core: narrative fallback failed for ${params.data.phase} phase (${formatFallbackWriteFailure(fallbackErr)})`,
     );
+    return false;
   }
 }
 
@@ -197,8 +201,15 @@ async function generateAndAppendDreamNarrative(
   params: DreamNarrativeRequest & { signal?: AbortSignal; scheduledRemDay?: string; nowMs: number },
 ): Promise<DreamNarrativeOutcome> {
   const { nowMs, signal } = params;
-  const message = buildNarrativePrompt(params.data);
   try {
+    // The writer checks again under the workspace lock if another sweep publishes during inference.
+    if (
+      params.scheduledRemDay &&
+      (await hasScheduledRemEntry(params.workspaceDir, params.scheduledRemDay))
+    ) {
+      return { status: "skipped" };
+    }
+    const message = buildNarrativePrompt(params.data);
     const attemptModels = params.model ? [params.model, undefined] : [undefined];
     let narrative = "";
     for (const model of attemptModels) {
@@ -228,12 +239,12 @@ async function generateAndAppendDreamNarrative(
       params.logger.warn(
         `memory-core: narrative generation produced no text for ${params.data.phase} phase; writing fallback diary entry.`,
       );
-      await appendFallbackNarrativeEntry({
+      const written = await appendFallbackNarrativeEntry({
         ...params,
         nowMs,
         reason: "the narrative run produced no text",
       });
-      return { status: "degraded" };
+      return { status: written ? "degraded" : "skipped" };
     }
     const dreamsPath = await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
@@ -265,14 +276,14 @@ async function generateAndAppendDreamNarrative(
         `memory-core: narrative generation failed for ${params.data.phase} phase: ${formatErrorMessage(error)}`,
       );
     }
-    await appendFallbackNarrativeEntry({
+    const written = await appendFallbackNarrativeEntry({
       ...params,
       nowMs,
       reason: requestScoped
         ? "subagent runtime is request-scoped"
         : `the narrative run failed (${formatErrorMessage(error)})`,
     });
-    return { status: "degraded" };
+    return { status: written ? "degraded" : "skipped" };
   }
   return { status: "completed" };
 }
@@ -317,11 +328,11 @@ export async function runDreamNarrative(
     if (agentId) {
       return await generateAndAppendDreamNarrative({ ...request, agentId });
     }
-    await appendFallbackNarrativeEntry({
+    const written = await appendFallbackNarrativeEntry({
       ...request,
       reason: "the dreaming sweep has no owning agent id",
     });
-    return { status: "completed" };
+    return { status: written ? "completed" : "skipped" };
   };
   if (runInBackground) {
     void runInBackground(async () => {
@@ -330,7 +341,7 @@ export async function runDreamNarrative(
       }
       const pending = pendingRem.get(runInBackground) ?? new Map<string, AbortController>();
       pendingRem.set(runInBackground, pending);
-      const key = JSON.stringify([rest.workspaceDir, scheduledRemDay]);
+      const key = JSON.stringify([path.resolve(rest.workspaceDir), scheduledRemDay]);
       pending.get(key)?.abort();
       const current = new AbortController();
       pending.set(key, current);
