@@ -295,11 +295,14 @@ export function createGitHubPublicationCoordinator(params: {
               );
             }
             const pullRequest = owner.loaded.entry.worktree?.githubPullRequest;
+            // A resumed row keeps the branch it recorded before pushing, whatever the title is now.
             const target = await prepareGitHubPublicationTarget({
-              worktree: owner.worktree,
+              worktree: row.head_commit
+                ? { ...owner.worktree, branch: row.branch }
+                : owner.worktree,
               identity,
               pullRequest,
-              entry: owner.loaded.entry,
+              ...(row.head_commit ? {} : { entry: owner.loaded.entry }),
             });
             const actor = requester.snapshot.actor;
             const policy = requester;

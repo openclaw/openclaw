@@ -63,6 +63,7 @@ async function fallbackSession(entry: { displayName?: string; incognito?: true }
       .split("\n")
       .filter(Boolean);
   const pulls: Array<{ head: string; url: string }> = [];
+  const github = { stopBeforeCreate: false };
   overrideCommands(async (argv, input) => {
     if (argv.includes("ls-remote")) {
       return commandResult(await workspace.git("ls-remote", "--refs", remote, argv.at(-1)!));
@@ -94,15 +95,22 @@ async function fallbackSession(entry: { displayName?: string; incognito?: true }
       );
     }
     if (argv.includes("POST") && argv.some((arg) => arg.endsWith("/pulls"))) {
+      if (github.stopBeforeCreate) {
+        // The Gateway stops after the push, before GitHub sees the create request.
+        github.stopBeforeCreate = false;
+        throw Object.assign(new Error("Gateway stopping"), { name: "AbortError" });
+      }
       const url = `https://github.com/openclaw/openclaw/pull/${pulls.length + 1}`;
       pulls.push({ head: (JSON.parse(input!) as { head: string }).head, url });
       return commandResult(JSON.stringify({ html_url: url }));
     }
     return undefined;
   });
-  const coordinator = createTestGitHubPublicationCoordinator({
-    placements: createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
-  });
+  const start = () =>
+    createTestGitHubPublicationCoordinator({
+      placements: createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
+    });
+  const coordinator = start();
   const recorded = async () => ({
     registry: (await readRegistryWorktrees(process.env)).find((row) => row.id === WORKTREE_ID)
       ?.branch,
@@ -113,6 +121,8 @@ async function fallbackSession(entry: { displayName?: string; incognito?: true }
     remote,
     remoteRefs,
     pulls,
+    github,
+    start,
     recorded,
     session,
     publish: (idempotencyKey: string) =>
@@ -149,6 +159,25 @@ describe("first publication of a generated fallback branch", () => {
     expect(await f.git("-C", f.remote, "merge-base", "--is-ancestor", firstHead!, READABLE)).toBe(
       "",
     );
+    expect(f.pulls).toEqual([{ head: `openclaw:${READABLE}`, url: expect.any(String) }]);
+    expect(await f.recorded()).toEqual({ registry: READABLE, session: READABLE });
+  });
+
+  it("resumes an interrupted first publication on the branch it already pushed", async () => {
+    const f = await fallbackSession({ displayName: TITLE });
+    f.github.stopBeforeCreate = true;
+    await expect(f.publish("interrupted")).rejects.toThrow("Gateway stopping");
+    expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
+    await patchSessionEntryCore(
+      { agentId: "main", sessionKey: SESSION_KEY, storePath: f.session.storePath },
+      () => ({ displayName: "A later title" }),
+    );
+
+    const restarted = f.start();
+    await restarted.deferOrphanedRequestsAsync();
+    await restarted.resumeSessionRequests();
+
+    expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(f.pulls).toEqual([{ head: `openclaw:${READABLE}`, url: expect.any(String) }]);
     expect(await f.recorded()).toEqual({ registry: READABLE, session: READABLE });
   });
