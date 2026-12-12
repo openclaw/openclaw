@@ -220,12 +220,7 @@ export function restoreFinalizedStartupRun(params: {
   if (params.triggerEval) {
     applyTriggerRunResult(
       job,
-      {
-        status: entry.status,
-        completionStatus,
-        endedAt,
-        triggerEval: params.triggerEval,
-      },
+      { completionStatus, endedAt, triggerEval: params.triggerEval },
       { ownsOnceDisarm: scheduleOwnership === "current", triggerOwnership },
     );
   }
