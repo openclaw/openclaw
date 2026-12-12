@@ -5,9 +5,7 @@ description: "Run scoped OpenClaw issue/PR repair campaigns: coordinate workers,
 
 # OpenClaw Repair Sweep
 
-Use for a multi-item repair campaign. Root `AGENTS.md` owns repair and safety
-policy; `$openclaw-pr-maintainer` owns item review, GitHub writes, and landing.
-The lead remains hands-on and delegates independent work where useful.
+Follow root `AGENTS.md` for safety and `$openclaw-pr-maintainer` for item review, writes and landing.
 
 ## Scope and authority
 
@@ -24,17 +22,13 @@ The lead remains hands-on and delegates independent work where useful.
   Never infer release, schema/config/protocol, credential, security, or product
   approval from campaign authority.
 
-Use `$gitcrawl` for available archive discovery, `$openclaw-testing` for proof,
-`$autoreview` for independent code review, and `$crabbox` when the proof requires
-remote environment or untrusted-source isolation. Author-history research is
+Use `$gitcrawl` for archive discovery and `$crabbox` for remote environment
+or untrusted-source isolation. Author-history research is
 conditional on a concrete question, not a campaign prerequisite.
 
 ## Coordinate ownership
 
-Assign each item or shared root-cause cluster one owner, a checkout, frozen
-source SHA, authorized actions, and a useful stopping condition. Duplicate
-symptoms share an owner; repeated defect classes should be repaired in the
-canonical owner rather than by parallel near-identical patches.
+Give each root cause one owner, checkout, frozen SHA, authorized actions and stopping condition. Group duplicate symptoms under the canonical repair.
 
 Use isolated issue/PR worktrees and preserve unrelated files. Serialize shared
 fetch/ref/branch/worktree operations, PR preparation, and merges in short slots;
@@ -46,58 +40,23 @@ The lead may take over stalled work safely; it is not an orchestration-only role
 Read root and scoped guides before acting. Each verdict-bearing worker inspects
 its relevant dependency contracts directly, including the root's personal Codex
 source requirement. The lead verifies consequential results, not just summaries.
-Use independent challenge for nontrivial repairs and closure evidence; one
-independent autoreview is enough for the code-review requirement.
+Independently challenge nontrivial repairs and closure evidence.
 
 ## Investigate and repair
 
 Search existing work before creating another fix: current body/comments, related
-archive results, live state when it matters, and current source/history. Use bare
-PATH `gh` with narrow JSON fields; reuse shared evidence and avoid unnecessary
-pagination or repeated item fetches.
+archive results, live state when it matters, and current source/history. Follow the
+[triage workflow](../openclaw-pr-maintainer/references/triage.md) for live reads.
 
-Prefer, in order:
+Follow [item outcomes](../openclaw-pr-maintainer/SKILL.md#establish-the-outcome) by preference: prove a current-main fix, finish a useful editable PR, publish a credited replacement only if editing is unsafe, or write a new fix if none exists. Require a current defect, known owner, bounded impact, dependency evidence and feasible proof. Record blockers instead of counting gated work as fixed. Get required approvals for dependencies, config, public contracts, security, persistence and product decisions before acting.
 
-1. Prove the original behavior is already fixed on current main and close under
-   the authorized scope with the canonical fix and evidence.
-2. Finish and verify an existing useful editable PR, preserving human credit.
-3. If that PR cannot safely be updated, create a credited replacement before
-   closing it. Do not squash a contributor PR after replacing its ancestry.
-4. Implement a new high-confidence repair when no suitable fix exists.
-5. Record a concrete blocker or product/owner decision. A useful independent
-   simplification may land under its own scope, but it does not close the bug.
-
-A candidate needs a demonstrated current defect, an understood owner and
-bounded impact, relevant dependency proof, and feasible validation. Repairs
-requiring new dependencies/configuration, public-contract changes, security,
-persistence design, or product judgment require their root approvals before
-implementation or landing as applicable. Preserve useful investigation; do not
-work around the gate or count review-required work as an accepted fix.
-
-Repair the invariant at its owner, cover relevant siblings, and remove connected
-obsolete paths when justified. Do not add speculative fallback layers or hardcode
-the reported example. Prefer simplicity without a LOC quota. Keep release-note
-context and credit in the PR; `CHANGELOG.md` remains release-owned. Do not force a
-second refactor PR after each completed item.
+Never hardcode the example, add speculative fallbacks or require a second refactor PR. An independently authorized simplification does not close the bug. Keep credit and release context in the PR, not `CHANGELOG.md`.
 
 ## Proof and landing
 
-Choose proportional proof through `$openclaw-testing`. Trusted development can
-run locally; remote compute needs an environment or isolation reason. Untrusted
-repository tooling never runs locally or on a credential-hydrated host. Preserve
-explicit live requirements and never describe a mock, skipped test, old head, or
-unfinished soak as live proof.
+Use `$openclaw-testing`. Remote compute needs an environment or isolation reason. Never run untrusted tooling locally or with credentials. Mocks, skips, old heads and unfinished soaks do not meet live requirements.
 
-Run `$autoreview` on the completed nontrivial candidate and resolve verified
-findings. Re-review substantive changes or unresolved concerns; do not multiply
-reviews for mechanical head movement. Address actionable human/bot findings
-without a separate Rank-up checklist or score-refresh gate.
-
-Land through the native maintainer workflow only with current required CI and
-review evidence. Verify remote merge state and ancestry before counting success.
-A timed-out merge request may have succeeded; reconcile it before retrying.
-Refresh/rebase for conflicts, failed guards, explicit requests, or material stale
-base risk, not merely because main advanced. Delete only owned temporary state.
+Follow [review and publication](../openclaw-pr-maintainer/SKILL.md#review-and-publish). One independent review of the completed repair suffices for the campaign. Use native landing with current required CI and reviews. Reconcile timeouts before retrying. Count only verified remote merges with confirmed ancestry. Clean up only owned temporary state.
 
 For broad campaigns, a shared-main failure may justify one separately scoped
 repair worker. Check for an existing fix first. Do not duplicate that repair in
@@ -114,9 +73,8 @@ maintainer decision, never an automatic cleanup conclusion.
 
 Recheck live state before mutation and explain the fixed behavior, canonical
 commit/PR, known containing version, and useful proof. If a closure is challenged,
-pause the affected closure work and correct the evidence before resuming. No more
-than three workers should hold simultaneous closure duty; more than fifty
-close/reopen actions require the root's explicit count/scope approval.
+pause the affected closure work and correct the evidence before resuming. Limit closure duty
+to three concurrent workers. Apply the [bulk close/reopen rules](../openclaw-pr-maintainer/SKILL.md#maintainer-authority).
 
 Keep a resumable ledger of owner, source/head, outcome, proof/CI state, PR/merge,
 credit, blockers, and cleanup. Count verified outcomes, not planned or launched

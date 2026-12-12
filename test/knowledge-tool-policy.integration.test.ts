@@ -304,7 +304,7 @@ it.each([false, true])(
         toolBindings: { knowledge_scribe: { kind: "memory", sources } },
       },
       observeMemoryImport: new MemoryScribeWork(sources).observe,
-      mediatedSandbox: bound
+      preparedSandbox: bound
         ? createSandboxTestContext({
             overrides: {
               tools: resolveSandboxToolPolicyForAgent(cfg, "main"),

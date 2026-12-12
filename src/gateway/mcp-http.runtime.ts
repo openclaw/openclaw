@@ -9,6 +9,7 @@ import {
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
@@ -24,6 +25,7 @@ import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import {
   isCoreCodingSurfaceToolName,
@@ -56,7 +58,7 @@ import {
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { assertCompletionGrantLineage } from "./tool-resolution-completion.js";
-import { resolveGatewayScopedTools, type MemoryImportSandbox } from "./tool-resolution.js";
+import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 // MCP loopback runtime scopes gateway tools to the current session/channel context.
 const NATIVE_TOOL_EXCLUDE = new Set(
@@ -91,11 +93,11 @@ type McpLoopbackScopeParams = {
   bundledTools?: readonly AnyAgentTool[];
   /** Host-selected coding owners for pre-grant projection only. */
   defaultMediatedToolNames?: readonly string[];
+  preparedSandbox?: SandboxContext;
   messageActionTurnCapability?: string;
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
   observeMemoryImport?: MemoryScribeWork["observe"];
-  mediatedSandbox?: MemoryImportSandbox;
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   /** Liveness of the authenticating client grant row these tools are built for. */
   isGrantCurrent?: () => boolean;
@@ -395,10 +397,8 @@ async function constructMcpLoopbackTools(
     isGrantCurrent: params.isGrantCurrent,
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
-    memoryImportRead:
-      memoryImport && mediatedNativeTools.has("read")
-        ? { sandbox: params.mediatedSandbox }
-        : undefined,
+    preparedSandbox: params.preparedSandbox,
+    memoryImportRead: memoryImport && mediatedNativeTools.has("read"),
     includeNodeExecTool,
     nodeExecAvailable: params.nodeExecAvailability?.isAvailable,
     pairedNodeComputerUse: params.pairedComputerUseAvailability?.prepared,
@@ -418,15 +418,14 @@ async function constructMcpLoopbackTools(
           }
           // An unavailable tool can still run part of its work (a scoped read split), so only
           // an inert refusal keeps its own message; anything else outside the grant is refused.
-          return readToolExecutionRefusal(tool.execute)?.pureGate === true
-            ? tool
-            : markAgentToolExecutionUnavailable(
-                gateAgentToolExecution(
+          const refused =
+            readToolExecutionRefusal(tool.execute)?.pureGate === true
+              ? copyAgentToolMetadata(tool, { ...tool })
+              : gateAgentToolExecution(
                   tool,
                   `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
-                ),
-                true,
-              );
+                );
+          return markAgentToolExecutionUnavailable(refused, true);
         })
       : [...allowedTools.values()];
   const toolSchema = buildMcpToolSchema(tools);

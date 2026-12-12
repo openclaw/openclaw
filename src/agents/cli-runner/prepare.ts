@@ -70,6 +70,7 @@ import {
   cliBackendSupportsExactToolAvailability,
   resolveCliBackendConfig,
 } from "../cli-backends.js";
+import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
 import { hashCliSessionText, resolveCliSessionReuse } from "../cli-session.js";
 import {
   claudeCliSessionTranscriptHasContent,
@@ -84,6 +85,7 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
+import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
@@ -97,7 +99,6 @@ import {
   resolveRuntimeChannelPromptContext,
   resolveSessionPromptRoute,
 } from "../runtime-capabilities.js";
-import type { SandboxContext } from "../sandbox/types.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
@@ -352,12 +353,28 @@ async function prepareCliRunContextWithinReadFence(
   });
   params = toolPolicy.params;
   const { runtimeToolsAllowPolicy, managedNativeTools } = toolPolicy;
-  const internalParams = params as RunCliAgentPrepareParams;
   const nodeClaudePlacement = detectNodeClaudePlacement({
     backendId: backendResolved.id,
     execHost: params.sessionEntry?.execHost,
     execNode: params.sessionEntry?.execNode,
   });
+  const sideQuestionDisablesNativeTools =
+    isSideQuestion && backendResolved.sideQuestionToolMode === "disabled";
+  await assertAgentHarnessExecutionEnvironment(
+    cliRuntimeExecutionMetadata(backendResolved, {
+      nativeTools: params.cliToolAvailability?.native,
+      toolsDisabled: sideQuestionDisablesNativeTools,
+      nodePlacement: nodeClaudePlacement,
+    }),
+    {
+      ...params,
+      agentId: workspaceResolution.agentId,
+      sandboxSessionKey: policySessionKey,
+      sandboxAgentId: policyAgentId,
+      permissionMode: params.sessionEntry?.permissionMode,
+    },
+  );
+  const internalParams = params as RunCliAgentPrepareParams;
   params.assertCurrent?.();
   params.abortSignal?.throwIfAborted();
   if (nodeClaudePlacement && params.cliToolAvailability) {
@@ -377,8 +394,6 @@ async function prepareCliRunContextWithinReadFence(
       `CLI backend "${backendResolved.id}" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
   }
-  const sideQuestionDisablesNativeTools =
-    isSideQuestion && backendResolved.sideQuestionToolMode === "disabled";
   const requestedNoNativeTools = params.cliToolAvailability?.native.length === 0;
   if (
     params.disableTools === true &&
@@ -795,48 +810,15 @@ async function prepareCliRunContextWithinReadFence(
         })
       : undefined;
   params.assertCurrent?.();
-  let memorySandbox: Promise<SandboxContext | null> | undefined;
-  type McpScope = Parameters<typeof resolveMcpLoopbackScopedTools>[0];
-  const memoryReadScope = (scope: McpScope): McpScope => {
-    if (!memoryScribe) {
-      return scope;
-    }
-    return {
-      ...scope,
-      mediatedSandbox: (preparedRuntimeStatus) => {
-        if (!preparedRuntimeStatus.sandboxed) {
-          return Promise.resolve(null);
-        }
-        memorySandbox ??= import("../sandbox/context.js").then(
-          async ({ resolveSandboxContext }) => {
-            const sandbox = await resolveSandboxContext({
-              config: scope.cfg,
-              agentId: sessionAgentId,
-              sessionKey: scope.context.sessionKey,
-              workspaceDir: scope.context.workspaceDir,
-              admittedRunContext: scope.admittedRunContext,
-              preparedRuntimeStatus,
-              skillsSnapshot: params.skillsSnapshot,
-              execOverrides: params.execOverrides,
-              assertCurrent: params.assertCurrent,
-              abortSignal: params.abortSignal,
-            });
-            if (sandbox) {
-              callerToolAuthorityResources.defer(() => sandbox[Symbol.dispose]?.());
-            }
-            return sandbox;
-          },
-        );
-        return memorySandbox;
-      },
-    };
-  };
   const mcpProjection = mcpContextBase
     ? await mcp.prepareCliMcpToolProjection(params, {
         agentId: workspaceResolution.agentId,
         context: mcpContextBase,
         runtimeToolsAllowPolicy,
         defaultMediatedToolNames: hostOwnedTools,
+        resources: callerToolAuthorityResources,
+        policySessionKey,
+        policyAgentId,
         scope: {
           cfg: runConfig,
           ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
@@ -845,10 +827,10 @@ async function prepareCliRunContextWithinReadFence(
           ...(mcpToolAuth?.agentDir ? { authProfileStoreAgentDir: mcpToolAuth.agentDir } : {}),
         },
         forGrant: turnAudience.forGrant,
-        resolvePolicyTools: (scope) => resolveMcpLoopbackPolicyTools(memoryReadScope(scope)),
-        resolveScopedTools: (scope) => resolveMcpLoopbackScopedTools(memoryReadScope(scope)),
+        resolvePolicyTools: resolveMcpLoopbackPolicyTools,
+        resolveScopedTools: resolveMcpLoopbackScopedTools,
       })
-    : { params, tools: [], grantAudience: undefined };
+    : { params, tools: [], grantAudience: undefined, preparedSandbox: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
     mcpProjection.params,
     managedNativeTools,
@@ -1019,6 +1001,7 @@ async function prepareCliRunContextWithinReadFence(
       {
         ...projection,
         sessionEventSourcePolicy,
+        preparedSandbox: mcpProjection.preparedSandbox,
         runtimeOwnerToken: runtime.ownerToken,
         bindQuestionAnswerAuthority: (assertActive) =>
           bindQuestionAnswerAuthorityForSession(projection.context.sessionKey, assertActive),
@@ -1026,7 +1009,6 @@ async function prepareCliRunContextWithinReadFence(
         ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
         ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
         observeMemoryImport: memoryScribe?.observe,
-        mediatedSandbox: (await memorySandbox) ?? undefined,
         turnAudience: mcpProjection.grantAudience,
       },
     );

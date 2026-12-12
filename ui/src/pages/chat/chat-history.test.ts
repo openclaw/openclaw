@@ -178,7 +178,7 @@ it.each([100, 101, 107])(
 
     await ready;
     await opening;
-    expect(subscription.mock.calls[0]?.[1]?.initialHistory?.limit).toBe(24);
+    expect(subscription.mock.calls[0]?.[1]?.initialHistory?.limit).toBe(8);
     expect(request.mock.calls.map(([method, params]) => ({ method, params }))).toMatchObject(
       openingStart === 100
         ? []

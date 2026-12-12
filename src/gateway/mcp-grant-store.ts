@@ -88,6 +88,7 @@ export type McpLoopbackRequestContext = {
   /** Host-selected pinned authoring capability; never sourced from MCP request headers. */
   pinnedWidgetAuthoring?: boolean;
   currentChannelId?: string;
+  nativeChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string;
   currentConversationOrigin?: McpCurrentConversationOrigin;
@@ -202,7 +203,6 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   /** Host-minted memory audience for the admitted CLI turn; its owner releases it at run end. */
   memoryAudience?: MemoryAudience;
   observeMemoryImport?: MemoryScribeWork["observe"];
-  mediatedSandbox?: SandboxContext;
   /** Original native creator scope, kept outside all child-visible context. */
   cronRequesterGrantIssuer?: (
     authority: AgentRunDelegatedAuthority,
@@ -219,12 +219,14 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   skillsSnapshot?: SkillSnapshot;
   /** Configured MCP tools owned by the minting CLI run; disposed with that run. */
   bundledTools?: readonly AnyAgentTool[];
+  preparedSandbox?: SandboxContext;
   activeCaptureKey?: string;
   /** The local user entry committed for this execution attempt. */
   userTurnEntryId?: string;
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   /** Effective attempt authority, including plugin-owned timeout and cancellation. */
   assertCaptureCurrent?: () => void;
+  admissionClosed?: AbortSignal;
   toolAuth?: McpLoopbackToolAuth;
 };
 
@@ -319,6 +321,7 @@ export function mintMcpLoopbackClientGrant(
     | "owner"
     | "activeCaptureKey"
     | "assertCaptureCurrent"
+    | "admissionClosed"
     | "toolPolicyConfig"
     | "withExecRequestTurn"
     | "skillsSnapshot"
@@ -340,6 +343,7 @@ export function mintMcpLoopbackClientGrant(
     runtimeOwnerToken,
     toolPolicyConfig: captureRuntimeConfig(params.toolPolicyConfig ?? readRuntimeConfig()),
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+    preparedSandbox: params.preparedSandbox,
     admittedRunContext: params.admittedRunContext,
     personalToolParticipants: params.personalToolParticipants,
     requestScope: getPluginRuntimeGatewayRequestScope(),
@@ -347,7 +351,6 @@ export function mintMcpLoopbackClientGrant(
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
     observeMemoryImport: params.observeMemoryImport,
-    mediatedSandbox: params.mediatedSandbox,
     cronRequesterGrantIssuer: params.cronRequesterGrantIssuer,
     withCronManagementToolConstruction: params.withCronManagementToolConstruction,
     abortSignal: params.abortSignal,
@@ -418,6 +421,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   captureKey: string;
   userTurnEntryId?: string;
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
+  admissionClosed?: AbortSignal;
   assertCurrent?: () => void;
 }): false | { captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean } {
   const captureKey = params.captureKey.trim();
@@ -434,6 +438,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
     userTurnEntryId: params.userTurnEntryId,
     getCurrentUserMessages: params.getCurrentUserMessages,
     assertCaptureCurrent: params.assertCurrent,
+    admissionClosed: params.admissionClosed,
     context: {
       ...grant.context,
       ...(grant.context.nativeCronCreatorToolAllowlist !== undefined
@@ -489,6 +494,7 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
     userTurnEntryId: _userTurnEntryId,
     getCurrentUserMessages: _getCurrentUserMessages,
     assertCaptureCurrent: _assertCaptureCurrent,
+    admissionClosed: _admissionClosed,
     ...inactiveGrant
   } = grant;
   replaceMcpLoopbackClientGrant(inactiveGrant);
@@ -519,6 +525,7 @@ export function transferMcpLoopbackClientGrant(params: {
   const {
     activeCaptureKey: _activeCaptureKey,
     assertCaptureCurrent: _assertCaptureCurrent,
+    admissionClosed: _admissionClosed,
     ...inactiveSource
   } = source;
   clientGrantsByToken.set(params.targetToken, {
@@ -549,7 +556,6 @@ export function resolveMcpLoopbackClientGrant(params: {
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
       observeMemoryImport?: MemoryScribeWork["observe"];
-      mediatedSandbox?: SandboxContext;
       mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
       abortSignal?: AbortSignal;
       withCronManagementToolConstruction?: <T>(run: () => T) => T;
@@ -557,6 +563,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
       skillsSnapshot?: SkillSnapshot;
       bundledTools?: readonly AnyAgentTool[];
+      preparedSandbox?: SandboxContext;
       isCurrent: () => boolean;
       toolAuth?: McpLoopbackToolAuth;
       /** Identity of the exact grant row; any bind, capture change, or transfer replaces it. */
@@ -573,6 +580,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     grant.runtimeOwnerToken !== runtimeOwnerToken ||
     !admittedRunContext ||
     !delegatedAuthority ||
+    grant.admissionClosed?.aborted ||
     !grant.activeCaptureKey ||
     grant.activeCaptureKey !== captureKey
   ) {
@@ -599,6 +607,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     userTurnEntryId: grant.userTurnEntryId,
     getCurrentUserMessages: grant.getCurrentUserMessages,
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
+    preparedSandbox: grant.preparedSandbox,
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
@@ -613,7 +622,6 @@ export function resolveMcpLoopbackClientGrant(params: {
     messageActionTurnCapability: grant.messageActionTurnCapability || undefined,
     memoryAudience: grant.memoryAudience,
     observeMemoryImport: grant.observeMemoryImport,
-    mediatedSandbox: grant.mediatedSandbox,
     abortSignal: grant.abortSignal,
     withCronManagementToolConstruction: withCronManagementToolConstruction
       ? <T>(run: () => T): T => {
