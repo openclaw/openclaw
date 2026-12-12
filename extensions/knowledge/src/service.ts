@@ -225,6 +225,7 @@ export function createKnowledgeService(
       }
       const access = {
         ...opened.access,
+        signal: context.source === "tool" ? context.signal : undefined,
         ...(context.source === "tool" &&
         context.tool.sessionKey &&
         context.tool.sessionId &&
@@ -250,7 +251,10 @@ export function createKnowledgeService(
       withStore(
         context,
         mode,
-        (runtime, access) => runtime.enqueue(access.assertCurrent, () => work(runtime, access)),
+        (runtime, access) =>
+          runtime.enqueue(access.assertCurrent, () => work(runtime, access), {
+            signal: access.signal,
+          }),
         options,
       );
     // A plain storage call: one worker operation in the resolved store.
@@ -885,8 +889,10 @@ export function createKnowledgeService(
         const { runtime, access } = opened;
         let catalog;
         try {
-          catalog = await runtime.enqueue(access.assertCurrent, () =>
-            runtime.client.call("catalog", access),
+          catalog = await runtime.enqueue(
+            access.assertCurrent,
+            () => runtime.client.call("catalog", access),
+            { background: true },
           );
         } catch (e) {
           // A provisioned store that fails its identity checks is reported, never replaced.
