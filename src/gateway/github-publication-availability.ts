@@ -233,7 +233,15 @@ export async function prepareGitHubPublicationSession(
       sessionKey: key,
       entry,
       matches: (before, after) =>
-        fields.every((field) => isDeepStrictEqual(before?.[field], after?.[field])),
+        fields.every((field) =>
+          // A first publication binds the PR it opened; the workspace itself is unchanged.
+          field === "worktree" && before?.worktree && !before.worktree.githubPullRequest
+            ? isDeepStrictEqual(
+                { ...before.worktree, githubPullRequest: undefined },
+                after?.worktree && { ...after.worktree, githubPullRequest: undefined },
+              )
+            : isDeepStrictEqual(before?.[field], after?.[field]),
+        ),
     });
   };
   let loaded: PublicationSessionRead;

@@ -3,10 +3,11 @@ import type {
   SessionGitHubPublicationResult,
   SessionGitHubStatusResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
-import { isFallbackWorktreeBranch } from "../agents/worktrees/name.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import type { GitHubPublicationRow as PublicationRow } from "../state/github-publication-read.types.js";
@@ -21,6 +22,7 @@ import {
 import { createGitHubPublicationWorkerScope } from "../state/github-publication-worker.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { createPersonalGitHubPublicationCoordinator } from "./github-personal-publication.js";
+import { writeBinding } from "./github-pr-workspace-integration.js";
 import {
   assertExpectedSharedGitHubPublisher,
   prepareCurrentGitHubPublicationIdentity,
@@ -61,7 +63,6 @@ import {
   type GitHubPublicationRequesterPolicyV2,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
-import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
 import { bindGitHubPublicationSourceLifetime } from "./github-publication-source.js";
 import {
   claimGitHubPublicationExecutionAsync,
@@ -81,6 +82,7 @@ import type {
   WorkerSessionTurnClaim,
 } from "./worker-environments/placement-store.js";
 
+const log = createSubsystemLogger("github-publication");
 export type GitHubPublicationTranscriptReport = {
   sessionId: string;
   sessionKey: string;
@@ -296,27 +298,8 @@ export function createGitHubPublicationCoordinator(params: {
               );
             }
             const pullRequest = owner.loaded.entry.worktree?.githubPullRequest;
-            // A fallback-named worktree keeps the remote branch its first publication chose: a
-            // resumed row reuses the branch it pushed, a later one the last published branch.
-            const lastPublished =
-              !row.head_commit && !pullRequest && isFallbackWorktreeBranch(owner.worktree)
-                ? await readSharedGitHubPublication(
-                    {
-                      agentId: row.agent_id,
-                      sessionKey: row.session_key,
-                      sessionId: row.session_id,
-                    },
-                    { status: "published" },
-                  )
-                : undefined;
-            const publishedBranch = row.head_commit
-              ? row.branch
-              : // A descendant task's receipt belongs to another checkout.
-                lastPublished?.session_key === row.session_key &&
-                  "worktree_id" in lastPublished &&
-                  lastPublished.worktree_id === owner.worktree.id
-                ? lastPublished.branch
-                : undefined;
+            // A resumed row keeps the branch it pushed, whatever the title is now.
+            const publishedBranch = row.head_commit ? row.branch : undefined;
             const target = await prepareGitHubPublicationTarget({
               worktree: publishedBranch
                 ? { ...owner.worktree, branch: publishedBranch }
@@ -387,16 +370,54 @@ export function createGitHubPublicationCoordinator(params: {
                 }),
             });
             // Step 7: record the URL and head; the transcript sweep reports the row.
-            return publicationResult(
-              await store.complete(row, {
-                requestId: row.request_id,
-                status: "published",
-                url: published.url,
-                repository: target.repository,
-                branch: target.branch,
-                headCommit: published.headCommit,
-              }),
-            );
+            const completed = await store.complete(row, {
+              requestId: row.request_id,
+              status: "published",
+              url: published.url,
+              repository: target.repository,
+              branch: target.branch,
+              headCommit: published.headCommit,
+            });
+            // A first publication to a readable branch binds its PR, like prepare_pr does for a
+            // session's own PR: later publications, the chat PR panel and replays follow the
+            // bound head branch while the checkout keeps its fallback name. Best effort: the
+            // PR exists; without the binding a later publication derives the name again.
+            if (!pullRequest && target.branch !== owner.worktree.branch) {
+              await inspectOwnGitHubPullRequest({
+                pullRequestUrl: published.url,
+                session: {
+                  agentId: row.agent_id,
+                  sessionKey: row.session_key,
+                  sessionId: row.session_id,
+                },
+                requester: policy,
+                assertCurrent,
+              })
+                .then(({ result }) =>
+                  writeBinding(
+                    {
+                      owner: { agentId: row.agent_id, sessionKey: row.session_key },
+                      storePath: owner.loaded.storePath,
+                    },
+                    {
+                      url: result.url,
+                      host: result.host,
+                      number: result.number,
+                      base: result.base,
+                      head: result.head,
+                      origin: "session-publication",
+                      preparedHeadCommit: published.headCommit,
+                    },
+                  ),
+                )
+                .catch((error: unknown) => {
+                  log.warn("Published pull request was not bound to the session", {
+                    requestId: row.request_id,
+                    error: formatErrorMessage(error),
+                  });
+                });
+            }
+            return publicationResult(completed);
           } catch (error) {
             if (
               isAbortError(error) ||

@@ -1,4 +1,3 @@
-import { isFallbackWorktreeBranch } from "../agents/worktrees/name.js";
 import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
@@ -279,9 +278,7 @@ export function readSharedGitHubPublicationRequestInDatabase(
         row.lifecycle_revision === (entry.lifecycleRevision ?? null) &&
         row.worktree_id === workspace.worktreeId &&
         row.repository_fingerprint === workspace.repositoryFingerprint &&
-        // A fallback-named worktree publishes to a readable remote branch and keeps its own name.
-        (row.branch === workspace.branch ||
-          isFallbackWorktreeBranch({ id: workspace.worktreeId, branch: workspace.branch }))
+        row.branch === workspace.branch
       ) {
         return row;
       }

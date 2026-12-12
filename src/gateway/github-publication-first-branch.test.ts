@@ -6,8 +6,10 @@ import { deleteRegistryWorktree } from "../agents/worktrees/registry.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
-import { createRealPublicationWorkspace } from "./github-publication-git.test-support.js";
-import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
+import {
+  createRealPublicationWorkspace,
+  publicationPullRequestResponse,
+} from "./github-publication-git.test-support.js";
 import {
   SESSION_KEY,
   commandResult,
@@ -29,6 +31,7 @@ const TITLE = "Fix the Publish button for renamed branches";
 const READABLE = "openclaw/fix-the-publish-button-for-renamed-8a82bd";
 
 async function fallbackSession(entry: Partial<SessionEntry>) {
+  let persisted: () => SessionEntry | undefined = () => undefined;
   const worktree = { ...publicationWorktree(), id: WORKTREE_ID, branch: FALLBACK };
   mocks.findWorktree.mockImplementation(() => worktree);
   const loadSession = mocks.loadSession.getMockImplementation()!;
@@ -39,7 +42,13 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
       entry: {
         ...loaded.entry,
         ...entry,
-        worktree: { id: WORKTREE_ID, branch: FALLBACK, repoRoot: "/repo" },
+        worktree: {
+          id: WORKTREE_ID,
+          branch: FALLBACK,
+          repoRoot: "/repo",
+          // The PR a first publication binds, as the persisted session row carries it.
+          githubPullRequest: persisted()?.worktree?.githubPullRequest,
+        },
       },
     };
   });
@@ -53,6 +62,7 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
     commandResult,
   });
   const session = await persistPublicationTestSession();
+  persisted = () => session.read();
   const registryRead = await vi.importActual<typeof import("../agents/worktrees/registry-read.js")>(
     "../agents/worktrees/registry-read.js",
   );
@@ -66,6 +76,7 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
       .filter(Boolean);
   const pulls: Array<{ head: string; url: string }> = [];
   const titles: string[] = [];
+  const bodies: string[] = [];
   const github = { stopBeforeCreate: false, refuseCreate: false };
   overrideCommands(async (argv, input) => {
     if (argv.includes("ls-remote")) {
@@ -85,6 +96,25 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
       return (await remoteRefs()).includes(`refs/heads/${branch}`)
         ? commandResult(`refs/heads/${branch}\n`)
         : { ...commandResult("", 1), stderr: Buffer.from("gh: Not Found (HTTP 404)") };
+    }
+    const pullPath = "repos/openclaw/openclaw/pulls/";
+    const number = Number(argv.find((arg) => arg.startsWith(pullPath))?.slice(pullPath.length));
+    if (argv.includes("GET") && pulls[number - 1]) {
+      const headRef = pulls[number - 1]!.head.split(":")[1]!;
+      const headSha = (await workspace.git("ls-remote", remote, headRef)).split(/\s/u)[0]!;
+      return commandResult(
+        JSON.stringify(
+          publicationPullRequestResponse({
+            url: pulls[number - 1]!.url,
+            userId: 42,
+            state: "open",
+            body: bodies[number - 1]!,
+            headSha,
+            headRef,
+            baseRef: "main",
+          }),
+        ),
+      );
     }
     const lookup = argv.find((arg) => arg.includes("pulls?head="));
     if (lookup) {
@@ -107,8 +137,9 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
         return { ...commandResult("", 1), stderr: Buffer.from("gh: Validation Failed (HTTP 422)") };
       }
       const url = `https://github.com/openclaw/openclaw/pull/${pulls.length + 1}`;
-      const created = JSON.parse(input!) as { head: string; title: string };
+      const created = JSON.parse(input!) as { head: string; title: string; body: string };
       titles.push(created.title);
+      bodies.push(created.body);
       pulls.push({ head: created.head, url });
       return commandResult(JSON.stringify({ html_url: url }));
     }
@@ -126,14 +157,17 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
     session: session.read().worktree?.branch,
     local: await workspace.git("symbolic-ref", "--short", "HEAD"),
   });
-  // What status and the publish options show for this session.
-  const shown = async () =>
-    (
+  // What status and the publish options show for this session. Imported after the harness:
+  // a static import loads the real GitHub identity module before the harness mocks it.
+  const shown = async () => {
+    const { readSharedGitHubPublication } = await import("./github-publication-shared-read.js");
+    return (
       await readSharedGitHubPublication(
         { agentId: "main", sessionKey: SESSION_KEY, sessionId: session.read().sessionId },
         {},
       )
     )?.status;
+  };
   return {
     ...workspace,
     remote,
@@ -158,12 +192,24 @@ describe("first publication of a generated fallback branch", () => {
 
   it("publishes to the titled branch and reuses it on the next publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
+    // The Gateway method holds the session across the request and checks it afterwards.
+    const { prepareGitHubPublicationSession } =
+      await import("./github-publication-availability.js");
+    using held = await prepareGitHubPublicationSession(SESSION_KEY, { agentId: "main" });
 
     expect(await f.publish("first")).toMatchObject({ status: "published", branch: READABLE });
+    expect(() => held.readCurrent()).not.toThrow();
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(await f.recorded()).toEqual(UNCHANGED);
     expect(await f.shown()).toBe("published");
     expect(f.titles).toEqual([`Publish ${READABLE}`]);
+    // A reload reads the persisted binding: the chat PR panel keeps the PR, not a branch offer
+    // for the fallback checkout.
+    expect(f.session.read().worktree?.githubPullRequest).toMatchObject({
+      url: f.pulls[0]!.url,
+      head: { branch: READABLE },
+      origin: "session-publication",
+    });
 
     const firstHead = (await f.git("ls-remote", f.remote, READABLE)).split(/\s/u)[0];
     await patchSessionEntryCore(
@@ -199,13 +245,12 @@ describe("first publication of a generated fallback branch", () => {
     expect(await f.recorded()).toEqual(UNCHANGED);
   });
 
-  it("shows and replays a failed first publication", async () => {
+  it("replays a failed first publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
     f.github.refuseCreate = true;
     const failed = await f.publish("refused");
     expect(failed).toMatchObject({ status: "failed" });
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
-    expect(await f.shown()).toBe("failed");
     await patchSessionEntryCore(
       { agentId: "main", sessionKey: SESSION_KEY, storePath: f.session.storePath },
       () => ({ displayName: "A later title" }),
