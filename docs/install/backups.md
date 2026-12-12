@@ -78,7 +78,7 @@ activating state on another host or at another path; see the
 [backup symbolic-link caveat](/cli/backup#what-gets-backed-up).
 
 ```bash
-openclaw backup create --output ~/Backups/openclaw --verify
+openclaw backup create --output ~/Backups/openclaw/ --verify
 ```
 
 This writes a timestamped `.tar.gz` covering state, config, credentials, every
@@ -292,7 +292,7 @@ the location only if it is new. Runtime backups never initialize a location
 or create a missing filesystem root. See [Storage CLI](/cli/storage).
 
 By default, the local archive lives only in managed scratch space and is
-removed after the upload. Add `--output ~/Backups/openclaw` to retain a local
+removed after the upload. Add `--output ~/Backups/openclaw/` to retain a local
 copy. Local copies are plaintext `.tar.gz` archives even when the storage
 location encrypts uploaded bytes; protect both destinations accordingly.
 
