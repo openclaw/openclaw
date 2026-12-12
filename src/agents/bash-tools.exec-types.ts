@@ -131,6 +131,7 @@ export type ExecHostCommandParams = {
   spillOwner?: SpillOwner;
   approvalTransport?: ExecApprovalTransport;
   command: string;
+  agentPurpose?: string;
   env: Record<string, string>;
   requestedEnv?: Record<string, string>;
   timeoutSec?: number;

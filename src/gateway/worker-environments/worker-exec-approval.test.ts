@@ -48,7 +48,7 @@ import {
 import { addTestHook } from "../../plugins/hooks.test-fixtures.js";
 import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
-import type { PluginHookBeforeToolCallEvent } from "../../plugins/types.js";
+import type { PluginHookBeforeToolCallEvent, PluginHookToolContext } from "../../plugins/types.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../../process/supervisor/types.js";
 import { createWorkerExecApprovalTransport } from "../../worker/worker-exec-approval.js";
@@ -442,6 +442,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         validateAgentRuntimeApprovalAuthority: () => true,
       });
       const turnSource = {
+        approvalOrigin: { kind: "channel" as const },
         turnSourceChannel: "telegram",
         turnSourceTo: "fixture-chat",
         turnSourceAccountId: "fixture-account",
@@ -511,6 +512,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
         preparedModelRuntime: runtime,
         turn: {
           ...h.turn,
+          trigger: "user",
           gatewayUiCommandTarget: { connId: "requesting-ui", profileId: "requester" },
           messageChannel: "telegram",
           currentMessagingTarget: "fixture-chat",
@@ -575,7 +577,8 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       registry,
       pluginId: "worker-audit-fixture",
       hookName: "before_tool_call",
-      handler: (ev: PluginHookBeforeToolCallEvent) => {
+      handler: (ev: PluginHookBeforeToolCallEvent, context: PluginHookToolContext) => {
+        expect(context).not.toHaveProperty("approvalOrigin");
         seen.push(ev);
         if (ev.toolName !== "exec") {
           return undefined;
@@ -657,6 +660,7 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       expect(client?.internal?.agentRuntimeIdentity).toMatchObject({
         sessionKey,
         approvalOwnerPluginId: "worker-audit-fixture",
+        approvalOrigin: { kind: "channel" },
         gatewayUiCommandTarget: { connId: "requesting-ui", profileId: "requester" },
         delegatedAuthority: { kind: "worker", turnClaim: h.identity.turnClaim },
       });

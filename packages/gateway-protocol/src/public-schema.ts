@@ -442,6 +442,7 @@ export {
   ApprovalTerminalReasonSchema,
   PluginApprovalSeveritySchema,
   ApprovalScopeSchema,
+  ApprovalExplanationSchema,
   ExecApprovalPresentationSchema,
   PluginApprovalPresentationSchema,
   ApprovalPresentationSchema,

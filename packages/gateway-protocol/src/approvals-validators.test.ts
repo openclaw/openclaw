@@ -76,6 +76,33 @@ const event = (phase: string, approval: unknown) => ({
 });
 
 describe("unified approval protocol", () => {
+  it("accepts bounded explanation projections but never accepts them as request authority", () => {
+    const explanation = {
+      agentPurpose: "Inspect local files",
+      origin: "Scheduled task",
+      actionClass: "run",
+      denyConsequence: "This command will not run.",
+    };
+    presentation.accepts(exec({ explanation }));
+    presentation.accepts(plugin({ explanation }));
+    presentation.rejects(exec({ explanation: { ...explanation, actionClass: "safe" } }));
+    presentation.rejects(exec({ explanation: { ...explanation, agentPurpose: "x".repeat(241) } }));
+    presentation.rejects(exec({ explanation: { ...explanation, origin: "x".repeat(241) } }));
+    presentation.rejects(
+      exec({ explanation: { ...explanation, denyConsequence: "x".repeat(257) } }),
+    );
+    presentation.rejects(exec({ explanation: { ...explanation, trusted: true } }));
+    validation(p.validateExecApprovalRequestParams).rejects({
+      command: "printf hello",
+      explanation,
+    });
+    validation(p.validatePluginApprovalRequestParams).rejects({
+      title: "Read",
+      description: "Inspect file",
+      explanation,
+    });
+  });
+
   it("accepts only reviewer-safe presentations", () => {
     const external = (fields: object) =>
       plugin({

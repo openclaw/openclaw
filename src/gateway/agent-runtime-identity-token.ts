@@ -17,6 +17,7 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { APPROVAL_ORIGIN_KINDS, type ApprovalOrigin } from "../infra/approval-origin.js";
 import {
   ensureExecApprovalsSocket,
   readExecApprovalsSocket,
@@ -56,6 +57,7 @@ export type AgentRuntimeIdentity = {
   nodeInvokeToolCallId?: string;
   /** Signed host-admission provenance for approval visibility, never public request input. */
   approvalRequesterProfileId?: string;
+  approvalOrigin?: ApprovalOrigin;
   executionIdentity?: ExecutionIdentityAdmissionToken;
   turnSourceChannel?: string;
   /** Explicit admission fact; omission is unknown, never inferred from session routing. */
@@ -258,6 +260,7 @@ const agentRuntimeIdentityTokenPayloadSchema = z.object({
   turnSourceThreadId: z.union([z.string(), z.number()]).optional().catch(undefined),
   gatewayUiCommandTarget: gatewayUiCommandTargetSchema.optional(),
   approvalRequesterProfileId: normalizedRequiredStringSchema.optional(),
+  approvalOrigin: z.object({ kind: z.enum(APPROVAL_ORIGIN_KINDS) }).optional(),
   messageActionContext: messageActionContextSchema.optional(),
   cronSelfManagementContext: cronSelfManagementContextSchema.optional(),
   cronToolsAllowCapture: z.literal("final-executable-surface").optional(),
@@ -440,6 +443,7 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
       ...(raw.approvalRequesterProfileId
         ? { approvalRequesterProfileId: raw.approvalRequesterProfileId }
         : {}),
+      ...(raw.approvalOrigin ? { approvalOrigin: raw.approvalOrigin } : {}),
       ...(raw.gatewayUiCommandTarget
         ? { gatewayUiCommandTarget: Object.freeze(raw.gatewayUiCommandTarget) }
         : {}),
@@ -580,6 +584,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
     ...(turnSourceAccountId ? { turnSourceAccountId } : {}),
     ...(turnSourceThreadId !== undefined ? { turnSourceThreadId } : {}),
     ...(approvalRequesterProfileId ? { approvalRequesterProfileId } : {}),
+    ...(params.approvalOrigin ? { approvalOrigin: { kind: params.approvalOrigin.kind } } : {}),
     ...(params.gatewayUiCommandTarget
       ? {
           gatewayUiCommandTarget: gatewayUiCommandTargetSchema.parse(params.gatewayUiCommandTarget),

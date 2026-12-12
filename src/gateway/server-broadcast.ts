@@ -10,6 +10,11 @@ import { logRejectedLargePayload } from "../logging/diagnostic-payload.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { queuePluginSessionsChanged } from "../plugins/gateway-events.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
+import {
+  approvalEventForClient,
+  isApprovalPresentationEvent,
+  supportsApprovalExplanations,
+} from "./approval-client-presentation.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
 import { projectHealthSummary } from "./health/presentation.js";
@@ -127,6 +132,8 @@ type PreparedFrames = {
   fields?: FrameFields;
   snapshot?: FrameBase;
   healthSummary?: FrameBase;
+  approvalLegacy?: FrameBase;
+  approvalExplained?: FrameBase;
   shutdownWithoutUpdate?: FrameBase;
   inlineQuestion?: FrameBase;
   toolNarration?: FrameBase;
@@ -552,6 +559,14 @@ export function createGatewayBroadcaster(params: {
             frames.shutdownWithoutUpdate = frameBaseFor(notice);
           }
           return frames.shutdownWithoutUpdate;
+        }
+        if (isApprovalPresentationEvent(event)) {
+          const key = supportsApprovalExplanations(c.connect.caps)
+            ? "approvalExplained"
+            : "approvalLegacy";
+          return (frames[key] ??= frameBaseFor(
+            approvalEventForClient(event, payload, c.connect.caps),
+          ));
         }
         if (event === "question.requested") {
           // SAFETY: Only Gateway question producers publish question.requested, using a QuestionRecord.

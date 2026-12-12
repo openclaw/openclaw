@@ -77,6 +77,7 @@ import {
 } from "./host-private-capabilities.js";
 import {
   buildHarnessHostRequester,
+  captureHarnessApprovalOrigin,
   captureHarnessToolConstructionFacts,
 } from "./host-requester.js";
 import { bindBoundedSeed } from "./host-seed.js";
@@ -177,6 +178,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     sessionKey: attempt.sessionKey,
     userTurnEntryId: userTurnEntryId(),
     runtimePolicySessionKey: attempt.sandboxSessionKey,
+    approvalOrigin: sourceCaller?.approvalOrigin ?? captureHarnessApprovalOrigin(attempt),
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
     turnSourceAccountId: attempt.agentAccountId,

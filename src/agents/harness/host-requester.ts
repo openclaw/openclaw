@@ -1,3 +1,5 @@
+import type { ApprovalOrigin } from "../../infra/approval-origin.js";
+import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 
@@ -46,4 +48,39 @@ export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRun
       ? undefined
       : readCurrentUserInputProvenance(attempt, attempt.skipPreparedUserTurnMessage),
   };
+}
+
+export function captureHarnessApprovalOrigin(
+  attempt: Pick<
+    Partial<EmbeddedRunAttemptParams>,
+    | "runId"
+    | "requesterOrigin"
+    | "messageChannel"
+    | "messageProvider"
+    | "trigger"
+    | "inputProvenance"
+    | "userTurnTranscriptRecorder"
+    | "skipPreparedUserTurnMessage"
+  >,
+): ApprovalOrigin {
+  if (lookupCronRunExecSource(attempt.runId)) {
+    return { kind: "cron" };
+  }
+  const provenance =
+    attempt.inputProvenance ??
+    readCurrentUserInputProvenance(attempt, attempt.skipPreparedUserTurnMessage);
+  if (provenance?.kind === "inter_session" && provenance.sourceRelation === "parent") {
+    return { kind: "parent" };
+  }
+  if (
+    attempt.trigger === "user" &&
+    !attempt.skipPreparedUserTurnMessage &&
+    (!provenance || provenance.kind === "external_user") &&
+    (attempt.requesterOrigin
+      ? attempt.requesterOrigin.messageProvider
+      : (attempt.messageChannel ?? attempt.messageProvider))
+  ) {
+    return { kind: "channel" };
+  }
+  return { kind: "unknown" };
 }

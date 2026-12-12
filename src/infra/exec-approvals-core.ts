@@ -3,10 +3,12 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import type {
+  ApprovalExplanation,
   ApprovalScope,
   StreamApprovalProposal,
 } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
+import type { ApprovalOrigin } from "./approval-origin.js";
 import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
@@ -169,7 +171,10 @@ type ExecApprovalCronExecutionSource = {
 };
 
 export type ExecApprovalRequestPayload = {
+  approvalOrigin?: ApprovalOrigin;
+  explanation?: ApprovalExplanation;
   command: string;
+  agentPurpose?: string;
   commandPreview?: string | null;
   commandArgv?: string[];
   // Optional UI-safe env key preview for approval prompts.

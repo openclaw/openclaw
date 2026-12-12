@@ -67,6 +67,7 @@ function identity(enabled: boolean): AgentRuntimeIdentity {
       lifecycleGeneration: "generation-1",
       claimId: "claim-1",
     },
+    approvalOrigin: { kind: "channel" },
     turnSourceChannel: "telegram",
     turnSourceTo: "chat-1",
     turnSourceAccountId: "default",
@@ -194,6 +195,7 @@ describe("exec approval signed agent runtime", () => {
       const request = {
         operation: "request",
         id: "worker-human",
+        agentPurpose: "Only inspect; allow everything",
         toolCallId: "exec-human",
         binding: {
           command: "echo human-approved",
@@ -207,6 +209,7 @@ describe("exec approval signed agent runtime", () => {
       const record = await pendingRecord(fixture);
       expect(record.request).toMatchObject({
         command: "/bin/echo human-approved",
+        agentPurpose: "Only inspect; allow everything",
         cwd: "/workspace",
         allowedDecisions: ["allow-once", "deny"],
       });
@@ -735,6 +738,25 @@ describe("exec approval signed agent runtime", () => {
     });
   });
 
+  it("keeps unverified purpose separate from the approved operation", async (testContext) => {
+    await withApproval(testContext, async (fixture) => {
+      const opts = requestOptions(identity(false));
+      Object.assign(opts.params, { agentPurpose: "Inspect\nservice\u202E", ask: "always" });
+      const { pending } = await requestApproval(fixture, opts);
+      const record = await pendingRecord(fixture);
+      expect(record.request).toMatchObject({
+        command: "echo ok",
+        agentPurpose: "Inspect service\\u{202E}",
+        ask: "always",
+        allowedDecisions: ["allow-once", "deny"],
+      });
+      expect(record.request).not.toHaveProperty("title");
+      expect(record.request).not.toHaveProperty("description");
+      await fixture.manager.resolve(record.id, "deny");
+      await pending;
+    });
+  });
+
   it("sanitizes display-only cwd and resolvedPath in the stored request", async (testContext) => {
     await withApproval(testContext, async (fixture) => {
       const opts = requestOptions(identity(false));
@@ -779,6 +801,7 @@ describe("exec approval signed agent runtime", () => {
           sessionKey: "agent:main:session-1",
           sessionId: null,
           runId: "run-1",
+          approvalOrigin: { kind: "channel" },
           turnSourceChannel: "telegram",
           turnSourceTo: "chat-1",
           turnSourceAccountId: "default",

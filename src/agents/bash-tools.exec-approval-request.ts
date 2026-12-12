@@ -34,6 +34,7 @@ const loadExecApprovalCommandSpansRuntime = createLazyPromise(
 type RequestExecApprovalDecisionParams = {
   id: string;
   command?: string;
+  agentPurpose?: string;
   commandArgv?: string[];
   systemRunPlan?: SystemRunApprovalPlan;
   env?: Record<string, string>;
@@ -235,6 +236,7 @@ async function buildHostApprovalDecisionParams(
   return {
     id: params.approvalId,
     ...(params.command ? { command: params.command } : {}),
+    ...(params.agentPurpose ? { agentPurpose: params.agentPurpose } : {}),
     ...(params.commandArgv ? { commandArgv: params.commandArgv } : {}),
     systemRunPlan: params.systemRunPlan,
     env: params.env,

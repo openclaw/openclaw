@@ -31,7 +31,14 @@ type CronScheduledToolProjection = Readonly<{
 const scheduledToolProjections = new WeakMap<object, CronScheduledToolProjection>();
 
 const EXEC_POLICY_PARAMETER_NAMES = new Set(["host", "security", "ask"]);
-const NODE_EXEC_PARAMETER_NAMES = new Set(["command", "workdir", "env", "timeoutSeconds", "node"]);
+const NODE_EXEC_PARAMETER_NAMES = new Set([
+  "command",
+  "title",
+  "workdir",
+  "env",
+  "timeoutSeconds",
+  "node",
+]);
 const PROCESS_FOLLOWUP_TEXT =
   "Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.";
 

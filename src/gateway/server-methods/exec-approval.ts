@@ -9,6 +9,7 @@ import {
   validateExecApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveExecCommandHighlighting } from "../../config/exec-command-highlighting.js";
+import { sanitizeApprovalAgentPurpose } from "../../infra/approval-purpose.js";
 import { sanitizeApprovalScope, type ApprovalScope } from "../../infra/approval-scope.js";
 import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
@@ -33,6 +34,7 @@ import {
 import { resolveSystemRunApprovalRequestContext } from "../../infra/system-run-approval-context.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { normalizeCommandSpans } from "../../shared/exec-approval-command-spans.js";
+import { approvalRequestForClient } from "../approval-client-presentation.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { prepareExecApprovalParticipation } from "../exec-approval-participation.js";
 import { InvalidApprovalIdError } from "../exec-approval-registration.js";
@@ -127,7 +129,15 @@ export function createExecApprovalHandlers(
         ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
       });
       authority.assertCurrent();
-      respond(true, approvals, undefined);
+      respond(
+        true,
+        approvals.map((approval) =>
+          Object.assign({}, approval, {
+            request: approvalRequestForClient(approval.request, "exec", client?.connect?.caps),
+          }),
+        ),
+        undefined,
+      );
     },
     "exec.approval.request": defineValidatedGatewayHandler(
       "exec.approval.request",
@@ -210,6 +220,7 @@ export function createExecApprovalHandlers(
         }
         const envBinding = buildSystemRunApprovalEnvBinding(p.env);
         const warningText = normalizeOptionalString(p.warningText);
+        const agentPurpose = sanitizeApprovalAgentPurpose(p.agentPurpose);
         const runtimeConfig = context.getRuntimeConfig();
         const commandHighlighting = resolveExecCommandHighlighting({
           config: runtimeConfig,
@@ -291,6 +302,7 @@ export function createExecApprovalHandlers(
             : null;
         const request = {
           command: sanitizedCommandText,
+          ...(agentPurpose ? { agentPurpose } : {}),
           commandPreview:
             host === "node" || !approvalContext.commandPreview
               ? undefined

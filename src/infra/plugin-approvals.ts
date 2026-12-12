@@ -1,4 +1,6 @@
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
+import type { ApprovalExplanation } from "../../packages/gateway-protocol/src/schema/approvals.js";
+import type { ApprovalOrigin } from "./approval-origin.js";
 import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
 import { EXEC_APPROVAL_DECISIONS, type ExecApprovalDecision } from "./exec-approvals-core.js";
 
@@ -27,6 +29,8 @@ type PluginApprovalPlacementGrantBinding = {
 };
 
 export type PluginApprovalRequestPayload = {
+  approvalOrigin?: ApprovalOrigin;
+  explanation?: ApprovalExplanation;
   pluginId?: string | null;
   title: string;
   description: string;

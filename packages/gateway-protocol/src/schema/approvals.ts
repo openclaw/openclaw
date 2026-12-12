@@ -125,10 +125,19 @@ const StreamApprovalProposalSchema = closedObject({
   operation: Type.Union([Type.Literal("add"), Type.Literal("update")]),
 });
 
+export const ApprovalExplanationSchema = closedObject({
+  agentPurpose: Type.Optional(Type.String({ minLength: 1, maxLength: 240 })),
+  origin: Type.String({ minLength: 1, maxLength: 240 }),
+  actionClass: stringLiteralUnion(["read", "write", "run", "spawn", "unknown"]),
+  denyConsequence: Type.String({ minLength: 1, maxLength: 256 }),
+});
+export type ApprovalExplanation = Static<typeof ApprovalExplanationSchema>;
+
 /** Redacted exec details safe to persist and render outside the requesting runtime. */
 export const ExecApprovalPresentationSchema = Type.Object(
   {
     kind: Type.Literal("exec"),
+    explanation: Type.Optional(ApprovalExplanationSchema),
     commandText: NonEmptyString,
     commandPreview: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     warningText: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -149,6 +158,7 @@ export const ExecApprovalPresentationSchema = Type.Object(
 /** Plugin-supplied reviewer text safe to persist and render across surfaces. */
 export const PluginApprovalPresentationSchema = closedObject({
   kind: Type.Literal("plugin"),
+  explanation: Type.Optional(ApprovalExplanationSchema),
   title: Type.String({ minLength: 1, maxLength: 80 }),
   description: Type.String({ minLength: 1, maxLength: 512 }),
   detail: Type.Optional(Type.String({ minLength: 1, maxLength: 16_384 })),
@@ -164,6 +174,7 @@ export const PluginApprovalPresentationSchema = closedObject({
 /** Reviewer-safe OpenClaw system change. Exact operation stays host-local. */
 export const SystemAgentApprovalPresentationSchema = closedObject({
   kind: Type.Literal("system-agent"),
+  explanation: Type.Optional(ApprovalExplanationSchema),
   title: Type.String({ minLength: 1, maxLength: 80 }),
   description: Type.String({ minLength: 1, maxLength: 512 }),
   proposalHash: Type.String({ pattern: "^[a-f0-9]{64}$" }),

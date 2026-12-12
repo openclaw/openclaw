@@ -654,3 +654,51 @@ it.each([false, true])(
     expect(await Promise.all(verifications)).toEqual(Array.from({ length: count }, () => expected));
   },
 );
+
+it.each([false, true])(
+  "signs category-only origin and rejects substitution (worker: %s)",
+  async (worker) => {
+    const origin = {
+      kind: "parent" as const,
+      senderId: "private-sender",
+      sourceSessionKey: "private-parent",
+    };
+    const run = operationalRun();
+    const params = runtimeParams(
+      {
+        approvalOrigin: origin,
+        approvalAuthority: claimAgentRunApprovalAuthority(run.delegatedAuthority, [
+          new AbortController().signal,
+        ]),
+        ...(worker
+          ? {
+              workerTurnClaim: {
+                sessionId: "origin-worker-session",
+                claimId: "origin-worker-claim",
+                runId: "run-1",
+                placementGeneration: 0,
+                owner: {
+                  kind: "worker" as const,
+                  environmentId: "origin-environment",
+                  ownerEpoch: 1,
+                },
+              },
+            }
+          : {}),
+      },
+      run,
+    );
+    const token = await api.mint(params);
+    expect((await api.verify(token))?.approvalOrigin).toEqual({ kind: "parent" });
+    expect((await api.direct(params))?.approvalOrigin).toEqual({ kind: "parent" });
+    expect(Buffer.from(token.split(".")[0]!, "base64url").toString("utf8")).not.toMatch(
+      /private-sender|private-parent/,
+    );
+    expect(
+      await api.verify(rewriteSignedPayload(token, { approvalOrigin: { kind: "cron" } }, false)),
+    ).toBeUndefined();
+    expect(
+      await api.verify(rewriteSignedPayload(token, { approvalOrigin: { kind: "invented" } })),
+    ).toBeUndefined();
+  },
+);

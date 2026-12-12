@@ -1,5 +1,6 @@
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
+import { captureHarnessApprovalOrigin } from "../../harness/host-requester.js";
 import { agentHarnessExposesOpenClawTools } from "../../harness/tool-surface.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -12,6 +13,8 @@ export function withPreparedEmbeddedGatewayTools<T>(
   attempt: Pick<
     EmbeddedRunAttemptParams,
     | "admittedRunContext"
+    | "requesterOrigin"
+    | "inputProvenance"
     | "cronCreatorAuthorityCapability"
     | "messageChannel"
     | "messageProvider"
@@ -51,6 +54,10 @@ export function withPreparedEmbeddedGatewayTools<T>(
         ? () => recorder.getAdmissionReceipt()?.entryId
         : undefined,
     runtimePolicySessionKey: attempt.sandboxSessionKey,
+    approvalOrigin: captureHarnessApprovalOrigin({
+      ...attempt,
+      runId: attempt.admittedRunContext.operationalRunInstance.runId,
+    }),
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceLocal:
       (!attempt.messageChannel &&

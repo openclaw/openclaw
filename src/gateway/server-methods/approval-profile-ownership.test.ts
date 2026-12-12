@@ -1,5 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  validateExecApprovalRequestParams,
+  validatePluginApprovalRequestParams,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
@@ -67,6 +71,16 @@ function roleConfig(cap: "invited" | "view" | "suggest" | "write" = "invited"): 
 afterEach(() => clearRuntimeConfigSnapshot());
 
 describe("approval profile ownership", () => {
+  it("rejects display-origin injection at both public approval request boundaries", () => {
+    const exec = { command: "echo ok" };
+    const plugin = { title: "Request", description: "Approve operation" };
+    expect(validateExecApprovalRequestParams(exec)).toBe(true);
+    expect(validatePluginApprovalRequestParams(plugin)).toBe(true);
+    const approvalOrigin = { kind: "cron" };
+    expect(validateExecApprovalRequestParams({ ...exec, approvalOrigin })).toBe(false);
+    expect(validatePluginApprovalRequestParams({ ...plugin, approvalOrigin })).toBe(false);
+  });
+
   it.each(["invited", "view", "suggest", "write"] as const)(
     "applies requester filtering only to sessions.others=%s invitation access",
     (cap) => {
@@ -176,7 +190,10 @@ describe("approval profile ownership", () => {
       createdAtMs: 1,
       expiresAtMs: 2,
     };
-    Object.assign(record.request, { requestedByProfileId: "spoofed" });
+    Object.assign(record.request, {
+      requestedByProfileId: "spoofed",
+      approvalOrigin: { kind: "parent", sourceSessionKey: "private-parent" },
+    });
     const requester = client("synthetic");
     requester.internal = {
       operatorRunAuthority: createTestOperatorAuthority({
@@ -186,6 +203,7 @@ describe("approval profile ownership", () => {
     };
     bindApprovalRequesterMetadata({ record, client: requester });
     expect(record.requestedByProfileId).toBe("actual-turn");
+    expect(record.request.approvalOrigin).toEqual({ kind: "unknown" });
     bindApprovalRequesterMetadata({ record });
     expect(record.requestedByProfileId).toBeNull();
     const durable = createPendingRecord();

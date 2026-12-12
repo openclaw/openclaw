@@ -117,9 +117,10 @@ function prepareWorkerToolAdmission(params: {
   const runInTurnContext = AsyncLocalStorage.snapshot();
   const requester = buildHarnessHostRequester(params.turn);
   const trace = getActiveDiagnosticTraceContext();
-  const turnSource = workerApprovalTurnSource(params.turn);
+  const { approvalOrigin, ...turnSource } = workerApprovalTurnSource(params.turn);
   const callerSource = {
     ...turnSource,
+    approvalOrigin,
     gatewayUiCommandTarget: params.turn.gatewayUiCommandTarget,
   };
   const baseHookContext = Object.freeze({

@@ -6,6 +6,7 @@ import type {
 } from "../../packages/gateway-protocol/src/index.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { approvalForClient } from "./approval-client-presentation.js";
 import { resolveApprovalSourceStreamKey } from "./approval-session-audience.js";
 import { normalizeControlUiBasePath } from "./control-ui-shared.js";
 import {
@@ -491,7 +492,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
             const turnActor = participationApprovalTurnActor(record);
             return Object.assign(
               {},
-              approval,
+              approvalForClient(approval, client?.connect?.caps),
               turnActor ? { turnActor } : {},
               record?.participation
                 ? { canDecide: canResolveParticipationExecApproval(record, client) === true }

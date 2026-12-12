@@ -7,6 +7,7 @@ import type {
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ApprovalOrigin } from "../../infra/approval-origin.js";
 import { hasApprovalTurnSourceRoute } from "../../infra/approval-turn-source.js";
 import { isPluginApprovalRequest, type ChannelApprovalKind } from "../../infra/approval-types.js";
 import type {
@@ -79,7 +80,9 @@ function isApprovalDecision(value: string): value is ExecApprovalDecision {
   return value === "allow-once" || value === "allow-always" || value === "deny";
 }
 
-export function bindApprovalRequesterMetadata<TPayload>(params: {
+export function bindApprovalRequesterMetadata<
+  TPayload extends { approvalOrigin?: ApprovalOrigin },
+>(params: {
   record: ExecApprovalRecord<TPayload>;
   client?: GatewayClient | null;
   caller?: ReturnType<typeof getGatewayToolCallerIdentity>;
@@ -90,6 +93,8 @@ export function bindApprovalRequesterMetadata<TPayload>(params: {
     assertAdmittedRunOperatorAuthority(authority);
   }
   const runtime = params.client?.internal?.agentRuntimeIdentity;
+  const origin = runtime ? runtime.approvalOrigin : caller?.approvalOrigin;
+  params.record.request.approvalOrigin = { kind: origin?.kind ?? "unknown" };
   // Runtime routing and spawn identities are host-captured and authenticated, never wire params.
   params.record.requestedByProfileId =
     authority?.profileId ??
