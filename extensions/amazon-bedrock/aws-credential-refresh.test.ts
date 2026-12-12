@@ -6,6 +6,7 @@ import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { bedrockCredentialDefaultProvider } from "./aws-credential-refresh.js";
 import { bedrockModel, streamEvents, stopEvent, userContext } from "./bedrock.test-support.js";
 import { loadBedrockControlPlaneSdk } from "./control-plane.js";
 import { createBedrockEmbeddingProvider, hasAwsCredentials } from "./embedding-provider.js";
@@ -471,6 +472,105 @@ describe("Bedrock IMDSv2 retry, cross-surface sharing, and profile isolation", (
       await settled();
 
       expect(resolved).toEqual(["ASIA_IMDS_FALLBACK", "ASIA_PROCESS_RECOVERED"]);
+    });
+  });
+
+  it("does not retry permanent EC2 404 role absence or ECS container errors", async () => {
+    const { credentialsFile, configFile } = await awsFiles("bedrock-imds-perm-");
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_REGION", "us-east-1");
+
+    let tokenPuts = 0;
+    const imds404: RequestListener = (req, res) => {
+      if (req.url === "/latest/api/token" && req.method === "PUT") {
+        tokenPuts += 1;
+        res.end("tok-404");
+        return;
+      }
+      res.statusCode = 404;
+      res.end("Not Found");
+    };
+
+    await withAwsServer(imds404, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      expect(await hasAwsCredentials()).toBe(false);
+      expect(tokenPuts).toBe(1);
+    });
+
+    let ecsRequests = 0;
+    const ecs500: RequestListener = (_req, res) => {
+      ecsRequests += 1;
+      res.statusCode = 500;
+      res.end("ECS failure");
+    };
+    await withAwsServer(ecs500, "AWS_CONTAINER_CREDENTIALS_FULL_URI", async () => {
+      expect(await hasAwsCredentials()).toBe(false);
+      expect(ecsRequests).toBeLessThanOrEqual(4);
+    });
+  });
+
+  it("keeps concurrent regionless AssumeRole clients isolated across regions", async () => {
+    const { credentialsFile, configFile } = await awsFiles("bedrock-assume-iso-");
+    await writeFile(
+      credentialsFile,
+      [
+        "[source]",
+        "aws_access_key_id = AKIA_SOURCE",
+        "aws_secret_access_key = synthetic-source-secret",
+      ].join("\n"),
+    );
+    await writeFile(
+      configFile,
+      [
+        "[profile shared-role]",
+        "role_arn = arn:aws-us-gov:iam::123456789012:role/BedrockRole",
+        "source_profile = source",
+      ].join("\n"),
+    );
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_PROFILE", "shared-role");
+
+    const stsRegions: string[] = [];
+    const stsServer: RequestListener = (req, res) => {
+      const auth = String(req.headers.authorization ?? "");
+      const regionMatch = /Credential=[^/]+\/\d+\/([^/]+)\/sts\/aws4_request/.exec(auth);
+      const region = regionMatch?.[1] ?? "unknown";
+      stsRegions.push(region);
+      if (region === "us-east-1") {
+        setTimeout(() => {
+          res.statusCode = 403;
+          res.end("<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>");
+        }, 25);
+        return;
+      }
+      res.setHeader("content-type", "text/xml");
+      res.end(
+        [
+          '<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">',
+          "<AssumeRoleResult><Credentials>",
+          "<AccessKeyId>ASIA_GOV_ISOLATED</AccessKeyId>",
+          "<SecretAccessKey>synthetic-gov-secret</SecretAccessKey>",
+          "<SessionToken>synthetic-gov-token</SessionToken>",
+          `<Expiration>${new Date(Date.now() + 3_600_000).toISOString()}</Expiration>`,
+          "</Credentials></AssumeRoleResult>",
+          "</AssumeRoleResponse>",
+        ].join(""),
+      );
+    };
+
+    await withAwsServer(stsServer, "AWS_ENDPOINT_URL_STS", async () => {
+      const commercial = bedrockCredentialDefaultProvider({});
+      const govCloud = bedrockCredentialDefaultProvider({});
+      const [commercialResult, govResult] = await Promise.allSettled([
+        commercial({ callerClientConfig: { region: async () => "us-east-1" } }),
+        govCloud({ callerClientConfig: { region: async () => "us-gov-west-1" } }),
+      ]);
+      expect(commercialResult.status).toBe("rejected");
+      expect(govResult.status).toBe("fulfilled");
+      if (govResult.status === "fulfilled") {
+        expect(govResult.value.accessKeyId).toBe("ASIA_GOV_ISOLATED");
+      }
+      expect(stsRegions).toContain("us-east-1");
+      expect(stsRegions).toContain("us-gov-west-1");
     });
   });
 });
