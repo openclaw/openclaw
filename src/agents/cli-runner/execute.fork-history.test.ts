@@ -37,12 +37,13 @@ const directive = "Report the final row.";
 const openingRequest = "Inspect the table. ".padEnd(3_000 - directive.length, "x") + directive;
 
 it.for([
-  { split: 2, missing: false },
-  { split: 1, missing: false },
-  { split: 2, missing: true },
+  { split: 2, missing: false, anchored: false },
+  { split: 1, missing: false, anchored: false },
+  { split: 2, missing: true, anchored: false },
+  { split: 2, missing: false, anchored: true },
 ])(
   "maps surviving fork images to their original messages: %j",
-  async ({ split, missing }, { onTestFinished }) => {
+  async ({ split, missing, anchored }, { onTestFinished }) => {
     const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-images-").make();
     vi.stubEnv("OPENCLAW_STATE_DIR", dir);
     onTestFinished(() => {
@@ -116,8 +117,10 @@ it.for([
     if (missing) {
       await fs.unlink(images[1]!.path);
     }
+    const sessionManager = anchored ? await SessionManager.openAsync(target) : undefined;
     const load = (nativeSessionId?: string) =>
       loadCliSessionPromptContext({
+        sessionManager,
         ...context.params,
         ...target,
         sessionTarget: target,
@@ -133,6 +136,16 @@ it.for([
           input: { text: "Review the correction" },
         }),
       });
+    const applyHistory = async (history: Awaited<ReturnType<typeof load>>) =>
+      Object.assign(
+        context,
+        history,
+        await prepareCliSessionHistoryInput({
+          messages: history.reseedMessages,
+          prompt: context.params.prompt,
+          workspaceDir: dir,
+        }),
+      );
     const history = await load();
     const execute = vi.fn(async function* (_request: CliBackendExecuteContext) {
       yield SUCCESS_RESULT;
@@ -140,12 +153,24 @@ it.for([
     context.executionTarget = { kind: "plugin", execute };
     context.backendResolved.bundleMcp = false;
     context.reusableCliSession = { mode: "none" };
-    Object.assign(context, history);
+    await applyHistory(history);
     await executePreparedCliRun(context, undefined, {
       forkImages: selectCliForkImages(context.params.prompt, [], history.forkImages ?? []),
     });
     const request = execute.mock.lastCall?.[0];
     assert(request);
+    const expectOnce = (input: CliBackendExecuteContext | undefined) => {
+      assert(input);
+      const all = [
+        input.prompt,
+        input.promptContext?.prependContext,
+        input.promptContext?.appendContext,
+      ].join("\n");
+      for (const caption of ["Original screenshots", "Use these instead"]) {
+        expect(all.split(caption)).toHaveLength(2);
+      }
+    };
+    expectOnce(request);
     const captions: unknown = JSON.parse(
       request.promptContext?.prependContext?.split("```json\n")[1]?.split("\n```")[0] ?? "null",
     );
@@ -161,13 +186,12 @@ it.for([
     );
     if (missing) {
       await Promise.all([fs.unlink(images[0]!.path), fs.unlink(images[2]!.path)]);
-      Object.assign(context, await load());
+      await applyHistory(await load());
       await executePreparedCliRun(context, undefined, { forkImages: context.forkImages });
       expect(execute.mock.lastCall?.[0].promptContext?.appendContext).toContain(
         "Attached screenshots in order: none. Other numbered screenshots are unavailable.",
       );
-      Object.assign(context, await load(binding.sessionId));
-      context.openClawHistoryPrompt = context.params.prompt;
+      await applyHistory(await load(binding.sessionId));
       context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
       context.params.forkCliSessionOnResume = true;
       await runCliRecovery({
@@ -183,9 +207,7 @@ it.for([
         },
         finishAttempt: async () => ({ meta: { durationMs: 0 } }),
       });
-      expect(execute.mock.lastCall?.[0].promptContext?.prependContext).toContain(
-        "Use these instead",
-      );
+      expectOnce(execute.mock.lastCall?.[0]);
       expect(execute.mock.lastCall?.[0].promptContext?.appendContext).toContain(
         "Attached screenshots in order: none. Other numbered screenshots are unavailable.",
       );

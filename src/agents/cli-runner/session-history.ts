@@ -671,7 +671,7 @@ function renderCliPreservedTurns(
   const handoffEntries = new Map<SessionMessageEntry, string | undefined>();
   let imageIndex = 0;
   const messages = included.map(({ entry, message, images }, index) => {
-    const reference = freshOpening ? `[Image message ${index + 1}]` : undefined;
+    const reference = copiedOpening && images?.length ? `[Image message ${index + 1}]` : undefined;
     handoffEntries.set(entry, reference);
     return {
       ...message,
@@ -834,11 +834,7 @@ export async function loadCliSessionPromptContext(
     params.forkImageInput && (handoff?.forkReplay || forkOpening) && media.length
       ? await loadCliForkImages(params.forkImageInput, media.slice(0, MAX_CLI_FORK_IMAGES))
       : undefined;
-  const imageContext = anchoredOpening
-    ? loaded?.images.length
-      ? "The attached images belong to the selected user message in the conversation history."
-      : undefined
-    : handoff?.context;
+  const imageContext = handoff?.context;
   const resume = {
     freshForkImageContext: loaded ? handoff?.freshForkImageContext : undefined,
     resumeContext:
@@ -930,7 +926,7 @@ export async function loadCliSessionPromptContext(
     const { entry } = selected;
     if (entry.type === "message") {
       const timestamp = Date.parse(entry.timestamp);
-      const reference = copiedOpening && handoff?.entries.get(entry);
+      const reference = forkOpening && handoff?.entries.get(entry);
       if (reference) {
         historyMessages.push({ role: "user" as const, content: reference, timestamp });
         continue;
@@ -939,15 +935,7 @@ export async function loadCliSessionPromptContext(
     }
     const message = projectSessionContextMessage(selected);
     if (message) {
-      historyMessages.push(
-        anchoredOpening &&
-          entry.type === "message" &&
-          handoff?.entries.has(entry) &&
-          message.role === "user" &&
-          !coerceHistoryText(message.content)
-          ? { ...message, content: IMAGE_ATTACHMENT_MARKER }
-          : message,
-      );
+      historyMessages.push(message);
     }
   }
   // Reference notes remain bounded recovery context, independent of the resume cursor.
