@@ -1408,6 +1408,28 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "existing-session-latest-output")
     }
 
+    func testChatKeepsFirstScrollWhileModelCatalogLoads() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone reader positioning proof only")
+        let app = self.configuredApp(
+            for: Self.chatScreenshotTarget,
+            appearance: "dark",
+            screenshotMode: true,
+            additionalArguments: ["--openclaw-chat-switch-fixture", "--openclaw-slow-model-catalog-fixture"])
+        self.app = app
+        app.launch()
+        let latest = app.staticTexts["OPENCLAW_SWITCH_A_LATEST"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 8))
+        XCTAssertTrue(latest.isHittable)
+        let transcript = app.collectionViews.firstMatch
+        transcript.swipeDown()
+        let jump = app.buttons["Jump to latest reply"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 10))
+        XCTAssertFalse(latest.exists && latest.isHittable)
+        self.attachScreenshot(named: "chat-first-scroll")
+        jump.tap()
+        self.assertLatestReplyVisible(latest, in: transcript)
+    }
+
     func testSwitchingChatsOpensAtLatestMessage() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone reader positioning proof only")
         self.launchApp(
