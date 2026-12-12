@@ -291,6 +291,17 @@ async function closeTrackedTabs(
   let closed = 0;
   const now = params.now ?? Date.now();
   for (const tab of tabs) {
+    if (params.cleanupKind === "sweep") {
+      const localId =
+        tab.kind === "durable"
+          ? tab.nativeTargetId
+          : tab.route.kind === "browser-control" && !tab.route.baseUrl
+            ? tab.targetId
+            : undefined;
+      if (localId && params.authority?.runtime?.loginRequests?.get(localId)) {
+        continue;
+      }
+    }
     closed +=
       tab.kind === "durable"
         ? await closeDurableTab(tab, params, now, params.cleanupKind)

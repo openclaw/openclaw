@@ -319,6 +319,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
     const candidates = pageTabs.filter(
       (tab) =>
         tab.targetId !== keepTargetId &&
+        !getOptionalBrowserStateRuntime()?.loginRequests?.get(tab.targetId) &&
         !findRetainedBrowserDashboardTab(tab.targetId, profile.name, retained),
     );
     const excessCount = pageTabs.length - MANAGED_BROWSER_PAGE_TAB_LIMIT;
@@ -344,6 +345,9 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         profile.name,
         () => {
           options?.signal?.throwIfAborted();
+          if (getOptionalBrowserStateRuntime()?.loginRequests?.get(tab.targetId)) {
+            return Promise.resolve();
+          }
           return fetchOk(
             appendCdpPath(cdpHttpBase, `/json/close/${tab.targetId}`),
             undefined,

@@ -14,6 +14,7 @@ import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
 } from "./server-context.constants.js";
+import { registerProfileHandle } from "./server-context.lifecycle.js";
 import {
   createTestBrowserRouteContext,
   makeManagedTabsWithNew,
@@ -26,6 +27,7 @@ import {
   volatileTabsBySession,
   type VolatileSessionTab,
 } from "./session-tab-process-state.js";
+import { sweepTrackedBrowserTabs } from "./session-tab-registry.js";
 import * as sessionTabStore from "./session-tab-store.js";
 import * as sessionTabTracking from "./session-tab-tracking.js";
 
@@ -788,42 +790,20 @@ describe("browser tab selection and ownership", () => {
   });
 });
 
-it.each(["panel", "website", "failed notification"])(
+it.each(["panel", "website", "failed notification", "browser exit"])(
   "notifies the conversation on sign-in tab close via %s",
   async (scenario) => {
-    const { openclaw, closed } = await labeled();
-    const enqueueSessionEvent = vi
-      .fn<PluginRuntime["system"]["enqueueSessionEvent"]>()
-      .mockReturnValue({
-        id: "closed",
-        cancel: () => false,
-        accepted: Promise.resolve({ ok: true }),
-        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
-      });
-    const captureSessionEventTarget = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
-    const state = sessionTabStore.initializeBrowserSessionTabStore({
-      state: {
-        openKeyedStore: (options) => createPluginStateKeyedStoreForTests("browser", options),
-      },
-      system: { captureSessionEventTarget, enqueueSessionEvent },
-    });
-    const sessionKey = "agent:main:chat";
-    const tab = { target: "host" as const, profile: "openclaw", targetId: "ABC999" };
-    state.loginRequests = new Map([
-      [
-        tab.targetId,
-        {
-          id: "request",
-          agentId: "main",
-          sessionKey,
-          tab,
-          expectedTarget: await captureSessionEventTarget("main", sessionKey),
-        },
-      ],
-    ]);
+    const { openclaw, closed, runtime } = await labeled();
+    const { state, sessionKey, tab, enqueueSessionEvent } = await signInRequest("ABC999");
     await openclaw.closeTab("docs");
     expect(enqueueSessionEvent).not.toHaveBeenCalled();
-    if (scenario === "website") {
+    if (scenario === "browser exit") {
+      const running = mockLaunchedChrome(vi.fn(), 1234);
+      registerProfileHandle(runtime, running);
+      runtime.running = running;
+      running.proc.emit("exit", 0, null);
+      await vi.waitFor(() => expect(state.loginRequests?.size).toBe(0));
+    } else if (scenario === "website") {
       closed.add(tab.targetId);
       await openclaw.listTabs({ includeOperatorPages: true });
     } else {
@@ -834,7 +814,7 @@ it.each(["panel", "website", "failed notification"])(
       }
       await openclaw.closeTab("app");
       if (scenario === "failed notification") {
-        expect(state.loginRequests.get(tab.targetId)?.id).toBe("request");
+        expect(state.loginRequests?.get(tab.targetId)?.id).toBe("request");
         enqueueSessionEvent.mockClear();
         await openclaw.listTabs({ includeOperatorPages: true });
       }
@@ -843,6 +823,63 @@ it.each(["panel", "website", "failed notification"])(
       expect.stringContaining("cancelled"),
       expect.objectContaining({ sessionKey, idempotencyKey: "request" }),
     );
-    expect(state.loginRequests.size).toBe(0);
+    expect(state.loginRequests?.size).toBe(0);
   },
 );
+
+async function signInRequest(targetId: string) {
+  const enqueueSessionEvent = vi
+    .fn<PluginRuntime["system"]["enqueueSessionEvent"]>()
+    .mockReturnValue({
+      id: "closed",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+    });
+  const captureSessionEventTarget = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
+  const state = sessionTabStore.initializeBrowserSessionTabStore({
+    state: {
+      openKeyedStore: (options) => createPluginStateKeyedStoreForTests("browser", options),
+    },
+    system: { captureSessionEventTarget, enqueueSessionEvent },
+  });
+  const sessionKey = "agent:main:chat";
+  const tab = { target: "host" as const, profile: "openclaw", targetId };
+  state.loginRequests = new Map([
+    [
+      tab.targetId,
+      {
+        id: "request",
+        agentId: "main",
+        sessionKey,
+        tab,
+        expectedTarget: await captureSessionEventTarget("main", sessionKey),
+      },
+    ],
+  ]);
+  return { state, sessionKey, tab, enqueueSessionEvent };
+}
+
+it("keeps a sign-in tab open during idle cleanup", async () => {
+  await signInRequest("held");
+  seedVolatileTabActivity([
+    { targetId: "held", lastUsedAt: 1 },
+    { targetId: "idle", lastUsedAt: 1 },
+  ]);
+  const closeTab = vi.fn(async () => {});
+  await sweepTrackedBrowserTabs({
+    now: 100,
+    idleMs: 10,
+    closeTab,
+    sessionFilter: (key) => key === "agent:main:eviction",
+  });
+  expect(closeTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetId: "idle" }));
+});
+
+it("skips the sign-in tab during managed eviction", async () => {
+  const { openclaw, closed, cleanup } = setupManagedTabEviction();
+  await signInRequest("OLD8");
+  await openclaw.openTab("http://127.0.0.1:3009");
+  await cleanup.promise;
+  expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD7"]);
+});

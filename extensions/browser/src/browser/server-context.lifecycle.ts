@@ -9,6 +9,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { cancelStoppedBrowserLogins } from "../browser-login.js";
 import { waitForBrowserStartup } from "../sdk-node-runtime.js";
 import { getChromeMcpModule } from "./chrome-mcp.runtime.js";
 import type { RunningChrome } from "./chrome.js";
@@ -299,6 +300,7 @@ export function releaseProfileHandle(runtime: ProfileRuntimeState, running: Runn
   getProfileLifecycle(runtime).handles.delete(running);
   if (runtime.running === running) {
     runtime.running = null;
+    cancelStoppedBrowserLogins(runtime.profile.name);
   }
 }
 
@@ -566,6 +568,7 @@ export function beginProfileTransition(
               `Cannot ${operation}: ${result.reason}. Close that browser and retry.`,
             );
           }
+          cancelStoppedBrowserLogins(profile.name);
           stopped = result.status === "stopped" || stopped;
         }
         cleanupCompleted = true;

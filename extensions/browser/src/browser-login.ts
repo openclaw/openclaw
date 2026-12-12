@@ -186,6 +186,14 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
   }
 }
 
+export function cancelStoppedBrowserLogins(profile: string) {
+  for (const login of getOptionalBrowserStateRuntime()?.loginRequests?.values() ?? []) {
+    if (login?.tab.profile === profile) {
+      void closeBrowserLogin(login.tab.targetId);
+    }
+  }
+}
+
 export async function closeBrowserLogin(targetId: string) {
   const requests = getOptionalBrowserStateRuntime()?.loginRequests;
   const login = requests?.get(targetId);
