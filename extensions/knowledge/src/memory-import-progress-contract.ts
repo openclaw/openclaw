@@ -141,6 +141,7 @@ function isLessPreciseDate(coarser: string, finer: string) {
 
 type DateMention = {
   value: string;
+  relation: string | undefined;
   role: keyof typeof dateRoles | undefined;
   start: number;
   end: number;
@@ -215,14 +216,21 @@ async function readWordedCalendarDays(quote: string): Promise<CalendarWords | un
   return { day, alternatives: names };
 }
 
+type PhraseTagger = typeof import("compromise/two").default;
+
 export async function workspaceImportClaimDates(claims: MemoryImportClaim[], excerpt: string) {
   const calendars = new Map<string, Promise<CalendarWords | undefined>>();
   let clockTimes: Promise<string[]> | undefined;
   return await Promise.all(
     claims.map(async (proposal) => {
-      const initial = importClaimDates(proposal, excerpt);
       const quote =
         proposal.date_clause ?? (excerpt.includes(proposal.text) ? proposal.text : excerpt);
+      const tag =
+        /,\s*\p{L}[^,\n]*,/u.test(proposal.date_clause ?? excerpt) ||
+        dateMentions(proposal.text).length > 0
+          ? (await import("compromise/two")).default
+          : undefined;
+      const initial = importClaimDates(proposal, excerpt, undefined, tag);
       if (
         !initial.unresolvedDate &&
         !initial.needsClause &&
@@ -253,7 +261,7 @@ export async function workspaceImportClaimDates(claims: MemoryImportClaim[], exc
       const pending = calendars.get(quote) ?? readWordedCalendarDays(quote);
       calendars.set(quote, pending);
       const calendar = await pending;
-      return calendar ? importClaimDates(proposal, excerpt, calendar) : initial;
+      return calendar ? importClaimDates(proposal, excerpt, calendar, tag) : initial;
     }),
   );
 }
@@ -290,7 +298,10 @@ function dateMentions(text: string, calendar?: CalendarWords): DateMention[] {
     }
     if (value && (isOccurrencePeriod(value) || validSourceDate(value))) {
       const start = role ? dateRoles[role].exec(prefix)!.index : match.index;
-      dates.push({ value, role, start, end: match.index + match[0].length });
+      const relation =
+        role ??
+        (qualifier && /^(?:as of|since|until|from|by)$/u.test(qualifier) ? qualifier : undefined);
+      dates.push({ value, relation, role, start, end: match.index + match[0].length });
     }
   }
   return dates;
@@ -304,7 +315,7 @@ function words(text: string) {
     .trim();
 }
 
-function eventWords(text: string, dates: DateMention[], start = 0, end = text.length) {
+function eventText(text: string, dates: DateMention[], start = 0, end = text.length) {
   let offset = start;
   const parts: string[] = [];
   for (const date of dates) {
@@ -313,7 +324,11 @@ function eventWords(text: string, dates: DateMention[], start = 0, end = text.le
       offset = date.end;
     }
   }
-  return words([...parts, text.slice(offset, end)].join(" "));
+  return [...parts, text.slice(offset, end)].join(" ");
+}
+
+function eventWords(text: string, dates: DateMention[], start = 0, end = text.length) {
+  return words(eventText(text, dates, start, end));
 }
 
 function supportsValue(source: string, value: string) {
@@ -344,12 +359,70 @@ const sentenceBoundaries = new Intl.Segmenter(undefined, { granularity: "sentenc
 function workspaceDateEvidence(
   excerpt: string,
   statement: string,
-  clause?: string,
+  selectedClause?: string,
   calendar?: CalendarWords,
+  tag?: PhraseTagger,
 ) {
   const source = dateMentions(excerpt, calendar);
   const body = dateMentions(statement, calendar);
   const assertion = eventWords(statement, body);
+  const sentences = sentenceBoundaries.segment(excerpt);
+  const claimSentences = sentenceBoundaries.segment(statement);
+  function anchor(
+    text: string,
+    dates: DateMention[],
+    date: DateMention,
+    start: number,
+    end: number,
+  ) {
+    const before = eventText(text, dates, start, date.start)
+      .split(/[;\r\n|]/u)
+      .at(-1)!;
+    const after = eventText(text, dates, date.end, end).split(/[;\r\n|]/u, 1)[0]!;
+    return {
+      event: words(before + " " + after),
+      prefix: words(before),
+      followsComma: before.trimEnd().endsWith(","),
+    };
+  }
+  function aligned(date: DateMention, stated: DateMention, start: number, end: number) {
+    const cited = sentences.containing(date.start)!;
+    const claimed = claimSentences.containing(stated.start)!;
+    const original = anchor(
+      excerpt,
+      source,
+      date,
+      Math.max(start, cited.index),
+      Math.min(end, cited.index + cited.segment.length),
+    );
+    const summary = anchor(
+      statement,
+      body,
+      stated,
+      claimed.index,
+      claimed.index + claimed.segment.length,
+    );
+    if (!original.event || original.event !== summary.event || date.relation !== stated.relation) {
+      return false;
+    }
+    if (original.prefix === summary.prefix && original.followsComma === summary.followsComma) {
+      return true;
+    }
+    const parsed = tag?.(original.event);
+    return parsed?.match("#Verb+").length === 1 && !parsed.has("#Verb * #Conjunction");
+  }
+  const onlyDate = source.length === 1 ? source[0] : undefined;
+  const clause =
+    onlyDate &&
+    selectedClause === excerpt.slice(onlyDate.start, onlyDate.end) &&
+    body.length === 1 &&
+    onlyDate.relation === body[0]!.relation &&
+    onlyDate.role === body[0]!.role &&
+    words(excerpt.slice(0, onlyDate.start)) === words(statement.slice(0, body[0]!.start)) &&
+    words(excerpt.slice(onlyDate.end)) === words(statement.slice(body[0]!.end)) &&
+    aligned(onlyDate, body[0]!, 0, excerpt.length)
+      ? excerpt
+      : selectedClause;
   const literalEvent =
     assertion && (" " + words(clause ?? excerpt) + " ").includes(" " + assertion + " ");
   const separator = String.raw`[\s,.;:!?|]`;
@@ -361,20 +434,35 @@ function workspaceDateEvidence(
   function binds(side: string, dateFirst: boolean) {
     const text = side.normalize("NFKC").toLowerCase();
     for (const match of text.matchAll(sourceAssertion)) {
-      const gap = dateFirst
-        ? text.slice(0, match.index).trimStart().replace(/^,/u, "")
-        : text
-            .slice(match.index + match[0].length)
-            .trimEnd()
-            .replace(/,$/u, "");
-      if (!words(gap) || (!separatesEvents.test(gap) && !dateMentions(gap, calendar).length)) {
+      const end = match.index + match[0].length;
+      const gap = (dateFirst ? text.slice(0, match.index) : text.slice(end)).trim();
+      const outside = dateFirst ? text.slice(end) : text.slice(0, match.index);
+      const between = gap.replace(dateFirst ? /^,/u : /,$/u, "");
+      if (
+        !words(between) ||
+        (!separatesEvents.test(between) && !dateMentions(between, calendar).length)
+      ) {
         return true;
+      }
+      if (tag && !words(outside) && gap.startsWith(",") && gap.endsWith(",")) {
+        const phrase = gap.slice(1, -1).trim();
+        if (!phrase || separatesEvents.test(phrase) || dateMentions(phrase, calendar).length) {
+          continue;
+        }
+        const parsed = tag(phrase);
+        if (
+          parsed.has("^(#Preposition|#Conjunction)") &&
+          parsed.has("(#Noun|#PastTense|#Adjective)$") &&
+          !parsed.has("(#Date|#Time|#Superlative|#Comparative|#PresentTense|#Modal|#Negative)") &&
+          !(parsed.has("#Noun") && parsed.has("#Verb"))
+        ) {
+          return true;
+        }
       }
     }
     return false;
   }
   const spans: { start: number; end: number }[] = [];
-  const sentences = sentenceBoundaries.segment(excerpt);
   if (clause) {
     for (let i = excerpt.indexOf(clause); i >= 0; i = excerpt.indexOf(clause, i + clause.length)) {
       spans.push({ start: i, end: i + clause.length });
@@ -388,6 +476,7 @@ function workspaceDateEvidence(
     value: string,
     field: ClaimDateField,
     selectedRole: boolean,
+    stated: readonly DateMention[],
   ): boolean | "need-clause" {
     const relevant = source.filter(
       (date) =>
@@ -413,6 +502,15 @@ function workspaceDateEvidence(
       const event = eventWords(excerpt, source, start, end);
       if (!event) {
         missingEvent = true;
+        continue;
+      }
+      if (
+        event === assertion &&
+        !stated.every((mention) => local.some((date) => aligned(date, mention, start, end)))
+      ) {
+        if (clause) {
+          return false;
+        }
         continue;
       }
       if (clause && !literalEvent) {
@@ -445,12 +543,12 @@ function workspaceDateEvidence(
   const first = spans[0];
   const quoted =
     clause && first ? source.filter((d) => d.start >= first.start && d.end <= first.end) : [];
-  return { body, quoted, supports };
+  return { body, quoted, supports, clause };
 }
 
 export function importClaimDates<
   T extends Partial<Record<ClaimDateField | "kind" | "text" | "owner" | "date_clause", unknown>>,
->(item: T, excerpt?: string, calendar?: CalendarWords) {
+>(item: T, excerpt?: string, calendar?: CalendarWords, tag?: PhraseTagger) {
   let result: T | undefined;
   const clause =
     typeof item.date_clause === "string" && item.date_clause.trim() ? item.date_clause : undefined;
@@ -468,7 +566,7 @@ export function importClaimDates<
   }
   const text = typeof item.text === "string" ? item.text : "";
   const evidence =
-    excerpt === undefined ? undefined : workspaceDateEvidence(excerpt, text, clause, calendar);
+    excerpt === undefined ? undefined : workspaceDateEvidence(excerpt, text, clause, calendar, tag);
   let needsClause = Boolean(clause && excerpt !== undefined && !excerpt.includes(clause));
   let unresolvedDate = false;
   let usedClause = false;
@@ -494,7 +592,7 @@ export function importClaimDates<
     const value =
       supplied?.value ?? (validClaimDate(field, inferred, item.kind) ? inferred : undefined);
     if (value !== undefined && stated.every((date) => compatibleSummaryDate(date.value, value))) {
-      const supported = evidence?.supports(value, field, supplied !== undefined) ?? true;
+      const supported = evidence?.supports(value, field, supplied !== undefined, stated) ?? true;
       if (supported === true) {
         usedClause ||= clause !== undefined;
         if (item[field] === undefined) {
@@ -518,6 +616,7 @@ export function importClaimDates<
         date.value,
         field,
         submitted.some((proposal) => proposal.field === field),
+        [date],
       );
       if (support === false) {
         const withoutDate = (
@@ -544,7 +643,7 @@ export function importClaimDates<
     unresolvedDate,
     needsClause: needsClause || unsupportedTextDate !== undefined,
     unsupportedTextDate,
-    clause: usedClause || unresolvedDate ? clause : undefined,
+    clause: usedClause || unresolvedDate ? (evidence?.clause ?? clause) : undefined,
   };
 }
 const timestampHint =

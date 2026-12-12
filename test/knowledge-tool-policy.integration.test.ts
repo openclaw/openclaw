@@ -491,6 +491,80 @@ it.each([
     "The Orchard committee met.",
   ],
   [
+    "Alice arrived and Bob left Orchard on March 2, 2022.",
+    "2022-03-02",
+    "2022-03-02",
+    "Alice arrived, and Bob left Orchard on March 2, 2022.",
+  ],
+  [
+    "The Orchard committee met in the year 2022.",
+    "2022",
+    "2022",
+    "The Orchard committee met in 2022.",
+  ],
+  [
+    "The Orchard road was closed until 2022-03-02. The Orchard road was closed on 2022-03-02.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard road was closed on 2022-03-02.",
+    null,
+  ],
+  [
+    "The Orchard committee met, as planned, on March 2, 2022.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard committee met.",
+  ],
+  [
+    "The Orchard committee met, as usual, on March 2, 2022.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard committee met.",
+  ],
+  [
+    "The Orchard committee met, at the earliest, on March 2, 2022.",
+    "2022-03-02",
+    undefined,
+    "The Orchard committee met.",
+  ],
+  [
+    "The Orchard committee met, then the Bracken hotel closed three days later, on March 2, 2022.",
+    "2022-03-02",
+    undefined,
+    "The Orchard committee met.",
+  ],
+  [
+    "When the Orchard committee met, the Bracken hotel closed three days later, on March 2, 2022.",
+    "2022-03-02",
+    undefined,
+    "The Orchard committee met.",
+  ],
+  [
+    "The Orchard committee met on the second of March, 2022.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard committee met on March 2, 2022.",
+    "on the second of March, 2022",
+  ],
+  [
+    "On March 2, 2022, Alice and Bob met at Orchard.",
+    "2022-03-02",
+    "2022-03-02",
+    "Alice and Bob met on March 2, 2022 at Orchard.",
+  ],
+  [
+    "On March 2, 2022, Alice and Bob met at Orchard.",
+    "2022-03-02",
+    "2022-03-02",
+    "Alice and Bob met at Orchard on March 2, 2022.",
+  ],
+  [
+    "On March 2, 2022, the Orchard committee met.",
+    "2022-03-02",
+    "2022-03-02",
+    "The Orchard committee met on March 2, 2022.",
+  ],
+  [
     "March 2, 2022 was when the Orchard committee met.",
     "2022-03-02",
     "2022-03-02",
@@ -507,7 +581,7 @@ it.each([
     "2022-03-02",
     "2022-03-02",
     "The Orchard committee met.",
-    true,
+    null,
   ],
   [
     "It was not on March 2, 2022 that the Orchard committee met.",
@@ -530,10 +604,11 @@ it.each([
   ["The Orchard committee met on the last Friday of March 2022.", undefined, undefined],
 ] as const)(
   "retains the cited words and reports an unresolved date when needed: %s / %s",
-  async (quote, proposed, expected, shortened?: string, excerptOnly?: boolean) => {
+  async (quote, proposed, expected, shortened?: string, citation?: string | null) => {
     const statement = shortened ?? quote;
     const { f, work, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
-    const excerpt = excerptOnly ? quote : `A separate event took place on March 2, 2022.\n${quote}`;
+    const excerpt =
+      citation !== undefined ? quote : `A separate event took place on March 2, 2022.\n${quote}`;
     await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
     const [file] = (await check("workspace")).files;
     const input = {
@@ -545,7 +620,7 @@ it.each([
           {
             kind: "event",
             text: statement,
-            ...(!excerptOnly && { date_clause: quote }),
+            ...(citation !== null && { date_clause: citation ?? quote }),
             ...(proposed && { occurred_at: proposed }),
           },
         ],
@@ -559,7 +634,12 @@ it.each([
       includeEvidence: true,
     });
     expect(view.record.body.trim()).toBe(statement);
-    expect(view.record.metadata.occurred_at).toBe(expected);
+    if (expected === "2022") {
+      expect(view.record.metadata).toMatchObject({ claim_occurrence: { period: expected } });
+      expect(view.record.metadata.occurred_at).toBeUndefined();
+    } else {
+      expect(view.record.metadata.occurred_at).toBe(expected);
+    }
     expect(view.evidence[0]).toMatchObject({ verified: true, excerpt: quote });
     expect(work.report().includes("date was unresolved")).toBe(expected === undefined);
     await expect(run(input)).resolves.toMatchObject({ unchanged: true });
@@ -597,6 +677,49 @@ it("reports a clock-only fact even when the Scribe submits no date fields", asyn
   expect(view.record.metadata.occurred_at).toBeUndefined();
   expect(view.evidence[0]).toMatchObject({ verified: true, excerpt: clock });
 });
+
+it.each([
+  ["The team must file, as planned, by 2026-12-15.", "The team must file.", "2026-12-15"],
+  ["The team must file, as planned, by 2026-12-15.", "The team must file.", undefined],
+  [
+    "The team committed on 2026-12-01 to file by 2026-12-15.",
+    "The team committed to file by 2026-12-15.",
+    "2026-12-15",
+    "2026-12-01",
+  ],
+  [
+    "The team committed on 2026-12-01 to file by 2026-12-15.",
+    "The team committed to file by 2026-12-15.",
+    "2026-12-15",
+  ],
+] as const)(
+  "keeps the cited filing deadline in %s with proposal %s / %s",
+  async (excerpt, text, due_at, occurred_at?: string) => {
+    const { f, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
+    await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
+    const [file] = (await check("workspace")).files;
+    await run({
+      operation: "complete",
+      file,
+      result: {
+        excerpt,
+        items: [
+          {
+            text,
+            kind: "commitment",
+            ...(due_at && { due_at }),
+            ...(occurred_at && { occurred_at }),
+            date_clause: excerpt,
+          },
+        ],
+      },
+    });
+    const [hit] = await hits("file");
+    const detail = await f.ui("record_detail", { id: hit.record.id, metadataView: "full" });
+    expect(detail.record.metadata.due_at).toBe("2026-12-15");
+    expect(detail.record.metadata.occurred_at).toBe(occurred_at);
+  },
+);
 
 it("keeps dates in their cited temporal roles", async () => {
   const { f, run, check } = await registerMemoryImport(() => ({ entries: [] }));
@@ -787,8 +910,11 @@ it("dates claims in a daily note only from their cited passages", async () => {
     "daily-notes",
   ]);
   const dated = "The Orchard committee met on March 2, 2022.";
+  const paired = "On March 2, 2022, Alice and Bob met at Hillcrest.";
   const undated = "The Elm group meets at noon.";
   const excerpt =
+    paired +
+    "\n" +
     dated +
     " " +
     undated +
@@ -804,6 +930,11 @@ it("dates claims in a daily note only from their cited passages", async () => {
       excerpt,
       items: [
         { kind: "event", text: dated, occurred_at: "2022-03-02" },
+        {
+          kind: "event",
+          text: "Alice and Bob met at Hillcrest on March 2, 2022.",
+          occurred_at: "2022-03-02",
+        },
         { kind: "event", text: undated, occurred_at: "2022-03-02" },
         { kind: "event", text: "Alderboard met", occurred_at: "2026-12-10" },
         { kind: "event", text: "Rowanboard adjourned", occurred_at: "2026-12-10" },
@@ -812,6 +943,7 @@ it("dates claims in a daily note only from their cited passages", async () => {
   });
   for (const [query, date] of [
     ["Orchard", "2022-03-02"],
+    ["Alice", "2022-03-02"],
     ["Alderboard", "2026-12-10"],
     ["Rowanboard", undefined],
     ["Elm", undefined],
@@ -828,7 +960,23 @@ it("saves paraphrases with their own verified date clauses and recovers an older
   const hotel = "the Bracken hotel closed on April 18, 2023.";
   const meeting = "Alice and Bob met on March 2, 2022.";
   const cedar = "The Cedar board assembled.";
-  const excerpt = orchard + " " + flight + " and " + hotel + " " + meeting + " " + cedar;
+  const split = flight + ". The Bracken hotel closed on April 18, 2023.";
+  const adjacent = flight + ". On April 18, 2023, the Bracken hotel closed.";
+  const joined = "Alice arrived on March 2, 2022; Bob left.";
+  const trip = "Alice visited Paris on March 2, 2022 and Rome.";
+  const employment = "Alice worked at Orchard until 2022-03-02.";
+
+  const excerpt = [
+    orchard,
+    flight + " and " + hotel,
+    meeting,
+    cedar,
+    split,
+    adjacent,
+    joined,
+    trip,
+    employment,
+  ].join(" ");
   const { f, run, check, hits, key, checkpoints } = await registerMemoryImport(() => ({
     entries: [],
   }));
@@ -891,6 +1039,31 @@ it("saves paraphrases with their own verified date clauses and recovers an older
     excerpt: flight,
     nextAction: expect.stringContaining("Item 2"),
   });
+  const transferred = `${flight} on April 18, 2023 and the Bracken hotel closed.`;
+  for (const [passage, text, quote] of [
+    [compound, transferred, "on April 18, 2023"],
+    [compound, transferred, compound],
+    [joined, "Alice arrived; on March 2, 2022 Bob left.", "on March 2, 2022"],
+    [trip, "Alice visited Paris and Rome on March 2, 2022.", "on March 2, 2022"],
+    [employment, "Alice worked at Orchard since 2022-03-02.", "until 2022-03-02"],
+    [adjacent, transferred.replace(" and the", ". The"), "On April 18, 2023"],
+    [
+      split,
+      "On April 18, 2023, the Aster flight was canceled. The Bracken hotel closed.",
+      "on April 18, 2023",
+    ],
+  ] as const) {
+    const result = await run({
+      operation: "complete",
+      file,
+      result: {
+        excerpt: passage,
+        items: [event(text, passage.includes("2022") ? "2022-03-02" : "2023-04-18", quote)],
+      },
+    });
+    expect(result.completed).toEqual([]);
+  }
+  expect(await hits("Aster")).toHaveLength(0);
   const saved = await run({
     operation: "save",
     file,
