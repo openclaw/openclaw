@@ -987,7 +987,12 @@ class WearChatEventFlowTest {
 
       val input = Intent()
       RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), input, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, "My reply") })
-      manager.activeNotifications.single().notification.actions.single().actionIntent.send(app, 0, input)
+      manager.activeNotifications
+        .single()
+        .notification.actions
+        .single()
+        .actionIntent
+        .send(app, 0, input)
       finishReply()
       val original = flow.sentRunIds.single()
       assertTrue(manager.activeNotifications.isEmpty())
@@ -1001,7 +1006,11 @@ class WearChatEventFlowTest {
       assertEquals(listOf("My reply"), flow.state.messages.map { it.text })
       val failure = manager.activeNotifications.singleOrNull()?.notification
       assertEquals("Reply not sent", failure?.extras?.getString(Notification.EXTRA_TITLE))
-      checkNotNull(failure).actions.single { it.title.toString() == "Send again" }.actionIntent.send()
+      checkNotNull(failure)
+        .actions
+        .single { it.title.toString() == "Send again" }
+        .actionIntent
+        .send()
       finishReply()
       assertEquals(listOf("My reply", "My reply"), flow.sentMessages)
       assertEquals(listOf(session, session), flow.sentSessionKeys)
