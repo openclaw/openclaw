@@ -4,14 +4,16 @@ import { chunkText } from "../../auto-reply/chunk.js";
 import { resolvePendingFinalDeliveryCompletion } from "../../auto-reply/reply/pending-final-delivery.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
-import { matrixOutboundForQueueTest } from "./deliver.queue-integration.test-support.js";
+import {
+  drainMatrixReconnect,
+  matrixOutboundForQueueTest,
+} from "./deliver.queue-integration.test-support.js";
 import {
   installRecoveryHooks,
   markFinal,
   registerMatrix,
   seedDeliverySession,
 } from "./delivery-completion.shard-test-support.js";
-import { enqueueDeliveryOnce } from "./delivery-queue-storage.js";
 import { loadPendingDeliveries } from "./delivery-queue.test-helpers.js";
 
 const fixtures = installRecoveryHooks(false);
@@ -84,21 +86,10 @@ it.each(
         },
       });
     const recover = () => fixtures.recover(runDelivery);
-    const params = {
-      cfg: {},
-      ...context,
-      payloads,
-      deliveryCompletion: completion,
-      deliveryIntentId: completion.deliveryId,
-      queuePolicy: "required" as const,
-    };
-    if (mode === "live") {
-      await runDelivery(params);
-    } else {
-      await enqueueDeliveryOnce(params, completion.deliveryId, tmpDir);
-      await recover();
-    }
-    const receipt = loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries?.[0]?.receipt;
+    await fixtures.deliverPendingFinal(mode, context, payloads, completion, runDelivery);
+    const readReceipt = () =>
+      loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries?.[0]?.receipt;
+    const receipt = readReceipt();
     if (disposition === "complete") {
       expect(receipt).toMatchObject({
         resultCount: 2,
@@ -114,6 +105,21 @@ it.each(
     }
     await recover();
     expect(send).toHaveBeenCalledTimes(2);
-    expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
+    const pending = await loadPendingDeliveries(tmpDir);
+    if (mode === "recovery" && disposition.startsWith("unidentified")) {
+      expect(pending).toEqual([
+        expect.objectContaining({
+          id: completion.deliveryId,
+          recoveryState: "unknown_after_send",
+          retryCount: 1,
+        }),
+      ]);
+      await drainMatrixReconnect({ deliver: runDelivery, stateDir: tmpDir });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
+      expect(readReceipt()).toBeUndefined();
+    } else {
+      expect(pending).toEqual([]);
+    }
   },
 );

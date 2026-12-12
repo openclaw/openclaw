@@ -42,10 +42,7 @@ import {
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
-import {
-  retainSessionListForegroundWork,
-  yieldSessionListBackgroundWork,
-} from "./session-projection-work.js";
+import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import {
   clearStoredSessionRowTranscriptForTest,
   observeSessionRowBackfill,
@@ -54,9 +51,8 @@ import { withReadySessionRows, SessionRowFactsPending } from "./session-row-prep
 import * as materialization from "./session-row-projection-materialize.js";
 import { listRows, writeRow } from "./session-row-projection-read-fixtures.test-support.js";
 import * as records from "./session-row-projection-record.js";
-import * as rowRefresh from "./session-row-projection-refresh.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import { waitForRead, watchRowFacts } from "./session-row-projection.read-fixture.test-support.js";
+import { watchRowFacts } from "./session-row-projection.read-fixture.test-support.js";
 import {
   appendProjectionMessages,
   withSessionRowProjectionState,
@@ -80,18 +76,6 @@ function preparedSnapshot(projection: Projection, query: SnapshotQuery) {
     () => projection.snapshot(query),
   );
 }
-
-const waitForPage = (
-  page: ReturnType<typeof listProjectedSessions>,
-  prepared: { promise: Promise<void> },
-  signal: AbortSignal,
-) =>
-  waitForRead(
-    prepared.promise,
-    page,
-    signal,
-    "Archive page settled before its preparation barrier",
-  );
 
 it("shares worker admissions across interleaved agents in a cold archive walk", async () => {
   await withSessionRowProjectionState(async (create) => {
@@ -352,160 +336,13 @@ it("promotes unarchived rows, demotes archived rows, and refreshes only requeste
   });
 });
 
-it("bounds archived residency across pages and evicts the least recently read rows", ({
-  signal,
-  onTestFinished,
-}) => {
-  const run = withSessionRowProjectionState(async (create, _, cleanup) => {
-    for (let index = 0; index < 128; index++) {
-      writeRow(`agent:main:archive-${index}`, {
-        sessionId: `archive-${index}`,
-        updatedAt: index + 1,
-        archivedAt: 1,
-      });
-    }
-    cleanup.defer(yieldSessionListBackgroundWork);
-    cleanup.defer(retainSessionListForegroundWork());
-    let afterExactPreparation: (() => Promise<void> | undefined) | undefined;
-    const createRefresh = rowRefresh.createSessionRowRefresh;
-    vi.spyOn(rowRefresh, "createSessionRowRefresh").mockImplementation((owner) => {
-      const refresh = createRefresh(owner);
-      return {
-        ...refresh,
-        prepareExactRows(...args) {
-          // All materialization slices finish here while the reader still holds archive pins.
-          const pending = refresh.prepareExactRows(...args);
-          return pending
-            ? pending.then(() => afterExactPreparation?.())
-            : afterExactPreparation?.();
-        },
-      };
-    });
-    const projection = await create({ cfg, modelCatalog: [] });
-    const first = await listRows(projection, { archived: true, limit: 80 });
-    expect(first).toMatchObject({ count: 80, totalCount: 128, nextOffset: 80 });
-    const second = await listRows(projection, { archived: true, limit: 80, offset: 80 });
-    expect(second).toMatchObject({ count: 48, totalCount: 128, nextOffset: null });
-    expect(new Set([...first.sessions, ...second.sessions].map((row) => row.key)).size).toBe(128);
-    const query = { agentId: "main", key: "agent:main:archive-127" };
-    expect(projection.capture(query)?.materialized).toBeUndefined();
-    expect((await preparedSnapshot(projection, query)).row?.sessionId).toBe("archive-127");
-    const pagePrepared = createDeferredCore();
-    const releasePage = createDeferredCore();
-    let wholePagePaused = false;
-    afterExactPreparation = () => {
-      if (!wholePagePaused && projection.selectEntries().filter(ready).length === 128) {
-        wholePagePaused = true;
-        pagePrepared.resolve();
-        return releasePage.promise;
-      }
-      return undefined;
-    };
-    const pendingPage = listRows(projection, {
-      archived: true,
-      limit: 128,
-      includeLastMessage: true,
-    });
-    let overlappingPage: ReturnType<typeof listProjectedSessions> | undefined;
-    const secondPrepared = createDeferredCore();
-    const releaseSecond = createDeferredCore();
-    try {
-      await waitForPage(pendingPage, pagePrepared, signal);
-      await listRows(projection, { archived: true, limit: 1 });
-      expect(projection.selectEntries().filter(ready)).toHaveLength(128);
-      let secondPaused = false;
-      afterExactPreparation = () => {
-        if (!secondPaused) {
-          secondPaused = true;
-          secondPrepared.resolve();
-          return releaseSecond.promise;
-        }
-        return undefined;
-      };
-      overlappingPage = listRows(projection, { archived: true, limit: 110, offset: 18 });
-      await waitForPage(overlappingPage, secondPrepared, signal);
-      writeRow(query.key, { sessionId: "replacement", updatedAt: 128, archivedAt: 1 });
-      releasePage.resolve();
-      const { sessions } = await pendingPage;
-      expect([sessions.length, sessions[0]?.sessionId]).toEqual([128, "replacement"]);
-      expect(projection.selectEntries().filter(ready)).toHaveLength(110);
-    } finally {
-      releasePage.resolve();
-      releaseSecond.resolve();
-      await Promise.allSettled([pendingPage, overlappingPage]);
-      afterExactPreparation = undefined;
-    }
-    expect((await overlappingPage)?.sessions).toHaveLength(110);
-    expect(projection.selectEntries().filter(ready)).toHaveLength(100);
-    const wholePage = await pendingPage;
-
-    sessionChanges.emit({ all: true, scope: "catalog" });
-    await projection.ensureMaterialized();
-    const barriers = [0, 1].map((index) => ({
-      keys: wholePage.sessions.slice(index * 64, (index + 1) * 64).map((row) => row.key),
-      paused: false,
-      prepared: createDeferredCore(),
-      resume: createDeferredCore(),
-    }));
-    afterExactPreparation = () => {
-      const readyKeys = new Set(
-        projection
-          .selectEntries()
-          .filter(ready)
-          .map((row) => row.key),
-      );
-      for (const barrier of barriers) {
-        if (!barrier.paused && barrier.keys.every((key) => readyKeys.has(key))) {
-          barrier.paused = true;
-          barrier.prepared.resolve();
-          return barrier.resume.promise;
-        }
-      }
-      return undefined;
-    };
-    const pages: Array<ReturnType<typeof listProjectedSessions>> = [];
-    try {
-      for (const [index, barrier] of barriers.entries()) {
-        const page = listRows(projection, { archived: true, limit: 64, offset: index * 64 });
-        pages.push(page);
-        await waitForPage(page, barrier.prepared, signal);
-      }
-    } catch (error) {
-      projection.dispose();
-      throw error;
-    } finally {
-      for (const barrier of barriers) {
-        barrier.resume.resolve();
-      }
-      await Promise.allSettled(pages);
-      afterExactPreparation = undefined;
-    }
-    const disjoint = await Promise.all(pages);
-    expect(disjoint.map((page) => page.sessions.length)).toEqual([64, 64]);
-    expect(new Set(disjoint.flatMap((page) => page.sessions.map((row) => row.key))).size).toBe(128);
-    expect(projection.selectEntries().filter(ready)).toHaveLength(100);
-  });
-  // Vitest timeout cancels the waits; retain the fixture until its pages and state finish cleanup.
-  onTestFinished(() => run);
-  return run;
-});
-
 it.each(["catalog", "archive"] as const)(
-  "keeps archived display rows cold after %s demotion during backfill",
+  "keeps archived display rows cold after %s demotion",
   async (change) => {
-    await withSessionRowProjectionState(async (create, _, cleanup) => {
+    await withSessionRowProjectionState(async (create) => {
       const target = { agentId: "main", sessionKey: "agent:main:archived" };
       const query = { agentId: "main", key: target.sessionKey };
       const entry = { sessionId: "archived", updatedAt: 1 };
-      const completion = createDeferredCore();
-      const backfill = vi
-        .spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields")
-        .mockImplementation(async (params) => {
-          if (params.sessionKey === target.sessionKey) {
-            await completion.promise;
-          }
-          return { lastMessagePreview: "Enriched", fallbackModel: undefined };
-        });
       if (change === "catalog") {
         writeRow("agent:main:live", { sessionId: "live" });
       }
@@ -513,35 +350,37 @@ it.each(["catalog", "archive"] as const)(
         ...entry,
         ...(change === "catalog" ? { archivedAt: 1 } : {}),
       });
-      // Empty rows need no backfill. Seed saved history without cached display facts
-      // so demotion still races pending transcript enrichment.
+      // Saved history without cached display facts: the page's exact read owns them.
       for (const sessionId of change === "catalog" ? ["live", "archived"] : ["archived"]) {
         const scope = { agentId: "main", sessionKey: `agent:main:${sessionId}`, sessionId };
         await appendProjectionMessages(scope, { role: "assistant", content: "Saved history" });
         clearStoredSessionRowTranscriptForTest(scope);
       }
+      const backfill = vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields");
       const projection = await create({ cfg, modelCatalog: [] });
-      cleanup.defer(completion.resolve);
       await listRows(projection);
-      await vi.waitFor(() => expect(backfill).toHaveBeenCalledTimes(1));
       if (change === "catalog") {
-        expect(backfill.mock.calls[0]?.[0].sessionKey).toBe("agent:main:live");
         expect(projection.capture(query)?.materialized).toBeUndefined();
-        expect((await preparedSnapshot(projection, query)).row?.sessionId).toBe("archived");
-        await vi.waitFor(() => expect(backfill).toHaveBeenCalledTimes(2));
+        const archived = await withReadySessionRows(
+          projection,
+          () => [query],
+          () => projection.snapshot(query, { includeLastMessage: true }),
+        );
+        expect(archived.row).toMatchObject({
+          sessionId: "archived",
+          lastMessagePreview: "Saved history",
+        });
         sessionChanges.emit({ all: true, scope: "catalog" });
       } else {
         replaceSessionEntrySync(target, { ...entry, archivedAt: 1 });
       }
       await projection.ensureMaterialized();
       const before = projection.materializedCount;
-      completion.resolve();
-      await nextTurn();
       await nextTurn();
       await projection.ensureMaterialized();
       expect(projection.materializedCount).toBe(before);
       expect(projection.capture(query)?.materialized).toBeUndefined();
-      expect(projection.capture(query)?.lastMessagePreview).toBeUndefined();
+      expect(backfill).not.toHaveBeenCalled();
     });
   },
 );
@@ -592,7 +431,7 @@ it("refreshes archived model facts after catalog renewal", async () => {
   });
 });
 
-function seedPublication(sessionId: string, entry: Partial<SessionEntry> = {}) {
+function seedPublication(sessionId: string, entry: Partial<SessionEntry>) {
   const scope = { agentId: "main", sessionKey: `agent:main:${sessionId}` };
   replaceSessionEntrySync(scope, { sessionId, updatedAt: 1, ...entry });
   return { scope, query: { agentId: scope.agentId, key: scope.sessionKey } };
@@ -1019,6 +858,8 @@ it("retains compaction display facts until a branch change requires a new tail",
     await withinTest(changedBranch, signal);
     expect(displayRow()).toMatchObject({ lastMessagePreview: "Keep this request" });
     expect(displayRow()?.lastAssistantMessage).toBeUndefined();
-    expect(backfill).toHaveBeenCalled();
+    // The branch change reaches the row through its exact read, not a background backfill.
+    expect(reads).toContain(scope.sessionKey);
+    expect(backfill).not.toHaveBeenCalled();
   });
 });

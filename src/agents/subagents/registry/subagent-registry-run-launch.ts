@@ -26,7 +26,7 @@ import {
 } from "../swarm/swarm-collector.js";
 import { bindSwarmRunReservation, ownsSwarmRunReservation } from "../swarm/swarm-scheduler.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
-import { bindSubagentExecRequestOwners } from "./subagent-exec-request-ownership.js";
+import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import {
   getCurrentSubagentRunOwner,
   subagentRuns,
@@ -235,7 +235,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         }
       };
       assertCurrent();
-      // Restart re-admits this source for the woken parent turn; unavailable ones get the baseline.
+      // Restart re-admits this source for the woken parent turn, preserving unavailable custody.
       const requesterOperatorSource = captureQueuedOperatorRecoverySource(
         authority?.operatorAuthority,
       );
@@ -329,7 +329,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
               },
               cfg,
             );
-          if (requesterOperatorSource && requesterOperatorSource.kind !== "unavailable") {
+          if (requesterOperatorSource) {
             entry.requesterOperatorSource = requesterOperatorSource;
           }
           const postimages = this.planSupersededKillReconciliations(rows, entry);
@@ -357,7 +357,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
             );
             try {
               options.assertPublicationCurrent?.();
-              bindSubagentExecRequestOwners(entry, readExecRequestOwners(options), {
+              subagentRuns.bindExecRequestOwners(entry, readExecRequestOwners(options), {
                 controllerSessionKey,
                 controllerAgentId: resolveAgentIdFromSessionKey(
                   controllerSessionKey,
@@ -373,6 +373,8 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
                   options.requesterRunInstance
                     ? { runId: options.requesterRunInstance.runId }
                     : undefined,
+                  // In memory only: after a Gateway restart the completion runs on the agent default.
+                  getGatewayToolCallerIdentity()?.sessionEventModel,
                 );
                 custodyTransferred = true;
               }
@@ -428,8 +430,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
           !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
           !current ||
           !ownsSession() ||
-          current.killIntent ||
-          current.killReconciliation ||
+          hasSubagentKill(current) ||
           getGatewayContextResolver(current) !== gatewayContextResolver ||
           (gatewayContextResolver &&
             (!gatewayContext || gatewayContextResolver() !== gatewayContext))
@@ -523,8 +524,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         const terminalBeforeAcceptance =
           current.collectorCompletion !== undefined && current.swarmLaunchPending === true;
         if (
-          current.killIntent ||
-          current.killReconciliation ||
+          hasSubagentKill(current) ||
           waitForPendingSubagentKillClaim(current, context.admission) ||
           (current.swarmLaunchPending === true &&
             typeof current.execution.endedAt === "number" &&

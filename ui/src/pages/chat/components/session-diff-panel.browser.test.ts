@@ -21,6 +21,77 @@ afterEach(() => document.body.replaceChildren());
 
 describe.runIf(browserMode)("Review layout", () => {
   it.each([true, false])(
+    "retries the exact failed scope and opens the selected patch (mobile=%s)",
+    async (mobile) => {
+      const { page } = await import("vitest/browser");
+      await page.viewport(mobile ? 390 : 1440, mobile ? 844 : 900);
+      const owner = { sessionKey: "agent:main:review", agentId: "main" };
+      const scope = { scope: "uncommitted" } as const;
+      const filePath = (suffix: string) =>
+        "observatory/Calibration verification — " + suffix + ".md";
+      const result: SessionsDiffResult = {
+        sessionKey: owner.sessionKey,
+        additions: 2,
+        deletions: 2,
+        files: ["Amber", "Violet"].map((suffix) => ({
+          path: filePath(suffix),
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          patch: "@@ -1 +1 @@\n-baseline\n+" + suffix + " exact patch",
+        })),
+      };
+      const pending = Promise.withResolvers<SessionsDiffResult>();
+      onTestFinished(() => pending.resolve(result));
+      const loader = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Changes read refused"))
+        .mockReturnValueOnce(pending.promise);
+      const mounted = mountSolid(() =>
+        createComponent(SessionDiffPanel, {
+          mobile,
+          owner,
+          scopeRequest: { owner, scope },
+          execNode: null,
+          loader,
+          loadFileText: null,
+          openFile: null,
+          revealFile: null,
+        }),
+      );
+      const panel = mounted.container.querySelector<HTMLElement>("openclaw-session-diff")!;
+      panel.style.cssText = `display:flex;position:fixed;inset-block:0;right:0;width:${mobile ? 390 : 480}px`;
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await expect.element(page.getByText("Changes read refused", { exact: false })).toBeVisible();
+      await expect.element(retry, { timeout: 2_000 }).toBeVisible();
+      expect(loader).toHaveBeenCalledExactlyOnceWith(scope);
+      await retry.click();
+      await waitForSolid(() => expect(loader).toHaveBeenNthCalledWith(2, scope, { refresh: true }));
+      expect(document.activeElement === panel).toBe(true);
+
+      pending.resolve(result);
+      const file = (suffix: string) =>
+        page.getByRole("button", { name: filePath(suffix) + " — Modified", exact: true });
+      const amber = file("Amber");
+      const violet = file("Violet");
+      await expect.element(violet).toBeVisible();
+      expect(document.activeElement === panel).toBe(true);
+      if (mobile) {
+        await amber.click();
+        await violet.click();
+      }
+      await violet.click();
+      await expect.element(violet).toHaveAttribute("aria-expanded", "true");
+      await expect.element(amber).toHaveAttribute("aria-expanded", "false");
+      await expect.element(page.getByText("Violet exact patch", { exact: true })).toBeVisible();
+      const violetFile = violet.element().closest("section")!;
+      expect(violetFile.textContent).toContain("Violet exact patch");
+      expect(violetFile.textContent).not.toContain("Amber exact patch");
+      await expect.element(violet).toHaveFocus();
+    },
+  );
+
+  it.each([true, false])(
     "shows a long filename in the diff heading with mobile=%s",
     async (mobile) => {
       const { userEvent } = await import("vitest/browser");
@@ -81,6 +152,84 @@ describe.runIf(browserMode)("Review layout", () => {
       await waitForSolid(() => expect(toggle.getAttribute("aria-expanded")).toBe(initial));
     },
   );
+
+  it("identifies a selected file in the compact tree and in the reading pane", async () => {
+    const { page, userEvent } = await import("vitest/browser");
+    await page.viewport(1180, 820);
+    const name =
+      "coastal-observation-register.compatibilityverificationforportablemonitoringstationsacrossallregionaldeployments";
+    const mounted = mountSolid(() =>
+      createComponent(SessionDiffPanel, {
+        desktop: true,
+        mobile: false,
+        owner: null,
+        execNode: null,
+        loadFileText: null,
+        openFile: null,
+        revealFile: null,
+        loader: async () => ({
+          sessionKey: "main",
+          additions: 1,
+          deletions: 0,
+          files: [
+            {
+              path: "src/" + name,
+              oldPath: "archive/previous-observation-register.csv",
+              status: "renamed",
+              additions: 3,
+              deletions: 2,
+              patch: "@@ -1 +1 @@\n-old\n+new",
+            },
+            { path: "src/chat.ts", status: "modified", additions: 1, deletions: 1 },
+            { path: "src/map.png", status: "added", additions: 1, deletions: 0 },
+          ],
+        }),
+      }),
+    );
+    const host = mounted.container.querySelector<HTMLElement>("openclaw-session-diff")!;
+    host.style.cssText = "display:flex;position:fixed;top:0;left:0;width:480px;height:600px";
+    await waitForSolid(() => expect(host.querySelector(".session-diff__filename")).not.toBeNull());
+    await userEvent.click(
+      host.querySelector<HTMLButtonElement>('[aria-label="Changed files tree"]')!,
+    );
+    const leaf = host.querySelector<HTMLButtonElement>(
+      '.session-diff__tree-row[title="src/' + name + '"]',
+    )!;
+    await userEvent.click(leaf);
+
+    await waitForSolid(() =>
+      expect(host.querySelector(".session-diff__file-toggle")).toBe(document.activeElement),
+    );
+    expect(host.querySelector<HTMLElement>(".session-diff__filename")!.offsetWidth).toBeGreaterThan(
+      0,
+    );
+    const selected = host.querySelector<HTMLElement>(".session-diff__filename")!;
+    expect(selected.title).toBe(name);
+    const stem = selected.querySelector("bdi")!.firstChild!;
+    const range = document.createRange();
+    range.selectNodeContents(stem);
+    expect(new Set(Array.from(range.getClientRects(), (r) => r.top)).size).toBe(1);
+    expect(host.querySelector('[title="src/chat.ts"]')?.textContent).toContain("chat.ts");
+    expect(host.querySelector('[title="src/map.png"]')?.textContent).toContain("map.png");
+    for (const shortName of ["chat.ts", "map.png"]) {
+      const ext = host.querySelector<HTMLElement>(
+        `.session-diff__filename[title="${shortName}"] .session-diff__extension`,
+      )!;
+      range.selectNodeContents(ext);
+      expect(range.getBoundingClientRect().right).toBeLessThanOrEqual(
+        ext.getBoundingClientRect().right + 1,
+      );
+    }
+    const selectedToggle = host.querySelector<HTMLButtonElement>(".session-diff__file-toggle")!;
+    const expanded = selectedToggle.getAttribute("aria-expanded");
+    await userEvent.keyboard("{Enter}");
+    await waitForSolid(() =>
+      expect(selectedToggle.getAttribute("aria-expanded")).not.toBe(expanded),
+    );
+    expect(leaf.querySelector<HTMLElement>(".session-diff__basename")!.offsetWidth).toBeGreaterThan(
+      16,
+    );
+  });
 
   it.each([false, true])("contains complete split lines with mobile=%s", async (mobile) => {
     const { page, userEvent } = await import("vitest/browser");
@@ -612,16 +761,20 @@ describe.runIf(browserMode)("Review layout", () => {
       ),
     );
     const surface = panel.querySelector<HTMLElement>(".session-diff-menu__surface")!;
-    const bounds = surface.getBoundingClientRect();
-    expect(bounds.top).toBeGreaterThanOrEqual(0);
-    expect(bounds.left).toBeGreaterThanOrEqual(0);
-    expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight);
-    expect(bounds.right).toBeLessThanOrEqual(window.innerWidth);
+    const menuBounds = surface.getBoundingClientRect();
+    expect(menuBounds.top).toBeGreaterThanOrEqual(0);
+    expect(menuBounds.left).toBeGreaterThanOrEqual(0);
+    expect(menuBounds.bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(menuBounds.right).toBeLessThanOrEqual(window.innerWidth);
+    const baseRef =
+      "release/regional-calibration-and-extended-verification-for-portable-monitoring-stations";
+    const headRef =
+      "feature/field-survey/regional-calibration/portable-monitoring-stations/verify-observation-receipts-before-autumn-deployment";
     pending.resolve({
       sessionKey: "main",
       root,
-      branch,
-      baseRef: "main",
+      branch: headRef,
+      baseRef,
       additions: 1,
       deletions: 0,
       files: [{ path: "added.ts", status: "added", additions: 1, deletions: 0 }],
@@ -632,6 +785,22 @@ describe.runIf(browserMode)("Review layout", () => {
     await waitForSolid(() => expect(panel.querySelector("openclaw-session-diff-menu")).toBeNull());
     expect(document.activeElement).toBe(view);
     expect(view.style.getPropertyValue("anchor-name")).toBe(tooltipAnchor);
+    const refs = Array.from(
+      panel.querySelectorAll<HTMLElement>(".session-diff-mobile__branch > span > *"),
+    );
+    expect(refs.map((ref) => ref.textContent)).toEqual([baseRef, headRef]);
+    for (const ref of refs) {
+      expect(ref.title).toBe(ref.textContent);
+      const text = ref.querySelector("bdi")!.firstChild!;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      expect(new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size).toBe(1);
+      range.setStart(text, text.textContent!.lastIndexOf("-") + 1);
+      const rect = range.getBoundingClientRect();
+      const bounds = ref.getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(bounds.left - 1);
+      expect(rect.right).toBeLessThanOrEqual(bounds.right + 1);
+    }
     await userEvent.click(view);
     await waitForSolid(() =>
       expect(panel.querySelector(".session-diff-menu__surface")?.matches(":popover-open")).toBe(

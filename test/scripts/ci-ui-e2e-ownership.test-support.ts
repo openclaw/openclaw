@@ -55,6 +55,7 @@ export function assertControlUiE2eOwnership(
         const buildInfo = node.arguments[1];
         if (
           callName === "createGatewayHttpServer" ||
+          callName === "createModelGatewayFixture" ||
           (inSuiteServer &&
             [
               "createOpenClawTestInstance",
@@ -64,6 +65,7 @@ export function assertControlUiE2eOwnership(
               "createWaitClockInstance",
               "startBuiltControlUiE2eServer",
               "startProductionControlUiE2eServer",
+              "startGatewayServer",
               "startProviderBrowserLoginFixture",
               "createServer",
             ].includes(callName ?? "")) ||

@@ -45,6 +45,7 @@ it("captures cache misses and subsequent unmeasured warm turns from SQLite", asy
   );
 
   expect(cell.cacheDiagnostics).toEqual({
+    evidenceComplete: false,
     assistantTurns: 4,
     cacheTelemetryTurns: 2,
     cacheHitTurns: 1,
@@ -81,6 +82,7 @@ it.each([undefined, { state: "unavailable" as const }])(
     ]);
     expect(cell.usage).toEqual({ inputTokens: 22, outputTokens: 7, totalTokens: 29 });
     expect(cell.cacheDiagnostics).toEqual({
+      evidenceComplete: true,
       assistantTurns: 1,
       cacheTelemetryTurns: 0,
       cacheHitTurns: 0,

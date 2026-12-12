@@ -8,6 +8,7 @@ import {
   isAwaitingGatewayFailure,
   resolveGatewayReadRetryDelayMs,
 } from "../gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
@@ -188,6 +189,7 @@ export function createSessionManagedListRefresh(
     const pageEnd = (response.offset ?? requestParams.offset ?? 0) + response.sessions.length;
     const hasMore = response.hasMore ?? (totalCount !== undefined && pageEnd < totalCount);
     const pagination = {
+      prefixSampledAt: !requestParams.offset ? response.ts : undefined,
       count: receivedKeys.size,
       totalCount,
       hasMore,
@@ -287,6 +289,7 @@ export function createSessionManagedListRefresh(
             loading: false,
             error: isAwaitingGatewayFailure(error, host.snapshot()) ? null : formatUiError(error),
             readSucceeded: false,
+            retryableError: isRetryableGatewayReadError(error, "sessions.list"),
             startupPending,
           },
           () => readIsCurrent(read),

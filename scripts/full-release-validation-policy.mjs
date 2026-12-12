@@ -207,13 +207,20 @@ export function classifyReleaseEvidenceComparison(
       targetCoveragePolicy,
     });
   }
-  const files = Array.isArray(comparison?.files) ? comparison.files : [];
+  if (comparison?.status !== "ahead" || comparison?.merge_base_commit?.sha !== baseSha) {
+    throw new Error("changelog-only release evidence reuse failed commit comparison");
+  }
+  return classifyReleaseNotesDelta(
+    Array.isArray(comparison.files) ? comparison.files : [],
+    version,
+  );
+}
+
+export function classifyReleaseNotesDelta(files, version) {
   const changedPaths = files.map((file) => file.filename);
   const legacy = changedPaths.length === 1 && changedPaths[0] === "CHANGELOG.md";
   const split = isSplitChangelogEvidenceDelta(changedPaths, version);
   if (
-    comparison?.status !== "ahead" ||
-    comparison?.merge_base_commit?.sha !== baseSha ||
     (!legacy && !split) ||
     new Set(changedPaths).size !== changedPaths.length ||
     files.some(
@@ -1816,7 +1823,8 @@ function terminalChildPass(child, policy) {
           (job) =>
             job.name === "Verify stable client compatibility" &&
             job.status === "completed" &&
-            job.conclusion === "success",
+            (job.conclusion === "success" ||
+              (job.conclusion === "failure" && policy.waivedJobNames.has(job.name))),
         ))) &&
     child.jobs.every((job) => job.status === "completed" || policy.waivedJobNames.has(job.name)) &&
     policy.advisoryFailureAllowed &&

@@ -1,6 +1,7 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import type { QueueMode } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import type { ExecPolicyOverrides } from "../../agents/exec-defaults.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
@@ -44,10 +45,10 @@ import type { CommandDispatchParams } from "./commands-types.js";
 import type { buildStatusReply } from "./commands.js";
 import { isDirectiveOnly } from "./directive-handling.directive-only.js";
 import type { InlineDirectives } from "./directive-handling.parse.js";
-import { extractExplicitGroupId } from "./group-id.js";
 import { stripMentions, stripStructuralPrefixes } from "./mentions.js";
 import { getStandaloneSlashCommandName } from "./reply-inline.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
+import { captureInboundRequesterOrigin } from "./reply-tool-authority-inbound.js";
 import { createSkillCommandLoaders } from "./skill-command-loaders.js";
 import type { TypingController } from "./typing.js";
 
@@ -337,7 +338,7 @@ export async function handleInlineActions(
         senderIsOwner: command.senderIsOwner,
         senderId: command.senderId,
         currentChannelId: command.channelId,
-        groupId: extractExplicitGroupId(ctx.From),
+        requesterOrigin: captureInboundRequesterOrigin(ctx, sessionKey, command.senderId),
         skillCommand: {
           name: skillInvocation.command.name,
           ...(skillInvocation.command.skillFile
@@ -351,7 +352,10 @@ export async function handleInlineActions(
         },
       });
 
-      const tool = authorizedTools.find((candidate) => candidate.name === dispatch.toolName);
+      const tool = authorizedTools.find(
+        (candidate) =>
+          candidate.name === dispatch.toolName && isAgentToolExecutionAvailable(candidate),
+      );
       if (!tool) {
         return finishCommand({ text: `❌ Tool not available: ${dispatch.toolName}` });
       }

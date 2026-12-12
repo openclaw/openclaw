@@ -3,11 +3,16 @@ import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coe
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
+  createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
 } from "../../agents/run-termination.js";
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
+import {
+  applySessionGoalOperation,
+  deriveSessionGoalStartId,
+} from "../../config/sessions/goals-operation-policy.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -17,34 +22,29 @@ import {
   clearAgentRunContext,
   resolveProjectedAgentRunProgressState,
 } from "../../infra/agent-run-registry.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import {
   isProgressCardRefreshInputProvenance,
   progressCardRefreshRunProjection,
 } from "../../sessions/input-provenance.js";
-import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
-import type {
-  ReplyMessageInjectionTarget,
-  ReplyOperation,
-} from "../../sessions/session-controller.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
-import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
-import { registerChatAbortController } from "../chat-abort.js";
+import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
   createAdmittedChatSendCleanup,
   finishAbortedChatSend as publishAbortedChatSend,
   prepareAdmittedChatSendDispatch,
-  releaseChatSendCallerAuthority,
+  releaseChatSendCaller,
 } from "./chat-send-admission-cleanup.js";
 import {
   prepareChatSendAdmissionContext,
@@ -57,28 +57,28 @@ import {
   respondChatSessionRoutingChanged,
   SESSION_INCARNATION_CHANGED,
 } from "./chat-send-admission-errors.js";
-import {
-  isLocalChatInputAdmission,
-  resolveRuntimeGoalAdmission,
-  withGoalChatPlacement,
-  type PreparedGoalChatPlacement,
-} from "./chat-send-goal-admission.js";
-import { prepareGoalChatSendRetry } from "./chat-send-goal-retry.js";
 import { prepareChatSendInterruptAdmission } from "./chat-send-interrupt-admission.js";
+import {
+  isDirectChatSession,
+  isChatSessionResetFresh,
+  isLocalChatInputAdmission,
+  withChatPlacement,
+  type PreparedChatPlacement,
+} from "./chat-send-local-input.js";
 import {
   consumeChatSendCurrent,
   resolveChatSendRequestConflict,
 } from "./chat-send-pre-admission.js";
 import type { ChatSendAdmissionParams } from "./chat-send-pre-admission.types.js";
+import { prepareChatSendQuestionReplacement } from "./chat-send-question-replacement.js";
 import {
   createPendingChatSendReservationAccess,
-  inspectGoalChatSendRetry,
   readChatSendDedupeResponse,
 } from "./chat-send-reservation.js";
 import { bindChatSendPreparedSession } from "./chat-send-session-binding.js";
 import { captureAdmittedChatSendSessionSettings } from "./chat-send-session-settings.js";
 import { prepareChatSendSessionEntry } from "./chat-send-session.js";
-import { prepareActiveSteerInput } from "./chat-send-steer-target.js";
+import { captureChatSendReplyTargets, prepareActiveSteerInput } from "./chat-send-steer-target.js";
 import {
   admitChatSendUploads,
   assertChatSendExclusiveAdmission,
@@ -90,16 +90,20 @@ import {
   respondChatSendWorkAdmissionFailure,
   withCurrentChatSendRetry,
 } from "./chat-send-work-admission.js";
+import type { GatewayRequestHandlerOptions } from "./types.js";
 
 /** Reserve the session lifecycle and register the abortable run before attachment work. */
-export async function admitChatSend(params: ChatSendAdmissionParams) {
+export async function admitChatSend(
+  params: ChatSendAdmissionParams,
+  handler?: GatewayRequestHandlerOptions,
+) {
   const { request, session, respond, context, client, diagnostics } = params;
   const { p, turnKind } = request;
   const steer = prepareActiveSteerInput(request, session, respond);
   if (!steer.ok) {
     return steer;
   }
-  const requestIdentity = request.goalOperation?.requestFingerprint ?? request.requestIdentity;
+  const requestIdentity = request.requestIdentity;
   const progressRefresh = isProgressCardRefreshInputProvenance(request.systemInputProvenance);
   const {
     rawSessionKey,
@@ -113,7 +117,6 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     backingSessionId,
     agentId,
     resolvedSessionModel: sessionModel,
-    activeRunScopeKey,
     timeoutMs,
     expectedLeafEntryId,
   } = session;
@@ -133,9 +136,6 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     request,
     session,
   });
-  const preparedGoalRetry = request.goalOperation
-    ? await prepareGoalChatSendRetry(params)
-    : undefined;
   const pendingRetry = prepareChatSendAdmissionRetry(params);
   const preparedRetry = pendingRetry instanceof Promise ? await pendingRetry : pendingRetry;
   const clearReservationAndThrow = (error: unknown): never => {
@@ -144,13 +144,6 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
   };
   const reserved = await consumeChatSendCurrent(params, () => {
     params.assertCurrent?.();
-    const goalRetry = inspectGoalChatSendRetry({ ...params, prepared: preparedGoalRetry });
-    if (goalRetry.kind !== "new") {
-      if (goalRetry.kind === "replay") {
-        respond(true, { ...goalRetry.receipt, replayed: true }, undefined, cachedMeta);
-      }
-      return undefined;
-    }
     const retryComparison = consumeChatSendAdmissionRetry(params, preparedRetry);
     if (retryComparison === false) {
       return undefined;
@@ -184,7 +177,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
   let retryComparison = reserved.retryComparison;
   const uploadAdmission = reserved.uploadAdmission;
   const preparedGoalEntry =
-    request.goalOperation?.action === "start" && !entry && !requestedSessionId
+    request.goalStart && !entry && !requestedSessionId
       ? await prepareChatSendSessionEntry({
           cfg: session.cfg,
           client,
@@ -193,23 +186,22 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
         }).catch(clearReservationAndThrow)
       : undefined;
   let admittedSessionId = preparedGoalEntry?.entry.sessionId ?? backingSessionId ?? clientRunId;
-  let expectedActiveReplyOperation: ReplyOperation | undefined;
-  let replyTargetsCaptured = false;
+  let replyTargets: ReturnType<typeof captureChatSendReplyTargets> | undefined;
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
-  let localGoalAdmission = false;
   let localInputAdmission = false;
-  let runtimeGoal: "local" | "worker" | undefined;
+  let commitInitialInput = false;
   let initialSessionEntry: InternalSessionEntry | undefined;
   let admittedSessionEntry: InternalSessionEntry | undefined;
   let admittedSessionSettings: ReturnType<typeof captureAdmittedChatSendSessionSettings>;
   let assertInitialSkillSelection: (() => void) | undefined;
-  let messageInjectionTarget: ReplyMessageInjectionTarget | undefined;
+  let replaceQuestion: (() => void) | undefined;
   let reservationSuperseded = false;
   let supersedingResult: DedupeEntry | undefined;
   let assertSourceAuthority: (() => void) | undefined = params.assertCurrent;
   let assertAcceptedInputAuthority: (() => void) | undefined;
   const sessionTarget = captureSessionTarget({
     storeScope: storePath,
+    physicalStorePath: session.sessionTarget.readSource?.path,
     sessionKey,
     aliases: [rawSessionKey, session.sessionTarget.storeKey],
     agentId,
@@ -234,8 +226,6 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     providerId: sessionModel?.provider,
     authProviderId:
       sessionModel && resolveProviderIdForAuth(sessionModel.provider, { config: cfg }),
-    resolveTerminalProducer: (active) =>
-      resolveActiveReplyRunOwnerForSignal(active.input.abortSignal),
     kind: "chat-send",
     turnKind,
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
@@ -278,7 +268,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
       return false;
     }
     if (!isFutureDateTimestampMs(currentReservation?.payload.expiresAtMs, { nowMs: Date.now() })) {
-      admittedRunAbort.controller.abort("timeout");
+      admittedRunAbort.controller.abort(createChatAbortSignalReason("timeout", "timeout"));
       reservation.abort("timeout");
       return false;
     }
@@ -286,7 +276,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
   };
   const commitChatWorkAdmission = async (
     initialAcp: Awaited<ReturnType<typeof prepareChatSendAcpMetadata>> | null,
-    preparedPlacement?: PreparedGoalChatPlacement,
+    preparedPlacement?: PreparedChatPlacement,
   ): Promise<void> => {
     let acp = initialAcp;
     if (context.workerSessionPlacementService !== placementService) {
@@ -294,7 +284,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     }
     if (placementService && preparedPlacement?.sessionId !== admittedSessionId) {
       using placementPhase = diagnostics?.scope("detail.admission.placement_prepare");
-      return await withGoalChatPlacement(placementService, admittedSessionId, (prepared) => {
+      return await withChatPlacement(placementService, admittedSessionId, (prepared) => {
         placementPhase?.finish();
         return commitChatWorkAdmission(acp, prepared);
       });
@@ -363,24 +353,24 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
           throw new Error(archivedError);
         }
         admittedSessionId = latestSessionId ?? backingSessionId ?? clientRunId;
-        if (!replyTargetsCaptured) {
-          // Retain original opaque targets, including absence, across placement waits.
-          // A message to people never steers the active run.
-          messageInjectionTarget = request.activeSteer
-            ? steer.target
-            : p.queueMode === "steer" && !request.humanAddressed && !request.participating
-              ? captureCurrentReplyMessageInjectionTarget(
-                  admittedRunAbort.entry?.input.mailbox.owner.id ?? activeRunScopeKey,
-                )
-              : undefined;
-          expectedActiveReplyOperation = admittedRunAbort.entry?.input.mailbox.owner.active;
-          replyTargetsCaptured = true;
-        }
-        if (request.goalOperation?.action === "start" && !latestEntry && !requestedSessionId) {
+        replyTargets ??= captureChatSendReplyTargets(request, steer.target, admittedRunAbort.entry);
+        if (request.goalStart && !latestEntry && !requestedSessionId) {
+          // A goal-mode first message creates the session row with its goal and input.
           const prepared = preparedGoalEntry!;
-          initialSessionEntry = prepared.entry;
+          const sessionId = prepared.entry.sessionId;
+          const { goal } = applySessionGoalOperation(
+            prepared.entry,
+            {
+              action: "start",
+              operationId: clientRunId,
+              goalId: deriveSessionGoalStartId(sessionId, clientRunId),
+              objective: request.goalStart.objective,
+            },
+            Date.now(),
+          );
+          initialSessionEntry = { ...prepared.entry, goal };
           assertInitialSkillSelection = prepared.assertSkillSelection;
-          admittedSessionId = initialSessionEntry.sessionId;
+          admittedSessionId = sessionId;
         }
         if (context.workerSessionPlacementService !== placementService) {
           throw new Error("Worker placement owner changed during chat admission; retry.");
@@ -398,27 +388,53 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
         }
         const placement = preparedPlacement?.facts.current();
         const acpMeta = acp?.meta ?? null;
-        runtimeGoal = resolveRuntimeGoalAdmission(params, latestSession, placement, acpMeta);
-        localInputAdmission =
-          !runtimeGoal &&
-          isLocalChatInputAdmission(
-            params,
-            latestSession,
-            initialSessionEntry,
-            placement,
+        if (
+          request.goalStart &&
+          latestEntry &&
+          !isDirectChatSession({
+            goal: true,
+            entry: latestEntry,
             acpMeta,
-          ) &&
-          expectedActiveReplyOperation === undefined &&
+            sessionKey: latestSession.canonicalKey,
+            requestedSessionId,
+          })
+        ) {
+          throw new SessionGoalOperationError(
+            "invalid",
+            "Goals start only in a direct chat session. Send this as a normal message instead.",
+          );
+        }
+        if (
+          request.goalStart &&
+          latestEntry &&
+          !isChatSessionResetFresh(params, latestSession, latestEntry)
+        ) {
+          throw new SessionGoalOperationError(
+            "invalid",
+            "This session has reset. Send a message to start the new session, then start the goal.",
+          );
+        }
+        const localInput = isLocalChatInputAdmission(
+          params,
+          latestSession,
+          initialSessionEntry,
+          placement,
+          acpMeta,
+        );
+        const idleForInput =
+          (localInput || params.sessionCreate === true) &&
+          replyTargets.expectedActiveReplyOperation === undefined &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined;
-        localGoalAdmission = Boolean(request.goalOperation && localInputAdmission);
-        if (request.goalOperation && !localGoalAdmission && !runtimeGoal) {
+        localInputAdmission = localInput && idleForInput;
+        commitInitialInput = params.sessionCreate === true && idleForInput;
+        if (initialSessionEntry && !localInputAdmission) {
           throw new SessionGoalOperationError(
             "invalid",
-            "Goal start or resume requires an idle supported OpenClaw or Codex session with recoverable history and a matching execution placement.",
+            "This session cannot start with a goal. Send a first message, then start the goal.",
           );
         }
       }).catch((error: unknown) => {
@@ -482,8 +498,17 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
         admittedRunAbort.controller.abort(reason);
       },
     });
-    if ((runtimeGoal || request.activeSteer) && !capturedOperator.authority) {
+    if (request.activeSteer && !capturedOperator.authority) {
       throw new Error("This input requires a current authenticated operator request.");
+    }
+    if (handler && replyTargets?.target) {
+      replaceQuestion = await prepareChatSendQuestionReplacement(
+        handler,
+        request,
+        sessionKey,
+        replyTargets.target.runId,
+        capturedOperator.authority?.grant,
+      );
     }
     admittedRunAbort.initializeTiming({ now: Date.now(), timeoutMs });
     workPhase?.finish();
@@ -569,7 +594,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     if (admittedRunAbort.entry) {
       admittedRunAbort.entry.adapter.abortStopReason = "restart";
     }
-    admittedRunAbort.controller.abort();
+    admittedRunAbort.controller.abort(createAgentRunDirectAbortError("restart"));
     admittedRunAbort.cleanup();
     releaseAdmissionOwners();
     if (!readChatSendDedupeResponse(context.dedupe, clientRunId)) {
@@ -596,13 +621,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     assertSessionTargetCurrent,
     runAbort: admittedRunAbort,
     admission: gatewayWorkAdmission,
-    releaseCaller: () => {
-      try {
-        releaseChatSendCallerAuthority({ operator: capturedOperator, request });
-      } finally {
-        session.releaseSessionStorage?.();
-      }
-    },
+    releaseCaller: () => releaseChatSendCaller({ operator: capturedOperator, request, session }),
   });
   if (!dispatchCustody) {
     return { ok: false as const };
@@ -667,8 +686,11 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
       armOperatorRunCancellation: capturedOperator.armCancellation,
       retireOperatorRunCancellation: capturedOperator.retireCancellation,
       admittedSessionSettings,
+      senderTimeZone: params.sessionMutationAuthorization?.hasInvitedSessionWriter
+        ? (resolveReportedTimeZone(request.clientInfo?.timeZone) ?? null)
+        : undefined,
       admittedSessionId,
-      ...(expectedActiveReplyOperation ? { expectedActiveReplyOperation } : {}),
+      expectedActiveReplyOperation: replyTargets?.expectedActiveReplyOperation,
       sourceRef,
       bindAcceptedInputAuthority: (assertCurrent: () => void) => {
         assertAcceptedInputAuthority = () => {
@@ -696,7 +718,12 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
       lifecycleGeneration,
       markInputAccepted: reservation.markInputAccepted,
       interruptedActiveRun,
-      messageInjectionTarget,
+      // Only a bound question takes a default Send off its normal dispatch path.
+      messageInjectionTarget:
+        request.activeSteer || p.queueMode === "steer" || replaceQuestion
+          ? replyTargets?.target
+          : undefined,
+      replaceQuestion,
       originatingRoute,
       rejectSessionRoutingChanged,
       releaseSourceWorkAdmission: retainedWork.release,
@@ -714,9 +741,8 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
           controller: admittedRunAbort.controller,
           sourceRef,
         }),
-      localGoalAdmission,
       localInputAdmission,
-      runtimeGoal,
+      commitInitialInput,
       setDiscardAbandonedPreparedMedia: setDiscardPreparedMedia,
     },
   };

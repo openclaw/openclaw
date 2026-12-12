@@ -1,6 +1,12 @@
 import type { CliBackendTurnInterrupt } from "../../plugins/cli-backend.types.js";
+import type { CliOutput, CliToolResultDelta } from "../cli-output-contracts.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "../tools/sessions-yield-tool.js";
+
+export type CliTerminalSourceReply = {
+  mirrorKey?: string;
+  nativeCheckpoint?: CliToolResultDelta["nativeCheckpoint"];
+};
 
 type CliTurnInterruptReason = Parameters<CliBackendTurnInterrupt["interrupt"]>[0];
 
@@ -8,15 +14,17 @@ type CliTurnInterruptReason = Parameters<CliBackendTurnInterrupt["interrupt"]>[0
 export function createCliTurnInterruptRequest() {
   let interrupt: CliBackendTurnInterrupt | undefined;
   let supported = false;
-  let reason: CliTurnInterruptReason | undefined;
+  let requested:
+    | { reason: CliTurnInterruptReason; sourceReply?: CliTerminalSourceReply }
+    | undefined;
   let pending: Promise<void> | undefined;
   const flush = () => {
-    if (!reason || !interrupt || pending) {
+    if (!requested || !interrupt || pending) {
       return;
     }
     const target = interrupt;
-    const requested = reason;
-    pending = Promise.resolve().then(() => target.interrupt(requested));
+    const { reason } = requested;
+    pending = Promise.resolve().then(() => target.interrupt(reason));
     // The execution owner joins this promise and cancels the transport on failure.
     void pending.catch(() => {});
   };
@@ -26,23 +34,46 @@ export function createCliTurnInterruptRequest() {
       supported ||= next !== undefined;
       flush();
     },
-    request(next: CliTurnInterruptReason) {
-      reason ??= next;
+    request(reason: CliTurnInterruptReason, sourceReply?: CliTerminalSourceReply) {
+      requested ??= { reason, sourceReply };
       flush();
     },
     isSupported: () => supported,
-    reason: () => reason,
+    reason: () => requested?.reason,
+    sourceReplyEvidence(
+      latest: CliTerminalSourceReply | undefined,
+      checkpoint: CliOutput["resumeCheckpointId"],
+    ): Pick<CliOutput, "terminalSourceReplyDelivered" | "sourceReplyCheckpoint"> {
+      const endingReply = supported ? requested?.sourceReply : undefined;
+      const reply = endingReply ?? latest;
+      if (!reply) {
+        return {};
+      }
+      // A confirmed final send ends an interruptible turn at its receipt, even
+      // when Claude has queued a conclusion. Only a local mirror can anchor that receipt.
+      const receipt = reply.nativeCheckpoint;
+      return {
+        terminalSourceReplyDelivered: true,
+        ...(reply.mirrorKey &&
+        receipt &&
+        (endingReply || (receipt.assistantId !== undefined && checkpoint === receipt.assistantId))
+          ? { sourceReplyCheckpoint: { mirrorKey: reply.mirrorKey, resultId: receipt.resultId } }
+          : {}),
+      };
+    },
     wait: () => pending,
   };
 }
 
 /**
  * Ends the turn once a sessions_yield result is consumed: a real yield, or an earlier
- * turn's already-pending wait after this turn delivered its visible reply. That earlier
- * wake resumes the session, so trailing assistant text is not a reply (embedded parity).
+ * turn's already-pending wait after this turn delivered its visible reply or in a settle
+ * wake that owes none. That earlier wake resumes the session, so trailing assistant text
+ * is not a reply (embedded parity).
  */
 export function createCliYieldTurnEnd(
   turnInterrupt: ReturnType<typeof createCliTurnInterruptRequest>,
+  options: { isOptionalSettleWake?: () => boolean } = {},
 ) {
   let yielded = false;
   // Per input: a steered input must deliver its own reply before its yield ends the turn.
@@ -65,9 +96,9 @@ export function createCliYieldTurnEnd(
     },
     observe(toolName: string, call: { outcome: string; result?: unknown }) {
       pendingAfterSourceReply ||=
-        deliveredForInput &&
         call.outcome === "completed" &&
-        isResumingAlreadyPendingSessionsYieldResult(toolName, call.result);
+        isResumingAlreadyPendingSessionsYieldResult(toolName, call.result) &&
+        (deliveredForInput || options.isOptionalSettleWake?.() === true);
     },
     onToolResult(toolName: string, isError: boolean | undefined) {
       if (isError || stripOpenClawMcpToolPrefix(toolName) !== "sessions_yield") {

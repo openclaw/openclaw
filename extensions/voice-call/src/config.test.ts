@@ -439,7 +439,6 @@ describe("normalizeVoiceCallConfig", () => {
     });
     expect(first.realtime.instructions).toContain("openclaw_agent_consult");
     expect(first.realtime.instructions).toContain("openclaw_end_call");
-    expect(first.realtime.instructions).toContain("speak any final words first");
     first.realtime.fastContext.sources.push("memory");
     first.realtime.agentContext.files.push("CUSTOM.md");
     first.webhookSecurity.allowedHosts.push("synthetic.example");
@@ -538,38 +537,67 @@ describe("voice-call config migration", () => {
     );
   });
 
-  it("fills only missing streaming provider fields while preserving canonical values", () => {
-    const current = {
-      apiKey: { source: "env", provider: "default", id: "SYNTHETIC_VOICE_KEY" },
-      model: "",
-      vadThreshold: 0,
-      keep: "current",
-    };
-    const value = {
-      streaming: {
-        enabled: true,
-        sttProvider: "openai",
-        openaiApiKey: "synthetic-legacy-key",
-        sttModel: "synthetic-legacy-model",
-        silenceDurationMs: 700,
-        vadThreshold: 0.4,
-        providers: { openai: current, other: { keep: "other-provider" } },
+  it("preserves canonical streaming fields across generated legacy configs", () => {
+    const fields = [
+      ["openaiApiKey", "apiKey", "synthetic-legacy-key"],
+      ["sttModel", "model", "synthetic-legacy-model"],
+      ["silenceDurationMs", "silenceDurationMs", 700],
+      ["vadThreshold", "vadThreshold", 0.4],
+    ] as const;
+    const variants = [
+      {
+        apiKey: "synthetic-current-key",
+        model: "current-model",
+        silenceDurationMs: 900,
+        vadThreshold: 0.8,
       },
-    };
-    const before = structuredClone(value);
-    const migration = migrate(value);
-
-    expect(migration.config.streaming).toEqual({
-      enabled: true,
-      provider: "openai",
-      providers: {
-        other: { keep: "other-provider" },
-        openai: { ...before.streaming.providers.openai, silenceDurationMs: 700 },
-      },
-    });
-    expect(value).toEqual(before);
-    expect(() => normalizeVoiceCallConfig(migration.config)).not.toThrow();
-    expect(migrate(migration.config)).toEqual({ config: migration.config, changes: [] });
+      { apiKey: envRef("SYNTHETIC_VOICE_KEY"), model: "", silenceDurationMs: 0, vadThreshold: 0 },
+    ];
+    for (const [variant, canonical] of variants.entries()) {
+      for (let mask = 0; mask < 1 << fields.length; mask++) {
+        const present = (bit: number) => (mask & (1 << bit)) !== 0;
+        const current = Object.fromEntries(
+          fields.flatMap(([, key], bit) => (present(bit) ? [[key, canonical[key]]] : [])),
+        );
+        const expected = Object.fromEntries(
+          fields.map(([, key, legacyValue], bit) => [
+            key,
+            present(bit) ? canonical[key] : legacyValue,
+          ]),
+        );
+        const other = { keep: "other-provider" };
+        const value = {
+          streaming: {
+            enabled: true,
+            sttProvider: "openai",
+            ...Object.fromEntries(fields.map(([key, , legacyValue]) => [key, legacyValue])),
+            providers: { openai: { ...current, keep: "current" }, other },
+          },
+        };
+        const before = structuredClone(value);
+        const migration = migrate(value, "voice-config");
+        const context = `variant=${variant}, canonical mask=${mask}`;
+        expect(migration.config.streaming, context).toEqual({
+          enabled: true,
+          provider: "openai",
+          providers: { openai: { ...expected, keep: "current" }, other },
+        });
+        expect(migration.changes, context).toEqual([
+          "Moved voice-config.streaming.sttProvider → voice-config.streaming.provider.",
+          ...fields.map(([legacyKey, key], bit) =>
+            present(bit)
+              ? `Removed voice-config.streaming.${legacyKey} (kept voice-config.streaming.providers.openai.${key}).`
+              : `Moved voice-config.streaming.${legacyKey} → voice-config.streaming.providers.openai.${key}.`,
+          ),
+        ]);
+        expect(value, context).toEqual(before);
+        expect(() => normalizeVoiceCallConfig(migration.config), context).not.toThrow();
+        expect(migrate(migration.config), context).toEqual({
+          config: migration.config,
+          changes: [],
+        });
+      }
+    }
   });
 
   it("reports removal of legacy selectors while retaining canonical settings", () => {

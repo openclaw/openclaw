@@ -8,18 +8,24 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions
 import type { DeliveryQueueStoredStatus } from "../../../infra/delivery-queue-sqlite.kernel.js";
 import type { QueuedSessionDelivery } from "../../../infra/session-delivery-queue.records.js";
 import type { SessionDeliveryWorkerOperations } from "../../../infra/session-delivery-queue.worker.js";
-import type { OpenClawStateDatabaseOptions } from "../../../state/openclaw-state-db.js";
+import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
+import { classifyFailoverReasonCore } from "../../failover/classify-core.js";
+import type { FailoverReason } from "../../failover/signal.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-output.js";
 import { retireSubagentCompletionControllerInput } from "../registry/subagent-controller-inputs.js";
 import {
   ensureDeliveryState,
+  getDeliveryLastError,
   hasConsumedRequesterInput,
 } from "../registry/subagent-delivery-state.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_KILLED,
+  subagentWorkerOutcomeStatus,
+} from "../registry/subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "../registry/subagent-registry-lifecycle-log.js";
 import {
   getSubagentRunsForChildSession,
@@ -60,28 +66,49 @@ type AdmissionReceipt =
 type MutationReceipt = SubagentCompletionMutationResult & { writeId: string };
 
 const CHILD_STATUS_CUSTOM_TYPE = "subagent-completion";
+// Chat-only line for an idle requester; the model reads the status entry, not this line.
+const CHILD_STATUS_NOTICE_CUSTOM_TYPE = "subagent-completion-notice";
 const MAX_CHILD_STATUS_CHARS = 8_000;
 const MAX_STATUS_CHARS = 32_000;
+const PLAIN_DELIVERY_FAILURES: Partial<Record<FailoverReason, string>> = {
+  rate_limit: "the AI service reached its usage limit",
+  billing: "the AI service reported a billing problem",
+  overloaded: "the AI service is busy",
+  auth: "OpenClaw couldn't sign in to the AI service",
+  auth_permanent: "OpenClaw couldn't sign in to the AI service",
+};
 const NEXT_ACTION =
   "If you still need this work, resume it with sessions_send or start a new child with sessions_spawn.";
 
 /** `budget` is this child's share of the whole entry, so a large cohort stays bounded. */
-async function formatChildStatus(child: SubagentRunRecord, budget: number): Promise<string> {
+async function formatChildStatus(child: SubagentRunRecord, budget: number) {
+  const pauseNotice = isSubagentPausedByYield(child)
+    ? child.requesterSettleWake?.pauseNotice
+    : undefined;
   const outcome = child.execution.outcome;
-  const killed = child.endedReason === SUBAGENT_ENDED_REASON_KILLED;
-  const status = killed
-    ? "killed"
-    : outcome?.status === "ok"
-      ? "completed"
-      : outcome?.status === "timeout"
-        ? `timed out${outcome.error ? `: ${outcome.error}` : ""}`
-        : outcome?.status === "error"
-          ? outcome.error === "Gateway stopped"
-            ? "interrupted by Gateway restart"
-            : `failed: ${outcome.error || "unknown error"}`
-          : "ended with unknown status";
+  const ended = subagentWorkerOutcomeStatus(child.endedReason, outcome);
+  const killed = ended === "killed";
+  const status = pauseNotice
+    ? "waiting for instructions"
+    : killed
+      ? "killed"
+      : ended === "interrupted"
+        ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
+        : ended === "ok"
+          ? "completed"
+          : ended === "timeout"
+            ? `timed out${outcome?.error ? `: ${outcome.error}` : ""}`
+            : ended === "error"
+              ? outcome?.error === "Gateway stopped"
+                ? "interrupted by Gateway restart"
+                : `failed: ${outcome?.error || "unknown error"}`
+              : "ended with unknown status";
   const label = child.label?.trim() || child.task?.trim() || "child task";
-  const nextAction = killed || outcome?.status === "ok" ? "" : NEXT_ACTION;
+  const nextAction = pauseNotice
+    ? "Reply to the child with sessions_send to continue its task."
+    : killed || ended === "interrupted" || ended === "ok"
+      ? ""
+      : NEXT_ACTION;
   // Every rendered part, its "\n\n" joins and the truncation note count against `budget`.
   const actionChars = nextAction ? nextAction.length + 2 : 0;
   const header = truncateUtf16Safe(
@@ -90,12 +117,14 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number): Prom
   );
   const resultBudget = Math.max(0, budget - header.length - actionChars - 2);
   // A retired or replaced row keeps its frozen captured result.
-  const result = killed
-    ? ""
-    : ((await readSubagentRunAnnounceResult(child).then(
-        (prepared) => prepared.text,
-        () => resolveSubagentCompletionResultText(child),
-      )) ?? "");
+  const result = pauseNotice
+    ? (pauseNotice.acknowledgment ?? "")
+    : killed
+      ? ""
+      : ((await readSubagentRunAnnounceResult(child).then(
+          (prepared) => prepared.text,
+          () => resolveSubagentCompletionResultText(child),
+        )) ?? "");
   const shownText = result.trim();
   // sessions_history caps each text block, so a kept child itself is the reader for the rest;
   // delete cleanup removes the child session, leaving no reader to name.
@@ -109,19 +138,26 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number): Prom
       : resultBudget > note.length
         ? `${truncateUtf16Safe(shownText, resultBudget - note.length)}${note}`
         : "";
-  return [header, shownResult, nextAction].filter(Boolean).join("\n\n");
+  return {
+    content: [header, shownResult, nextAction].filter(Boolean).join("\n\n"),
+    noticeLabel:
+      pauseNotice || ended !== "ok" || shownText ? `"${truncateUtf16Safe(label, 80)}"` : undefined,
+  };
 }
 
 /**
  * Appends the children's end state to the requester transcript as model-visible history.
  * This is the delivery; a wake turn is best-effort. Consumed input is already in history.
  */
-async function appendChildStatusToRequester(batch: readonly SubagentRunRecord[]): Promise<void> {
+async function appendChildStatusToRequester(
+  batch: readonly SubagentRunRecord[],
+  reason: string | undefined,
+): Promise<void> {
   const shown = batch.filter(
     (child) =>
       child.expectsCompletionMessage !== false &&
       child.execution.status === "terminal" &&
-      !isSubagentPausedByYield(child) &&
+      (!isSubagentPausedByYield(child) || Boolean(child.requesterSettleWake?.pauseNotice)) &&
       !hasConsumedRequesterInput(child) &&
       child.delivery?.status !== "delivered",
   );
@@ -140,6 +176,11 @@ async function appendChildStatusToRequester(batch: readonly SubagentRunRecord[])
   if (!current?.sessionId) {
     return;
   }
+  const target = {
+    ...requester,
+    sessionId: current.sessionId,
+    expectedLifecycleRevision: current.lifecycleRevision,
+  };
   const runIds = shown
     .map((child) => `${child.runId}:${child.delivery?.generation ?? 1}`)
     .toSorted();
@@ -147,35 +188,30 @@ async function appendChildStatusToRequester(batch: readonly SubagentRunRecord[])
   // this append fails and another child appends first, the retry repeats this entry. Accepted:
   // a rare repeated history line, never a lost result.
   const runId = buildAnnounceIdempotencyKey(`subagent-status:${runIds.join(",")}`);
+  // The status entry and its notice line dedupe on the same id, so they share one check.
+  const alreadyReported = (latest: { details?: unknown } | undefined) =>
+    isRecord(latest?.details) && latest.details.runId === runId;
   // Children are joined by "\n\n"; reserve those separators before sharing the budget.
   const budget = Math.min(
     MAX_CHILD_STATUS_CHARS,
     Math.floor((MAX_STATUS_CHARS - 2 * (shown.length - 1)) / shown.length),
   );
-  const content = (await Promise.all(shown.map((child) => formatChildStatus(child, budget)))).join(
-    "\n\n",
-  );
+  const reports = await Promise.all(shown.map((child) => formatChildStatus(child, budget)));
+  const content = reports.map((report) => report.content).join("\n\n");
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
-    appendSessionTranscriptReport(
-      {
-        ...requester,
-        sessionId: current.sessionId,
-        expectedLifecycleRevision: current.lifecycleRevision,
-      },
-      {
-        kind: "custom",
-        customTypes: [CHILD_STATUS_CUSTOM_TYPE],
-        selectReport: (latest) =>
-          isRecord(latest?.details) && latest.details.runId === runId
-            ? undefined
-            : {
-                customType: CHILD_STATUS_CUSTOM_TYPE,
-                display: false,
-                content,
-                details: { runId, childRunIds: shown.map((child) => child.runId) },
-              },
-      },
-    ),
+    appendSessionTranscriptReport(target, {
+      kind: "custom",
+      customTypes: [CHILD_STATUS_CUSTOM_TYPE],
+      selectReport: (latest) =>
+        alreadyReported(latest)
+          ? undefined
+          : {
+              customType: CHILD_STATUS_CUSTOM_TYPE,
+              display: false,
+              content,
+              details: { runId, childRunIds: shown.map((child) => child.runId) },
+            },
+    }),
   );
   if (!result.ok) {
     throw new Error(
@@ -185,7 +221,45 @@ async function appendChildStatusToRequester(batch: readonly SubagentRunRecord[])
   subagentRegistryLog.info("Subagent status appended to requester history", {
     requesterSessionKey: first.requesterSessionKey,
     runIds: shown.map((child) => child.runId),
+    ...(reason ? { deliveryError: reason } : {}),
   });
+  // A running requester turn reads the entry on its next model call. An idle requester has
+  // nothing left to wake it, so the person gets one short line; the result stays in the entry.
+  // The physical session id scopes this to this parent; raw keys like "global" are shared.
+  if (isSessionRunActive(current.sessionId)) {
+    return;
+  }
+  const noticeLabels = reports.flatMap(({ noticeLabel }) => (noticeLabel ? [noticeLabel] : []));
+  if (noticeLabels.length === 0) {
+    return;
+  }
+  const labels = noticeLabels.join(", ");
+  const one = noticeLabels.length === 1;
+  const waiting = shown.some(isSubagentPausedByYield);
+  const failoverReason = reason ? classifyFailoverReasonCore(reason) : null;
+  const plainReason = failoverReason ? PLAIN_DELIVERY_FAILURES[failoverReason] : undefined;
+  const notice = waiting
+    ? `${one ? "Task" : "Tasks"} ${labels} ${one ? "needs" : "need"} your input. ${one ? "Its message" : "Their messages"} couldn't be delivered here. Send a message to continue.`
+    : `Couldn't deliver ${one ? `the automatic follow-up from ${labels}` : `automatic follow-ups from ${noticeLabels.length} helpers`}${plainReason ? ` because ${plainReason}` : ""}. ${one ? "Its status is" : "Their statuses are"} saved for the next turn.`;
+  const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
+    appendSessionTranscriptReport(target, {
+      kind: "custom",
+      customTypes: [CHILD_STATUS_NOTICE_CUSTOM_TYPE],
+      selectReport: (latest) =>
+        alreadyReported(latest)
+          ? undefined
+          : {
+              customType: CHILD_STATUS_NOTICE_CUSTOM_TYPE,
+              display: true,
+              excludeFromContext: true,
+              content: notice,
+              details: { runId },
+            },
+    }),
+  );
+  if (!shownNotice.ok) {
+    throw new Error(`Child status notice could not be appended: ${shownNotice.error.code}`);
+  }
 }
 
 function parseAcknowledgedRecord(value: unknown): SubagentCompletionRecord {
@@ -345,7 +419,6 @@ export async function admitSubagentCompletionDelivery(params: {
 
 type CompletionMutationOptions = {
   context?: OpenClawStateWorkerContext;
-  databaseOptions?: OpenClawStateDatabaseOptions;
   assertCurrent?: () => void;
 };
 
@@ -404,12 +477,7 @@ async function mutateCompletion(
   } = {},
 ): Promise<CompletionMutationPublication> {
   const runIds = entries.map((entry) => entry.runId);
-  const context =
-    options.context ??
-    captureOpenClawStateWorkerContext({
-      path: options.databaseOptions?.database?.path ?? options.databaseOptions?.path,
-      env: options.databaseOptions?.env,
-    });
+  const context = options.context ?? captureOpenClawStateWorkerContext();
   const result = await mutateSubagentRuns(
     runIds,
     (rows) => {
@@ -529,7 +597,7 @@ export async function settleSubagentCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
 ): Promise<boolean> {
   // The history entry must commit before the row can retire its result.
-  await appendChildStatusToRequester([params.subagent]);
+  await appendChildStatusToRequester([params.subagent], getDeliveryLastError(params.subagent));
   const result = await mutateCompletion(
     [params.subagent],
     (rows) => {
@@ -667,6 +735,7 @@ export async function mutateRequesterCompletionBatch(
     // Delete cleanup may retire the last result row. Its history entry must commit first.
     await appendChildStatusToRequester(
       params.entries.map((entry) => subagentRuns.get(entry.runId) ?? entry),
+      params.operation.outcome.error,
     );
   }
   const publication = await mutateCompletion(

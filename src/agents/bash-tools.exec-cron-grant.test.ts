@@ -50,6 +50,7 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import * as cronGrant from "./bash-tools.exec-cron-grant.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
+import { createExecTool } from "./bash-tools.exec-run.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
 
 const commitExecAuthorizationMock = vi.hoisted(() =>
@@ -194,7 +195,11 @@ function seedCronJobRow() {
   return loadedJob;
 }
 
-async function mintStandingGrant(revision: string, expiresAtMs: number | null): Promise<void> {
+async function mintStandingGrant(
+  revision: string,
+  expiresAtMs: number | null,
+  env?: Record<string, string>,
+): Promise<void> {
   await insertOperatorApproval({
     approval: {
       id: "cron-approval-1",
@@ -226,7 +231,7 @@ async function mintStandingGrant(revision: string, expiresAtMs: number | null): 
       operationBinding: buildCronExecOperationBinding({
         command: grantCommand,
         cwd: workdir,
-        env: undefined,
+        env,
       }),
       expiresAtMs,
     },
@@ -237,7 +242,11 @@ async function mintStandingGrant(revision: string, expiresAtMs: number | null): 
 const readGrantUseCounts = async () =>
   (await listCronStandingGrants()).map((grant) => grant.useCount);
 
-async function prepareCronRun(mintGrant = true, expiresAtMs: number | null = null) {
+async function prepareCronRun(
+  mintGrant = true,
+  expiresAtMs: number | null = null,
+  env?: Record<string, string>,
+) {
   const job = seedCronJobRow();
   const revision = resolveCronJobConfigRevision(job);
   const receipt = claimCronRunReceiptForTest(CRON_STORE_KEY, job, Date.now());
@@ -272,7 +281,7 @@ async function prepareCronRun(mintGrant = true, expiresAtMs: number | null = nul
     controller.signal,
   );
   if (mintGrant) {
-    await mintStandingGrant(revision, expiresAtMs);
+    await mintStandingGrant(revision, expiresAtMs, env);
   }
   unregisterCronSource = registerCronRunExecSource("cron-run-1", {
     agentId: "main",
@@ -389,6 +398,69 @@ it("executes a cron occurrence via a standing grant without prompting", async ()
   expect(JSON.stringify(security.events)).toContain("standing-grant");
   expect(await readGrantUseCounts()).toEqual([1]);
 });
+
+it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
+  "uses a %s standing grant through the exec tool without prompting",
+  async (binding) => {
+    const scratch = path.join(workdir, ".openclaw", "tmp");
+    const requestedEnv =
+      binding === "11.10 explicit env"
+        ? { TMPDIR: path.join(workdir, "requested-tmp"), CUSTOM: "approved" }
+        : undefined;
+    await prepareCronRun(
+      true,
+      null,
+      binding === "pre-scratch"
+        ? undefined
+        : { TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...requestedEnv },
+    );
+    const [originalGrant] = await listCronStandingGrants();
+    const tool = createExecTool({
+      agentId: "main",
+      runId: "cron-run-1",
+      cwd: workdir,
+      host: "gateway",
+      security: "allowlist",
+      ask: "on-miss",
+      notifyOnExit: false,
+    });
+    const result = await tool.execute(
+      "cron-scratch",
+      { command: grantCommand, env: requestedEnv, awaitResults: true },
+      controller.signal,
+    );
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(readNativeEffects()).toBe("cron-native-launch");
+    expect(await listCronStandingGrants()).toEqual([
+      expect.objectContaining({
+        grantId: originalGrant!.grantId,
+        operationBinding: originalGrant!.operationBinding,
+        useCount: 1,
+      }),
+    ]);
+
+    await tool.execute(
+      "cron-changed-env",
+      { command: grantCommand, env: { ...requestedEnv, CUSTOM: "changed" }, awaitResults: true },
+      controller.signal,
+    );
+    expect(callGatewayToolMock).toHaveBeenCalled();
+    expect(readNativeEffects()).toBe("cron-native-launch");
+    expect(await readGrantUseCounts()).toEqual([1]);
+
+    callGatewayToolMock.mockClear();
+    await revokeCronStandingGrant({ grantId: originalGrant!.grantId, revokedBy: "operator" });
+    await tool.execute(
+      "cron-revoked",
+      { command: grantCommand, env: requestedEnv, awaitResults: true },
+      controller.signal,
+    );
+    expect(callGatewayToolMock).toHaveBeenCalled();
+    expect(readNativeEffects()).toBe("cron-native-launch");
+    expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
 
 it.each(["revoked grant", "finished receipt", "replacement receipt"] as const)(
   "prevents native I/O after consult with a %s",
@@ -528,7 +600,7 @@ it("denies native execution when a committed grant expires before its consume re
     releaseReply.resolve();
     await expectNativeDenied(execution, "standing grant no longer valid (expired)");
     await expect(execution).rejects.toMatchObject({
-      result: { content: [{ type: "text" }] },
+      result: { content: [{ type: "text" }], details: { code: "SYSTEM_RUN_DENIED" } },
     });
     expect(approved()).toEqual([]);
     await expectNoNativeEffects(1);
@@ -564,6 +636,96 @@ it("refuses policy tightening until a consumed remote launch acknowledges initia
   }
 });
 
+it("reports expiry on first consume without counting a use or allowing launch", async () => {
+  const expiresAtMs = 4_000_000_000_000;
+  await prepareCronRun(true, expiresAtMs);
+  const result = await runCron();
+  expectApproved(result);
+
+  const store = await import("../gateway/operator-approval-store.js");
+  const consume = store.consumeCronStandingGrant;
+  // Set the real store's clock for this consume only; the host clock is still before expiry.
+  const firstConsume = vi
+    .spyOn(store, "consumeCronStandingGrant")
+    .mockImplementationOnce((context, input, assertCurrent) =>
+      consume(context, { ...input, nowMs: expiresAtMs }, assertCurrent),
+    );
+  try {
+    expect(await result.revalidateBeforeExecution?.()).toMatchObject({
+      details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      content: [
+        { type: "text", text: expect.stringContaining("standing grant no longer valid (expired)") },
+      ],
+    });
+  } finally {
+    firstConsume.mockRestore();
+  }
+  const launch = vi.fn();
+  expect(() => result.initiateSpawn?.(launch)).toThrow();
+  expect(launch).not.toHaveBeenCalled();
+  expect(await readGrantUseCounts()).toEqual([0]);
+});
+
+it("reports expiry when the grant owner receives a committed use at its expiry time", async () => {
+  const expiresAtMs = 4_000_000_000_000;
+  await prepareCronRun(true, expiresAtMs);
+  const result = await runCron();
+  const clock = vi.spyOn(Date, "now");
+  const observe = workerAdmission.observeSqliteWorkerCommittedFacts;
+  const publication = vi
+    .spyOn(workerAdmission, "observeSqliteWorkerCommittedFacts")
+    .mockImplementation((admission, observer) =>
+      observe(admission, (receipt) => {
+        observer(receipt);
+        // The store committed while valid; let the owner receive its real reply at expiry.
+        clock.mockReturnValue(expiresAtMs);
+      }),
+    );
+  try {
+    expect(await result.revalidateBeforeExecution?.()).toMatchObject({
+      details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      content: [
+        { type: "text", text: expect.stringContaining("standing grant no longer valid (expired)") },
+      ],
+    });
+  } finally {
+    publication.mockRestore();
+    clock.mockRestore();
+  }
+  const launch = vi.fn();
+  expect(() => result.initiateSpawn?.(launch)).toThrow();
+  expect(launch).not.toHaveBeenCalled();
+  expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+  expect(await readGrantUseCounts()).toEqual([1]);
+});
+
+it("reports expiry when retrying preflight with an already counted grant", async () => {
+  const expiresAtMs = 4_000_000_000_000;
+  await prepareCronRun(true, expiresAtMs);
+  const result = await runCron();
+  await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+  expect(await readGrantUseCounts()).toEqual([1]);
+  result.releaseSpawn?.("retry");
+
+  const clock = vi.spyOn(Date, "now").mockReturnValue(expiresAtMs);
+  try {
+    expect(await result.revalidateBeforeExecution?.()).toMatchObject({
+      details: { status: "failed", code: "SYSTEM_RUN_DENIED" },
+      content: [
+        { type: "text", text: expect.stringContaining("standing grant no longer valid (expired)") },
+      ],
+    });
+  } finally {
+    clock.mockRestore();
+  }
+
+  const launch = vi.fn();
+  expect(() => result.initiateSpawn?.(launch)).toThrow();
+  expect(launch).not.toHaveBeenCalled();
+  expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+  expect(await readGrantUseCounts()).toEqual([1]);
+});
+
 it("never launches or reconsumes after an unknown committed-use publication", async () => {
   await prepareCronRun();
   const result = await runCron();
@@ -577,7 +739,9 @@ it("never launches or reconsumes after an unknown committed-use publication", as
       }),
     );
   try {
-    expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+    const denied = await result.revalidateBeforeExecution?.();
+    expect(denied?.details.status).toBe("failed");
+    expect(denied?.details).not.toHaveProperty("code");
   } finally {
     publication.mockRestore();
   }

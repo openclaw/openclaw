@@ -5,11 +5,18 @@ const noopAuth = async () => ({ profiles: [] });
 export function createGoogleProvider(): ProviderPlugin {
   return {
     id: "google",
-    label: "Gemini API key",
+    label: "Google",
     docsPath: "/providers/models",
     hookAliases: ["google-antigravity", "google-vertex", "google-interactions"],
     envVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     auth: [
+      {
+        id: "oauth",
+        kind: "oauth",
+        label: "Sign in with Google (AI Ultra)",
+        hint: "Use your Google AI Ultra plan",
+        run: noopAuth,
+      },
       {
         id: "api-key",
         kind: "api_key",
@@ -21,7 +28,7 @@ export function createGoogleProvider(): ProviderPlugin {
           choiceLabel: "Gemini API key",
           groupId: "google",
           groupLabel: "Google",
-          groupHint: "Supported API-key setup",
+          groupHint: "Sign in with Google to use Gemini models",
         },
       },
     ],

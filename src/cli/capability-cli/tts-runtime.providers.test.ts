@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 // mock-isolation: Supply command config without reading operator files or publishing runtime state.
 vi.mock("../../config/config.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => mocks.config,
+  getRuntimeConfigSnapshot: () => null,
   getRuntimeConfigSourceSnapshot: () => null,
   setRuntimeConfigSnapshot: vi.fn(),
 }));

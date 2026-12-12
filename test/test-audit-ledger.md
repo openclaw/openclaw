@@ -11,6 +11,8 @@ Completed work and retained checkouts are separate.
 
 Recent completed work and pending candidates. d / c = declarations / expanded cases.
 
+Transcript scroll restoration / [192915](https://github.com/openclaw/openclaw/pull/192915). With the renderer and six production readers using a renamed row key, the old assertion passed without finding an anchor. The corrected assertion failed on the missing key and passed with the original product restored. On `81e25da7`, the browser file passed 11 of 12 cases. After [208397](https://github.com/openclaw/openclaw/pull/208397) gave the split-pane fixture Details content, all 12 cases passed on `066599c2`.
+
 Audio proxy fixture / [192794](https://github.com/openclaw/openclaw/pull/192794). Each loopback server registers cleanup before the next setup step. Injecting the same filesystem failure left both original sockets listening and both repaired sockets closed. The routing case and its four assertions remain.
 
 Tailscale sudo fixture / `c6f4684384b5`: D2 unused support lines; no test cases or production changes. Its `route-error` mode lost its only caller in [166484](https://github.com/openclaw/openclaw/pull/166484). Password/conflict diagnostics, authenticated recovery and worker cleanup remain. Boat baseline/candidate: 38/38 across three suites; making the retired branch throw leaves all 33 direct-consumer cases passing. Independent preservation review passed; broad scan results belong to the PR. The remaining 22 top-level fixtures and first 24 nested files were inspected or reconciled against unchanged prior proof, non-additively; all files remain, with the historical SOUL preimage retained pending provenance. No runtime savings claimed.

@@ -5,6 +5,7 @@ import type { Static } from "typebox";
 import type { ChatAppContextAttachment } from "../../../packages/gateway-protocol/src/chat-app-context.js";
 import {
   GATEWAY_CLIENT_CAPS,
+  isControlUiClient,
   isNativeAppUiClient,
   hasGatewayClientCap,
   type GatewayClientInfo,
@@ -18,6 +19,8 @@ import type {
   ChatSendParamsSchema,
   QueueMode,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+import { isKnowledgeScribeScope } from "../../agents/knowledge-scribe-scope.js";
 import { isAbortRequestText } from "../../auto-reply/reply/abort-primitives.js";
 import { isBtwRequestText } from "../../auto-reply/reply/btw-command.js";
 import {
@@ -25,8 +28,8 @@ import {
   formatChatWorkContext,
   type AttachedChatWorkContext,
 } from "../../chat/work-context.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
 import { captureSessionWorkTarget } from "../../config/sessions/session-work-start.js";
+import type { OpenClawConfig } from "../../config/types.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
@@ -45,7 +48,7 @@ import {
 } from "../../utils/message-channel.js";
 import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
-import { hasGatewayAdminScope } from "../operator-scopes.js";
+import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
@@ -55,7 +58,7 @@ import {
   type ChatSendExplicitOrigin,
 } from "./chat-origin-routing.js";
 import { resolveControlUiReconnectResumeParams } from "./chat-server-timing.js";
-import { fingerprintSessionGoalRequest } from "./session-goal-request.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 // TypeBox validates these string enums narrowly but infers them as string.
@@ -67,12 +70,28 @@ type ChatSendRequestParams = Omit<
   systemInputProvenance?: InputProvenance;
 };
 
+export function isChatSendTextCommand(
+  request: Pick<
+    NormalizedChatSendRequest,
+    "inboundMessage" | "suppressCommandInterpretation" | "participating"
+  >,
+) {
+  return (
+    !request.suppressCommandInterpretation &&
+    !request.participating &&
+    request.inboundMessage.trim().startsWith("/")
+  );
+}
+
 export type NormalizedChatSendRequest = {
   activeSteer?: { runId: string; profileId: string };
   participating?: true;
   normalizeThinkingLevelOverride?: boolean;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
-  goalOperation?: SessionGoalOperation & { action: "start" | "resume" };
+  goalStart?: Pick<SessionGoal, "objective"> & {
+    expectedCompletedGoal?: Pick<SessionGoal, "id" | "updatedAt">;
+  };
+  goalContinuation?: true;
   chatSendReceivedAtMs: number;
   clientInfo?: GatewayClientInfo;
   supportsTaskSuggestions: boolean;
@@ -83,6 +102,8 @@ export type NormalizedChatSendRequest = {
   systemInputProvenance?: InputProvenance;
   systemProvenanceReceipt?: string;
   suppressCommandInterpretation: boolean;
+  /** True when p.widgetPrompt claimed agent-authored widget provenance. */
+  widgetPrompt?: true;
   toolBindings?: Readonly<Record<string, unknown>>;
   stopCommand: boolean;
   turnKind: "btw" | "main";
@@ -119,7 +140,7 @@ export function applyChatSendParticipation(
 ): NormalizeChatSendRequestResult {
   const { p } = request;
   if (
-    request.goalOperation ||
+    request.goalContinuation ||
     p.intent ||
     request.providerReviewAcknowledgment ||
     p.deliver === true ||
@@ -152,8 +173,12 @@ export function normalizeChatSendRequest(params: {
   params: Record<string, unknown>;
   client: GatewayRequestHandlerOptions["client"];
   trustedSystemInput?: boolean;
+  talkSettings?: Pick<
+    NonNullable<OpenClawConfig["talk"]>,
+    "consultThinkingLevel" | "consultFastMode"
+  >;
   activeSteer?: { runId: string; profileId: string };
-  goalResume?: SessionGoalOperation & { action: "resume" };
+  goalContinuation?: true;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
 }): NormalizeChatSendRequestResult | Promise<NormalizeChatSendRequestResult> {
   const chatSendReceivedAtMs = performance.now();
@@ -193,6 +218,7 @@ export function normalizeChatSendRequest(params: {
       p.systemInputProvenance ||
       p.systemProvenanceReceipt ||
       p.suppressCommandInterpretation !== undefined ||
+      p.useTalkSettings ||
       p.thinking !== undefined ||
       p.fastMode !== undefined ||
       p.timeoutMs !== undefined)
@@ -200,6 +226,12 @@ export function normalizeChatSendRequest(params: {
     return reject("Provider continuation no longer matches the reviewed input.");
   }
   const suppressCommandInterpretation = p.suppressCommandInterpretation === true;
+  // Agent-authored widget prompts are conversational text with the operator's
+  // click as their only human gesture; they can never become commands or
+  // directives, whatever the client-side filter allowed through. The claim is
+  // one-way: it only removes command privilege, so any authenticated client
+  // may set it and no scope gate is needed.
+  const widgetPromptSuppression = p.widgetPrompt === true;
   const explicitOriginResult = normalizeExplicitChatSendOrigin({
     originatingChannel: p.originatingChannel,
     originatingTo: p.originatingTo,
@@ -209,20 +241,30 @@ export function normalizeChatSendRequest(params: {
   if (!explicitOriginResult.ok) {
     return explicitOriginResult;
   }
-  if (
-    (p.systemInputProvenance ||
-      p.systemProvenanceReceipt ||
-      (suppressCommandInterpretation &&
-        recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true) ||
-      explicitOriginResult.value) &&
-    !params.trustedSystemInput &&
-    !hasGatewayAdminScope(params.client)
-  ) {
-    return reject(
-      p.systemInputProvenance || p.systemProvenanceReceipt || suppressCommandInterpretation
-        ? "system provenance fields require admin scope"
-        : "originating route fields require admin scope",
+  if (p.systemInputProvenance || p.systemProvenanceReceipt || explicitOriginResult.value) {
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      params.trustedSystemInput,
+      p.systemInputProvenance || p.systemProvenanceReceipt
+        ? "system provenance"
+        : "originating route",
     );
+    if (error) {
+      return reject(error);
+    }
+  }
+  if (
+    suppressCommandInterpretation &&
+    recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true
+  ) {
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      params.trustedSystemInput,
+      "system provenance",
+    );
+    if (error) {
+      return reject(error);
+    }
   }
 
   const sanitizedMessageResult = sanitizeChatSendMessageInput(p.message);
@@ -238,6 +280,7 @@ export function normalizeChatSendRequest(params: {
       p.systemInputProvenance !== undefined ||
       p.systemProvenanceReceipt !== undefined ||
       p.suppressCommandInterpretation !== undefined ||
+      p.widgetPrompt !== undefined ||
       sanitizedMessageResult.message !== p.message.normalize("NFC"))
   ) {
     return reject(
@@ -252,6 +295,7 @@ export function normalizeChatSendRequest(params: {
       p.thinking !== undefined ||
       p.fastMode !== undefined ||
       p.fastAutoOnSeconds !== undefined ||
+      p.useTalkSettings ||
       p.timeoutMs !== undefined)
   ) {
     // Recovery reads the persisted input and session settings, not transient run overrides.
@@ -264,15 +308,16 @@ export function normalizeChatSendRequest(params: {
     return systemReceiptResult;
   }
 
-  const hasGoalOperation = params.goalResume !== undefined || p.intent !== undefined;
+  const hasGoalOperation = params.goalContinuation === true || p.intent !== undefined;
   const commandInterpretationSuppressed =
     suppressCommandInterpretation ||
+    widgetPromptSuppression ||
     hasGoalOperation ||
     providerReview !== undefined ||
     params.activeSteer !== undefined;
   // This text comes from the current provider review, not a browser-supplied command.
   const inboundMessage = p.intent || providerReview ? p.message : sanitizedMessageResult.message;
-  const systemInputProvenance = params.goalResume
+  const systemInputProvenance = params.goalContinuation
     ? { kind: "internal_system" as const, sourceTool: "session_goal_resume" }
     : normalizeInputProvenance(p.systemInputProvenance);
   if (!params.trustedSystemInput && isProgressCardRefreshInputProvenance(systemInputProvenance)) {
@@ -280,7 +325,21 @@ export function normalizeChatSendRequest(params: {
   }
   const systemProvenanceReceipt = systemReceiptResult.receipt;
   const stopCommand = !commandInterpretationSuppressed && isAbortRequestText(inboundMessage);
-  if (p.toolBindings) {
+  if (p.toolBindings && Object.hasOwn(p.toolBindings, "knowledge_scribe")) {
+    // The Scribes page starts a one-time run as its operator. No other bindings or
+    // delegated caller may use this path, including a paired browser copilot.
+    const scribe = p.toolBindings.knowledge_scribe;
+    if (
+      !client ||
+      client.connect.role !== "operator" ||
+      !isControlUiClient(clientInfo) ||
+      isSyntheticGatewayCaller(client) ||
+      Object.keys(p.toolBindings).length !== 1 ||
+      !isKnowledgeScribeScope(scribe)
+    ) {
+      return reject("Start this Knowledge Scribe from the Scribes page.");
+    }
+  } else if (p.toolBindings) {
     if (
       !client ||
       !isBrowserCopilotClient(clientInfo) ||
@@ -338,6 +397,9 @@ export function normalizeChatSendRequest(params: {
       "Human mentions require a signed-in chat in the OpenClaw app. Remove the selected mentions to use this mode.",
     );
   }
+  const talkSettings = ordinaryChat && p.useTalkSettings ? params.talkSettings : undefined;
+  const thinking = p.thinking ?? talkSettings?.consultThinkingLevel;
+  const fastMode = p.fastMode ?? talkSettings?.consultFastMode;
   if (p.appContext && !ordinaryChat) {
     return reject("App context is only supported for ordinary chat messages.");
   }
@@ -360,7 +422,11 @@ export function normalizeChatSendRequest(params: {
       ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
       : []),
     p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
+    ...(p.toolBindings?.knowledge_scribe
+      ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
+      : []),
     ...(workContext ? [workContext.snapshot] : []),
+    ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
     ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
     ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
     ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
@@ -371,20 +437,37 @@ export function normalizeChatSendRequest(params: {
     chatSendReceivedAtMs,
     clientInfo,
     supportsTaskSuggestions,
-    p,
+    p: {
+      ...p,
+      ...(thinking !== undefined ? { thinking } : {}),
+      ...(fastMode !== undefined ? { fastMode } : {}),
+    },
     targetPrecondition,
     ...(params.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: params.providerReviewAcknowledgment }
       : {}),
-    ...(params.goalResume ? { goalOperation: params.goalResume } : {}),
+    ...(params.goalContinuation ? { goalContinuation: true } : {}),
+    ...(p.intent && !params.goalContinuation
+      ? {
+          goalStart: {
+            objective: p.message,
+            ...(p.intent.expectedCompletedGoal
+              ? { expectedCompletedGoal: p.intent.expectedCompletedGoal }
+              : {}),
+          },
+        }
+      : {}),
     explicitOrigin: explicitOriginResult.value,
     inboundMessage: modelMessage,
     ...(workContext ? { workContext } : {}),
     ...(p.appContext ? { appContext: p.appContext } : {}),
     systemInputProvenance,
-    normalizeThinkingLevelOverride: shouldNormalizeTalkThinking({ p, systemInputProvenance }),
+    normalizeThinkingLevelOverride:
+      (p.thinking === undefined && talkSettings?.consultThinkingLevel !== undefined) ||
+      shouldNormalizeTalkThinking({ p, systemInputProvenance }),
     systemProvenanceReceipt,
     suppressCommandInterpretation: commandInterpretationSuppressed,
+    ...(widgetPromptSuppression ? { widgetPrompt: true } : {}),
     toolBindings: p.toolBindings,
     stopCommand,
     turnKind,
@@ -415,20 +498,6 @@ export function normalizeChatSendRequest(params: {
     const request: NormalizedChatSendRequest = key
       ? { ...value, requestIdentity: createHmac("sha256", key).update(requestInput).digest("hex") }
       : value;
-    if (p.intent && !params.goalResume) {
-      const goalStart = {
-        action: "start" as const,
-        operationId: p.idempotencyKey,
-        issuedAtMs: p.intent.issuedAtMs,
-        objective: p.message,
-      };
-      return fingerprintSessionGoalRequest([p, hasGatewayAdminScope(client)]).then(
-        (requestFingerprint) => ({
-          ok: true,
-          value: { ...request, goalOperation: { ...goalStart, requestFingerprint } },
-        }),
-      );
-    }
     return { ok: true as const, value: request };
   });
 }

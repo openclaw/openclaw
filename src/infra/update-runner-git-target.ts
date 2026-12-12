@@ -331,7 +331,6 @@ export async function prepareGitMutation(params: {
 export async function selectGitInspectionTarget(
   params: Parameters<typeof runGitCandidatePreflight>[0] & {
     channel: UpdateChannel;
-    beforeCandidate: (revision: string) => Promise<void>;
   },
 ) {
   const tag =
@@ -373,9 +372,74 @@ async function resolveChannelTag(
   return selectChannelTag(tags, channel);
 }
 
+export function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
+  const direct = new Map<string, string>();
+  const peeled = new Map<string, string>();
+  for (const line of stdout.split("\n")) {
+    const [sha = "", ref = "", extra] = line.trim().split(/\s+/u);
+    if (extra || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
+      if (line.trim()) {
+        return null;
+      }
+      continue;
+    }
+    const match = /^refs\/tags\/(v.+?)(\^\{\})?$/u.exec(ref);
+    if (!match) {
+      return null;
+    }
+    (match[2] ? peeled : direct).set(match[1]!, sha);
+  }
+  return new Map([...direct, ...peeled]);
+}
+
+export async function readGitReleaseSource(
+  step: ReturnType<typeof createGitStepFactory>,
+  tag?: string,
+) {
+  const listed = await runStep(step("git-remote", "remote"));
+  if (isFailedUpdateStep(listed)) {
+    return null;
+  }
+  const tracked = await runGitConfigReadStep(
+    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
+  );
+  if (isFailedUpdateStep(tracked)) {
+    return null;
+  }
+  const remotes = normalizeStringEntries((listed.stdoutTail ?? "").split("\n"));
+  const preferred = tracked.stdoutTail?.trim();
+  const remote =
+    preferred && remotes.includes(preferred)
+      ? preferred
+      : remotes.includes("origin")
+        ? "origin"
+        : remotes.length === 1
+          ? remotes[0]
+          : undefined;
+  if (!tag || !remote) {
+    return { remotes, remote };
+  }
+  const ref = `refs/tags/${tag}`;
+  const advertised = await runStep(
+    step(
+      "git-resolve-target",
+      "ls-remote",
+      "--exit-code",
+      "--tags",
+      "--",
+      remote,
+      ref,
+      `${ref}^{}`,
+    ),
+  );
+  const revision = readRemoteTagRevisions(advertised.stdoutTail ?? "")?.get(tag);
+  return !isFailedUpdateStep(advertised) && revision ? { remotes, remote, revision } : null;
+}
+
 export async function fetchGitUpdateTarget(params: {
   root: string;
   channel: UpdateChannel;
+  releaseTag?: string;
   devTarget?: DevUpdateTarget;
   name: string;
   step: (name: string, argv: string[], cwd: string) => RunStepOptions;
@@ -385,6 +449,7 @@ export async function fetchGitUpdateTarget(params: {
   ok: boolean;
   refreshedRemotes: string[];
   releaseRemote?: string;
+  releaseRevision?: string;
   reason?: "tracked-upstream-invalid";
   devSource?: GitFetchTarget & { revision?: string };
 }> {
@@ -432,18 +497,11 @@ export async function fetchGitUpdateTarget(params: {
       return result(cachedTarget.available);
     }
   }
-  const remote = await runStep(step("git-remote", "remote"));
-  if (remote.exitCode !== 0) {
+  const source = await readGitReleaseSource(step, params.releaseTag);
+  if (!source) {
     return result(false);
   }
-  const remotes = normalizeStringEntries((remote.stdoutTail ?? "").split("\n"));
-  const tracked = await runGitConfigReadStep(
-    step("git-config-update-upstream", "config", "--get", `branch.${DEV_BRANCH}.remote`),
-  );
-  if (isFailedUpdateStep(tracked)) {
-    return result(false);
-  }
-  const trackedRemote = (tracked.stdoutTail ?? "").trim();
+  const { remotes, remote: tagRemote } = source;
   const targetRef = devTarget?.mode === "tracked" ? devTarget.upstreamRef : devTarget?.ref;
   const remoteRef =
     devTarget?.mode === "tracked" ||
@@ -456,16 +514,6 @@ export async function fetchGitUpdateTarget(params: {
         .toSorted((left, right) => right.length - left.length)
         .find((candidate) => remoteRef.startsWith(`${candidate}/`))
     : undefined;
-  // Detached release checkouts retain tracking config; a fork's origin can be tag-less.
-  // Otherwise prefer origin, then the sole remote; multiple remotes need explicit tracking.
-  const tagRemote =
-    trackedRemote && remotes.includes(trackedRemote)
-      ? trackedRemote
-      : remotes.includes("origin")
-        ? "origin"
-        : remotes.length === 1
-          ? remotes[0]
-          : undefined;
   const readGit = async (...args: string[]) => {
     const options = step("git-config-update-upstream", ...args);
     const probe = await (args[0] === "config" ? runGitConfigReadStep(options) : runStep(options));
@@ -570,22 +618,30 @@ export async function fetchGitUpdateTarget(params: {
     });
     return result(false);
   }
-  // Only the release authority may replace shared tag refs. Disable pruning
-  // even when Git config enables it, so operator-only tags survive.
-  const tags = await runStep(
-    work(
-      "git-fetch-tags",
-      "fetch",
-      "--no-tags",
-      "--no-prune",
-      "--no-prune-tags",
+  let tagArgs = [tagRemote, "+refs/tags/*:refs/tags/*"];
+  if (params.releaseTag) {
+    const ref = `refs/tags/${params.releaseTag}`;
+    const localTag = await readGit("tag", "--list", params.releaseTag);
+    if (localTag === null) {
+      return result(false);
+    }
+    tagArgs = [
+      "--no-write-fetch-head",
+      "--no-recurse-submodules",
+      "--refmap=",
+      ...(localTag ? [] : ["--update-shallow"]),
+      "--",
       tagRemote,
-      "+refs/tags/*:refs/tags/*",
-    ),
+      localTag ? ref : `${ref}:${ref}`,
+    ];
+  }
+  const tags = await runStep(
+    work("git-fetch-tags", "fetch", "--no-tags", "--no-prune", "--no-prune-tags", ...tagArgs),
   );
   return {
     ...result(tags.exitCode === 0 && !isFailedUpdateStep(tags)),
     releaseRemote: tagRemote,
+    releaseRevision: source.revision,
   };
 }
 
@@ -675,16 +731,7 @@ export async function readPreferredGitChannelTarget(params: {
       if (advertised.code !== 0) {
         return undefined;
       }
-      const refs = new Map(
-        advertised.stdout
-          .trim()
-          .split("\n")
-          .map((line) => {
-            const [oid, name] = line.split("\t");
-            return [name, oid];
-          }),
-      );
-      return (refs.get(`${ref}^{}`) ?? refs.get(ref)) === sha
+      return readRemoteTagRevisions(advertised.stdout)?.get(tag) === sha
         ? { channel: params.channel, tag, sha }
         : undefined;
     },

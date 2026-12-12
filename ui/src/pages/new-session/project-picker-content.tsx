@@ -25,11 +25,10 @@ import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
-import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { findBrowsableDeviceFolderHost } from "./device-placement.ts";
 import type { BrowserProjectRegistration } from "./draft-place-browser.ts";
-import { isAbsolutePath, parentFolderDisplayName } from "./path.ts";
+import { isAbsolutePath, isKnownWorkspacePath, parentFolderDisplayName } from "./path.ts";
 import { PickerNavigation, pickerOptionRef } from "./picker-navigation.ts";
 import { createPickerScrollRef, PickerSkeleton } from "./picker.tsx";
 import { PlaceBrowser } from "./place-browser.tsx";
@@ -165,13 +164,13 @@ export function ProjectPickerContent(props: ProjectChipProps) {
       );
     const projectAddAvailable =
       !props.nativeTerminal &&
-      // Remote and pasted repositories open through projectGitUrl; the Gateway
-      // keeps that write-scoped so restricted roles cannot use its GitHub identity.
-      readSessionMethodAccess(props.params.context?.gateway.snapshot, {
-        method: "sessions.create",
-        params: { projectGitUrl: "" },
-        sessionScope: true,
-      }).allowed;
+      // Pasted repositories clone through projectGitUrl with the Gateway's GitHub
+      // identity; restricted roles open only registered projects, listed above.
+      canCallGatewayMethod(
+        props.params.context?.gateway.snapshot,
+        "sessions.create",
+        "operator.write",
+      );
     return {
       folder,
       workspace,
@@ -267,10 +266,14 @@ export function ProjectPickerContent(props: ProjectChipProps) {
       }
     }
   };
+  // Retired catalogs clear immediately; remote search receipts don't change local matches.
+  const acceptedProjects = createMemo(() =>
+    !props.nativeTerminal && projectsReady() ? projects() : undefined,
+  );
+  const localQuery = createMemo(() => foldSearchCase(view().query).normalize("NFC"));
   const localProjects = createMemo(() => {
-    // Retired catalogs clear immediately; a live refresh keeps local filtering responsive.
-    const accepted = !props.nativeTerminal && projectsReady() ? projects() : [];
-    const query = foldSearchCase(view().query).normalize("NFC");
+    const accepted = acceptedProjects() ?? [];
+    const query = localQuery();
     // Search only the display name and the identity projected by the Gateway, never origins or paths.
     return query
       ? accepted.filter((project) =>
@@ -281,6 +284,12 @@ export function ProjectPickerContent(props: ProjectChipProps) {
         )
       : accepted;
   });
+  const checkoutSuffixes = createMemo(() =>
+    disambiguate(localProjects(), (p) => JSON.stringify([p.displayName, p.repositoryIdentity]), [
+      (p) => p.repoRoot,
+      (p) => p.id,
+    ]),
+  );
   const projectSearchRead = createMemo(() => props.params.place.browser.projectSearchRead);
   const projectSearchResult = createMemo(() => {
     const read = projectSearchRead();
@@ -325,8 +334,16 @@ export function ProjectPickerContent(props: ProjectChipProps) {
           !props.params.submitting &&
           !props.params.pendingPlacement
         ) {
-          props.params.place.browser.selectGatewayBrowser(
-            props.params.place.folder.trim() || view().workspace,
+          const place = props.params.place;
+          const projectRoot =
+            !props.nativeTerminal && !place.remotePlacement
+              ? place.browser.selectedProject()?.repoRoot
+              : undefined;
+          place.browser.selectGatewayBrowser(
+            projectRoot &&
+              (place.isAdmin() || isKnownWorkspacePath(place.knownWorkspaceRoots(), projectRoot))
+              ? projectRoot
+              : place.folder.trim() || view().workspace,
           );
         }
       }}
@@ -559,7 +576,12 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                     </Show>
                   }
                 >
-                  {(project) => {
+                  {(project, index) => {
+                    const subtitle = () => {
+                      const identity = project().repositoryIdentity;
+                      const suffix = checkoutSuffixes()[index()];
+                      return identity && suffix ? `${identity} · ${suffix}` : (identity ?? suffix);
+                    };
                     const icon = (
                       <ProjectRowIcon context={props.params.context} projectId={project().id} />
                     );
@@ -569,9 +591,9 @@ export function ProjectPickerContent(props: ProjectChipProps) {
                           value: `project:${project().id}`,
                           label: project().displayName,
                           icon,
-                          sub: project().repositoryIdentity,
+                          sub: subtitle(),
                           checked: props.params.place.browser.projectId === project().id,
-                          title: project().repositoryIdentity ?? project().repoRoot,
+                          title: subtitle() ?? project().repoRoot,
                           onSelect: () => props.params.place.selectProjectId(project().id),
                         }}
                         submitting={props.params.submitting}

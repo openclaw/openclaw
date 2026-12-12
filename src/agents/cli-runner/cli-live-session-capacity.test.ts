@@ -101,6 +101,7 @@ async function presentFailure(error: unknown, controlUi: boolean) {
       },
     } as unknown as AgentTurnParams,
     error,
+    toolExecutionStarted: false,
     runtimeConfig: {},
     runId: "run",
     state: {
@@ -109,6 +110,8 @@ async function presentFailure(error: unknown, controlUi: boolean) {
       turnStartedAtMs: Date.now(),
     } as never,
     liveModelSwitchRetries: 0,
+    threadBusyRetry: { attempts: 0 },
+    nativeWorkStarted: false,
     shouldSurfaceToControlUi: controlUi,
     timing: { logIfSlow: () => {} } as never,
     resolveVisibleReplyDelivery: async () => false,

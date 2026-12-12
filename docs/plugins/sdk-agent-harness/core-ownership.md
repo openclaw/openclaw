@@ -192,7 +192,7 @@ permission to remove a required sandbox or other configured restrictions.
 
 Set `conversationToolPolicySupport: "exact"` only when `runAttempt` enforces every
 explicit OpenClaw tool-policy layer across native and built-in tools, OpenClaw
-tools, requester and configured MCP servers, apps, delegation, and resumed
+tools, requester, configured and plugin bundle MCP servers, apps, delegation, and resumed
 threads. Core passes `params.pluginHarnessToolPolicyRestricted` as the prepared
 decision that the native surface must be isolated.
 
@@ -294,6 +294,14 @@ Include `modelRef: { provider, model }` only when both values are known from tha
 same binding. Do not infer a missing value from outer configuration, credentials,
 or usage. Host-auth ownership requires this tuple before credential preparation;
 native-auth pending branches may omit it until their native owner selects a model.
+
+Declare `promptProjection: "captures"` only when the harness calls
+`userTurnTranscriptRecorder.captureModelPromptProjection(text, assertCurrent)` before
+every provider dispatch of the user turn, then `markSentToProvider()`. After such a
+dispatch, a later capture on the same turn is an error, so a fallback candidate can
+never store different model-facing text. Omit the field (default `"external"`) when the
+native runtime builds its own prompt: a later fallback then keeps the stored transcript
+text for a turn this harness sent without a projection.
 
 Declare `nativeModelPolicySupport: "exact"` only when the harness binds the actual
 native selection before every inference dispatch, including after resume. Use
@@ -491,6 +499,13 @@ When auth preparation yields multiple retry routes, one harness must support
 all of them before dispatch. Implicit selection uses OpenClaw if no plugin can
 own the full set; an explicit or persisted plugin selection blocks execution unless
 the plugin declares the lossless OpenClaw fallback.
+
+### Compact skill catalogs
+
+`compactCatalogForSkillRead` from `openclaw/plugin-sdk/agent-harness-runtime`
+keeps skill descriptions when you call it with just the catalog. Pass `false`
+as the second argument to show only skill names and any location notes, for
+example when the harness also offers `skills_search`.
 
 ### Per-turn temporal context
 

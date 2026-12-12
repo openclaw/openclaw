@@ -27,6 +27,13 @@ describe("manifest model projection", () => {
     ],
   };
 
+  it("rejects a raw manifest row with no runtime input", () => {
+    const models = [{ ...catalog.models[0], input: ["document"] }];
+    expect(() =>
+      buildManifestModelProviderConfig({ providerId, catalog: { ...catalog, models } }),
+    ).toThrow("unsupported runtime input document");
+  });
+
   it.each([
     ["raw manifest", () => buildManifestModelProviderConfig({ providerId, catalog }).models],
     [

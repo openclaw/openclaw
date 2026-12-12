@@ -94,9 +94,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
 
   protected createConfiguredEmbeddingProvider(
     request = resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
+    createProvider = this.createProvider,
   ) {
     return createEmbeddingProvider({
-      createProvider: this.createProvider,
+      createProvider,
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
       ...(this.acquireLocalService ? { acquireLocalService: this.acquireLocalService } : {}),
@@ -407,6 +408,15 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         this.clearFullReindexRetryBackoff();
       }
     } catch (err) {
+      const changed = syncProvider?.weightsChanged;
+      if (
+        changed?.aborted &&
+        err === changed.reason &&
+        params?.reason !== "cli" &&
+        !params?.force
+      ) {
+        return MEMORY_SYNC_DEFERRED;
+      }
       if (!syncingSources) {
         throw err;
       }
@@ -423,7 +433,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       }
       const activated = shouldFallback && (await this.activateFallbackProvider(reason));
       if (activated) {
-        if ((needsFullReindex || isSearchBootstrap) && !hasTargetArchiveFiles) {
+        if (
+          (needsFullReindex || isSearchBootstrap || params?.reason === "cli") &&
+          !hasTargetArchiveFiles
+        ) {
           needsFullReindex = true;
           this.beginSyncProviderGeneration();
           await this.runInPlaceReindex(progress);

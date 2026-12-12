@@ -150,7 +150,7 @@ vi.mock("../agent-model-discovery.js", () => ({
 // mock-isolation: Resolution tests supply their own rows; bundled vendor rows must not leak in.
 vi.mock("./model.static-catalog.js", () => ({
   createBundledStaticCatalogModelResolver: () => () => undefined,
-  listBundledVendorCatalogRows: () => [],
+  resolveBundledCatalogRowsByCanonicalKey: () => undefined,
   canonicalizeManifestModelCatalogProviderAlias: (params: { provider: string }) =>
     resolveManifestModelCatalogProviderAliasMetadataMock(params).provider,
   resolveBundledProviderStaticCatalogModel: resolveBundledProviderStaticCatalogModelMock,
@@ -852,6 +852,20 @@ describe("resolveModel", () => {
 
     expect(result.error).toBe(
       'Unknown model: microsoft-foundry/Kimi-K2.6-1. Found agents.defaults.models["microsoft-foundry/Kimi-K2.6-1"], but no matching models.providers["microsoft-foundry"].models[] entry. Add { "id": "Kimi-K2.6-1", "name": "Kimi-K2.6-1" } to models.providers["microsoft-foundry"].models[] to register this provider model. For custom or proxy providers, also set api and baseUrl so requests route to the intended endpoint. See https://docs.openclaw.ai/concepts/model-providers.',
+    );
+  });
+
+  it("prefers the provider's own explanation over generic registration advice", async () => {
+    const cfg = agentModelConfig({ "microsoft-foundry/Kimi-K2.6-1-high": {} });
+    const runtimeHooks = {
+      ...createRuntimeHooks(),
+      buildProviderUnknownModelHintWithPlugin: () => "Use microsoft-foundry/Kimi-K2.6-1.",
+    };
+    const result = await resolveWithoutDiscovery("microsoft-foundry", "Kimi-K2.6-1-high", cfg, {
+      runtimeHooks,
+    });
+    expect(result.error).toBe(
+      "Unknown model: microsoft-foundry/Kimi-K2.6-1-high. Use microsoft-foundry/Kimi-K2.6-1.",
     );
   });
 

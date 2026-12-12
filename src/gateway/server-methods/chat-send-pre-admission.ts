@@ -18,18 +18,13 @@ import {
   resolveChatAbortRequester,
 } from "./chat-abort-authorization.js";
 import { descendantAbortError } from "./chat-abort-descendants.js";
-import { abortChatRunsForSessionKeyWithPartials } from "./chat-abort-runtime.js";
-import {
-  abortedPartialPersistenceError,
-  withAbortedPartialPersistenceWarning,
-} from "./chat-aborted-partial.js";
+import type { ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import {
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
 } from "./chat-send-admission-errors.js";
-import { prepareGoalChatSendRetry } from "./chat-send-goal-retry.js";
 import type { ChatSendPreAdmissionParams } from "./chat-send-pre-admission.types.js";
-import { inspectGoalChatSendRetry, readChatSendDedupeResponse } from "./chat-send-reservation.js";
+import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import {
   chatSendRequestConflictError,
   compareChatSendSubmittedInput,
@@ -43,7 +38,6 @@ type ChatSendRetryParams = Pick<
 > & {
   request: Pick<
     ChatSendPreAdmissionParams["request"],
-    | "goalOperation"
     | "requestIdentity"
     | "rawMessage"
     | "mentions"
@@ -73,9 +67,6 @@ export function resolveChatSendRequestConflict(
   comparison?: ChatSendRetryComparison,
   ownPendingAttemptId?: string,
 ) {
-  if (request.goalOperation) {
-    return undefined;
-  }
   const entries = [
     context.dedupe.get(`chat:${session.clientRunId}`),
     context.dedupe.get(session.pendingChatSendKey),
@@ -263,6 +254,8 @@ export function respondChatSendRetry(
       errorShape(ErrorCodes.UNAVAILABLE, "Chat input is being admitted; retry the same request.", {
         retryable: true,
       }),
+      // Log-only metadata: ties this refusal to its session in the Gateway log.
+      { sessionKey: session.sessionKey },
     );
     return true;
   }
@@ -342,18 +335,15 @@ export async function runChatSendPreAdmission(
       );
       return false;
     }
-    if (!request.goalOperation) {
-      try {
-        const handled = respondChatSendRetry(params);
-        if (handled) {
-          return false;
-        }
-      } catch (error) {
-        if (!isSessionTranscriptProjectionUnavailableError(error)) {
-          throw error;
-        }
-        // Missing comparison facts are prepared below, then consumed with fresh authority.
+    try {
+      if (respondChatSendRetry(params)) {
+        return false;
       }
+    } catch (error) {
+      if (!isSessionTranscriptProjectionUnavailableError(error)) {
+        throw error;
+      }
+      // Missing comparison facts are prepared below, then consumed with fresh authority.
     }
     return true;
   };
@@ -366,25 +356,13 @@ export async function runChatSendPreAdmission(
     return false;
   }
 
-  if (request.goalOperation) {
-    const prepared = await prepareGoalChatSendRetry(params);
-    const retry = await consumeChatSendCurrent(params, () =>
-      inspectGoalChatSendRetry({ ...params, prepared }),
-    );
-    if (retry.kind === "settled") {
-      return false;
-    }
-    if (retry.kind === "replay") {
-      respond(true, { ...retry.receipt, replayed: true }, undefined, {
-        cached: true,
-        runId: clientRunId,
-      });
-      return false;
-    }
-  }
-
   if (stopCommand) {
-    const stopRequester = resolveChatAbortRequester(client);
+    // Same requester as chat.abort, so the person who started a turn may stop it with /stop.
+    const stopRequester = resolveChatAbortRequester(
+      client,
+      params.sessionMutationAuthorization,
+      params.sessionMutationAuthorization?.assertCurrent,
+    );
 
     const stopStorePath = session.readSource?.path ?? storePath;
     const guard: { failure?: { error: unknown } } = {};
@@ -399,8 +377,10 @@ export async function runChatSendPreAdmission(
         throw error;
       }
     };
-    let res: Awaited<ReturnType<typeof abortChatRunsForSessionKeyWithPartials>>;
+    let res: ChatSessionAbortResult;
     try {
+      // Load before the retry and routing checks so cancellation uses their current decision.
+      const { abortChatRunsForSessionKeyWithPartials } = await import("./chat-abort-runtime.js");
       if (await respondPreparedChatSendRetry(params, true)) {
         return false;
       }
@@ -428,8 +408,8 @@ export async function runChatSendPreAdmission(
           },
         },
         defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
-        abortOrigin: "stop-command",
         stopReason: "stop",
+        diagnosticReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
         // The controller keeps the selected store locator; persistence uses its physical DB.
@@ -454,15 +434,11 @@ export async function runChatSendPreAdmission(
         // A Gateway chat.send "/stop" is an explicit user Stop.
         announceRunStopped: true,
       });
-      try {
-        // Descendant cancellation can aggregate a later authority failure.
-        assertCurrent();
-      } catch (error) {
-        throw abortedPartialPersistenceError(error, res.warning);
-      }
+      // Descendant cancellation can aggregate a later authority failure.
+      assertCurrent();
     } catch (error) {
       const admissionError = guard.failure ? guard.failure.error : error;
-      // Settlement retains the warning-bearing persistence failure as its cause.
+      // Settlement retains the persistence failure as its cause.
       const reportedError =
         guard.failure && error instanceof AggregateError && error.cause instanceof Error
           ? error.cause
@@ -477,7 +453,7 @@ export async function runChatSendPreAdmission(
             });
       }
       respondChatSendAdmissionError(admissionError, (ok, payload, failure) => {
-        // Classify the original admission error without discarding an attached save warning.
+        // Classify the original admission error without discarding an attached cause.
         respond(
           ok,
           payload,
@@ -492,21 +468,22 @@ export async function runChatSendPreAdmission(
       ? errorShape(ErrorCodes.INVALID_REQUEST, "unauthorized")
       : (res.error ?? descendantAbortError(res.descendants, "Session"));
     if (error) {
-      respond(false, undefined, withAbortedPartialPersistenceWarning(error, res.warning));
+      respond(false, undefined, error);
       return false;
     }
-    respond(true, {
-      ok: true,
-      aborted: res.aborted,
-      runIds: res.runIds,
-      ...(res.warning ? { warning: res.warning } : {}),
+    const payload = { ok: true, aborted: res.aborted, runIds: res.runIds };
+    setGatewayDedupeEntry({
+      dedupe: context.dedupe,
+      key: `chat:${clientRunId}`,
+      entry: { ts: Date.now(), ok: true, payload, requestIdentity: request.requestIdentity },
     });
+    respond(true, payload);
     return false;
   }
 
   // A completed input can outlive its RAM receipt; compare stored bytes before
   // admitting its ID as fresh work, without adopting the old input's custody.
-  if (!request.goalOperation && (await respondPreparedChatSendRetry(params, true))) {
+  if (await respondPreparedChatSendRetry(params, true)) {
     return false;
   }
 

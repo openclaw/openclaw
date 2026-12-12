@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
+import { traceDoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import type { CommandOptions } from "../process/exec.js";
 import { createUpdateDoctorSectionTiming } from "./update-doctor-section-timing.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
@@ -20,6 +22,36 @@ async function replayDoctorStderr(stderr: string, parentEnv: NodeJS.ProcessEnv =
 }
 
 describe("Doctor sections diagnostic", () => {
+  it.each([false, true])(
+    "times the candidate repair with a full trace only when requested (%s)",
+    async (full) => {
+      const timing = createUpdateDoctorSectionTiming(
+        full ? { OPENCLAW_GATEWAY_STARTUP_TRACE: "1" } : {},
+        undefined,
+        true,
+      );
+      const check = vi.fn(() => "none" as const);
+      const trace = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        timing.observeLine(String(chunk));
+        return true;
+      });
+      try {
+        for (const [name, value] of Object.entries(timing.env)) {
+          vi.stubEnv(name, value);
+        }
+        await expect(traceDoctorMaintenancePending("config-flow", check)).resolves.toBe(!full);
+        expect(check).toHaveBeenCalledTimes(full ? 1 : 0);
+        await measureGatewayBootstrapStep("doctor.config-flow", () => {});
+        expect(timing.annotate({ diagnostics: [] as string[] }).diagnostics[0]).toContain(
+          "Doctor sections: config-flow ",
+        );
+      } finally {
+        trace.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   // Order and names follow a captured `doctor --fix` trace: every step is preceded by its
   // `doctor.pending.<step>` decision, so decisions outnumber timed sections.
   const sections = [
@@ -39,6 +71,7 @@ describe("Doctor sections diagnostic", () => {
   ] as const;
   const pending = (step: string) => traceLine(`pending.${step}`, 0, " pending=work check=default");
   const stderr = [
+    "[gateway] startup trace: doctor.still-running starting total=0.1ms",
     traceLine("startup", 0),
     ...sections.flatMap(([name, ms]) => [pending(name), traceLine(name, ms)]),
     ...contributions.flatMap((id, index) => [
@@ -50,8 +83,9 @@ describe("Doctor sections diagnostic", () => {
   ].join("\n");
 
   it("reports timed sections without the pending decisions that precede them", async () => {
-    const { diagnostics } = await replayDoctorStderr(stderr);
-    expect(diagnostics).toEqual([
+    const result = await replayDoctorStderr(stderr);
+    expect(result.stderr).toBe("");
+    expect(result.diagnostics).toEqual([
       "Doctor sections: startup 0.0 s, retained-runtimes 0.2 s, maintenance.begin 0.4 s, " +
         "database-migrations 20.7 s, state-schema 0.2 s, config-flow 2.7 s, contributions 5.5 s, " +
         "external-config 0.0 s, maintenance-ready 0.5 s, sqlite-reclamation 0.2 s, " +

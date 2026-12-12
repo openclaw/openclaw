@@ -14,6 +14,10 @@ import { join, resolve } from "node:path";
 import { afterEach, expect } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
+  formatCandidateToolingLagWarning,
+  parseArgs,
+} from "../../scripts/full-release-validation-at-sha.mts";
+import {
   SCRIPT_PATH,
   testNodeExecPath,
   prepareDispatchRepository,
@@ -25,6 +29,30 @@ export {
   LEGACY_WORKFLOW_SOURCE,
   runGit,
 } from "./full-release-validation-at-sha.repository.test-support.js";
+
+export function rejectArgs(args: string[], error: string) {
+  expect(() => parseArgs(args)).toThrow(error);
+}
+
+export function expectCandidateToolingLagWarning() {
+  const candidateSha = "a".repeat(40);
+  const mainSha = "b".repeat(40);
+
+  expect(
+    formatCandidateToolingLagWarning(candidateSha, mainSha, 3508, 28162, [
+      "14.8% extensions/",
+      "1.3% scripts/",
+    ]),
+  ).toBe(
+    [
+      `WARNING: frozen qualification Q ${candidateSha} is 3508 non-merge commit(s) behind main ${mainSha}, with 28162 net changed path(s). Moving main cannot repair this harness; explicitly select and admit any replacement Q before dispatch.`,
+      "Largest changed areas (share of net changed paths):",
+      "14.8% extensions/",
+      "1.3% scripts/",
+      `Inspect every exact path: git diff --name-status ${candidateSha} ${mainSha}`,
+    ].join("\n"),
+  );
+}
 
 type DispatchWorkflow = { on?: { workflow_dispatch?: { inputs?: Record<string, unknown> } } };
 
@@ -107,6 +135,8 @@ export function createDispatchFixture(
     activeInventory?: "short-once" | "short-always" | "short-invalid-row" | "malformed";
     completedConcurrencyHistory?: number;
     releaseNotes?: string;
+    npmLatest?: string;
+    notesBaseline?: string;
     candidateOpenPrHead?: boolean;
     candidateWebFlowMerge?: boolean;
     candidateSignature?: "valid" | "missing" | "invalid";
@@ -154,6 +184,10 @@ export function createDispatchFixture(
 import fs from "node:fs";
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(npmCallsPath)}, JSON.stringify(args) + "\\n");
+if (JSON.stringify(args) === JSON.stringify(["view", "openclaw@latest", "version", "--json", "--silent", "--prefer-online"])) {
+  process.stdout.write(${JSON.stringify(JSON.stringify(options.npmLatest ?? "2026.8.1"))});
+  process.exit(0);
+}
 if (JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"])) {
   throw new Error("No network: unexpected npm command " + args.join(" "));
 }
@@ -418,7 +452,9 @@ const admissionEndpoint = endpoint.includes("/actions/workflows/openclaw-release
   endpoint.includes("/git/ref/") ||
   (endpoint.startsWith("repos/openclaw/openclaw/collaborators/") &&
     endpoint.endsWith("/permission"));
-if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
+if (args[0] === "api" && args.includes("-F") && args.includes("status=success")) {
+  console.log("[]");
+} else if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
   const signature = ${JSON.stringify(options.candidateSignature ?? "valid")};
   console.log(JSON.stringify({ data: { repository: { object: {
     oid: fields.get("oid"),
@@ -698,7 +734,7 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
         args.push("--trusted-workflow-ref", "main", "--workflow-sha", workflowSha);
       }
       if (!options.omitPurpose && !extraArgs.some((arg) => arg.startsWith("validation_purpose="))) {
-        args.push("-f", "validation_purpose=diagnostic");
+        args.push("-f", "validation_purpose=main-qualification");
       }
       args.push("--sha", targetSha);
       if (options.includeTargetRef !== false) {

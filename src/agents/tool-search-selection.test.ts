@@ -1,11 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { createAgentHarnessPromptToolPolicy } from "./harness/prompt-tool-policy.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
-import { filterToolsByPolicy } from "./tool-policy-match.js";
+import { filterToolsByPolicy } from "./tool-operation-policy.js";
 import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import {
@@ -52,7 +53,12 @@ function tool(name: string, source: "core" | "plugin" | "mcp" = "core"): AnyAgen
   return result;
 }
 
-function catalog(selection: ToolSearchSelection, mode?: "tools" | "directory") {
+type AuthoredToolSearchSelection = Pick<
+  Exclude<AuthoredToolSearchConfig, boolean>,
+  "include" | "exclude"
+>;
+
+function catalog(selection: AuthoredToolSearchSelection, mode?: "tools" | "directory") {
   const config: OpenClawConfig = {
     tools: { toolSearch: { ...selection, ...(mode ? { mode } : {}) } },
   };
@@ -123,7 +129,7 @@ describe("Tool Search selectors", () => {
 
   it.each(["tools", "directory"] as const)(
     "defers MCP schemas only, preserving callable direct tools in %s mode",
-    (mode) => {
+    async (mode) => {
       using ctx = catalog(
         {
           include: [{ source: "mcp" }],
@@ -157,6 +163,26 @@ describe("Tool Search selectors", () => {
         "mcp:remote:github_write_issue",
       ]);
       expect(buildToolSchemaDirectoryPrompt(ctx)).not.toContain("core_lookup");
+      const describeControl = expectDefined(
+        surface.tools.find((candidate) => candidate.name === "tool_describe"),
+        "describe control",
+      );
+      const dispatchControl = expectDefined(
+        surface.tools.find((candidate) => candidate.name === "dispatch_action"),
+        "dispatch control",
+      );
+      for (const directTool of [...direct, client]) {
+        await expect(
+          describeControl.execute(`describe-${directTool.name}`, { id: directTool.name }),
+        ).rejects.toThrow("Call it directly by its declared name");
+        await expect(
+          dispatchControl.execute(`dispatch-${directTool.name}`, {
+            id: directTool.name,
+            args: {},
+          }),
+        ).rejects.toThrow("Call it directly by its declared name");
+        expect(directTool.execute).not.toHaveBeenCalled();
+      }
     },
   );
 
@@ -188,10 +214,27 @@ describe("Tool Search selectors", () => {
     const surface = apply(true);
     expect(surface.tools).toContain(direct);
     expect(surface.tools).not.toContain(native);
-    expect(buildToolSchemaDirectoryPrompt(ctx)).not.toContain("- acme_lookup (acme)");
+    expect(buildToolSchemaDirectoryPrompt(ctx)).not.toContain("acme_lookup");
     expect(resolveToolSearchCatalogTool(ctx, "acme_lookup")).toBeUndefined();
     await expect(runtime.describe("acme_lookup")).rejects.toThrow(ambiguous);
     await expect(runtime.call("acme_lookup", {})).rejects.toThrow(ambiguous);
+    const describeControl = expectDefined(
+      surface.tools.find((candidate) => candidate.name === "tool_describe"),
+      "describe control",
+    );
+    const dispatchControl = expectDefined(
+      surface.tools.find((candidate) => candidate.name === "dispatch_action"),
+      "dispatch control",
+    );
+    await expect(
+      describeControl.execute("describe-ambiguous", { id: "acme_lookup" }),
+    ).rejects.toThrow(ambiguous);
+    await expect(
+      dispatchControl.execute("dispatch-ambiguous", { id: "acme_lookup", args: {} }),
+    ).rejects.toThrow(ambiguous);
+    await expect(
+      describeControl.execute("describe-exact", { id: "openclaw:acme:acme_lookup" }),
+    ).resolves.toMatchObject({ details: { id: "openclaw:acme:acme_lookup" } });
     await expect(runtime.call("acme_lookupp", {})).rejects.toThrow(
       "Did you mean: openclaw:acme:acme_lookup",
     );
@@ -204,17 +247,17 @@ describe("Tool Search selectors", () => {
 
     const policy = promptPolicy(ctx, surface.tools);
     policy.apply({ toolsAllow: ["acme"] });
-    expect(buildToolSchemaDirectoryPrompt(ctx)).toContain("- acme_lookup (acme)");
+    expect(buildToolSchemaDirectoryPrompt(ctx).split("\n")[0]).toBe("Deferred tools: acme_lookup");
     await expect(runtime.describe("acme_lookup")).resolves.toMatchObject({ source: "openclaw" });
     policy.apply();
-    expect(buildToolSchemaDirectoryPrompt(ctx)).not.toContain("- acme_lookup (acme)");
+    expect(buildToolSchemaDirectoryPrompt(ctx)).not.toContain("acme_lookup");
     await expect(runtime.call("acme_lookup", {})).rejects.toThrow(ambiguous);
 
     apply(false);
-    expect(buildToolSchemaDirectoryPrompt(ctx)).toContain("- acme_lookup (acme)");
+    expect(buildToolSchemaDirectoryPrompt(ctx).split("\n")[0]).toBe("Deferred tools: acme_lookup");
     expect(resolveToolSearchCatalogTool(ctx, "acme_lookup")).toBe(native);
     apply(true);
-    expect(buildToolSchemaDirectoryPrompt(ctx)).not.toContain("- acme_lookup (acme)");
+    expect(buildToolSchemaDirectoryPrompt(ctx)).not.toContain("acme_lookup");
     expect(resolveToolSearchCatalogTool(ctx, "acme_lookup")).toBeUndefined();
   });
 
@@ -222,7 +265,7 @@ describe("Tool Search selectors", () => {
     using cleanup = catalog({});
     const { catalogRef } = cleanup;
     const targets = [tool("allowed_lookup"), tool("denied_lookup"), tool("other_lookup")];
-    const apply = (selection: ToolSearchSelection) => {
+    const apply = (selection: AuthoredToolSearchSelection) => {
       const config: OpenClawConfig = { tools: { toolSearch: { mode: "tools", ...selection } } };
       const ctx = { config, catalogRef };
       const surface = applyCatalog(ctx, filterToolsByPolicy(targets, { deny: ["denied_lookup"] }));
@@ -242,9 +285,7 @@ describe("Tool Search selectors", () => {
     const empty = apply({ include: [] });
     expect(empty.surface.tools.map((entry) => entry.name)).toContain("allowed_lookup");
     expect(catalogRef.current?.entries).toEqual([]);
-    expect(buildToolSchemaDirectoryPrompt(empty.ctx)).toBe(
-      "Available deferred-schema tools: none.",
-    );
+    expect(buildToolSchemaDirectoryPrompt(empty.ctx)).toBe("Deferred tools: none.");
   });
 
   it("preserves availability across the direct/catalog split and applies prompt restrictions", () => {

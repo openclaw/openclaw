@@ -4,11 +4,13 @@ import type { ChatSendShortcut } from "../../../app/settings.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { isMobileBrowserPlatform, keepMobileReturnNative } from "../../../lib/browser-platform.ts";
+import { preserveComposerActionTarget } from "../../../lib/composer-input.ts";
 import {
   clearCompositionEnd,
   isComposingKeyboardEvent,
   recordCompositionEnd,
 } from "../../../lib/ime.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
@@ -84,6 +86,7 @@ export function SessionRailComposer(props: {
   const inputHandle = createChatAttachmentInputHandle();
   const [plusMenuOpen, setPlusMenuOpen] = createSignal(false);
   const [settled, setSettled] = createSignal(false);
+  const application = useOptionalApplication();
   const dictationControl = new DirectDictationControl({
     textarea: createDirectDictationTextarea(() => textarea ?? null),
     getClient: () => props.client,
@@ -93,6 +96,7 @@ export function SessionRailComposer(props: {
     onMessage: (message) => props.onDraftChange?.(message),
     onError: (message) => showToast({ severity: "error", message }),
     onSubmit: () => props.submit(),
+    onOpenDictationSettings: application ? () => application.navigate("talk") : undefined,
   });
   const dictation = projectOwner(dictationControl, (owner) => owner);
   onSettled(() => {
@@ -283,7 +287,7 @@ export function SessionRailComposer(props: {
           </span>
         </label>
       </div>
-      <div class="agent-chat__composer-footer">
+      <div class="agent-chat__composer-footer" onMouseDown={preserveComposerActionTarget}>
         <div class="agent-chat__composer-lead">
           <ChatComposerPlusMenu
             menu={{

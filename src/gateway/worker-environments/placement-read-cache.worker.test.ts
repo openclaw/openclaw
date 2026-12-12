@@ -269,6 +269,7 @@ describe("worker placement authority existing coverage", () => {
       const monitor = createWorkerPlacementDiskSpaceMonitor({
         placements: reader,
         environments: {
+          get: () => undefined,
           startTunnel: async ({ environmentId, ownerEpoch }) => {
             discoverySql ??= sql.queries.slice();
             return {
@@ -283,6 +284,7 @@ describe("worker placement authority existing coverage", () => {
           },
         },
         runnerAvailability: { read: () => undefined, version: () => 0 },
+        hasCurrentRunner: () => undefined,
         warn,
       });
       const unsubscribe = reader.subscribeChanges(() => monitor.invalidate());

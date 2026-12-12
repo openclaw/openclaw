@@ -152,6 +152,31 @@ describe("shared read response dispatch", () => {
     },
   );
 
+  it("stops sharing a session page after its inclusive activity deadline", async () => {
+    const deadline = Date.now() + 100;
+    const produce = vi.fn((respond: RespondFn) =>
+      respond(true, { count: Date.now() <= deadline ? 1 : 0, activityExpiresAt: deadline }),
+    );
+    const reader = createReadHarness(
+      createPreparedReadHandler(() => ({ shareable: true, run: produce })),
+      "sessions.list",
+    );
+    const params = { rowMode: "sidebar", limit: 1 };
+    const first = reader.request("before", params);
+    await first.done;
+    expectPayload(first, { count: 1, activityExpiresAt: deadline });
+    await vi.advanceTimersByTimeAsync(100);
+    const boundary = reader.request("boundary", params);
+    await boundary.done;
+    expectPayload(boundary, { count: 1, activityExpiresAt: deadline });
+    expect(produce).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const after = reader.request("after", params);
+    await after.done;
+    expectPayload(after, { count: 0, activityExpiresAt: deadline });
+    expect(produce).toHaveBeenCalledTimes(2);
+  });
+
   it("bounds retained responses across methods instead of retaining a cache per method", async () => {
     const broadcast = vi.fn();
     const produce = vi.fn((respond: RespondFn) => respond(true, { value: "bounded" }));

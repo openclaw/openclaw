@@ -32,10 +32,8 @@ const tools = [
     })),
   },
 ];
-const cardSaved = JSON.stringify({
-  tool: { id: "openclaw:progress_card", name: "progress_card", source: "openclaw" },
-  result: { content: [{ type: "text", text: '{"ok":true}' }], details: { ok: true } },
-});
+// dispatch_action returns the target's own output.
+const cardSaved = '{"ok":true}';
 
 async function startTurn() {
   const server = await startMockServer();

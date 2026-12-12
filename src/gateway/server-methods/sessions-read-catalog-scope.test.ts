@@ -25,7 +25,7 @@ import {
   readPreparedGatewayModelCatalog,
   readPreparedGatewayModelCatalogBatch,
 } from "../server-model-catalog.js";
-import { agentsHandlers } from "./agents.js";
+import { agentListHandlers } from "./agents-list.js";
 import {
   identifiedClient,
   initializeSessionReadContext,
@@ -293,7 +293,7 @@ it("keeps identical catalogs owner-scoped across registry replacement and full c
     expect((await listSessions(request)).sessions).toEqual(first.sessions);
     expect(catalogs).not.toHaveBeenCalled();
     const rosterResponse = vi.fn();
-    await agentsHandlers["agents.list"]?.({
+    await agentListHandlers["agents.list"]?.({
       params: {},
       client: request.client,
       context,
