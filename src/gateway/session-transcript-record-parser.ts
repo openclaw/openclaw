@@ -332,7 +332,10 @@ function recoverOversizedMultimodalTranscriptRecord(
   }
 }
 
-export function parseTranscriptRecord(line: string): TranscriptRecord | null {
+export function parseTranscriptRecord(
+  line: string,
+  options?: { includeOversizedTransport?: boolean },
+): TranscriptRecord | null {
   const byteLength = Buffer.byteLength(line, "utf8");
   const oversized = byteLength > MAX_TRANSCRIPT_PARSE_LINE_BYTES;
   const recoveredRecord = oversized
@@ -370,7 +373,9 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
   const idempotencyKey =
     extractJsonStringFieldPrefix(prefix, "idempotencyKey") ??
     extractJsonStringFieldSuffix(line, "idempotencyKey");
-  const transport = extractOversizedMessageTransport(line);
+  const transport = options?.includeOversizedTransport
+    ? extractOversizedMessageTransport(line)
+    : undefined;
   const record: Record<string, unknown> = {
     ...(type ? { type } : {}),
     ...(id ? { id } : {}),

@@ -93,11 +93,12 @@ test("retains oversized message.__openclaw.transport and ignores spoofed or inva
       __openclaw: { nested: { transport: { channel: "nested" } }, transport },
     },
   });
+  expect(parseTranscriptRecord(valid)?.record).not.toHaveProperty("message.__openclaw.transport");
   for (const line of [
     valid,
     valid.replace('"transport":{"channel":"slack"', '"\\u0074ransport":{"channel":"slack"'),
   ]) {
-    expect(parseTranscriptRecord(line)?.record).toMatchObject({
+    expect(parseTranscriptRecord(line, { includeOversizedTransport: true })?.record).toMatchObject({
       id: "m-ok",
       message: { role: "user", __openclaw: { transport, truncated: true, reason: "oversized" } },
     });
@@ -110,7 +111,9 @@ test("retains oversized message.__openclaw.transport and ignores spoofed or inva
     { message: { role: "user", content: pad, __openclaw: { transport: ["slack"] } } },
     { message: { role: "user", content: pad, __openclaw: { transport: big } } },
   ]) {
-    const parsed = parseTranscriptRecord(JSON.stringify({ type: "message", id: "m-neg", ...bad }));
+    const parsed = parseTranscriptRecord(JSON.stringify({ type: "message", id: "m-neg", ...bad }), {
+      includeOversizedTransport: true,
+    });
     expect(parsed?.record).toMatchObject({
       id: "m-neg",
       message: { __openclaw: { truncated: true, reason: "oversized" } },

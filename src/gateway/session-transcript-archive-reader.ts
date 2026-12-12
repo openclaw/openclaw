@@ -129,7 +129,7 @@ function parseRecentTranscriptTailSnapshot(
   index: SessionTranscriptIndex,
 ): { messages: unknown[]; transcriptEvents: TranscriptEvent[] } {
   const entries = lines.flatMap((line) => {
-    const entry = parseTranscriptRecord(line);
+    const entry = parseTranscriptRecord(line, { includeOversizedTransport: true });
     return entry ? [entry] : [];
   });
   const selected = selectArchiveTranscriptEntries(entries, true);
