@@ -1,11 +1,13 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import type { CurrentInboundPromptContext } from "../../../agents/internal-runtime-context.js";
 import { captureGatewayScopeMatcher } from "../../../gateway/session-runtime-scope.js";
 import { diagnosticLogger } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { markInboundContextLabel } from "../inbound-context-marker.js";
+import { queuedContextLabel } from "./delivery-context.js";
 import {
   isFollowupRunAborted,
   type InternalFollowupRun,
@@ -95,7 +97,10 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
   try {
     const readBody = history.retainQueuedRows(
       () =>
-        input.retirementRequested || input.custody.completed || isFollowupRunAborted(source)
+        controller.signal.aborted ||
+        input.retirementRequested ||
+        input.custody.completed ||
+        isFollowupRunAborted(source)
           ? []
           : [...history.own, ...history.carried].flatMap(({ editable }) =>
               editable ? [editable.entry] : [],
@@ -110,65 +115,106 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
   }
 }
 
-export function consumePendingGroupHistory(source: InternalFollowupRun): void {
+function readHistoryBlocks(source: InternalFollowupRun) {
   const history = source.pendingGroupHistory;
-  const current = source.currentInboundContext;
   if (!history?.active) {
     return;
   }
   const { readBody, close } = history.active;
+  const changes = new Map<string, string>();
+  function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
+    const lines = block.split("\n");
+    const offset = lines.length - rows.length;
+    for (const [i, { editable }] of rows.entries()) {
+      if (!editable) {
+        continue;
+      }
+      try {
+        lines[offset + i] = editable.format(readBody(editable.entry)) ?? "";
+      } catch {
+        diagnosticLogger.warn(
+          "followup queue kept a captured group history line after a read failure",
+        );
+      }
+    }
+    const updated = lines.join("\n");
+    if (updated !== block) {
+      changes.set(block, updated);
+    }
+  }
   try {
-    if (!current || source.controllerInput?.retirementRequested || isFollowupRunAborted(source)) {
+    if (source.controllerInput?.retirementRequested || isFollowupRunAborted(source)) {
       return;
     }
-    const replacements: [string, string][] = [];
-    const refresh = (block: string | undefined, rows: QueuedGroupHistory["own"]) => {
-      if (!block || !rows.length) {
-        return;
-      }
-      const lines = rows.map(({ line, editable }) => {
-        try {
-          return editable ? (editable.format(readBody(editable.entry)) ?? "") : line;
-        } catch {
-          diagnosticLogger.warn(
-            "followup queue kept a captured group history line after a read failure",
-          );
-          return line;
-        }
-      });
-      if (lines.some((line, i) => line !== rows[i]!.line)) {
-        const captured = rows.map((row) => row.line).join("\n");
-        replacements.push([block, block.slice(0, -captured.length) + lines.join("\n")]);
-      }
-    };
-    refresh(history.ownBlock, history.own);
-    if (history.attached) {
-      refresh(carriedHistoryBlock(history), history.carried);
+    if (history.ownBlock) {
+      readBlock(history.ownBlock, history.own);
     }
-    if (!replacements.length) {
-      return;
+    if (history.attached && history.carried.length) {
+      readBlock(carriedHistoryBlock(history), history.carried);
     }
-    const replace = (text: string) =>
-      replacements.reduce((result, [before, after]) => result.replace(before, () => after), text);
-    const project = <T extends { text: string; fragments?: typeof current.fragments }>(
-      context: T,
-    ) => ({
-      ...context,
-      text: replace(context.text),
-      ...(context.fragments && {
-        fragments: context.fragments.map((f) => ({ ...f, text: replace(f.text) })),
-      }),
-    });
-    source.currentInboundContext = {
-      ...project(current),
-      ...(current.resumableText !== undefined && { resumableText: replace(current.resumableText) }),
-      ...(current.participationAssessed && {
-        participationAssessed: project(current.participationAssessed),
-      }),
-    };
+    return changes.size ? changes : undefined;
   } finally {
     close();
   }
+}
+
+export function consumePendingGroupHistory(run: InternalFollowupRun): void {
+  const current = run.currentInboundContext;
+  const sources: readonly InternalFollowupRun[] = run.controllerClaim?.sources ?? [
+    run.controllerInput?.source ?? run,
+  ];
+  if (!current || !sources.some((source) => source.pendingGroupHistory?.active)) {
+    return;
+  }
+  const edits = sources.map(readHistoryBlocks);
+  if (!edits.some(Boolean)) {
+    return;
+  }
+
+  const sections =
+    sources.length > 1
+      ? new Map(edits.map((edit, index) => [queuedContextLabel(index), edit]))
+      : undefined;
+  function refreshBlocks(text: string, view = { pending: new Map(edits[0]) }) {
+    const blocks = text.split("\n\n");
+    for (const [i, block] of blocks.entries()) {
+      let prefix = "";
+      if (sections) {
+        const label = block.split("\n", 1)[0]!;
+        if (sections.has(label)) {
+          view.pending = new Map(sections.get(label));
+          if (block === label) {
+            continue;
+          }
+          prefix = label + "\n";
+        }
+      }
+      const original = block.slice(prefix.length);
+      const updated = view.pending.get(original);
+      if (updated !== undefined) {
+        blocks[i] = prefix + updated;
+        view.pending.delete(original);
+      }
+    }
+    return blocks.join("\n\n");
+  }
+  function project<T extends CurrentInboundPromptContext>(context: T) {
+    const view = { pending: new Map(edits[0]) };
+    const fragments = context.fragments?.map((fragment) => {
+      const text = refreshBlocks(fragment.text, view);
+      return text === fragment.text ? fragment : { ...fragment, text };
+    });
+    return { ...context, text: refreshBlocks(context.text), ...(fragments && { fragments }) };
+  }
+  run.currentInboundContext = {
+    ...project(current),
+    ...(current.resumableText !== undefined && {
+      resumableText: refreshBlocks(current.resumableText),
+    }),
+    ...(current.participationAssessed && {
+      participationAssessed: project(current.participationAssessed),
+    }),
+  };
 }
 
 /** Prepend only the missing older rows; the recipient's own history and later queue notes stay intact. */
