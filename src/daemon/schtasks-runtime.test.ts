@@ -251,17 +251,37 @@ describe("scheduled task runtime derivation", () => {
     }
   });
 
-  it("reads a missing Scheduled Task once per status inspection", async () => {
+  it.each([
+    { task: "that is missing", first: { status: 1, stdout: "-2147024894" }, probes: 1 },
+    {
+      task: "removed during the command read",
+      first: {
+        status: 0,
+        stdout: JSON.stringify({
+          taskPath: "OpenClaw Gateway",
+          state: 3,
+          actions: [
+            { type: 0, path: "C:\\gone\\gateway.cmd", arguments: "", workingDirectory: "" },
+          ],
+        }),
+      },
+      probes: 3,
+    },
+  ])("reports a Scheduled Task $task as not installed", async ({ first, probes }) => {
     const env = {
       USERPROFILE: "C:\\Users\\test",
       OPENCLAW_STATE_DIR: tempDirs.make("schtasks-status-"),
     };
     const platform = mockProcessPlatform("win32");
-    spawnSync.mockReturnValue({ status: 1, stdout: "-2147024894" });
+    spawnSync.mockReturnValueOnce(first).mockReturnValue({ status: 1, stdout: "-2147024894" });
     try {
       const state = await readGatewayServiceState(resolveGatewayService(), { env });
-      expect(spawnSync).toHaveBeenCalledOnce();
-      expect(state).toMatchObject({ installed: false, loadState: { status: "not-loaded" } });
+      expect(spawnSync).toHaveBeenCalledTimes(probes);
+      expect(state).toMatchObject({
+        installed: false,
+        loadState: { status: "not-loaded" },
+        runtime: { status: "stopped", missingUnit: true },
+      });
     } finally {
       platform.mockRestore();
     }
