@@ -824,7 +824,6 @@ extensions/whatsapp/src/inbound/message-enrichment.ts	3
 extensions/whatsapp/src/inbound/outbound-mentions.ts	1
 extensions/whatsapp/src/qa-driver.runtime.ts	1
 extensions/whatsapp/src/quoted-message.ts	1
-extensions/whatsapp/src/security-fix.ts	2
 extensions/whatsapp/src/session-errors.ts	15
 extensions/whatsapp/src/session.ts	1
 extensions/whatsapp/src/setup-finalize.ts	2
@@ -1158,7 +1157,7 @@ src/agents/models-config.providers.policy.lookup.ts	1
 src/agents/modes/interactive/theme/theme.ts	10
 src/agents/openai-model-routes.ts	2
 src/agents/openclaw-tools.requester-yield.ts	2
-src/agents/plugin-model-catalog.ts	3
+src/agents/plugin-model-catalog.ts	1
 src/agents/plugin-text-transforms.ts	4
 src/agents/prepared-model-catalog.ts	1
 src/agents/prepared-model-catalog.worker.ts	1
@@ -1794,7 +1793,7 @@ src/infra/directory-durability.ts	3
 src/infra/exec-approval-channel-runtime.ts	4
 src/infra/exec-approval-policy-snapshot.ts	2
 src/infra/exec-approval-reply.ts	1
-src/infra/exec-approvals-allowlist.ts	7
+src/infra/exec-approvals-allowlist.ts	6
 src/infra/exec-approvals-config.ts	4
 src/infra/exec-host.ts	3
 src/infra/fetch-headers.ts	3
