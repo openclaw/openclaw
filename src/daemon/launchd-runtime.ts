@@ -337,6 +337,56 @@ export async function readCorrespondingLaunchAgentCommand(
   });
 }
 
+export async function readCorrespondingLaunchAgentCommandForProbe(params: {
+  env: GatewayServiceEnv;
+  label: string;
+  probe: Extract<LaunchAgentProbeResult, { state: "running" }>;
+  timeoutMs?: number;
+}): Promise<GatewayServiceCommandConfig | null> {
+  const { env, label, probe, timeoutMs = 5_000 } = params;
+  const plistPath =
+    probe.sourcePath && path.isAbsolute(probe.sourcePath)
+      ? probe.sourcePath
+      : resolveLaunchAgentPlistPath(env);
+  let rawPlist: Buffer;
+  try {
+    rawPlist = await fs.readFile(plistPath);
+  } catch {
+    return null;
+  }
+  const plist = await decodeLaunchdPlistMetadata(rawPlist, timeoutMs).catch(() => null);
+  if (!plist) {
+    return null;
+  }
+  const args = plist.ProgramArguments;
+  const environment = plist.EnvironmentVariables ?? {};
+  if (
+    probe.programArguments?.length &&
+    isStringArray(args) &&
+    !isDeepStrictEqual(args, probe.programArguments)
+  ) {
+    return null;
+  }
+  if ((plist.WorkingDirectory || "/") !== (probe.workingDirectory ?? "/")) {
+    return null;
+  }
+  if (
+    probe.environment &&
+    isStringRecord(environment) &&
+    !isDeepStrictEqual(
+      withLaunchAgentEnvironmentMetadata(environment, probe.environment, label),
+      probe.environment,
+    )
+  ) {
+    return null;
+  }
+  return resolveLaunchAgentProgramArguments(plist, plistPath, {
+    ...resolveLaunchAgentEnvironmentReadOptions(env, label),
+    generatedEnvironmentLabel: label,
+    timeoutMs,
+  });
+}
+
 export async function readLaunchAgentProgramArguments(
   env: GatewayServiceEnv,
   options?: GatewayServiceReadOptions,
@@ -761,12 +811,15 @@ function isLaunchctlBootstrapPendingTeardown(res: LaunchctlResult): boolean {
   const normalized = normalizeLowercaseStringOrEmpty(res.stderr || res.stdout);
   return normalized.includes("bootstrap failed: 5") || normalized.includes("input/output error");
 }
-type LaunchAgentProbeResult =
+export type LaunchAgentProbeResult =
   | {
       state: "running";
       runtime: LaunchctlPrintInfo;
       runs?: number;
       programArguments?: readonly string[];
+      workingDirectory?: string;
+      sourcePath?: string;
+      environment?: Readonly<Record<string, string>>;
     }
   | {
       state: "stopped";
@@ -774,6 +827,9 @@ type LaunchAgentProbeResult =
       runtime: LaunchctlPrintInfo;
       runs?: number;
       programArguments?: readonly string[];
+      workingDirectory?: string;
+      sourcePath?: string;
+      environment?: Readonly<Record<string, string>>;
     }
   | { state: "not-loaded" }
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
@@ -800,9 +856,25 @@ export async function probeLaunchAgentState(
       runtime,
       runs,
       arguments: programArguments,
+      environment: environmentBlock,
       fields,
       propertyTokens,
     } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
+    const sourcePath = fields.get("path");
+    const workingDirectory = fields.get("working directory");
+    let environment: Readonly<Record<string, string>> | undefined;
+    if (environmentBlock) {
+      try {
+        const parsedEnvironment = Object.fromEntries(
+          parseLoadedLaunchAgentEnvironment(environmentBlock),
+        );
+        if (Object.keys(parsedEnvironment).length > 0) {
+          environment = parsedEnvironment;
+        }
+      } catch {
+        environment = undefined;
+      }
+    }
     const running =
       normalizeLowercaseStringOrEmpty(runtime.state) === "running" ||
       (typeof runtime.pid === "number" && runtime.pid > 1);
@@ -819,6 +891,9 @@ export async function probeLaunchAgentState(
       runtime,
       runs,
       ...(programArguments?.length ? { programArguments } : {}),
+      ...(workingDirectory ? { workingDirectory } : {}),
+      ...(sourcePath ? { sourcePath } : {}),
+      ...(environment ? { environment } : {}),
     };
   } catch (error) {
     return { state: "unknown", detail: formatErrorMessage(error) };

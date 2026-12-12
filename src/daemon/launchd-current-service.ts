@@ -1,7 +1,11 @@
 /** Detects native launchd membership, including children reparented after ancestor exit. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getSelfAndAncestorPidsSync } from "../infra/restart-stale-pids.js";
-import { probeLaunchAgentState, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
+import {
+  probeLaunchAgentState,
+  resolveLaunchAgentGuiDomain,
+  type LaunchAgentProbeResult,
+} from "./launchd-runtime.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
 import {
   inspectServiceProcessMembershipSync,
@@ -29,13 +33,23 @@ export function isCurrentProcessLaunchdServiceLabel(
   );
 }
 
+export type CurrentLaunchdServiceMembership =
+  | { inside: false }
+  | {
+      inside: true;
+      directPid: boolean;
+      probe: Extract<LaunchAgentProbeResult, { state: "running" }>;
+    };
+
 /** A completed parent walk alone cannot exclude reparented members of a launchd job. */
-export async function isCurrentProcessInsideLaunchdService(label: string): Promise<boolean> {
+export async function probeCurrentProcessLaunchdService(
+  label: string,
+): Promise<CurrentLaunchdServiceMembership> {
   const probe = await probeLaunchAgentState(`${resolveLaunchAgentGuiDomain()}/${label}`);
   if (probe.state === "running" && probe.runtime.pid !== undefined) {
     const ancestors = getSelfAndAncestorPidsSync();
     if (ancestors.has(probe.runtime.pid)) {
-      return true;
+      return { inside: true, directPid: probe.runtime.pid === process.pid, probe };
     }
     const block = resolveServiceProcessMembershipBlock(
       inspectServiceProcessMembershipSync(probe.runtime.pid, "darwin"),
@@ -43,15 +57,19 @@ export async function isCurrentProcessInsideLaunchdService(label: string): Promi
       "darwin",
     );
     if (block === "inside-gateway-service") {
-      return true;
+      return { inside: true, directPid: false, probe };
     }
     if (block) {
       throw new ServiceInspectionError(block);
     }
-    return false;
+    return { inside: false };
   }
   if (probe.state === "unknown" || probe.state === "running") {
     throw new ServiceInspectionError("service-membership-unverified");
   }
-  return false;
+  return { inside: false };
+}
+
+export async function isCurrentProcessInsideLaunchdService(label: string): Promise<boolean> {
+  return (await probeCurrentProcessLaunchdService(label)).inside;
 }
