@@ -142,7 +142,7 @@ describe("wake (cron timer)", () => {
         const later = receiverJob({ id: "later", state: { nextRunAtMs: 120_000 } });
         state.store!.jobs.push(later);
         expect(await wake(state, opts)).toEqual({ ok: true });
-        expect(deferSessionEvent.mock.calls.map(([, job, , , at]) => [job.id, at])).toEqual([
+        expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
           [later.id, 120_000],
         ]);
         expect(enqueueSessionEvent).not.toHaveBeenCalled();
