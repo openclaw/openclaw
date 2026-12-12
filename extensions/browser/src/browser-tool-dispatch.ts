@@ -15,7 +15,9 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
+import { requestBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
+import { getOptionalBrowserStateRuntime } from "./browser-runtime-state.js";
 import type { createBrowserToolSessionTabs } from "./browser-tool-session-tabs.js";
 import { judgeBrowserPage } from "./browser-tool.judge.js";
 import type { BrowserToolCapabilities } from "./browser-tool.schema.js";
@@ -46,7 +48,6 @@ import {
   browserDownload,
   browserWaitForDownload,
 } from "./browser/client-actions.js";
-import { postBrowserJson } from "./browser/client-request.js";
 import {
   browserCloseTab,
   browserFocusTab,
@@ -188,7 +189,8 @@ export async function executeBrowserTabAction(context: {
   toolTimeoutMs?: number;
   requestedTimeoutMs?: number;
   signal?: AbortSignal;
-  opts?: BrowserScreenshotOptions;
+  opts?: BrowserScreenshotOptions & { agentSessionKey?: string };
+  defaultProfile?: string;
   judgment?: { decisions: DecisionRuntimeV2; agentId: string };
   onTabActivity: (targetId: string | undefined, openedProfile?: string) => void | Promise<void>;
 }): Promise<AgentToolResult<unknown>> {
@@ -228,8 +230,14 @@ export async function executeBrowserTabAction(context: {
       timeoutMs: toolTimeoutMs,
       signal,
     });
+    const hidden =
+      !target || proxyRequest?.isHostFallbackActive()
+        ? getOptionalBrowserStateRuntime()?.loginRequests
+        : undefined;
     const tabs = result.tabs.filter(
-      (tab) => !context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId,
+      (tab) =>
+        !hidden?.has(tab.targetId) &&
+        (!context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId),
     );
     const running = result.running;
     const formattedTabs = tabs.map(formatAgentTab);
@@ -499,18 +507,26 @@ export async function executeBrowserTabAction(context: {
   }
   switch (action) {
     case "requestLogin": {
-      if (target || context.boundTargetId) {
-        throw new Error("Private sign-in needs the working tab in a locally managed browser.");
+      const selectedProfile = profile ?? context.defaultProfile;
+      if (
+        target ||
+        context.boundTargetId ||
+        !opts?.agentSessionKey ||
+        !opts.agentId ||
+        !selectedProfile
+      ) {
+        throw new Error("Request sign-in on a host browser tab in this conversation.");
       }
-      const targetId = readStringParam(params, "targetId", { required: true });
-      const result = await postBrowserJson<BrowserActionOk & { targetId: string }>(
-        target,
-        "/control",
-        { action: "requestLogin", targetId },
-        toolTimeoutMs,
-        { profile, signal },
-      );
-      return await trackedTabResult(result);
+      const result = await requestBrowserLogin({
+        agentId: opts.agentId,
+        sessionKey: opts.agentSessionKey,
+        profile: selectedProfile,
+        targetId: readStringParam(params, "targetId", { required: true }),
+        targetUrl: readStringParam(params, "targetUrl") ?? readStringParam(params, "url"),
+        signal,
+      });
+      await touchTab(result.targetId);
+      return jsonResult(result);
     }
     case "tabs":
       return await executeTabsAction();

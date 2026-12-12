@@ -199,10 +199,7 @@ vi.mock("../pw-ai-module.js", () => ({
   getLoadedPwAiModule: () => null,
 }));
 
-vi.mock("./agent.shared.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./agent.shared.js")>()),
-  ...createExistingSessionAgentSharedModule(),
-}));
+vi.mock("./agent.shared.js", () => createExistingSessionAgentSharedModule());
 
 const { registerBrowserAgentActRoutes } = await import("./agent.act.js");
 const { registerBrowserAgentActHookRoutes } = await import("./agent.act.hooks.js");

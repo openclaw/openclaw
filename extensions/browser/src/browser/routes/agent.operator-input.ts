@@ -1,4 +1,3 @@
-import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { ACT_MAX_BATCH_ACTIONS } from "../act-policy.js";
@@ -26,16 +25,6 @@ function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
   }
   return value.map((entry): BrowserOperatorInput => {
     const record = isRecord(entry) ? entry : undefined;
-    if (record?.kind === "wheel") {
-      const x = parseStrictFiniteNumber(record.x);
-      const y = parseStrictFiniteNumber(record.y);
-      const deltaX = parseStrictFiniteNumber(record.deltaX);
-      const deltaY = parseStrictFiniteNumber(record.deltaY);
-      if (x === undefined || y === undefined || deltaX === undefined || deltaY === undefined) {
-        throw new Error("wheel requires finite coordinates and deltas");
-      }
-      return { kind: "wheel", x, y, deltaX, deltaY };
-    }
     if (record?.kind === "selectOption") {
       const { menuId, index } = record;
       if (

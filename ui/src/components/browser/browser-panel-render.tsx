@@ -434,13 +434,16 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
-  const reviewing = () => props.controller.login?.reviewingLogin === true;
-  const signInActionPending = () => props.controller.login?.pendingAction !== undefined;
-  const notice = () =>
-    props.controller.noticeText ??
-    (props.controller.controlling && !props.controller.login
-      ? t("browser.takeControlPrivacy")
-      : null);
+  const loginHere = () => {
+    const id = props.controller.login?.tab.targetId;
+    return (
+      id &&
+      (props.controller.activeTargetId === id ||
+        props.controller.tabs.some(
+          (tab) => tab.id === props.controller.activeTargetId && tab.targetId === id,
+        ))
+    );
+  };
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -531,72 +534,35 @@ export function BrowserPanelChrome(
       aria-label={t("browser.title")}
     >
       {!props.embedded ? props.resizer : null}
-      {rendersTabStrip() && !props.controller.login ? (
+      {rendersTabStrip() ? (
         <header class="rail-header bp-header">
           <BrowserTabs />
           {!props.embedded ? <HeaderActions /> : null}
         </header>
       ) : null}
-      {props.controller.login ? (
-        <div class="bp-private-signin" role="region" aria-label={t("browser.privateSignIn")}>
-          <div role="status">
-            <strong>{t("browser.privateSignIn")}</strong>
-            <span>{props.controller.view?.url && URL.parse(props.controller.view.url)?.host}</span>
-            <span>
-              {t(
-                !props.controller.view
-                  ? "browser.openingPrivateWindow"
-                  : reviewing()
-                    ? "browser.checkRestoredPage"
-                    : "browser.onlyYouCanSee",
-              )}
-            </span>
+      {loginHere() ? (
+        <div class="bp-sign-in" role="dialog" aria-label={t("browser.signIn")}>
+          <div>
+            <strong>
+              {t("browser.signIn")} ·{" "}
+              {props.controller.view?.url && URL.parse(props.controller.view.url)?.host}
+            </strong>
+            <span>{t("browser.signInAccess")}</span>
           </div>
           <button
             class="btn"
-            disabled={!props.controller.login.privateTargetId || signInActionPending()}
-            onClick={() => void props.controller.updateLogin("release")}
+            disabled={props.controller.login?.sending}
+            onClick={() => void props.controller.finishLogin(true)}
           >
-            {t(
-              props.controller.login.pendingAction === "release"
-                ? "browser.cancellingSignIn"
-                : "browser.cancelSignIn",
-            )}
+            {t("common.cancel")}
           </button>
-          {reviewing() ? (
-            <>
-              <button
-                class="btn"
-                disabled={signInActionPending()}
-                onClick={() => void props.controller.updateLogin("resumeLogin")}
-              >
-                {t("browser.backToSignIn")}
-              </button>
-              <button
-                class="btn primary"
-                disabled={!props.controller.view || signInActionPending()}
-                onClick={() => void props.controller.updateLogin("confirmLogin")}
-              >
-                {t(
-                  props.controller.login.pendingAction === "confirmLogin"
-                    ? "browser.handingBack"
-                    : "browser.handBack",
-                )}
-              </button>
-            </>
-          ) : (
-            <button
-              class="btn primary"
-              disabled={!props.controller.view || signInActionPending()}
-              onClick={() => void props.controller.updateLogin("finishLogin")}
-            >
-              {t(
-                props.controller.login.pendingAction === "finishLogin"
-                  ? "browser.preparingPreview"
-                  : "browser.reviewPage",
-              )}
-            </button>
-          )}
+          <button
+            class="btn primary"
+            disabled={!props.controller.view || props.controller.login?.sending}
+            onClick={() => void props.controller.finishLogin(false)}
+          >
+            {t("browser.handBack")}
+          </button>
         </div>
       ) : (
         <BrowserToolbar
@@ -613,16 +579,15 @@ export function BrowserPanelChrome(
             <ErrorDetails error={props.controller.errorText.split("\n").slice(1).join("\n")} />
           </div>
         )
-      ) : notice() ? (
+      ) : props.controller.noticeText ? (
         <div class="bp-note" role="status">
-          {notice()}
+          {props.controller.noticeText}
         </div>
       ) : null}
       <div
         ref={(element) => (props.controller.input.elements.viewport = element)}
         id={panelId}
         class="bp-viewport"
-        inert={signInActionPending() || reviewing()}
         role="tabpanel"
         aria-hidden="false"
         aria-labelledby={

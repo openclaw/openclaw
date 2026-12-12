@@ -2,8 +2,8 @@ import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import {
   requestBrowserOperatorControl,
-  type BrowserOperatorControl,
   type BrowserRequestClient,
+  type BrowserLogin,
 } from "./browser-client.ts";
 import type { BrowserPanelOperations } from "./browser-panel-operation-ownership.ts";
 import type { BrowserPanelStateWriter } from "./browser-panel-state.ts";
@@ -14,14 +14,9 @@ registerBrowserEnglish();
 const CONTROL_CHECK_INTERVAL_MS = 30_000;
 
 interface BrowserPanelControlHost extends BrowserPanelStateWriter<
-  "controlling" | "controlAvailable" | "noticeText" | "login"
+  "controlling" | "controlAvailable" | "noticeText"
 > {
-  acceptLoginRequest(
-    client: BrowserRequestClient,
-    sourceTargetId: string,
-    status: BrowserOperatorControl,
-  ): Promise<void>;
-  endLoginView(): void;
+  showLogin(login?: BrowserLogin): void;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
 }
 
@@ -45,8 +40,8 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
         (control) => {
           if (probed === probe) {
             host.setState("controlAvailable", control.available);
-            if (control.loginTargetId && !host.login && (!control.controlled || control.byYou)) {
-              void host.acceptLoginRequest(client, control.loginTargetId, control);
+            if (host.operations.captureClient() === client) {
+              host.showLogin(control.login);
             }
           }
         },
@@ -79,10 +74,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
         if (client) {
           try {
             const control = await requestBrowserOperatorControl(client, "read");
-            if (live() && !control.byYou && !host.login?.pendingAction) {
-              if (host.login) {
-                host.endLoginView();
-              }
+            if (live() && !control.byYou) {
               host.setState("controlling", false);
               host.setState("noticeText", t("browser.controlReleased"));
             }

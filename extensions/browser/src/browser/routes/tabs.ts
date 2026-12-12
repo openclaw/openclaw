@@ -14,7 +14,6 @@ import {
   assertBrowserNavigationAllowed,
   assertBrowserNavigationResultAllowed,
 } from "../navigation-guard.js";
-import { browserControlPages } from "../operator-control.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { isManagedOnlyBrowserRequest } from "../request-policy.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
@@ -181,17 +180,6 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
     let tabs = await profileCtx.listTabs({ signal, ...operatorPages });
     if (observeAddressWarmupPages(ctx.state().profiles.get(profileCtx.profile.name), tabs)) {
       return { running: false, tabs: [] };
-    }
-    const signedPages = browserControlPages(ctx.state(), profileCtx.profile)?.signedPages;
-    if (signedPages?.size) {
-      tabs = await Promise.all(
-        tabs.map(async (tab) => {
-          const signed = signedPages.get(tab.targetId);
-          return signed
-            ? { ...tab, url: signed.page.url(), title: await signed.page.title().catch(() => "") }
-            : tab;
-        }),
-      );
     }
     const navigationPolicy = browserNavigationPolicyForProfile(ctx, profileCtx);
     if (navigationPolicy.ssrfPolicy) {

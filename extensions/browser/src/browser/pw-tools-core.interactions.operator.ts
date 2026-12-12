@@ -17,7 +17,6 @@ import {
 
 /** One human input forwarded from the Control UI browser panel. */
 export type BrowserOperatorInput =
-  | { kind: "wheel"; x: number; y: number; deltaX: number; deltaY: number }
   | { kind: "dismissPasskey" }
   | { kind: "selectOption"; menuId: string; index: number | null }
   | { kind: "press"; key: string }
@@ -55,10 +54,6 @@ async function dispatchOperatorInput(
     }
   }
   switch (input.kind) {
-    case "wheel":
-      await page.mouse.move(input.x, input.y);
-      await page.mouse.wheel(input.deltaX, input.deltaY);
-      return;
     case "press":
       await page.keyboard.press(input.key);
       return;

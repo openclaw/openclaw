@@ -1,6 +1,6 @@
 import type { AnnotationStroke } from "./browser-annotation.ts";
 import type {
-  BrowserLoginAction,
+  BrowserLogin,
   BrowserInspectedNode,
   BrowserPanelTab,
   BrowserSelectMenu,
@@ -29,12 +29,7 @@ export type BrowserPanelState = {
   screenshotUnavailable: boolean;
   /** This panel's connection holds operator control; other browser input is paused. */
   controlling: boolean;
-  login: {
-    sourceTargetId: string;
-    privateTargetId?: string;
-    reviewingLogin?: true;
-    pendingAction?: BrowserLoginAction;
-  } | null;
+  login: (BrowserLogin & { sending?: boolean }) | null;
   /** The Gateway confirmed this route reaches a browser the panel can take control of. */
   controlAvailable: boolean;
   urlDraft: string;

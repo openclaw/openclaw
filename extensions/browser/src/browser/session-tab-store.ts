@@ -189,6 +189,7 @@ export async function deleteBrowserDashboardStopIntent(
 type BrowserSessionTabStoreRuntime = {
   state: Pick<PluginRuntime["state"], "openKeyedStore">;
   gateway?: PluginRuntime["gateway"];
+  system?: BrowserStateRuntime["system"];
 };
 
 /** Opens and publishes Browser's canonical durable tab store during plugin registration. */
@@ -201,6 +202,9 @@ export function initializeBrowserSessionTabStore(runtime: BrowserSessionTabStore
     }),
     sessionTabOperations: new Map(),
     // Metadata registration must not materialize the broad host runtime.
+    get system() {
+      return runtime.system;
+    },
     get gateway() {
       return runtime.gateway;
     },

@@ -2,14 +2,11 @@ import { resolveBrowserEngine } from "../engines/registry.js";
 import {
   admitBrowserInput,
   BROWSER_OPERATOR_CONTROL_MESSAGE,
-  BROWSER_PRIVATE_SIGN_IN_MESSAGE,
-  browserControlPages,
-  browserObservationSignal,
   isBrowserInputRoute,
   recordBrowserOperatorInput,
 } from "../operator-control.js";
 import type { BrowserRouteContext } from "../server-context.js";
-import type { BrowserRequest, BrowserRouteRegistrar } from "./types.js";
+import type { BrowserRouteRegistrar } from "./types.js";
 import { getProfileContext, jsonError, toBoolean, toStringOrEmpty } from "./utils.js";
 
 const PROFILE_MANAGEMENT_ROUTES = new Set([
@@ -36,55 +33,17 @@ export function withBrowserProfileCapabilities(
       path: string,
       handler: Parameters<BrowserRouteRegistrar["get"]>[1],
     ) =>
-    async (incoming: BrowserRequest, res: Parameters<typeof handler>[1]) => {
-      const req: BrowserRequest = {
-        registeredPath: path,
-        params: incoming.params,
-        query: incoming.query,
-        body: incoming.body,
-        signal: incoming.signal,
-        requester: incoming.requester,
-        assertCurrent: incoming.assertCurrent,
-        panelSessionKey: incoming.panelSessionKey,
-        screencastAuthority: incoming.screencastAuthority,
-      };
+    async (...args: Parameters<typeof handler>) => {
+      const [req, res] = args;
       if (!PROFILE_MANAGEMENT_ROUTES.has(path)) {
         const profileCtx = getProfileContext(req, ctx);
         if ("error" in profileCtx) {
           return jsonError(res, profileCtx.status, profileCtx.error);
         }
+        const engine = resolveBrowserEngine(profileCtx.profile.engine);
         const body =
           // SAFETY: The condition admits only non-null objects; kind is narrowed before use.
           req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
-        const control = browserControlPages(ctx.state(), profileCtx.profile);
-        if (
-          path !== "/control" &&
-          control?.loginRequest?.claim &&
-          !(
-            req.requester?.operatorUi &&
-            req.requester.isCurrent() &&
-            admitBrowserInput(ctx.state(), profileCtx.profile, req.requester.connId)
-          )
-        ) {
-          return jsonError(res, 409, BROWSER_PRIVATE_SIGN_IN_MESSAGE);
-        }
-        const pending = control?.loginRequest;
-        const window = pending?.claim?.window;
-        if (
-          pending &&
-          (path === "/operator/input" || path === "/act") &&
-          (!window ||
-            pending.claim?.pending ||
-            body.targetId !== window.view.id ||
-            (window.reviewing && path === "/operator/input"))
-        ) {
-          return jsonError(res, 409, "Wait for the private sign-in window.");
-        }
-        if (!req.requester?.operatorUi && path !== "/control") {
-          const observation = browserObservationSignal(ctx.state(), profileCtx.profile);
-          req.signal = req.signal ? AbortSignal.any([req.signal, observation]) : observation;
-        }
-        const engine = resolveBrowserEngine(profileCtx.profile.engine);
         if (
           !engine.supportsRequest({
             path,
@@ -120,7 +79,7 @@ export function withBrowserProfileCapabilities(
           }
         }
       }
-      return await handler(req, res);
+      return await handler(...args);
     };
   return {
     get: (path, handler) => app.get(path, wrap("GET", path, handler)),

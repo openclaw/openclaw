@@ -4,25 +4,17 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isLocalManagedProfile } from "../config.js";
 import { BrowserProfileUnavailableError } from "../errors.js";
 import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
 import {
-  beginBrowserPrivateSignIn,
-  browserControlPages,
-  browserObservationSignal,
-  finishBrowserPrivateSignIn,
-  PrivateSignInHandbackError,
   readBrowserOperatorControl,
-  requestBrowserLogin,
   releaseBrowserOperatorControl,
   takeBrowserOperatorControl,
 } from "../operator-control.js";
 import { DEFAULT_TRACE_DIR } from "../paths.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { getPwAiModule } from "../pw-ai-module.js";
-import { getBrowserRequestScope, noteBrowserPageAccess } from "../request-scope.js";
-import { notifyBrowserLoginRequested } from "../screencast/session.js";
+import { noteBrowserPageAccess } from "../request-scope.js";
 import { mintBrowserScreencastToken } from "../screencast/tokens.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
 import { getProfileLifecycle, isProfileOperationCurrent } from "../server-context.lifecycle.js";
@@ -80,7 +72,7 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
       targetId: normalizeOptionalString(body.targetId),
       preserveWarmup: true,
       enforceCurrentUrlAllowed: true,
-      run: async ({ profileCtx, tab, cdpUrl, cdpPolicy, signal, resolveTabUrl, privatePage }) => {
+      run: async ({ profileCtx, tab, cdpUrl, cdpPolicy, signal, resolveTabUrl }) => {
         if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
           res.status(501).json({
             error: "Browser screencast is not available for existing-session profiles.",
@@ -128,10 +120,6 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
         try {
           const { token, expiresAtMs } = mintBrowserScreencastToken({
             profileName,
-            privatePage,
-            hasPendingLogin: () =>
-              browserControlPages(state, profileCtx.profile)?.loginRequest?.targetId ===
-              tab.targetId,
             observePasskeys:
               runtime.running?.headless === false && profileCtx.profile.engine === "chromium",
             targetId: tab.targetId,
@@ -141,12 +129,9 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
             maxHeight: clampScreencastOption(body.maxHeight, 320, 2000, 1280),
             quality: clampScreencastOption(body.quality, 30, 90, 70),
             profileSignal,
-            lifecycleSignal: AbortSignal.any([
-              lifecycle.controller.signal,
-              browserObservationSignal(state, profileCtx.profile),
-              ...(privatePage ? [privatePage.signal] : []),
-              ...(req.screencastAuthority ? [req.screencastAuthority.signal] : []),
-            ]),
+            lifecycleSignal: req.screencastAuthority
+              ? AbortSignal.any([lifecycle.controller.signal, req.screencastAuthority.signal])
+              : lifecycle.controller.signal,
             requesterSignal: retainedRequester?.signal ?? req.requester?.signal,
             isRequesterCurrent: retainedRequester?.isCurrent ?? req.requester?.isCurrent,
             releaseRequester: retainedRequester?.release,
@@ -287,157 +272,11 @@ function registerBrowserControlRoutes(app: BrowserRouteRegistrar, ctx: BrowserRo
   app.get(
     "/control",
     withProfile((profile, req) =>
-      readBrowserOperatorControl(ctx.state(), profile, req.requester?.connId, req.panelSessionKey),
+      readBrowserOperatorControl(ctx.state(), profile, req.requester?.connId),
     ),
   );
-  app.post("/control", async (req, res) => {
+  app.post("/control", (req, res) => {
     const requester = req.requester;
-    const body = readBody(req);
-    const action = body.action;
-    const handback =
-      action === "finishLogin" || action === "resumeLogin" || action === "confirmLogin";
-    if (action === "requestLogin" || action === "claimLogin" || handback) {
-      const profileCtx = getProfileContext(req, ctx);
-      if ("error" in profileCtx) {
-        return jsonError(res, profileCtx.status, profileCtx.error);
-      }
-      const profile = profileCtx.profile;
-      const state = ctx.state();
-      if (handback) {
-        try {
-          await req.assertCurrent?.(profile);
-          res.json(
-            await finishBrowserPrivateSignIn(state, profile, requester, action, body.targetId),
-          );
-        } catch (error) {
-          res.status(409).json({
-            code: "PRIVATE_SIGN_IN_HANDBACK_FAILED",
-            error:
-              error instanceof PrivateSignInHandbackError
-                ? error.message
-                : "Couldn’t hand the page back. Try again or cancel sign-in.",
-          });
-        }
-        return;
-      }
-      const targetId = normalizeOptionalString(body.targetId);
-      if (!targetId) {
-        return jsonError(res, 400, "Select the working tab first.");
-      }
-      if (action === "claimLogin") {
-        if (!requester?.operatorUi || !requester.connId || !req.panelSessionKey) {
-          return jsonError(res, 403, "Open this conversation’s Browser panel.");
-        }
-        await req.assertCurrent?.(profile);
-        try {
-          res.json(
-            await beginBrowserPrivateSignIn(
-              state,
-              profile,
-              { ...requester, connId: requester.connId },
-              targetId,
-              req.panelSessionKey,
-            ),
-          );
-        } catch {
-          jsonError(
-            res,
-            409,
-            "Couldn’t open the private window. Return to the conversation and try again.",
-          );
-        }
-        return;
-      }
-      const login = getBrowserRequestScope()?.login;
-      if (!login) {
-        return jsonError(res, 403, "Private sign-in needs its original conversation.");
-      }
-      const runtime = state.profiles.get(profile.name);
-      if (
-        !isLocalManagedProfile(profile) ||
-        (profile.engine ?? "chromium") !== "chromium" ||
-        !runtime?.running ||
-        browserNavigationPolicyForProfile(ctx, profileCtx).browserProxyMode ===
-          "explicit-browser-proxy" ||
-        process.env.PWDEBUG ||
-        process.env.DEBUG?.match(/pw|\*/i)
-      ) {
-        return jsonError(res, 400, "Private sign-in is unavailable for this browser.");
-      }
-      const running = runtime.running;
-      return await withRouteTabContext({
-        req,
-        res,
-        ctx,
-        profileCtx,
-        targetId,
-        enforceCurrentUrlAllowed: true,
-        run: async ({ tab, cdpUrl, cdpPolicy, resolveTabUrl }) => {
-          const pw = await getPwAiModule({ mode: "strict" });
-          if (!pw) {
-            return jsonError(res, 503, "Couldn’t open the private window.");
-          }
-          const source = await pw.getPageForTargetId({ cdpUrl, cdpPolicy, targetId: tab.targetId });
-          const profileSignal = getProfileLifecycle(runtime).controller.signal;
-          const url = URL.parse(
-            browserControlPages(state, profile)?.signedPages?.get(tab.targetId)?.page.url() ??
-              (await resolveTabUrl(tab.url)) ??
-              "",
-          );
-          if (
-            !url ||
-            url.username ||
-            url.password ||
-            (url.protocol !== "https:" &&
-              !(
-                url.protocol === "http:" &&
-                ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
-              ))
-          ) {
-            return jsonError(res, 400, "Open the secure sign-in page first.");
-          }
-          const closed = new AbortController();
-          const onClose = () => closed.abort();
-          const completion = requestBrowserLogin(
-            state,
-            profile,
-            tab.targetId,
-            login.sessionKey,
-            () =>
-              pw.openPrivateSignIn({
-                source,
-                url,
-                executablePath: running.exe.path,
-                noSandbox: state.resolved.noSandbox,
-                timeoutMs: state.resolved.actionTimeoutMs,
-                cdpUrl,
-                policy: browserNavigationPolicyForProfile(ctx, profileCtx),
-                signal: profileSignal,
-              }),
-            AbortSignal.any([
-              closed.signal,
-              profileSignal,
-              ...(login.signal ? [login.signal] : []),
-            ]),
-          );
-          source.once("close", onClose);
-          if (source.isClosed()) {
-            onClose();
-          }
-          login.wait(
-            completion.finally(() => {
-              source.off("close", onClose);
-            }),
-          );
-          notifyBrowserLoginRequested(cdpUrl, tab.targetId);
-          res.json({
-            status: "login_requested",
-            targetId: tab.targetId,
-            message: "Please sign in using the Browser panel. The agent is waiting.",
-          });
-        },
-      });
-    }
     if (!requester?.connId || !requester.isCurrent()) {
       return jsonError(
         res,

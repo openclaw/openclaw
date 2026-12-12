@@ -38,7 +38,6 @@ import {
   interactionNavigationPolicy,
 } from "./pw-tools-core.interactions.navigation.js";
 import { closePageViaPlaywright, resizeViewportViaPlaywright } from "./pw-tools-core.snapshot.js";
-import { getBoundBrowserTargetId } from "./request-scope.js";
 
 type ActionExecutionOptions = GuardedInteractionOptions & {
   evaluateEnabled?: boolean;
@@ -207,8 +206,7 @@ export async function runActionExecution<T extends Record<string, unknown>>(
     targetId: opts.targetId,
   });
   const withOperationTarget = async <P extends Record<string, unknown>>(payload: P) => {
-    const targetId =
-      getBoundBrowserTargetId(page) ?? (await pageTargetInfo(page).catch(() => null))?.targetId;
+    const targetId = (await pageTargetInfo(page).catch(() => null))?.targetId;
     return { ...payload, ...(targetId ? { targetId } : {}) };
   };
   // Any DOM action can synchronously trigger a download. Capturing all actions

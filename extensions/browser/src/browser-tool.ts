@@ -20,6 +20,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { BrowserDashboardResponse } from "./browser-dashboard.types.js";
+import { createBrowserToolTabGuard } from "./browser-login.js";
 import {
   createBrowserNodeProxyRequest,
   createBrowserNodeSessionTabRoute,
@@ -38,7 +39,6 @@ import {
 } from "./browser-tool.routing.js";
 import { BROWSER_ACT_REQUEST_KEYS, type BrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserScreenshotOptions } from "./browser-tool.screenshot.js";
-import { appendNavigatedPageState } from "./browser-tool.snapshot.js";
 import type { browserAct } from "./browser/client-actions.js";
 import {
   browserDoctor,
@@ -50,7 +50,6 @@ import {
   browserSystemProfiles,
 } from "./browser/client.js";
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
-import type { BrowserLoginOutcome } from "./browser/operator-control.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
 import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
 import {
@@ -231,7 +230,7 @@ export function createBrowserTool(
   const { binding, capabilities, metadata } = createBrowserToolDefinition(opts, getConfig);
   return {
     ...metadata,
-    execute: async (_toolCallId, args, signal, onUpdate) => {
+    execute: async (_toolCallId, args, signal) => {
       // Host guards resolve their caller from the async context they run in. Shared CDP
       // connections deliver navigation events in whichever call's context created them, so
       // every host check for this request runs in the context this call was admitted in.
@@ -599,7 +598,6 @@ export function createBrowserTool(
         }
       }
       let tabIdentity: BrowserTabIdentity | undefined;
-      let loginCompletion: Promise<BrowserLoginOutcome> | undefined;
       if (browserDashboard) {
         const { assertBrowserDashboardTargetCurrent } = await import("./browser-dashboard.js");
         await assertBrowserDashboardTargetCurrent(browserDashboard, opts?.agentId, { signal });
@@ -621,6 +619,7 @@ export function createBrowserTool(
           requestedTimeoutMs,
           signal,
           opts,
+          defaultProfile: resolvedBrowser.defaultProfile,
           judgment:
             opts?.decisions && opts.agentId
               ? { decisions: opts.decisions, agentId: opts.agentId }
@@ -668,22 +667,14 @@ export function createBrowserTool(
       const dashboardTarget = browserDashboard;
       const observed = { read: false, startedOrOpened: false };
       let result: AgentToolResult<unknown>;
+      const toolTab = createBrowserToolTabGuard();
       try {
         result = await withBrowserRequestScope(
           {
+            toolTab,
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
             observed,
-            ...(action === "requestLogin" &&
-              opts?.agentSessionKey && {
-                login: {
-                  sessionKey: opts.agentSessionKey,
-                  signal,
-                  wait: (completion) => {
-                    loginCompletion = completion;
-                  },
-                },
-              }),
             ...(assertInvocationCurrent
               ? {
                   assertInvocationCurrent,
@@ -712,32 +703,20 @@ export function createBrowserTool(
                 }
               : {}),
           },
-          action === "requestLogin"
-            ? async () => {
-                const started = await dispatchTabAction();
-                if (!loginCompletion) {
-                  return started;
-                }
-                onUpdate?.(withBrowserTabDetails(started, tabIdentity));
-                const status = await loginCompletion;
-                signal?.throwIfAborted();
-                assertInvocationCurrent?.();
-                const outcome = jsonResult({ status, targetId: tabIdentity?.targetId });
-                return status === "handed_back" && tabIdentity
-                  ? await appendNavigatedPageState({
-                      getConfig,
-                      result: outcome,
-                      targetId: tabIdentity.targetId,
-                      target: baseUrl,
-                      profile: tabIdentity.profile,
-                      signal,
-                    })
-                  : outcome;
-              }
-            : dispatchTabAction,
+          dispatchTabAction,
         );
+        toolTab.signal.throwIfAborted();
       } catch (error) {
+        if (toolTab.signal.aborted) {
+          return jsonResult({
+            status: "login_pending",
+            message:
+              "This tab is reserved for sign-in. Continue other work. Use this tab only after the user hands it back.",
+          });
+        }
         return userHasControlResult(error);
+      } finally {
+        toolTab.release();
       }
       if (!baseUrl && !proxyRequest) {
         // Host-local routes share operator-control state with the Browser panel.

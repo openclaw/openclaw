@@ -3,7 +3,6 @@ import { jsonResult } from "openclaw/plugin-sdk/channel-actions";
 import { resolveProfile } from "./browser/config.js";
 import {
   BROWSER_OPERATOR_CONTROL_MESSAGE,
-  BROWSER_PRIVATE_SIGN_IN_MESSAGE,
   readBrowserOperatorControl,
 } from "./browser/operator-control.js";
 
@@ -14,9 +13,6 @@ import {
 
 /** Answer a refused action with the take-over result; rethrow anything else. */
 export function userHasControlResult(error: unknown): AgentToolResult<unknown> {
-  if (String(error).includes(BROWSER_PRIVATE_SIGN_IN_MESSAGE)) {
-    return jsonResult({ status: "user_has_control", message: BROWSER_PRIVATE_SIGN_IN_MESSAGE });
-  }
   if (!String(error).includes(BROWSER_OPERATOR_CONTROL_MESSAGE)) {
     throw error;
   }
@@ -36,8 +32,7 @@ export async function withOperatorControlNote(
   const state = getBrowserControlState();
   // Resolve against the running config so the note keys on the same browser as the routes.
   const resolved = state ? resolveProfile(state.resolved, profile) : null;
-  const control = state && resolved && readBrowserOperatorControl(state, resolved, undefined);
-  if (!control?.controlled || control.privateSignIn) {
+  if (!state || !resolved || !readBrowserOperatorControl(state, resolved, undefined).controlled) {
     return result;
   }
   const note =

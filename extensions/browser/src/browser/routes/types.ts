@@ -7,8 +7,6 @@
 import type { ResolvedBrowserProfile } from "../config.js";
 
 export type BrowserRequest = {
-  registeredPath?: string;
-  panelSessionKey?: string;
   params: Record<string, string>;
   query: Record<string, unknown>;
   body?: unknown;

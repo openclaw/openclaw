@@ -58,7 +58,6 @@ import {
   isHeadlessChromium,
   refuseHeadlessPasskeyDialogs,
 } from "./pw-session-webauthn.js";
-import { getBrowserRequestScope } from "./request-scope.js";
 
 export { pageTargetInfo } from "./pw-session-page-target.js";
 
@@ -608,11 +607,6 @@ export async function getPageForTargetId(opts: {
   targetId?: string;
   relayReference?: RelayOperationReference;
 }): Promise<Page> {
-  const bound = getBrowserRequestScope()?.privatePage;
-  if (bound && bound.cdpUrl === opts.cdpUrl && bound.targetId === opts.targetId) {
-    bound.view.signal.throwIfAborted();
-    return bound.view.page;
-  }
   const cachedBrowser = cachedByCdpUrl.get(normalizeCdpUrl(opts.cdpUrl))?.browser;
   if (isConnectionScopedTargetId(opts.targetId) && !cachedBrowser) {
     throw new Error(

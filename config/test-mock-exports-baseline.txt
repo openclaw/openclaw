@@ -108,6 +108,7 @@
 ["extensions/browser/src/browser/routes/agent.act.hooks.current-url-guard.test.ts","../paths.js","bb1eed18670efa4161c7df4ee33e0f6276fe298103bdb896ebd20430a75740f6",1]
 ["extensions/browser/src/browser/routes/agent.act.wait-visibility.chromium.test.ts","./agent.shared.js","07f5989e4313fe92cd7991c322e512178ce290ecfdc33e38ba3a2e68b1fd0af9",1]
 ["extensions/browser/src/browser/routes/agent.existing-session.test.ts","../pw-ai-module.js","93ee7347d934e8381472e65ce55ad5e31ccde1afe1b8e6932bccfdcc060f6ecb",1]
+["extensions/browser/src/browser/routes/agent.existing-session.test.ts","./agent.shared.js","07f5989e4313fe92cd7991c322e512178ce290ecfdc33e38ba3a2e68b1fd0af9",1]
 ["extensions/browser/src/browser/routes/agent.screencast.test.ts","../pw-ai-module.js","1a2861b4cada3d12cf736392aefb165cb0cdbf38dcbee5526816356c56406fef",1]
 ["extensions/browser/src/browser/routes/agent.snapshot.local-managed.test.ts","../chrome-mcp.js","d2ff253349499990a4584c40db2850b1fb6e1a30ff50c7213b2ab7d0bef6f6a0",1]
 ["extensions/browser/src/browser/routes/basic.existing-session.test.ts","../chrome-mcp.js","6bae77d2dd7467e41687425e3ddfb27989b1cba68dfd0bfc7e163201eee6175a",1]

@@ -1,7 +1,5 @@
-import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveBrowserConfig } from "../config.js";
-import { beginBrowserPrivateSignIn, requestBrowserLogin } from "../operator-control.js";
 import { createBrowserRouteContext, type BrowserServerState } from "../server-context.js";
 import { createBrowserRouteDispatcher } from "./dispatcher.js";
 
@@ -41,58 +39,6 @@ function operatorConnection(connId: string) {
 }
 
 describe("browser operator control", () => {
-  it("releases the browser when nobody claims a sign-in request", async () => {
-    vi.useFakeTimers();
-    const context = createContext("http://127.0.0.1:9");
-    const profile = context.forProfile().profile;
-    const expired = requestBrowserLogin(context.state(), profile, "tab", "chat", vi.fn());
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    await expect(expired).resolves.toBe("cancelled");
-    const response = await createBrowserRouteDispatcher(context).dispatch({
-      method: "POST",
-      path: "/act",
-      body: { kind: "unknown" },
-    });
-    expect(response.status).toBe(400);
-  });
-
-  it("pauses observations during a private login and discards it when the panel disconnects", async () => {
-    const context = createContext("http://127.0.0.1:9");
-    const profile = context.forProfile().profile;
-    const dispatcher = createBrowserRouteDispatcher(context);
-    const operator = operatorConnection("panel");
-    const opening = createDeferred<never>();
-    const completion = requestBrowserLogin(
-      context.state(),
-      profile,
-      "tab",
-      "chat",
-      () => opening.promise,
-    );
-    const claimed = beginBrowserPrivateSignIn(
-      context.state(),
-      profile,
-      { ...operator.requester, operatorUi: true },
-      "tab",
-      "chat",
-    );
-    try {
-      for (const [method, path] of [
-        ["GET", "/snapshot"],
-        ["POST", "/screenshot"],
-        ["GET", "/text"],
-        ["GET", "/cookies"],
-      ] as const) {
-        await expect(dispatcher.dispatch({ method, path })).resolves.toMatchObject({ status: 409 });
-      }
-      operator.disconnect();
-      await expect(completion).resolves.toBe("cancelled");
-    } finally {
-      opening.reject(new Error("Window closed"));
-      await expect(claimed).rejects.toThrow("Window closed");
-    }
-  });
-
   it("refuses other input while an operator holds control and resumes when they disconnect", async () => {
     // Refusal happens before any browser work, so an unreachable browser is enough here.
     const dispatcher = createDispatcher("http://127.0.0.1:9");

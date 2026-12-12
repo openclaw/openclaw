@@ -20,6 +20,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
+import { finishBrowserLogin } from "../browser-login.js";
 import {
   BROWSER_PROXY_COMMAND,
   BROWSER_PROXY_UPLOAD_COMMAND,
@@ -39,7 +40,10 @@ import {
   isBrowserProxyUploadRequest,
   prepareBrowserProxyUploadRequest,
 } from "../browser-proxy-upload.js";
-import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
+import {
+  browserLoginForSession,
+  getOptionalBrowserStateRuntime,
+} from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
 import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
@@ -164,6 +168,10 @@ export async function handleBrowserGatewayRequest({
     return;
   }
   const tabScope = parsedTabScope?.data;
+  const operatorUi =
+    client?.internal?.authenticatedControlUi === true && client.internal.syntheticClient !== true;
+  const panelSessionKey =
+    operatorUi && connectionSignal ? resolveBrowserSessionKey(tabScope?.sessionKey) : undefined;
 
   // Apply session membership only after the execution owner has completed the route.
   const applyTabScope = async (scopeParams: {
@@ -178,6 +186,12 @@ export async function handleBrowserGatewayRequest({
     }
     const requestedProfile = resolveRequestedBrowserProfile({ query, body });
     assertRequesterCurrent();
+    if (panelSessionKey && methodRaw === "GET" && path === "/control") {
+      const login = browserLoginForSession(panelSessionKey);
+      if (login) {
+        return { ...asNullableRecord(scopeParams.result), login: { id: login.id, tab: login.tab } };
+      }
+    }
     const listTabs = methodRaw === "GET" && path === "/tabs";
     const openTab = methodRaw === "POST" && path === "/tabs/open";
     const closeTab = methodRaw === "DELETE" && /^\/tabs\/[^/]+$/.test(path);
@@ -309,6 +323,24 @@ export async function handleBrowserGatewayRequest({
   }
   if (methodRaw !== "GET" && methodRaw !== "POST" && methodRaw !== "DELETE") {
     reject(ErrorCodes.INVALID_REQUEST, "method must be GET, POST, or DELETE");
+    return;
+  }
+  if (path === "/login") {
+    const id = normalizeOptionalString(asNullableRecord(body)?.id);
+    if (!panelSessionKey || !id || (methodRaw !== "POST" && methodRaw !== "DELETE")) {
+      reject(ErrorCodes.INVALID_REQUEST, "Use the sign-in request in the Browser panel.");
+      return;
+    }
+    try {
+      assertRequesterCurrent();
+      await finishBrowserLogin(panelSessionKey, id, methodRaw === "DELETE");
+      respond(true, { ok: true });
+    } catch {
+      reject(
+        ErrorCodes.UNAVAILABLE,
+        "Couldn’t notify the agent. Try again or send a message in the chat.",
+      );
+    }
     return;
   }
   if (path === "/dashboard") {
@@ -644,10 +676,7 @@ export async function handleBrowserGatewayRequest({
             hasCurrentClientAuthority?.() !== false,
           // Chrome settings pages are operator-only: only an authenticated Control UI
           // socket qualifies; agent tools (synthetic clients), CLI and nodes never do.
-          ...(client.internal?.authenticatedControlUi === true &&
-          client.internal.syntheticClient !== true
-            ? { operatorUi: true as const }
-            : {}),
+          ...(operatorUi ? { operatorUi: true as const } : {}),
         }
       : undefined;
   let resolvedProfile: string | undefined;
@@ -670,7 +699,6 @@ export async function handleBrowserGatewayRequest({
           ? AbortSignal.any([timeoutSignal, requestSignal])
           : (timeoutSignal ?? requestSignal),
       ...(requester ? { requester } : {}),
-      ...(requester?.operatorUi && tabScope && { panelSessionKey: tabScope.sessionKey }),
       assertCurrent,
     });
   let result;

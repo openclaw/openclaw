@@ -30,7 +30,6 @@ type BrowserScreencastOptions = {
   gatewayUrl: string;
   wsPath: string;
   onReady: (meta: BrowserScreencastMeta & { targetId: string }) => void;
-  onLoginRequested: () => void;
   onMeta: (meta: BrowserScreencastMeta) => void;
   onFrame: (frame: BrowserScreencastFrame) => void;
   onClose: (detail: { code: number; reason: string }) => void;
@@ -83,10 +82,6 @@ class BrowserScreencastClient {
     try {
       if (typeof data === "string") {
         const message = asRecord(JSON.parse(data));
-        if (message?.type === "loginRequested") {
-          this.options.onLoginRequested();
-          return;
-        }
         if (message?.type === "error") {
           this.finish(1011, "");
           this.socket.close();
@@ -166,7 +161,6 @@ interface BrowserPanelStreamHost extends BrowserPanelStateWriter<
   clearUnavailableView(): boolean;
   refreshView(targetId: string): Promise<void>;
   refreshAll(): Promise<void>;
-  checkLoginRequest(client: BrowserRequestClient): void;
 }
 
 type Recovery = Pick<Attempt, "targetId" | "epoch" | "client">;
@@ -297,11 +291,6 @@ export class BrowserPanelStream {
         gatewayUrl: this.host.host.client!.gatewayUrl,
         wsPath,
         onReady: (meta) => this.updateMetadata(attempt, meta),
-        onLoginRequested: () => {
-          if (this.current(attempt)) {
-            this.host.checkLoginRequest(attempt.client);
-          }
-        },
         onMeta: (meta) => this.updateMetadata(attempt, meta),
         onFrame: (frame) => {
           if (!this.current(attempt)) {

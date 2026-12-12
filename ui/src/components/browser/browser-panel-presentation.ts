@@ -246,7 +246,7 @@ export function createBrowserPanelPresentation(
     }
     consumedPreferredRevision = revision;
     const tab = readBrowserTabTarget(preferred.tab);
-    if (tab) {
+    if (tab && !browser.login) {
       // Session results own the panel route and view, not the user's physical browser focus.
       void browser.selectTab(tab.targetId, tab, { focusBrowserTab: false });
     }
@@ -302,6 +302,9 @@ export function createBrowserPanelPresentation(
       }
       shouldRefresh = !dockLayout.open;
       dockLayout.setOpen(true);
+    }
+    if (detail?.open && !detail.newTab && !normalizedRequestedUrl) {
+      browser.checkLogin();
     }
     if (normalizedRequestedUrl) {
       void browser.openUrl(normalizedRequestedUrl, {

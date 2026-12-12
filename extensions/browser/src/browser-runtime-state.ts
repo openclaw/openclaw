@@ -7,6 +7,7 @@ import type {
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { SessionBrowserDashboard } from "./browser-dashboard.types.js";
+import type { BrowserLoginRequest } from "./browser-login.js";
 
 export type BrowserDashboardRegistration = {
   kind: "dashboard-registration";
@@ -28,6 +29,9 @@ export type BrowserStateRuntime = {
   sessionTabInitialization?: Promise<void>;
   sessionTabOperations: Map<BrowserSessionTabOperationKey, Promise<void>>;
   gateway?: PluginRuntime["gateway"];
+  system?: Pick<PluginRuntime["system"], "captureSessionEventTarget" | "enqueueSessionEvent">;
+  loginRequests?: Map<string, BrowserLoginRequest | null>;
+  activeToolTabs?: Map<AbortController, string>;
   dashboardOperations: Map<string, Promise<void>>;
   dashboardEvents?: OpenClawPluginGatewayEvents;
   sessionDashboards?: Map<string, SessionBrowserDashboard>;
@@ -43,6 +47,18 @@ const {
 });
 
 export { getBrowserStateRuntime, getOptionalBrowserStateRuntime, setBrowserStateRuntime };
+
+export function browserLoginForSession(
+  sessionKey: string,
+  runtime = getOptionalBrowserStateRuntime(),
+) {
+  for (const login of runtime?.loginRequests?.values() ?? []) {
+    if (login?.sessionKey === sessionKey) {
+      return login;
+    }
+  }
+  return undefined;
+}
 
 export function assertBrowserSessionTabAuthority(authority: BrowserSessionTabAuthority) {
   const runtime = authority.runtime ?? getBrowserStateRuntime();

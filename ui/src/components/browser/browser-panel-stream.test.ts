@@ -497,62 +497,33 @@ describe("Browser panel streaming", () => {
     },
   );
 
-  it("reopens the restored preview when review finishes while the panel is hidden", async () => {
-    const preview = {
-      available: true,
-      controlled: true,
-      byYou: true,
-      loginTargetId: "tab-a",
-      privateTargetId: "preview",
-      reviewingLogin: true,
+  it("shows the login request on the working tab and sends one handback without taking control", async () => {
+    const handback = createDeferred<{ ok: true }>();
+    const login = {
+      id: "request",
+      tab: { target: "host", profile: "openclaw", targetId: "raw-tab-a" },
     };
-    const review = createDeferred<typeof preview>();
     const { controller, host, calls } = setup(async (request) => {
       if (request.path === "/control") {
-        return request.method === "GET" ? preview : review.promise;
+        return { available: true, controlled: false, byYou: false, login };
       }
-      return undefined;
+      return request.path === "/login" ? handback.promise : undefined;
     });
-    host.sessionKey = "chat";
-    controller.setState("login", { sourceTargetId: "tab-a", privateTargetId: "form" });
-    controller.setState("activeTargetId", "form");
-    controller.setState("controlling", true);
-    const pending = controller.updateLogin("finishLogin");
-    host.open = false;
-    controller.suspendView();
-    review.resolve(preview);
-    await pending;
-    host.open = true;
-    await start(controller);
-    expect(calls("/screencast").map(([, request]) => request)).toMatchObject([
-      { body: { targetId: "preview" } },
+    host.sessionKey = "agent:main:chat";
+    controller.checkLogin();
+    await vi.advanceTimersByTimeAsync(0);
+    await receive(sockets.at(-1)!, screencastFrame());
+    expect(controller.login).toMatchObject(login);
+    expect(controller.controlling).toBe(false);
+    const sending = controller.finishLogin(false);
+    await controller.finishLogin(false);
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([
+      { method: "POST", body: { id: login.id } },
     ]);
-    expect(controller.login).toMatchObject({ privateTargetId: "preview", reviewingLogin: true });
-  });
-
-  it("requests one preview and keeps the private form available after a recoverable failure", async () => {
-    const attempt = createDeferred<never>();
-    const { controller, calls } = setup(async (request) =>
-      request.path === "/control" ? attempt.promise : undefined,
-    );
-    const login = { sourceTargetId: "tab-a", privateTargetId: "private-tab" };
-    controller.setState("login", login);
-    const returning = controller.updateLogin("finishLogin");
-    await controller.updateLogin("finishLogin");
-    await controller.updateLogin("release");
-    expect(calls("/control")).toHaveLength(1);
-    const message = "Finish signing in, then review the page.";
-    attempt.reject(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message,
-        details: { code: "PRIVATE_SIGN_IN_HANDBACK_FAILED", error: message },
-      }),
-    );
-    await returning;
-    await controller.runAction(async () => {}, false, { passive: true });
-    expect(controller.errorText).toBe(message);
-    expect(controller.login).toEqual(login);
+    handback.resolve({ ok: true });
+    await sending;
+    expect(controller.login).toBeNull();
+    expect(controller.view?.targetId).toBe("tab-a");
   });
 
   it("lets an explicit refresh replace an action's error", async () => {

@@ -60,7 +60,7 @@ export function createBrowserToolDefinition(
         ]
       : []),
     actions.has("requestLogin")
-      ? "When the working page requires a login, ask the user to open the Browser panel and use requestLogin on that tab. The tool waits until they finish. Never ask for a password in chat."
+      ? "For sign-in, use requestLogin with the host tab’s targetId. It returns immediately. Do other work, then end your turn if needed. Do not read or use that tab until OpenClaw wakes you with the handback event. Never ask for passwords or codes in chat."
       : undefined,
     actions.has("importprofile")
       ? "Use action=importprofile on macOS to copy cookies from an authorized Chrome-family system profile into a fresh managed profile; this may show a Keychain consent prompt."

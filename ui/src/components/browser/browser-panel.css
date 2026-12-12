@@ -25,6 +25,22 @@ openclaw-browser-panel {
     width: 100%;
     height: 100%;
   }
+  .bp-sign-in {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .bp-sign-in > div {
+    display: grid;
+    flex: 1 1 190px;
+    gap: 4px;
+    overflow-wrap: anywhere;
+  }
+
   .bp-profile {
     max-width: 100px;
     overflow: hidden;
@@ -474,18 +490,4 @@ openclaw-browser-panel {
   to {
     transform: rotate(360deg);
   }
-}
-
-.bp-private-signin {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-}
-.bp-private-signin [role="status"] {
-  display: grid;
-  flex: 1 1 170px;
-  gap: 2px;
 }

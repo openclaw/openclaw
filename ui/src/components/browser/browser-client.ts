@@ -9,7 +9,6 @@ import { fetchControlUiResource } from "../../app/browser-http.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
-import { UserFacingError } from "../../lib/format-error.ts";
 import { browserInspectScript } from "./browser-inspect-script.ts";
 import { browserRouteParams, browserSessionTabScope } from "./browser-session-tab-list.ts";
 import {
@@ -261,40 +260,21 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
   };
 }
 
-export type BrowserLoginAction = "finishLogin" | "confirmLogin" | "resumeLogin" | "release";
-
+export type BrowserLogin = { id: string; tab: BrowserTabTarget };
 export type BrowserOperatorControl = {
   available: boolean;
   controlled: boolean;
   byYou: boolean;
-  loginTargetId?: string;
-  privateTargetId?: string;
-  reviewingLogin?: true;
+  login?: BrowserLogin;
 };
 
 /** Read, take or release operator control; while this connection holds it, other input waits. */
 export async function requestBrowserOperatorControl(
   client: BrowserRequestClient,
-  action: "read" | "take" | "claimLogin" | BrowserLoginAction,
-  targetId?: string,
+  action: "read" | "take" | "release",
 ): Promise<BrowserOperatorControl> {
-  const method = action === "read" ? "GET" : action === "release" ? "DELETE" : "POST";
-  const result = asRecord(
-    await browserRequest(client, {
-      method,
-      path: "/control",
-      ...(method === "POST" && action !== "take" ? { body: { action, targetId } } : {}),
-    }).catch((error: unknown) => {
-      const details = error instanceof GatewayRequestError ? asRecord(error.details) : null;
-      if (
-        details?.code === "PRIVATE_SIGN_IN_HANDBACK_FAILED" &&
-        typeof details.error === "string"
-      ) {
-        throw new UserFacingError(details.error);
-      }
-      throw error;
-    }),
-  );
+  const method = action === "read" ? "GET" : action === "take" ? "POST" : "DELETE";
+  const result = asRecord(await browserRequest(client, { method, path: "/control" }));
   if (
     typeof result?.available !== "boolean" ||
     typeof result.controlled !== "boolean" ||
@@ -302,14 +282,26 @@ export async function requestBrowserOperatorControl(
   ) {
     throw new Error(t("browser.controlInvalidReply"));
   }
+  const login = asRecord(result.login);
+  const tab = readBrowserTabTarget(login?.tab);
   return {
     available: result.available,
     controlled: result.controlled,
     byYou: result.byYou,
-    ...(typeof result.loginTargetId === "string" && { loginTargetId: result.loginTargetId }),
-    ...(result.reviewingLogin === true && { reviewingLogin: true as const }),
-    ...(typeof result.privateTargetId === "string" && { privateTargetId: result.privateTargetId }),
+    ...(tab && typeof login?.id === "string" && { login: { id: login.id, tab } }),
   };
+}
+
+export async function finishBrowserLogin(
+  client: BrowserRequestClient,
+  id: string,
+  cancel: boolean,
+) {
+  await browserRequest(client, {
+    method: cancel ? "DELETE" : "POST",
+    path: "/login",
+    body: { id },
+  });
 }
 
 export async function startBrowser(
@@ -506,7 +498,6 @@ function readSelectMenu(value: unknown) {
 export type BrowserSelectMenu = NonNullable<ReturnType<typeof readSelectMenu>>;
 
 export type BrowserOperatorInput =
-  | { kind: "wheel"; x: number; y: number; deltaX: number; deltaY: number }
   | { kind: "selectOption"; menuId: string; index: number | null }
   | { kind: "press"; key: string }
   | { kind: "insertText"; text: string }

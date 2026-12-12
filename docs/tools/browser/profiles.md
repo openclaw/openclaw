@@ -65,53 +65,42 @@ the stream: navigating to a blocked address stops it and clears the view.
 When you click a native dropdown in managed Chrome on macOS, the panel shows the
 page’s options. Click an option to select it or press Escape to close the list.
 
-**Take control** pauses the agent’s clicks and typing. The agent can still read
-the page and take screenshots. For passwords and sign-in codes, wait for
-**Private sign-in** in the Browser panel.
+The Browser panel and the agent can view the same browser at the same time. When
+a workflow hits a step you want to handle yourself, use **Take control** to
+pause agent input on that browser profile without losing the session or closing
+the tab.
 
 ### When your agent asks you to sign in
 
-Open the **Browser** panel in the conversation that asked for the login. Wait for
-**Private sign-in** and check the site name above the form. Type your login details
-into the site and choose **Review page**. OpenClaw reopens the original address
-in a separate window using the site's HTTP-only cookies. Only you can see the preview.
+OpenClaw opens the requested tab in the Browser panel. If you're using a
+different chat client, open the same conversation in the Control UI and choose
+**Browser**. Sign in on the site, then choose **Hand back to agent**. OpenClaw
+notifies the agent in that conversation, even if its previous turn ended.
+Choose **Cancel** to stop without handing the tab back. Close the tab when
+you're done with it.
 
-Check that the preview shows the signed-in page you want to share. If the site
-still asks for an email address or code, choose **Back to sign-in** to finish
-in the private form. Choose **Hand back to agent** to let the agent see and use
-the page you reviewed on its working tab.
-Choose **Cancel** to discard the sign-in. An unanswered request expires after five minutes.
-
-OpenClaw opens the form in a temporary Chrome process that only the paired panel
-can drive. The agent’s browser reads and actions pause while you type. Earlier
-screenshots, streams, and recordings of the working tab cannot capture the
-private window. Closing the connection or leaving the sign-in idle for five
-minutes discards it.
-
-The login form, its history, and its browser storage stay behind. Cookie export, JavaScript execution,
-and network diagnostics are unavailable to the agent on the signed-in tab.
-Sites that need other browser storage or a sign-in popup may require a different
-login method.
-
-Private sign-in requires a locally managed Chromium browser with a direct
-connection. It protects OpenClaw’s browser tools. The website controls what
-it displays on the page you hand back. **An agent with shell access on the
-computer running Chrome is outside this privacy boundary.**
-
-<a id="when-to-use-it"></a>
+While sign-in is pending, the agent's browser tool can't see or use this tab.
+It can work in other tabs. This protection applies to the requested tab in
+the running browser service. It doesn't stop streams or recordings or block
+shell access on Chrome's host. **Take control** pauses agent input across the
+profile but still lets the agent view pages.
 
 ### When to use Take control
 
-Use **Take control** for a step you are comfortable letting the agent see, such
-as solving a CAPTCHA, choosing an item from a menu, or reviewing a form before
-submitting it.
+- **Sign-ins and 2FA:** Log into an account, complete a passkey or one-time
+  code challenge, or approve an OAuth consent screen.
+- **CAPTCHAs and human checks:** Solve interactive verification steps that the
+  agent should not attempt blindly.
+- **Sensitive forms and payments:** Enter payment details, manage saved
+  passwords, or review a final checkout/submission screen before handing back.
 
 ### Taking and releasing control
 
 1. Open the **Browser** panel in the Control UI (from the chat side panel's
    **+** menu, or by asking your agent to show the browser panel).
 2. Click **Take control** in the panel toolbar.
-3. Complete the step in the live browser view. The page remains visible to the agent.
+3. Complete your sign-in, CAPTCHA, or form step directly in the live browser
+   view.
 4. Click **Release control** when you are ready for the agent to continue.
 
 Control also releases automatically if you close the Control UI window, if the

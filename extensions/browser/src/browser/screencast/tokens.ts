@@ -1,11 +1,8 @@
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { createOneTimeTicketStore } from "openclaw/plugin-sdk/websocket-runtime";
-import type { PrivateBrowserPage } from "../operator-control.js";
 
 export type BrowserScreencastTokenParams = {
   profileName: string;
-  privatePage?: PrivateBrowserPage;
-  hasPendingLogin?: () => boolean;
   observePasskeys?: boolean;
   targetId: string;
   cdpUrl: string;

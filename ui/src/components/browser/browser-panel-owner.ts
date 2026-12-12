@@ -3,15 +3,12 @@ import { hasNativeBrowserBridge } from "../../app/native-browser-bridge.ts";
 import { postNativeExternalLink } from "../../app/native-link-routing.ts";
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
-import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
-import type {
-  BrowserLoginAction,
-  BrowserOperatorControl,
-  BrowserRequestClient,
-} from "./browser-client.ts";
+import type { BrowserLogin, BrowserRequestClient } from "./browser-client.ts";
 import {
   closeBrowserTab,
+  finishBrowserLogin,
   focusBrowserTab,
   goBrowserHistory,
   isBrowserEvaluateDisabledError,
@@ -79,7 +76,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       native.presentation.hide();
       input.resetCaptureState();
       invalidateViewOperations();
-      if (panel.login || panel.view?.dataUrl.startsWith("blob:")) {
+      if (panel.view?.dataUrl.startsWith("blob:")) {
         panel.setState("view", null);
       }
       panel.setState("loading", false);
@@ -180,12 +177,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         ? t("browser.navigationBlocked")
         : formatUiError(error);
       panel.setState("errorRetry", retry);
-      panel.setState(
-        "errorText",
-        error instanceof UserFacingError
-          ? detail
-          : t("browser.errors.requestFailed", { error: detail }),
-      );
+      panel.setState("errorText", t("browser.errors.requestFailed", { error: detail }));
     },
 
     async retryEmptyError(): Promise<void> {
@@ -204,13 +196,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     async refreshAll(): Promise<void> {
-      const login = panel.login;
-      if (login && !login.privateTargetId) {
-        return;
-      }
-      if (login?.privateTargetId && panel.view) {
-        return panel.refreshView(login.privateTargetId);
-      }
       native.presentation.update();
       const client = operations.captureClient();
       if (!client) {
@@ -224,20 +209,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("loading", true);
       }
       try {
-        if (login) {
-          const status = await requestBrowserOperatorControl(client, "read");
-          if (!invocation.isCurrent() || panel.login !== login) {
-            return;
-          }
-          if (!status.byYou || !status.loginTargetId || !status.privateTargetId) {
-            panel.endLoginView();
-          } else if (login.pendingAction && login.privateTargetId === status.privateTargetId) {
-            await panel.refreshView(status.privateTargetId);
-          } else {
-            await showLoginPage(status.loginTargetId, status);
-          }
-          return;
-        }
         const snapshot = await snapshots.listTabs(client);
         // Tool results carry raw targets; preserve that selection when the list supplies its alias.
         const selected = snapshot.tabs.find(
@@ -250,6 +221,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
+        if (active) {
+          control.probe(client);
+        }
         panel.setState(
           "tabs",
           native.mergeRemoteTabs(operations.retainTabSnapshot(client, snapshot.tabs)),
@@ -289,13 +263,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    refreshView(targetId: string, epoch = operations.epoch) {
-      const client = operations.captureClient();
-      if (client) {
-        control.probe(client);
-      }
-      return snapshots.capture(targetId, epoch);
-    },
+    refreshView: (targetId: string, epoch = operations.epoch) => snapshots.capture(targetId, epoch),
 
     async runAction(
       action: (client: BrowserRequestClient) => Promise<void>,
@@ -455,9 +423,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       route?: BrowserRoute,
       options?: { focusBrowserTab?: boolean },
     ): Promise<void> {
-      if (panel.login) {
-        return await panel.refreshAll();
-      }
       const fixed = host.fixedTab;
       if (
         fixed &&
@@ -537,6 +502,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (!selectedTargetId) {
           return;
         }
+        // Following an agent's tab skips refreshAll; ask about takeover for this route here too.
+        control.probe(actionClient);
         if (options?.focusBrowserTab !== false) {
           await focusBrowserTab(actionClient, selectedTargetId);
         }
@@ -622,94 +589,52 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       await host.updateComplete;
     },
 
-    checkLoginRequest(client: BrowserRequestClient): void {
-      control.probe(client, true);
+    checkLogin(): void {
+      const client = operations.captureClient();
+      if (client && host.sessionKey && !host.dashboardTarget) {
+        control.probe(client, true);
+      }
     },
 
-    async acceptLoginRequest(
-      client: BrowserRequestClient,
-      sourceTargetId: string,
-      current: BrowserOperatorControl,
-    ): Promise<void> {
-      if (panel.login || !host.sessionKey || host.dashboardTarget) {
+    showLogin(login?: BrowserLogin): void {
+      if (panel.login?.id === login?.id || !host.sessionKey || host.dashboardTarget) {
         return;
       }
-      invalidateViewOperations();
-      panel.exitCaptureModes();
-      panel.setState("view", null);
-      panel.setState("activeTargetId", null);
+      if (login) {
+        void panel.selectTab(login.tab.targetId, login.tab, { focusBrowserTab: false });
+      }
+      panel.setState("login", login ?? null);
+    },
+
+    async finishLogin(cancel: boolean): Promise<void> {
+      const login = panel.login;
+      const client = operations.captureClient();
+      if (!client || !login || login.sending) {
+        return;
+      }
+      const sending = { ...login, sending: true };
+      panel.setState("login", sending);
       panel.setState("errorText", null);
-      panel.setState("noticeText", null);
-      panel.setState("loading", true);
-      const login = { sourceTargetId };
-      panel.setState("login", login);
       try {
-        const status = current.privateTargetId
-          ? current
-          : await requestBrowserOperatorControl(client, "claimLogin", sourceTargetId);
-        if (panel.login !== login || operations.captureClient() !== client) {
-          if (status.byYou) {
-            await requestBrowserOperatorControl(client, "release");
-          }
-          return;
-        }
-        await showLoginPage(sourceTargetId, status);
-        control.watch();
-      } catch (error) {
-        if (panel.login === login) {
-          panel.endLoginView();
-          panel.reportError(error);
-        }
-      }
-    },
-
-    endLoginView(): void {
-      const login = panel.login;
-      if (!login) {
-        return;
-      }
-      input.resetCaptureState();
-      invalidateViewOperations();
-      panel.setState("view", null);
-      panel.setState("login", null);
-      panel.setState("controlling", false);
-      panel.setState("activeTargetId", login.sourceTargetId);
-      panel.setState("loading", false);
-      panel.setState("urlDraft", "");
-      void panel.refreshAll();
-    },
-
-    async updateLogin(action: BrowserLoginAction): Promise<void> {
-      const login = panel.login;
-      if (!login?.privateTargetId || login.pendingAction) {
-        return;
-      }
-      const targetId = login.privateTargetId;
-      const pending = { ...login, pendingAction: action };
-      panel.setState("login", pending);
-      try {
-        await panel.runAction(async (client) => {
-          const status = await requestBrowserOperatorControl(client, action, targetId);
-          if (panel.login !== pending || operations.captureClient() !== client) {
-            return;
-          }
-          if (action === "finishLogin" || action === "resumeLogin") {
-            await showLoginPage(login.sourceTargetId, status);
-            return;
-          }
-          panel.endLoginView();
+        await finishBrowserLogin(client, login.id, cancel);
+        if (panel.login === sending) {
+          panel.setState("login", null);
           panel.setState(
             "noticeText",
-            t(action === "release" ? "browser.signInCancelled" : "browser.signInHandedBack"),
+            t(cancel ? "browser.loginCancelled" : "browser.loginReturned"),
           );
-        }, false);
-      } finally {
-        if (panel.login === pending) {
+        }
+      } catch {
+        if (panel.login === sending) {
           panel.setState("login", login);
+          panel.setState("errorText", t("browser.loginNotifyFailed"));
+          errorFromAction = true;
+          panel.checkLogin();
         }
       }
     },
 
+    /** Take control from the agent, or hand it back. */
     toggleControl(): void {
       const take = !panel.controlling;
       panel.setState("noticeText", null);
@@ -864,22 +789,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   const native = createBrowserPanelNative(panel);
   const viewport = new BrowserPanelViewportOwner(panel);
   const snapshots = createBrowserPanelSnapshot(panel);
-
-  async function showLoginPage(sourceTargetId: string, status: BrowserOperatorControl) {
-    const { privateTargetId, reviewingLogin } = status;
-    if (!status.byYou || !privateTargetId) {
-      throw new UserFacingError(t("browser.privateWindowUnavailable"));
-    }
-    if (panel.login?.privateTargetId) {
-      invalidateViewOperations();
-      panel.exitCaptureModes();
-      panel.setState("view", null);
-    }
-    panel.setState("controlling", true);
-    panel.setState("login", { sourceTargetId, privateTargetId, reviewingLogin });
-    panel.setState("activeTargetId", privateTargetId);
-    await panel.refreshView(privateTargetId);
-  }
 
   function invalidateViewOperations(): void {
     download.cancel();

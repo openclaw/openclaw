@@ -1,6 +1,5 @@
 import "./agent.snapshot-mocks.test-support.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveBrowserConfig } from "../config.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { expectResponse, expectResponseContaining, runRoute } from "./agent-route.test-support.js";
 import {
@@ -32,7 +31,6 @@ const routeState = vi.hoisted(() => ({
 }));
 
 const cdp = vi.hoisted(() => ({
-  getCurrentHistoryUrlViaCdp: async () => "http://127.0.0.1:8080/admin",
   readCdpTargetCrashState: async () => false,
   captureScreenshot: vi.fn(),
   getDocumentIdentitiesViaCdp: vi.fn<
@@ -99,8 +97,7 @@ vi.mock("../chrome-mcp.js", () => ({
 vi.mock("../navigation-guard.js", () => navigation);
 
 // mock-isolation: Supply synthetic profile and tab ownership without starting a browser service.
-vi.mock("./agent.shared.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./agent.shared.js")>()),
+vi.mock("./agent.shared.js", () => ({
   assertRouteCurrentDocumentAllowed: vi.fn(async () => {}),
   browserNavigationPolicyForProfile: vi.fn(() => ({
     ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
@@ -145,7 +142,7 @@ const changed = "Frame changed while its browser snapshot was being captured; re
 const roleQuery = { format: "ai", interactive: "true" };
 const snapshotState = () => ({
   profiles: browserRuntime.profiles,
-  resolved: resolveBrowserConfig({ ssrfPolicy: { dangerouslyAllowPrivateNetwork: false } }),
+  resolved: { ssrfPolicy: { dangerouslyAllowPrivateNetwork: false } },
 });
 const dialogState = (pending: { id: string; message: string }[] = []) => ({
   dialogs: { pending, recent: [] },

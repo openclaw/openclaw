@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { BrowserLoginOutcome, PrivateBrowserPage } from "./operator-control.js";
 import type { BrowserRequest } from "./routes/types.js";
 
 /** Result identity stays inside the browser runtime; serialized results cannot attest a read. */
@@ -7,12 +6,7 @@ export const completedPageReads = new WeakSet<object>();
 
 type BrowserRequestScope = {
   managedOnly?: true;
-  privatePage?: { cdpUrl: string; targetId: string; view: PrivateBrowserPage };
-  login?: {
-    sessionKey: string;
-    signal?: AbortSignal;
-    wait: (completion: Promise<BrowserLoginOutcome>) => void;
-  };
+  toolTab?: { select(targetId: string): void; signal: AbortSignal };
   /** Host-prepared local execution parity, never read from tool arguments. */
   allowLocalLoopback?: boolean;
   assertLocalLoopbackCurrent?: () => void;
@@ -54,11 +48,6 @@ export async function withBrowserRequestScope<T>(
 export function getBrowserRequestScope(): BrowserRequestScope | undefined {
   const entry = requestScope.getStore();
   return entry?.active ? entry.scope : undefined;
-}
-
-export function getBoundBrowserTargetId(page: PrivateBrowserPage["page"]): string | undefined {
-  const bound = getBrowserRequestScope()?.privatePage;
-  return bound?.view.page === page ? bound.targetId : undefined;
 }
 
 export function noteBrowserPageAccess(effect: "read" | "startedOrOpened"): void {

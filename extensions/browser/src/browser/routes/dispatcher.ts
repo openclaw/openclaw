@@ -15,10 +15,7 @@ type BrowserDispatchRequest = {
   path: string;
   query?: Record<string, unknown>;
   body?: unknown;
-} & Pick<
-  BrowserRequest,
-  "signal" | "requester" | "assertCurrent" | "screencastAuthority" | "panelSessionKey"
->;
+} & Pick<BrowserRequest, "signal" | "requester" | "assertCurrent" | "screencastAuthority">;
 
 type BrowserDispatchResponse = {
   status: number;
@@ -107,7 +104,6 @@ export function createBrowserRouteDispatcher(ctx: BrowserRouteContext) {
             body: req.body,
             signal: req.signal,
             requester: req.requester,
-            panelSessionKey: req.panelSessionKey,
             assertCurrent: req.assertCurrent,
             screencastAuthority: req.screencastAuthority,
           },
