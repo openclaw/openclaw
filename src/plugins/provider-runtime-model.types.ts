@@ -9,7 +9,8 @@ import type { ProviderThinkingProfile } from "./provider-thinking.types.js";
  * discovery, overrides, and compat normalization.
  */
 export type ProviderRuntimeModel = Omit<Model, "compat"> & {
-  compat?: ModelCompatConfig & Pick<OpenAIResponsesCompat, "supportedServiceTiers">;
+  compat?: ModelCompatConfig &
+    Pick<OpenAIResponsesCompat, "supportedServiceTiers" | "retryOnServiceTierNotAllowed">;
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextTokens?: number;
