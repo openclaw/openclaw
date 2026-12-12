@@ -202,7 +202,7 @@ describe("createAcpToolCallProjection", () => {
     expect(rows()).toEqual(cases.flatMap(([id, , name, args]) => pair(id, name, args)));
   });
 
-  it("unwraps eager mcp_openclaw_ titles and late-arriving envelopes with live item updates", async () => {
+  it("unwraps eager mcp_openclaw_ titles and starts late-arriving envelopes once they resolve", async () => {
     const { emit, observe, rows } = setup();
 
     await observe("call-eager", { title: "mcp_openclaw_exec", status: "in_progress" });
@@ -230,18 +230,14 @@ describe("createAcpToolCallProjection", () => {
     expect(
       emit.mock.calls
         .map(([event]) => event)
-        .filter((event) => event.stream === "item" && event.data.toolCallId === "call-late")
-        .map((event) => event.data),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          toolCallId: "call-late",
-          name: "exec",
-          phase: "update",
-          meta: "pwd",
-        }),
-      ]),
-    );
+        .filter(
+          (event) =>
+            event.stream === "tool" &&
+            event.data.toolCallId === "call-late" &&
+            event.data.phase === "start",
+        )
+        .map((event) => [event.data.name, event.data.args]),
+    ).toEqual([["exec", { command: "pwd" }]]);
     expect(rows()).toEqual([
       ...pair("call-eager", "exec", { command: "echo hi" }),
       ...pair("call-unknown-eager", "execute", { x: 1 }),
@@ -298,18 +294,14 @@ describe("createAcpToolCallProjection", () => {
     expect(
       emit.mock.calls
         .map(([event]) => event)
-        .filter((event) => event.stream === "item" && event.data.toolCallId === "call-sparse-exec")
-        .map((event) => event.data),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          toolCallId: "call-sparse-exec",
-          name: "exec",
-          phase: "update",
-          meta: "pwd",
-        }),
-      ]),
-    );
+        .filter(
+          (event) =>
+            event.stream === "tool" &&
+            event.data.toolCallId === "call-sparse-exec" &&
+            event.data.phase === "start",
+        )
+        .map((event) => [event.data.name, event.data.args]),
+    ).toEqual([["exec", { command: "pwd" }]]);
     expect(rows()).toEqual([
       ...pair("call-sparse-exec", "exec", { command: "pwd" }),
       ...pair("call-sparse-read", "read", { path: "/w/sparse.txt" }),

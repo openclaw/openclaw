@@ -20,6 +20,7 @@ type ToolCall = {
   args: Record<string, unknown>;
   title?: string;
   unwrapped?: boolean;
+  started?: boolean;
   startedAt: number;
   result?: { text: string; isError: boolean; unknown: boolean; endedAt: number };
 };
@@ -95,74 +96,68 @@ export function createAcpToolCallProjection(params: {
       }),
     });
   };
+  const publishStart = async (call: ToolCall) => {
+    call.started = true;
+    const meta = call.title ? { meta: call.title } : {};
+    await params.emit({
+      stream: "item",
+      data: projectAgentToolActivity({
+        toolCallId: call.id,
+        name: call.name,
+        phase: "start",
+        args: call.args,
+        ...meta,
+      }),
+    });
+    await params.emit({
+      stream: "tool",
+      data: {
+        phase: "start",
+        itemId: call.id,
+        toolCallId: call.id,
+        name: call.name,
+        args: call.args,
+        ...meta,
+      },
+    });
+  };
   return {
     async observe(event: ToolCallEvent): Promise<void> {
       if (!event.toolCallId) {
         return;
       }
-      let call = calls.get(event.toolCallId);
       const rawInput = asOptionalRecord(event.rawInput);
-      const needsArgs = Boolean(call && Object.keys(call.args).length === 0);
-      const unwrapped =
-        names.size && (!call || (!call.result && (!call.unwrapped || needsArgs)))
-          ? unwrap(event, rawInput, call)
-          : undefined;
+      let call = calls.get(event.toolCallId);
       if (!call) {
         call = {
           id: event.toolCallId,
-          name: unwrapped?.name ?? (event.kind && event.kind !== "other" ? event.kind : "tool"),
+          name: event.kind && event.kind !== "other" ? event.kind : "tool",
           transportKind: event.kind,
-          args: unwrapped?.args ?? rawInput ?? {},
-          ...(!unwrapped && event.title ? { title: event.title } : {}),
-          ...(unwrapped ? { unwrapped: true } : {}),
+          args: rawInput ?? {},
+          ...(event.title ? { title: event.title } : {}),
           startedAt: Date.now(),
         };
         calls.set(call.id, call);
-        const meta = call.title ? { meta: call.title } : {};
-        await params.emit({
-          stream: "item",
-          data: projectAgentToolActivity({
-            toolCallId: call.id,
-            name: call.name,
-            phase: "start",
-            args: call.args,
-            ...meta,
-          }),
-        });
-        await params.emit({
-          stream: "tool",
-          data: {
-            phase: "start",
-            itemId: call.id,
-            toolCallId: call.id,
-            name: call.name,
-            args: call.args,
-            ...meta,
-          },
-        });
-      } else if (unwrapped && (!call.unwrapped || call.name === unwrapped.name)) {
-        const fill = !call.unwrapped || (needsArgs && Object.keys(unwrapped.args).length > 0);
-        if (!call.unwrapped) {
+      }
+      if (names.size && !call.result && (!call.unwrapped || !Object.keys(call.args).length)) {
+        const unwrapped = unwrap(event, rawInput, call);
+        if (unwrapped && (!call.unwrapped || call.name === unwrapped.name)) {
           call.name = unwrapped.name;
+          call.args = unwrapped.args;
           delete call.title;
           call.unwrapped = true;
         }
-        if (fill) {
-          call.args = unwrapped.args;
-          if (event.status !== "completed" && event.status !== "failed") {
-            await params.emit({
-              stream: "item",
-              data: projectAgentToolActivity({
-                toolCallId: call.id,
-                name: call.name,
-                phase: "update",
-                args: call.args,
-              }),
-            });
-          }
-        }
       }
-      if (call.result || (event.status !== "completed" && event.status !== "failed")) {
+      const terminal = event.status === "completed" || event.status === "failed";
+      const resolving = call.unwrapped
+        ? !Object.keys(call.args).length
+        : names.size > 0 &&
+          (event.kind ?? call.transportKind) === "execute" &&
+          rawInput?.ServerName === "openclaw";
+      if (!call.started && (terminal || !resolving)) {
+        await publishStart(call);
+      }
+      if (call.result || !terminal) {
         return;
       }
       const isError = event.status === "failed";
@@ -179,6 +174,9 @@ export function createAcpToolCallProjection(params: {
     async settle(): Promise<void> {
       for (const call of calls.values()) {
         if (!call.result) {
+          if (!call.started) {
+            await publishStart(call);
+          }
           await finish(call, {
             text: `${params.label} did not report a result for this tool call.`,
             isError: true,
