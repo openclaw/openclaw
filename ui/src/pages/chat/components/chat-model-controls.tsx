@@ -387,7 +387,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectionScopeLabel,
       currentOverride,
       defaultModel,
-      modelOverrideSource,
       modelOptions,
       activeModelOption,
       pickerValue,
@@ -516,10 +515,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
             : resolveCatalogTriggerStatus(catalogState, modelOptions.length);
     const hasResolvableModel =
       catalogState.hasSnapshot &&
-      (catalogState.status === "ready" ||
-        catalogState.status === "error" ||
-        catalogState.status === "loading" ||
-        catalogState.status === "offline") &&
+      catalogState.status !== "idle" &&
       activeModelOption?.disabled !== true &&
       modelOptions.some((option) => !option.disabled);
     const showPendingSessionEffort =
