@@ -2,9 +2,10 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   createBrowserControlContext,
   startBrowserControlServiceFromConfig,
@@ -24,6 +25,11 @@ afterEach(async () => {
 it("borrows the compiled daemon in another process and leaves it serving an external v2 client", async ({
   signal,
 }) => {
+  const { builtAt }: { builtAt: string } = JSON.parse(
+    await fs.readFile(path.resolve("dist/build-info.json"), "utf8"),
+  );
+  using build = vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt");
+  build.mockReturnValue(builtAt);
   let child: ChildProcess | undefined;
   await withConnectedDaemon(
     async ({ port, token }) => {

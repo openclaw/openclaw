@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import * as gatewayRuntime from "openclaw/plugin-sdk/gateway-config-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const resolveRequestClientIpMock = vi.fn();
@@ -69,7 +70,7 @@ vi.mock("./relay-auth.js", async (importOriginal) => ({
   readExtensionRelayToken: () => readExtensionRelayTokenMock(),
 }));
 
-import { BrowserRelayAuthV2Authority, invalidateBrowserRelayAuthV2Authority } from "./auth-v2.js";
+import { BrowserRelayAuthAuthority, invalidateBrowserRelayAuthAuthority } from "./auth-v2.js";
 import {
   disposeGatewayExtensionRelay,
   handleGatewayExtensionUpgrade,
@@ -102,7 +103,11 @@ async function upgrade(request: IncomingMessage, head: Buffer = Buffer.alloc(0))
 }
 
 function req(url = RELAY_PATH, headers: Record<string, string> = {}): IncomingMessage {
-  return { url, headers: { origin: "chrome-extension://abc", ...headers } } as IncomingMessage;
+  return {
+    url,
+    socket: { localPort: 18789 },
+    headers: { origin: "chrome-extension://abc", ...headers },
+  } as IncomingMessage;
 }
 
 function relayReq(token = TOKEN, headers: Record<string, string> = {}): IncomingMessage {
@@ -128,6 +133,9 @@ function stateWithExtensionProfile() {
 }
 
 beforeEach(() => {
+  vi.spyOn(gatewayRuntime, "resolveRuntimeServiceBuiltAt").mockReturnValue(
+    new Date().toISOString(),
+  );
   configState.allowLegacyAuth = true;
   resolveRequestClientIpMock.mockReturnValue(undefined);
   readExtensionRelayTokenMock.mockReturnValue(TOKEN);
@@ -137,7 +145,7 @@ beforeEach(() => {
 
 afterEach(() => {
   disposeGatewayExtensionRelay();
-  invalidateBrowserRelayAuthV2Authority();
+  invalidateBrowserRelayAuthAuthority();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -223,7 +231,7 @@ describe("handleGatewayExtensionUpgrade", () => {
       .toContainEqual([
         bridge,
         expect.objectContaining({ readyState: 1 }),
-        expect.any(BrowserRelayAuthV2Authority),
+        expect.any(BrowserRelayAuthAuthority),
       ]);
   });
 
@@ -255,7 +263,7 @@ describe("handleGatewayExtensionUpgrade", () => {
         "sec-websocket-protocol": `openclaw-extension-relay.v2, openclaw-extension-relay, openclaw-extension-token.${TOKEN}`,
       }),
     );
-    expect(mixed.response).toContain("400");
+    expect(mixed.response).toContain("426");
   });
 
   it("accepts legacy only while the explicit migration gate is enabled", async () => {
@@ -300,7 +308,7 @@ describe("handleGatewayExtensionUpgrade", () => {
       .toContainEqual([
         bridge,
         expect.objectContaining({ readyState: 1 }),
-        expect.any(BrowserRelayAuthV2Authority),
+        expect.any(BrowserRelayAuthAuthority),
       ]);
   });
 });

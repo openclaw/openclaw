@@ -10,6 +10,8 @@ import type { RuntimeMessageListener } from "./background.test-support.js";
 import {
   computeRelayAuthProof,
   type RelayAuthProofFields,
+  extensionRelayListenerKind,
+  relayListenerAudience,
 } from "./modules/relay-auth-v2-crypto.js";
 import type { BrowserTabSnapshot } from "./modules/tab-eligibility.js";
 import { relayTestKey } from "./relay-key.test-support.js";
@@ -433,10 +435,10 @@ export async function loadBackground({
       expect(
         sockets.length > 0 ||
           pairingWasCleared ||
-          sendNativeMessage.mock.calls.length > 0 ||
+          (!storageValues.relayUrl && sendNativeMessage.mock.calls.length > 0) ||
           Object.hasOwn(storageValues, "copilotSessionRegistryV1") ||
           Object.hasOwn(storageValues, RETIRED_CUSTODY_BLOCKED_KEY) ||
-          storageValues.nativeBootstrapDisabled === true,
+          (!storageValues.relayUrl && storageValues.nativeBootstrapDisabled === true),
       ).toBe(true);
     });
   }
@@ -485,7 +487,9 @@ export async function loadBackground({
     releaseTabAccessInitialization,
     releaseRetiredStatePreparation,
     get relaySockets() {
-      return sockets.filter((socket) => socket.protocols.includes("openclaw-extension-relay.v2"));
+      return sockets.filter((socket) =>
+        socket.protocols.some((protocol) => /^openclaw-extension-relay\.v[23]$/.test(protocol)),
+      );
     },
     authenticate: async (socket: FakeWebSocket) => {
       if (socket.readyState !== FakeWebSocket.OPEN) {
@@ -498,7 +502,7 @@ export async function loadBackground({
       if (typeof helloRaw !== "string") {
         throw new Error("expected auth.hello");
       }
-      const hello = JSON.parse(helloRaw) as { keyId: string; clientNonce: string };
+      const hello = JSON.parse(helloRaw) as { v: 2 | 3; keyId: string; clientNonce: string };
       const issuedAtMs = Date.now();
       const fields: RelayAuthProofFields = {
         keyId: hello.keyId,
@@ -508,6 +512,12 @@ export async function loadBackground({
         serverNonce: AUTH_SERVER_NONCE,
         issuedAtMs,
         expiresAtMs: issuedAtMs + 10_000,
+        ...(hello.v === 3 && {
+          audience: relayListenerAudience(
+            extensionRelayListenerKind(new URL(socket.url)),
+            Number(new URL(socket.url).port || 443),
+          ),
+        }),
         role: "extension",
         transport: "websocket",
         method: "GET",
@@ -516,7 +526,7 @@ export async function loadBackground({
       };
       socket.receive({
         type: "auth.challenge",
-        v: 2,
+        v: hello.v,
         ...fields,
         serverProof: await computeRelayAuthProof(String(storageValues.token), "server", fields),
       });
@@ -534,7 +544,7 @@ export async function loadBackground({
       const response = JSON.parse(responseRaw) as { clientProof: string };
       socket.receive({
         type: "auth.ok",
-        v: 2,
+        v: hello.v,
         sessionId: AUTH_SESSION_ID,
         acceptProof: await computeRelayAuthProof(
           String(storageValues.token),

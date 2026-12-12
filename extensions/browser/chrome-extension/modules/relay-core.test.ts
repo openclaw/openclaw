@@ -11,7 +11,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const RELAY_SECRET = "a".repeat(64);
 const localPairing = { relayUrl: "ws://127.0.0.1:18797/extension", token: RELAY_SECRET };
-const pairingKeys = ["relayUrl", "gatewayUrl", "token", "authVersion"];
+const pairingKeys = ["relayUrl", "gatewayUrl", "token", "authVersion", "listener"];
 
 function pairingStore(stored: Record<string, unknown> = {}) {
   const storage = storageArea(stored);

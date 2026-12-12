@@ -1,7 +1,9 @@
 import { once } from "node:events";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import { relayListenerAudience } from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
+import { admitBrowserRelayV2 } from "./auth-release.js";
 import {
   createRelayProof,
   isCanonicalBase64UrlBytes,
@@ -14,13 +16,17 @@ import { BROWSER_RELAY_CHALLENGE_TTL_MS, BROWSER_RELAY_EXTENSION_SUBPROTOCOL } f
 import { relayOwnerResource } from "./owner-protocol.js";
 
 /** Never send a key or client proof until the configured listener proves its resource. */
-export async function authenticateRelayOwner(params: {
-  port: number;
-  profile: string;
-  token: string;
-  signal: AbortSignal;
-}): Promise<{ ws: WebSocket; owner: string }> {
+export async function authenticateRelayOwner(
+  params: {
+    port: number;
+    profile: string;
+    token: string;
+    signal: AbortSignal;
+  },
+  version: 2 | 3 = 3,
+): Promise<{ ws: WebSocket; owner: string }> {
   const resource = relayOwnerResource(params.port, params.profile);
+  const audience = relayListenerAudience("relay", params.port);
   const disconnected = new AbortController();
   const signal = AbortSignal.any([
     disconnected.signal,
@@ -30,7 +36,7 @@ export async function authenticateRelayOwner(params: {
   signal.throwIfAborted();
   const ws = new WebSocket(
     `ws://127.0.0.1:${params.port}${resource}`,
-    BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
+    version === 2 ? "openclaw-extension-relay.v2" : BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
     { maxPayload: 64 * 1024 * 1024 },
   );
   ws.once("close", () =>
@@ -50,10 +56,13 @@ export async function authenticateRelayOwner(params: {
   };
   try {
     await once(ws, "open", { signal });
+    if (version === 2 && !admitBrowserRelayV2(ws, () => ws.terminate())) {
+      throw new Error("The browser relay upgrade period has ended.");
+    }
     const clientNonce = randomRelayNonce();
     const keyId = relayKeyIdFromHex(params.token);
     const challengeRead = read();
-    ws.send(JSON.stringify({ type: "auth.hello", v: 2, keyId, clientNonce }));
+    ws.send(JSON.stringify({ type: "auth.hello", v: version, keyId, clientNonce }));
     const challenge = await challengeRead;
     const owner =
       typeof challenge.resource === "string"
@@ -61,11 +70,12 @@ export async function authenticateRelayOwner(params: {
         : "";
     const now = Date.now();
     if (
-      Object.keys(challenge).length !== 15 ||
+      Object.keys(challenge).length !== (version === 3 ? 16 : 15) ||
       challenge.type !== "auth.challenge" ||
-      challenge.v !== 2 ||
+      challenge.v !== version ||
       challenge.keyId !== keyId ||
       challenge.clientNonce !== clientNonce ||
+      (version === 3 && challenge.audience !== audience) ||
       challenge.role !== "cdp" ||
       challenge.transport !== "websocket" ||
       challenge.method !== "GET" ||
@@ -87,6 +97,7 @@ export async function authenticateRelayOwner(params: {
     }
     const fields: BrowserRelayProofFields = {
       keyId,
+      ...(version === 3 && { audience }),
       clientNonce,
       instanceId: challenge.instanceId,
       sessionId: challenge.sessionId,
@@ -105,13 +116,18 @@ export async function authenticateRelayOwner(params: {
     const clientProof = createRelayProof(params.token, "client", fields);
     const acceptedRead = read();
     ws.send(
-      JSON.stringify({ type: "auth.response", v: 2, sessionId: fields.sessionId, clientProof }),
+      JSON.stringify({
+        type: "auth.response",
+        v: version,
+        sessionId: fields.sessionId,
+        clientProof,
+      }),
     );
     const accepted = await acceptedRead;
     if (
       Object.keys(accepted).length !== 4 ||
       accepted.type !== "auth.ok" ||
-      accepted.v !== 2 ||
+      accepted.v !== version ||
       accepted.sessionId !== fields.sessionId ||
       !verifyRelayProof(params.token, "accept", fields, accepted.acceptProof, clientProof)
     ) {

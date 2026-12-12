@@ -6,7 +6,6 @@ import {
 
 export {
   RELAY_AUTH_LABEL as BROWSER_RELAY_AUTH_LABEL,
-  RELAY_AUTH_VERSION as BROWSER_RELAY_AUTH_VERSION,
   type RelayAuthProofFields as BrowserRelayProofFields,
 } from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 
@@ -17,13 +16,13 @@ type BrowserRelayProofKind = "server" | "client" | "accept";
 
 export type BrowserRelayAuthChallenge = BrowserRelayProofFields & {
   type: "auth.challenge";
-  v: 2;
+  v: 2 | 3;
   serverProof: string;
 };
 
 export type BrowserRelayAuthOk = {
   type: "auth.ok";
-  v: 2;
+  v: 2 | 3;
   sessionId: string;
   acceptProof: string;
 };

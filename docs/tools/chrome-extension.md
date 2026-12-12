@@ -284,7 +284,7 @@ A pairing on `ws://127.0.0.1:<port>/extension` can run without a local Gateway
 or browser node. On macOS and Linux, the bundled extension can ask the installed
 native host to start a standalone relay when reconnecting to that endpoint.
 Automatic setup must be enabled. Requests are limited to once per minute.
-The extension still authenticates the relay with connection-bound v2 proofs.
+The extension still authenticates the relay with listener-bound v3 proofs.
 This requires both the updated native host and an extension build containing
 relay wake-up support. Store publication can lag the bundled extension. The
 bundled unpacked development copy is the source-build validation path.
@@ -314,25 +314,25 @@ update replaces or removes the installation it was started from. Attached CDP
 clients must reconnect. The extension's reconnect starts a daemon from the
 current installation, usually within a minute.
 
-The standalone daemon defaults to **v2-only authentication**, independently of
-the Gateway relay's legacy default. Only an explicit
+The standalone daemon uses **Browser Relay Authentication v3** with the
+[v2 upgrade window](#relay-authentication-migration). Only an explicit
 [`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser)
 enables legacy authentication.
-An unset value, `false`, or a config-read failure never enables it. Prefer v2
+An unset value, `false`, or a config-read failure never enables it. Prefer v3
 clients so the persistent key is not disclosed to a process occupying the port.
 
 Gateway browser control can join a standalone relay that already owns the
-configured profile and port. It authenticates that exact owner with v2 and uses
+configured profile and port. It authenticates that exact owner with v3 and uses
 its existing bridge. It does not start a second listener. Stopping Gateway
 releases only Gateway's connections, leaving the daemon, its direct extension
 connection, and other CDP clients running. Gateway-first automatic setup through
 `/browser/extension` remains supported.
 
-Both the daemon and the Gateway must run builds that implement the owner-access
-protocol. Mixing versions is unsupported. A
-mismatched profile, port, key, or stricter authentication policy produces an
-error. Gateway never takes over the listener or falls back to legacy credentials.
-The daemon's stricter v2-only default is compatible with Gateway's default.
+Both the daemon and the Gateway must implement the owner-access protocol.
+An older standalone daemon can continue serving v2 during the grace period.
+If it comes from a separate installation, replace that installation with an
+updated version before the deadline. Restarting the old binary still serves v2.
+The Gateway refuses a relay with a broader authentication policy or a later v2 deadline.
 
 ### Choose tab access
 
@@ -527,9 +527,35 @@ local native host never fetches or copies it. Non-loopback remote URLs require
 `wss://`, and the Gateway must expose the exact `/browser/extension` WebSocket
 path without a path-rewriting proxy prefix.
 
+## Relay authentication migration
+
+You can update OpenClaw, the Chrome extension, and mcporter in either order
+during the grace period. Matching local pairings refresh automatically.
+
+For a manual upgrade, run the command on the host that owns the pairing.
+Use the path in your saved relay URL to choose the command.
+
+- For a direct relay or tunnel with the path `/extension`, run `openclaw browser extension pair --auth-version 3`.
+- For the Gateway path `/browser/extension`, run `openclaw browser extension pair --auth-version 3 --gateway-url wss://gateway.example.com`. Use your Gateway’s base URL, including its port if needed.
+
+If you selected a browser profile by name, put `--browser-profile <name>` immediately
+after `openclaw browser` in either command. Paste the result in extension Settings
+and choose **Pair manually**. Chrome keeps the saved address, key and tab access
+mode while recording the destination listener.
+
+For up to 14 days from the host build time, an older extension or external CDP
+client can reconnect with its existing pairing. Restarting the host does not
+extend the deadline. When it expires, the host closes v2 connections. Update
+the extension and external clients during this window.
+
+If MCPorter says the connection needs explicit retirement, let active Chrome calls
+finish, run `mcporter daemon stop`, then retry the refused call.
+
 ## External CDP clients
 
-The relay supports Browser Relay Authentication v2 clients such as mcporter.
+During the upgrade window, `openclaw browser extension cdp --json` keeps the released v2 format.
+Clients request listener-bound metadata with `--auth-version 3`. If a separately installed v2
+daemon serves the port, the CLI reports `servingAuthVersion: 2` with its existing endpoint.
 OpenClaw and an external client can stay connected together. When a client
 enables Runtime, the extension checks current tab access before the relay
 replays existing execution contexts to that new subscriber. This does not
@@ -604,12 +630,12 @@ openclaw browser extension cdp
 openclaw browser extension cdp --json
 ```
 
-The output includes the loopback endpoint, protocol version, key ID, and fixed
-challenge/complete resources. It does not include the relay key or an
+The output includes the loopback endpoint, protocol version, key ID, intended
+listener, and fixed challenge/complete resources. It does not include the relay key or an
 authorization header.
 
 `cdp --legacy-bearer` is a warned compatibility escape hatch for clients that
-cannot use Browser Relay Authentication v2. It
+cannot use Browser Relay Authentication v3. It
 works only while `browser.extensionRelay.allowLegacyAuth=true` and prints the
 legacy credential on request.
 
@@ -673,9 +699,10 @@ digits `0` through `f` to letters `a` through `p`. The unpacked extension
 manifest has no `key`. Only these development IDs depend on approved
 OpenClaw-owned realpaths.
 
-The relay itself uses connection-bound HMAC proofs. The persistent per-host key
+The relay uses connection-bound HMAC proofs. In v3, each proof also identifies
+the paired listener. The persistent per-host key
 is not sent in a URL, header, WebSocket subprotocol, or application frame during
-v2 authentication. On POSIX hosts, each key read rejects foreign-owned and
+v3 authentication. On POSIX hosts, each key read rejects foreign-owned and
 non-regular files and tightens an owned group/other-accessible file to `0600`.
 If tightening fails, the key is refused. Windows uses its existing ACL policy.
 

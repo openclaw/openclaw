@@ -1,21 +1,19 @@
-import {
-  createExtensionRelayAuthClient,
-  EXTENSION_RELAY_V2_PROTOCOL,
-  parseRelayAuthJson,
-} from "./relay-auth-v2.js";
+import { createExtensionRelayAuthClient, parseRelayAuthJson } from "./relay-auth-v2.js";
 
-/** Open one v2-only relay socket and expose application frames only after auth.ok. */
+/** Open one explicitly selected authenticated relay socket and expose application frames only after auth.ok. */
 export function openAuthenticatedRelaySocket({
   relayUrl,
   token,
+  listener,
   isCurrent,
   onAuthenticated,
   onApplicationMessage,
   onAuthenticationFailure,
   onClose,
 }) {
-  const authClientPromise = createExtensionRelayAuthClient({ token, relayUrl });
-  const ws = new WebSocket(relayUrl, [EXTENSION_RELAY_V2_PROTOCOL]);
+  const protocol = listener ? "openclaw-extension-relay.v3" : "openclaw-extension-relay.v2";
+  const authClientPromise = createExtensionRelayAuthClient({ token, relayUrl, listener });
+  const ws = new WebSocket(relayUrl, [protocol]);
   let authenticated = false;
 
   ws.addEventListener("open", () => {
@@ -25,8 +23,8 @@ export function openAuthenticatedRelaySocket({
           ws.close();
           return;
         }
-        if (ws.protocol !== EXTENSION_RELAY_V2_PROTOCOL) {
-          throw new Error("relay did not negotiate Browser Relay Authentication v2");
+        if (ws.protocol !== protocol) {
+          throw new Error(`relay did not negotiate the selected browser relay protocol`);
         }
         const authClient = await authClientPromise;
         if (!isCurrent(ws) || ws.readyState !== WebSocket.OPEN) {
@@ -88,6 +86,6 @@ export function openAuthenticatedRelaySocket({
     });
   });
 
-  ws.addEventListener("close", () => onClose(ws, authenticated));
+  ws.addEventListener("close", () => onClose(ws));
   return ws;
 }

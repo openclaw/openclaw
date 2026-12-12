@@ -1,6 +1,9 @@
+import {
+  isRelayListenerAudience,
+  type RelayListenerAudience,
+} from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import { hasExactKeys } from "../../../chrome-extension/modules/strict-json.js";
 import {
-  BROWSER_RELAY_AUTH_VERSION,
   createRelayProof,
   isBase64UrlText,
   isCanonicalBase64UrlBytes,
@@ -13,9 +16,7 @@ import {
   type BrowserRelayProofFields,
 } from "./auth-v2-crypto.js";
 
-export const BROWSER_RELAY_EXTENSION_SUBPROTOCOL = "openclaw-extension-relay.v2";
-export const BROWSER_RELAY_AUTH_CHALLENGE_PATH = "/_openclaw/relay/auth/v2/challenge";
-export const BROWSER_RELAY_AUTH_COMPLETE_PATH = "/_openclaw/relay/auth/v2/complete";
+export const BROWSER_RELAY_EXTENSION_SUBPROTOCOL = "openclaw-extension-relay.v3";
 export const BROWSER_RELAY_CHALLENGE_TTL_MS = 10_000;
 
 const MAX_PENDING_AUTH_CONNECTIONS = 128;
@@ -43,22 +44,23 @@ function normalizeAuthSource(source: string): string {
 
 type BrowserRelayAuthHello = {
   type: "auth.hello";
-  v: 2;
+  v: 2 | 3;
   keyId: string;
   clientNonce: string;
 };
 
 type BrowserRelayAuthResponse = {
   type: "auth.response";
-  v: 2;
+  v: 2 | 3;
   sessionId: string;
   clientProof: string;
 };
 
 type BrowserRelayHttpChallengeRequest = {
-  v: 2;
+  v: 2 | 3;
   keyId: string;
   clientNonce: string;
+  audience?: RelayListenerAudience;
   role: "cdp";
   transport: "connection";
   method: "SEQUENCE" | "GET";
@@ -71,86 +73,103 @@ type BrowserRelayHttpCompleteRequest = Omit<BrowserRelayAuthResponse, "type">;
 type BrowserRelayBinding = Pick<
   BrowserRelayProofFields,
   "role" | "transport" | "method" | "resource" | "flow"
->;
+> & { audience: RelayListenerAudience };
 
 type ChallengeState = {
   binding: object;
+  version: 2 | 3;
   fields: BrowserRelayProofFields;
 };
 
-export function parseRelayAuthHello(record: unknown): BrowserRelayAuthHello | null {
+function isRelayKeyId(value: unknown): value is string {
+  return typeof value === "string" && value.length === 22 && isBase64UrlText(value);
+}
+
+export function parseRelayAuthHello(
+  record: unknown,
+  version: 2 | 3 = 2,
+): BrowserRelayAuthHello | null {
   if (
     !hasExactKeys(record, ["type", "v", "keyId", "clientNonce"]) ||
     record.type !== "auth.hello" ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
-    typeof record.keyId !== "string" ||
-    record.keyId.length !== 22 ||
-    !isBase64UrlText(record.keyId) ||
+    record.v !== version ||
+    !isRelayKeyId(record.keyId) ||
     !isCanonicalBase64UrlBytes(record.clientNonce, 32)
   ) {
     return null;
   }
-  return record as BrowserRelayAuthHello;
+  return {
+    type: "auth.hello",
+    v: version,
+    keyId: record.keyId,
+    clientNonce: record.clientNonce,
+  };
 }
 
-export function parseRelayAuthResponse(record: unknown): BrowserRelayAuthResponse | null {
+export function parseRelayAuthResponse(
+  record: unknown,
+  version: 2 | 3 = 2,
+): BrowserRelayAuthResponse | null {
   if (
     !hasExactKeys(record, ["type", "v", "sessionId", "clientProof"]) ||
     record.type !== "auth.response" ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
+    record.v !== version ||
     !isCanonicalBase64UrlBytes(record.sessionId, 16) ||
     !isCanonicalBase64UrlBytes(record.clientProof, 32)
   ) {
     return null;
   }
-  return record as BrowserRelayAuthResponse;
+  return {
+    type: "auth.response",
+    v: version,
+    sessionId: record.sessionId,
+    clientProof: record.clientProof,
+  };
 }
 
-export function parseRelayHttpChallengeRequest(
+export function isRelayHttpChallengeRequest(
   record: unknown,
-): BrowserRelayHttpChallengeRequest | null {
+  version: 2 | 3,
+): record is BrowserRelayHttpChallengeRequest {
   if (
     !hasExactKeys(record, [
       "v",
       "keyId",
       "clientNonce",
+      ...(version === 3 ? ["audience"] : []),
       "role",
       "transport",
       "method",
       "resource",
       "flow",
     ]) ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
-    typeof record.keyId !== "string" ||
-    record.keyId.length !== 22 ||
-    !isBase64UrlText(record.keyId) ||
+    record.v !== version ||
+    !isRelayKeyId(record.keyId) ||
     !isCanonicalBase64UrlBytes(record.clientNonce, 32) ||
+    (version === 3 && !isRelayListenerAudience(record.audience, "relay")) ||
     record.role !== "cdp" ||
-    record.transport !== "connection" ||
-    !(
-      (record.flow === "cdp" &&
-        record.method === "SEQUENCE" &&
-        record.resource === "/json/version -> /cdp") ||
-      (record.flow === "json-list" && record.method === "GET" && record.resource === "/json/list")
-    )
+    record.transport !== "connection"
   ) {
-    return null;
+    return false;
   }
-  return record as BrowserRelayHttpChallengeRequest;
+  return (
+    (record.flow === "cdp" &&
+      record.method === "SEQUENCE" &&
+      record.resource === "/json/version -> /cdp") ||
+    (record.flow === "json-list" && record.method === "GET" && record.resource === "/json/list")
+  );
 }
 
-export function parseRelayHttpCompleteRequest(
+export function isRelayHttpCompleteRequest(
   record: unknown,
-): BrowserRelayHttpCompleteRequest | null {
-  if (
-    !hasExactKeys(record, ["v", "sessionId", "clientProof"]) ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
-    !isCanonicalBase64UrlBytes(record.sessionId, 16) ||
-    !isCanonicalBase64UrlBytes(record.clientProof, 32)
-  ) {
-    return null;
-  }
-  return record as BrowserRelayHttpCompleteRequest;
+  version: 2 | 3,
+): record is BrowserRelayHttpCompleteRequest {
+  return (
+    hasExactKeys(record, ["v", "sessionId", "clientProof"]) &&
+    record.v === version &&
+    isCanonicalBase64UrlBytes(record.sessionId, 16) &&
+    isCanonicalBase64UrlBytes(record.clientProof, 32)
+  );
 }
 
 export function parseExtensionRelayResource(rawUrl: string, expectedPath: string): string | null {
@@ -169,7 +188,7 @@ export function parseExtensionRelayResource(rawUrl: string, expectedPath: string
   return profile === null ? expectedPath : `${expectedPath}?profile=${encodeURIComponent(profile)}`;
 }
 
-export class BrowserRelayAuthV2Authority {
+export class BrowserRelayAuthAuthority {
   readonly keyId: string;
   readonly instanceId = randomRelayId();
   private readonly challenges = new Map<string, ChallengeState>();
@@ -230,7 +249,7 @@ export class BrowserRelayAuthV2Authority {
   issueChallenge(
     binding: object,
     hello: BrowserRelayAuthHello,
-    expected: BrowserRelayBinding,
+    { audience, ...expected }: BrowserRelayBinding,
     nowMs = Date.now(),
   ): BrowserRelayAuthChallenge | null {
     const pending = this.pendingConnections.get(binding);
@@ -269,11 +288,12 @@ export class BrowserRelayAuthV2Authority {
       issuedAtMs: nowMs,
       expiresAtMs,
       ...expected,
+      ...(hello.v === 3 && { audience }),
     };
-    this.challenges.set(fields.sessionId, { binding, fields });
+    this.challenges.set(fields.sessionId, { binding, fields, version: hello.v });
     return {
       type: "auth.challenge",
-      v: BROWSER_RELAY_AUTH_VERSION,
+      v: hello.v,
       ...fields,
       serverProof: createRelayProof(this.keyHex, "server", fields),
     };
@@ -285,7 +305,12 @@ export class BrowserRelayAuthV2Authority {
     nowMs = Date.now(),
   ): { ok: BrowserRelayAuthOk; fields: BrowserRelayProofFields } | null {
     const challenge = this.challenges.get(response.sessionId);
-    if (!challenge || challenge.binding !== binding || this.disposed) {
+    if (
+      !challenge ||
+      challenge.binding !== binding ||
+      challenge.version !== response.v ||
+      this.disposed
+    ) {
       return null;
     }
     // The exact socket owns one attempt. Consume before proof verification so
@@ -309,7 +334,7 @@ export class BrowserRelayAuthV2Authority {
       fields: challenge.fields,
       ok: {
         type: "auth.ok",
-        v: BROWSER_RELAY_AUTH_VERSION,
+        v: challenge.version,
         sessionId: challenge.fields.sessionId,
         acceptProof: createRelayProof(
           this.keyHex,
@@ -340,20 +365,20 @@ export class BrowserRelayAuthV2Authority {
   }
 }
 
-let activeAuthority: { keyHex: string; authority: BrowserRelayAuthV2Authority } | null = null;
+let activeAuthority: { keyHex: string; authority: BrowserRelayAuthAuthority } | null = null;
 
 /** One process-wide replay/session authority for the current host key. */
-export function getBrowserRelayAuthV2Authority(keyHex: string): BrowserRelayAuthV2Authority {
+export function getBrowserRelayAuthAuthority(keyHex: string): BrowserRelayAuthAuthority {
   if (activeAuthority?.keyHex === keyHex) {
     return activeAuthority.authority;
   }
   activeAuthority?.authority.dispose();
-  const authority = new BrowserRelayAuthV2Authority(keyHex);
+  const authority = new BrowserRelayAuthAuthority(keyHex);
   activeAuthority = { keyHex, authority };
   return authority;
 }
 
-export function invalidateBrowserRelayAuthV2Authority(): void {
+export function invalidateBrowserRelayAuthAuthority(): void {
   activeAuthority?.authority.dispose();
   activeAuthority = null;
 }

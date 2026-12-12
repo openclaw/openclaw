@@ -2,10 +2,11 @@ import { once } from "node:events";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, expect, it } from "vitest";
+import { relayListenerAudience } from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import { relayTestKey } from "../../../chrome-extension/relay-key.test-support.js";
 import { randomRelayId } from "./auth-v2-crypto.js";
-import { BrowserRelayAuthV2Authority, parseRelayAuthHello } from "./auth-v2.js";
+import { BrowserRelayAuthAuthority, parseRelayAuthHello } from "./auth-v2.js";
 import { authenticateRelayOwner } from "./owner-auth-client.js";
 import { relayOwnerResource } from "./owner-protocol.js";
 
@@ -25,9 +26,7 @@ it.each(["port", "profile", "owner", "key"] as const)(
   "rejects a listener's mismatched %s proof without disclosing the persistent key or sending a client proof",
   async (mismatch) => {
     const token = relayTestKey(12);
-    const authority = new BrowserRelayAuthV2Authority(
-      mismatch === "key" ? relayTestKey(13) : token,
-    );
+    const authority = new BrowserRelayAuthAuthority(mismatch === "key" ? relayTestKey(13) : token);
     const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
     servers.push(server);
     await once(server, "listening");
@@ -41,7 +40,7 @@ it.each(["port", "profile", "owner", "key"] as const)(
       authority.registerPendingConnection(ws, () => ws.terminate(), "127.0.0.1");
       ws.on("message", (raw) => {
         observed.push(rawDataToString(raw));
-        const hello = parseRelayAuthHello(parseStrictJsonObject(rawDataToString(raw)));
+        const hello = parseRelayAuthHello(parseStrictJsonObject(rawDataToString(raw)), 3);
         if (!hello) {
           throw new Error("Expected auth hello only");
         }
@@ -53,6 +52,7 @@ it.each(["port", "profile", "owner", "key"] as const)(
           ws,
           { ...hello, keyId: authority.keyId },
           {
+            audience: relayListenerAudience("relay", address.port),
             role: "cdp",
             transport: "websocket",
             method: "GET",

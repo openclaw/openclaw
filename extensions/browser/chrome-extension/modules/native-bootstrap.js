@@ -1,5 +1,9 @@
-import { randomRelayBase64Url } from "./relay-auth-v2-crypto.js";
-import { ACCESS_MODE_ALL, parsePairingString } from "./relay-core.js";
+import {
+  randomRelayBase64Url,
+  extensionRelayListenerKind,
+  relayListenerAudience,
+} from "./relay-auth-v2-crypto.js";
+import { ACCESS_MODE_ALL, isLoopbackHost, parsePairingString } from "./relay-core.js";
 import { hasExactKeys } from "./strict-json.js";
 
 const NATIVE_HOST_NAME = "ai.openclaw.browser_bootstrap";
@@ -117,7 +121,7 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
     return { status: state, ...(failureCode ? { code: failureCode } : {}) };
   }
 
-  async function attempt() {
+  async function attempt({ refreshExisting = false } = {}) {
     if (inFlight) {
       return await inFlight;
     }
@@ -125,7 +129,11 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
     const isCurrent = () => ownedGeneration === generation && !disabledNow;
     inFlight = (async () => {
       const pairing = await getPairing();
-      if (pairing?.relayUrl) {
+      const oldPairing = pairing?.relayUrl && pairing.authVersion === 2 ? pairing : null;
+      if (
+        pairing?.relayUrl &&
+        (!refreshExisting || !oldPairing || !isLoopbackHost(new URL(pairing.relayUrl).hostname))
+      ) {
         await writeState("ready");
         return { status: "existing" };
       }
@@ -136,14 +144,25 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
       if (state.state === "manual_required") {
         return { status: "manual_required", code: state.failureCode };
       }
-      const nonce = randomRelayBase64Url(crypto, 16);
-      let response;
-      try {
-        response = await sendNativeBootstrap(chrome, {
+      const bootstrap = async (modern) => {
+        const nonce = randomRelayBase64Url(crypto, 16);
+        const response = await sendNativeBootstrap(chrome, {
           v: 1,
           op: "bootstrap",
           nonce,
+          ...(modern && { authVersion: 3 }),
         });
+        return nativeResponse(response, nonce);
+      };
+      let parsed;
+      try {
+        parsed = await bootstrap(true);
+        if (isCurrent() && parsed.kind === "failure" && parsed.code === "invalid_request") {
+          if (oldPairing) {
+            return { status: "existing" };
+          }
+          parsed = await bootstrap(false);
+        }
       } catch (error) {
         if (!isCurrent()) {
           return { status: "superseded" };
@@ -157,7 +176,6 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
       if (!isCurrent()) {
         return { status: "superseded" };
       }
-      const parsed = nativeResponse(response, nonce);
       if (parsed.kind === "malformed") {
         return await writeState("manual_required", "malformed_response");
       }
@@ -167,14 +185,32 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
           parsed.code,
         );
       }
-      const current = await getPairing();
-      if (current?.relayUrl || !isCurrent()) {
-        return { status: "superseded" };
+      let nextPairing = parsed.pairing;
+      if (oldPairing) {
+        const old = new URL(oldPairing.relayUrl);
+        const next = new URL(nextPairing.relayUrl);
+        const kind = extensionRelayListenerKind(old);
+        const listener =
+          kind === "relay" && nextPairing.localRelayPort
+            ? relayListenerAudience("relay", nextPairing.localRelayPort)
+            : nextPairing.listener;
+        if (
+          !nextPairing.listener ||
+          nextPairing.token !== oldPairing.token ||
+          !isLoopbackHost(next.hostname) ||
+          listener !==
+            relayListenerAudience(kind, Number(old.port || (old.protocol === "wss:" ? 443 : 80))) ||
+          (old.searchParams.has("profile") &&
+            old.searchParams.get("profile") !== next.searchParams.get("profile"))
+        ) {
+          return { status: "existing" };
+        }
+        nextPairing = { ...oldPairing, listener };
       }
       const applied = await applyPairing({
-        pairing: parsed.pairing,
-        accessMode: ACCESS_MODE_ALL,
-        source: "native",
+        pairing: nextPairing,
+        accessMode: oldPairing?.accessMode ?? ACCESS_MODE_ALL,
+        source: oldPairing ? "native-migration" : "native",
         isCurrent,
       });
       if (!isCurrent()) {
