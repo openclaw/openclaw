@@ -52,7 +52,7 @@ import type {
   MessagePresentationBlock,
   MessagePresentationTableCell,
 } from "../interactive/payload.js";
-import { formatFastModeStatusValue } from "../shared/fast-mode.js";
+import { formatFastModeDeclined, formatFastModeStatusValue } from "../shared/fast-mode.js";
 import { resolveStatusTtsSnapshot } from "../tts/status-config.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
 import { formatUsd } from "../utils/usage-format.js";
@@ -519,10 +519,15 @@ export function buildStatusMessageParts(args: StatusArgs) {
         : `elevated:${elevatedLevel}`
       : null;
   const textVerbosity = args.preparedTextVerbosity;
-  const fastModeValue = formatFastModeStatusValue({
-    mode: fastMode,
-    fastAutoOnSeconds: fastModeState.fastAutoOnSeconds,
-  });
+  const fastModeValue = fastModeState.declinedReason
+    ? `off (${formatFastModeDeclined({
+        provider: selectedLookupProvider,
+        reason: fastModeState.declinedReason,
+      })})`
+    : formatFastModeStatusValue({
+        mode: fastMode,
+        fastAutoOnSeconds: fastModeState.fastAutoOnSeconds,
+      });
   const optionFlagsValue = [verboseLabel, traceLabel, elevatedLabel].filter(Boolean).join(" · ");
   const modesValue = [
     args.requestedThink && args.requestedThink !== thinkLevel

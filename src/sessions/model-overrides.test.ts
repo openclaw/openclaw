@@ -59,6 +59,7 @@ describe("applyModelOverrideToSessionEntry", () => {
     contextTokens: 160_000,
     contextBudgetStatus: contextBudgetStatusFixture(anthropic),
     promptCacheExpiresAt: 1_800_000,
+    fastModeDeclined: { ...anthropic, reason: "extra_usage_disabled" },
   };
   const override = { providerOverride: openai.provider, modelOverride: openai.model };
   const runtimeFields = [
@@ -67,6 +68,7 @@ describe("applyModelOverrideToSessionEntry", () => {
     "contextTokens",
     "contextBudgetStatus",
     "promptCacheExpiresAt",
+    "fastModeDeclined",
   ] as const;
   const overrideFields = [
     "providerOverride",

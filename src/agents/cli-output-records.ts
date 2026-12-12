@@ -729,10 +729,14 @@ export function parseClaudeCliJsonlResult(params: {
   const childReceipt = isClaudeStreamJsonDialect(params)
     ? params.parsed.openclaw_child_runs
     : undefined;
+  const fastModeDeclinedReason = isClaudeStreamJsonDialect(params)
+    ? readClaudeFastModeDeclinedReason(params.parsed)
+    : undefined;
   return {
     text,
     sessionId: params.sessionId,
     usage: params.usage,
+    ...(fastModeDeclinedReason ? { fastModeDeclinedReason } : {}),
     ...(isRecord(childReceipt) && Array.isArray(childReceipt.runs)
       ? {
           childRuns: {

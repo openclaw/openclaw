@@ -138,13 +138,28 @@ export function formatFastModeSourceSuffix(source: FastModeSource | undefined): 
   }
 }
 
+// Reasons Claude Code reports in `fast_mode_disabled_reason`; unknown codes stay verbatim.
+const FAST_MODE_DECLINED_REASON_TEXT: Readonly<Record<string, string>> = {
+  extra_usage_disabled: "usage credits are turned off for this account",
+};
+
+/** Plain-language reason a provider ran a requested Fast turn at standard speed. */
+export function formatFastModeDeclined(params: { provider?: string; reason: string }): string {
+  const provider = params.provider === "anthropic" ? "Anthropic" : (params.provider ?? "Provider");
+  return `${provider} declined Fast: ${FAST_MODE_DECLINED_REASON_TEXT[params.reason] ?? params.reason}`;
+}
+
 export function formatFastModeCurrentStatus(params: {
   mode: FastMode | undefined;
   source?: FastModeSource;
   fastAutoOnSeconds?: number;
   label?: string;
+  declined?: { provider?: string; reason: string };
 }): string {
   const label = params.label ?? "Current fast mode";
+  if (params.declined) {
+    return `${label}: off (${formatFastModeDeclined(params.declined)}). Choose a speed or model again to retry.`;
+  }
   return `${label}: ${formatFastModeStatusValue({
     mode: params.mode,
     fastAutoOnSeconds: params.fastAutoOnSeconds,
