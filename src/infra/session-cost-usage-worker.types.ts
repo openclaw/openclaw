@@ -148,6 +148,7 @@ export type UsageCostWorkerResult =
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
     }
+  | { kind: "missing-transcripts"; sessionFiles: string[] }
   | {
       kind: "refresh";
       changed: boolean;
