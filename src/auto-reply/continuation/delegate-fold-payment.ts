@@ -14,7 +14,10 @@ import {
   releaseContinuationFoldPayment,
   settleContinuationFoldPayment,
 } from "./custody/custody-store.js";
-import type { ContinuationFoldCohort } from "./custody/custody-store.types.js";
+import type {
+  ContinuationFoldCohort,
+  ContinuationFoldPaymentClaim,
+} from "./custody/custody-store.types.js";
 
 const log = createSubsystemLogger("continuation/fold-payment");
 
@@ -172,11 +175,16 @@ async function decideFromEntry(params: {
   };
 }
 
-function logUnidentified(cohorts: readonly ContinuationFoldCohort[]): void {
+function logUncertainCharges(cohorts: ContinuationFoldPaymentClaim["claimed"]): void {
   for (const cohort of cohorts) {
     if (cohort.origin === "unidentified") {
       log.warn(
         `[continuation:fold-unidentified] cohort=${cohort.cohortId} session=${cohort.ownerSessionKey} amount=${cohort.amount}: charged as its own deficit because no annotation identity names it; the chain cost may count a copy twice`,
+      );
+    }
+    if (cohort.olderBuildCopies > 0) {
+      log.warn(
+        `[continuation:fold-older-build-copy] cohort=${cohort.cohortId} session=${cohort.ownerSessionKey} amount=${cohort.amount} copies=${cohort.olderBuildCopies}: an older build rewrote a copy of this chain cost and may have charged it too`,
       );
     }
   }
@@ -235,7 +243,7 @@ async function payClaimedCohorts(params: {
   if (cohorts.length === 0) {
     return NO_PAYMENT;
   }
-  logUnidentified(cohorts);
+  logUncertainCharges(cohorts);
   let entry: SessionEntry | null | undefined;
   let freshCohortIds: readonly string[];
   try {

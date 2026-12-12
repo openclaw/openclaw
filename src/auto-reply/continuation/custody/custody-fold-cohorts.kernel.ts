@@ -274,7 +274,7 @@ export function claimFoldPaymentInDatabase(
   for (const cohortId of input.excludeCohortIds) {
     cohortIds.delete(cohortId);
   }
-  const claimed: ContinuationFoldCohort[] = [];
+  const claimed: ContinuationFoldPaymentClaim["claimed"][number][] = [];
   const skipped: ContinuationFoldCohort[] = [];
   for (const cohortId of [...cohortIds].toSorted()) {
     const cohort = readCohort(db, cohortId);
@@ -298,12 +298,30 @@ export function claimFoldPaymentInDatabase(
         .where("cohort_id", "=", cohortId)
         .where("state", "=", "unpaid"),
     );
+    const olderBuildCopies = executeSqliteQuerySync(
+      db,
+      custodyDb(db)
+        .selectFrom(CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)
+        .innerJoin(
+          CONTINUATION_RECORDS_TABLE,
+          `${CONTINUATION_RECORDS_TABLE}.record_id`,
+          `${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_id`,
+        )
+        .select(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_id`)
+        .where(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.cohort_id`, "=", cohortId)
+        .whereRef(
+          `${CONTINUATION_RECORDS_TABLE}.revision`,
+          "<>",
+          `${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_revision`,
+        ),
+    ).rows.length;
     claimed.push({
       ...cohort,
       state: "paying",
       payer: input.payer,
       ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
       updatedAt: input.now,
+      olderBuildCopies,
     });
   }
   return { claimed, skipped };

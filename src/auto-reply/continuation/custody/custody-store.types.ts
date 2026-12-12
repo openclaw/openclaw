@@ -308,7 +308,8 @@ export type ContinuationFoldPaymentClaimInput = {
 };
 
 export type ContinuationFoldPaymentClaim = {
-  claimed: readonly ContinuationFoldCohort[];
+  /** `olderBuildCopies` counts copies a writer that never saw the binding rewrote. */
+  claimed: readonly (ContinuationFoldCohort & { olderBuildCopies: number })[];
   skipped: readonly ContinuationFoldCohort[];
 };
 
