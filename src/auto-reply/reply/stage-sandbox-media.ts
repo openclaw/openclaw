@@ -287,7 +287,6 @@ async function stageSandboxMediaIntoWorkspace(
         return;
       }
       {
-        // A size known before transfer is a limit, not a transfer failure.
         await using opened = await openLocalFileSafely({ filePath: sourcePath });
         if (opened.stat.size > stagingMaxBytes) {
           throw new FsSafeError(

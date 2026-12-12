@@ -833,10 +833,7 @@ function* createMessageToolSteps(
                     ? jsonResult(nextDetails)
                     : { ...response, details: nextDetails };
               } else if (unavailableNote) {
-                response = {
-                  ...response,
-                  content: [...response.content, { type: "text", text: unavailableNote }],
-                };
+                response = jsonResult({ ok: false, error: unavailableNote });
               }
             }
           }
