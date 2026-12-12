@@ -242,13 +242,22 @@ export function isAudioFileName(fileName?: string | null): boolean {
   return mediaKindFromMime(mimeTypeFromFilePath(fileName)) === "audio";
 }
 
-/** Detects the best MIME type from bytes, file path, and header metadata. */
-export async function detectMime(opts: {
+type DetectMimeOptions = {
   buffer?: Buffer;
   headerMime?: string | null;
   additionalMimeHints?: readonly (string | null | undefined)[];
   filePath?: string;
-}): Promise<string | undefined> {
+};
+
+/** Detects the best MIME type from bytes, file path, and header metadata. */
+export async function detectMime(opts: DetectMimeOptions): Promise<string | undefined> {
+  return (await detectMimeWithSniff(opts)).mime;
+}
+
+/** Like detectMime, and also reports the type the bytes alone show, if any. */
+export async function detectMimeWithSniff(
+  opts: DetectMimeOptions,
+): Promise<{ mime?: string; sniffed?: string }> {
   const extMime = MIME_BY_EXT[getFileExtension(opts.filePath) ?? ""];
   const mimeHints = [opts.headerMime, ...(opts.additionalMimeHints ?? [])]
     .map((mime) => normalizeMimeType(mime))
@@ -278,10 +287,7 @@ export async function detectMime(opts: {
     [...mimeHints, extMime].find(
       (mime) => mime && AMBIGUOUS_VIDEO_MIME_BY_AUDIO_MIME[mime] === inferred,
     );
-  if (audioContainerHint) {
-    return audioContainerHint;
-  }
-  return inferred ?? headerMime;
+  return { mime: audioContainerHint || inferred || headerMime, sniffed };
 }
 
 /** Returns the preferred file extension for a normalized or raw MIME string. */

@@ -6,7 +6,7 @@ import {
   readImageMetadataFromHeader,
   readImageMetadataFromPrefix,
 } from "./image-header-metadata.js";
-import { sniffMimeFromBase64 } from "./sniff-mime-from-base64.js";
+import { sniffMimeDetailsFromBase64 } from "./sniff-mime-from-base64.js";
 
 export const ATTACHMENT_OFFLOAD_THRESHOLD_BYTES = 2_000_000;
 
@@ -72,16 +72,16 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
     facts.decodedBytes <= MAX_IMAGE_BYTES
       ? Buffer.from(input.base64, "base64")
       : undefined;
-  const byteMime = await sniffMimeFromBase64({ ...facts, buffer });
   const inputMime = normalizeMimeType(input.mime);
   const hints = [inputMime, mimeTypeFromFilePath(input.label)];
-  let mime =
-    (await sniffMimeFromBase64(
-      { ...facts, buffer },
-      {
-        additionalMimeHints: [...hints.filter((hint) => !isGenericContainerMime(hint)), ...hints],
-      },
-    )) ?? "application/octet-stream";
+  const detected = await sniffMimeDetailsFromBase64(
+    { ...facts, buffer },
+    {
+      additionalMimeHints: [...hints.filter((hint) => !isGenericContainerMime(hint)), ...hints],
+    },
+  );
+  const byteMime = detected?.sniffed;
+  let mime = detected?.mime ?? "application/octet-stream";
   if (!buffer && !mime.startsWith("image/")) {
     buffer = Buffer.from(input.base64, "base64");
   }
