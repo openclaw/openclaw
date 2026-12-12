@@ -5,6 +5,7 @@ import {
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import {
+  finalizeAgentToolAvailability,
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
@@ -20,6 +21,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import type { InstalledSkill } from "../agents/installed-skill-catalog.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
@@ -86,6 +88,8 @@ type McpLoopbackScopeParams = {
   authProfileStore?: AuthProfileStore;
   authProfileStoreAgentDir?: string;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+  /** Run-owned installed-skill catalog for `skills_read` and `skills_search`; a CLI run supplies it. */
+  installedSkills?: readonly InstalledSkill[];
   skillsSnapshot?: SkillSnapshot;
   /** Run-owned configured MCP tools; only an exclusive CLI run supplies them. */
   bundledTools?: readonly AnyAgentTool[];
@@ -378,6 +382,7 @@ async function constructMcpLoopbackTools(
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
+    installedSkills: params.installedSkills,
     skillsSnapshot: params.skillsSnapshot,
     bundledTools: params.bundledTools,
     nativeCronCreatorToolAllowlist: context.nativeCronCreatorToolAllowlist ?? undefined,
@@ -432,7 +437,9 @@ async function constructMcpLoopbackTools(
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools: tools.filter((tool) => presentedNames.has(tool.name)),
+    // The grant cap can remove a tool another tool's affordance depends on, such as
+    // `skills_read` for body matches in `skills_search`; bind them to the final set.
+    tools: finalizeAgentToolAvailability(tools.filter((tool) => presentedNames.has(tool.name))),
     toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
     reusable:

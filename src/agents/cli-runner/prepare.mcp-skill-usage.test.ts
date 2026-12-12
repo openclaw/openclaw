@@ -2,16 +2,20 @@ import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { stripRuntimeOnlySessionSkillsFields } from "../../config/sessions/store-entry-shape.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as mcp from "../../gateway/mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { waitForDiagnosticEventsDrained } from "../../infra/diagnostic-events.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
+import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
 import { registerSkillUsageTracking } from "../../skills/runtime/skill-usage.js";
+import { writeSkill } from "../../skills/test-support/e2e-test-helpers.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   createClaudeMcpCliBackend,
@@ -23,6 +27,7 @@ import {
 } from "../cli-runner.test-helpers.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { prepareCliRunContext } from "./prepare.js";
+import type { RunCliAgentParams } from "./types.js";
 
 it.each(["plain", "missing", "file URL", "@ reference"])(
   "CLI MCP skill accounting: %s",
@@ -121,3 +126,135 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
     expect(rows).toEqual(file === "missing" ? [] : [{ skill_name: "weather", use_count: 1 }]);
   },
 );
+
+async function prepareSkillTurns() {
+  const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
+  onTestFinished(() => fixture.cleanup());
+  const { dir, sessionTarget } = fixture.session;
+  for (const name of ["HOME", "USERPROFILE", "OPENCLAW_HOME"]) {
+    vi.stubEnv(name, dir);
+  }
+  vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", join(dir, "bundled-skills"));
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const workspaceDir = join(dir, "workspace");
+  for (const [name, description] of [
+    ["changelog", "Write release notes from merged changes."],
+    ["weather", "Use weather tools for forecasts."],
+  ] as const) {
+    await writeSkill({
+      dir: join(workspaceDir, "skills", name),
+      name,
+      description,
+      body: `# ${name}\n\nEvery ${name} rule, complete.`,
+    });
+  }
+  // The prompt lists one skill; the other is found only by search.
+  const config: OpenClawConfig = {
+    agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } },
+    skills: { limits: { maxSkillsInPrompt: 1 } },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(config);
+  onTestFinished(clearRuntimeConfigSnapshot);
+  cliBackendsTesting.setDepsForTest({
+    resolvePluginSetupCliBackend: () => undefined,
+    resolveRuntimeCliBackends: () => [createClaudeMcpCliBackend()],
+  });
+  onTestFinished(() => cliBackendsTesting.resetDepsForTest());
+  onTestFinished(closeMcpLoopbackServer);
+  const { snapshot } = await resolveReusableWorkspaceSkillSnapshot({
+    workspaceDir,
+    config,
+    agentId: "main",
+    watch: false,
+  });
+  // A stored session entry drops the runtime skill lists that a fresh snapshot carries.
+  const stored = expectDefined(
+    stripRuntimeOnlySessionSkillsFields({
+      sessionId: "stored",
+      updatedAt: 1,
+      skillsSnapshot: snapshot,
+    }).skillsSnapshot,
+    "stored snapshot",
+  );
+  const prepare = async (
+    skillsSnapshot: typeof snapshot,
+    cliToolAvailability?: RunCliAgentParams["cliToolAvailability"],
+  ) => {
+    const context = await fixture.prepare({
+      config,
+      agentId: "main",
+      provider: "claude-cli",
+      skillsSnapshot,
+      sessionKey: sessionTarget.sessionKey,
+      ...(cliToolAvailability ? { cliToolAvailability } : {}),
+    });
+    onTestFinished(async () => {
+      await context.preparedBackend.cleanup?.();
+    });
+    const start = context.systemPrompt.indexOf("## Skills");
+    const capture = expectDefined(context.preparedBackend.mcpClientGrantCapture, "MCP capture");
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture("skills", () => {});
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    return {
+      context,
+      skills: context.systemPrompt.slice(start, context.systemPrompt.indexOf("\n## ", start + 1)),
+      call: async (name: string, args: Record<string, unknown>) =>
+        mcp.json(
+          await mcp.request(mcp.runtime(), mcp.toolCall(name, args), {
+            token: capture.transportToken,
+            captureKey: "skills",
+          }),
+        ),
+    };
+  };
+  return { snapshot, stored, prepare };
+}
+
+const toolText = (value: string) => ({
+  result: {
+    isError: false,
+    content: [expect.objectContaining({ text: expect.stringContaining(value) })],
+  },
+});
+
+it("gives managed Claude turns skills_search and skills_read over the turn's skills", async () => {
+  const { snapshot, stored, prepare } = await prepareSkillTurns();
+  const stop = registerSkillUsageTracking();
+  onTestFinished(stop);
+  const fresh = await prepare(snapshot);
+  const persisted = await prepare(stored);
+  expect(fresh.skills).toContain("`skills_read`");
+  expect(fresh.skills).toContain('- "changelog"');
+  expect(fresh.skills).not.toContain('"weather"');
+  // Both turn kinds list the same tools and Skills section, so Claude keeps its session.
+  expect(persisted.skills).toBe(fresh.skills);
+  expect(persisted.context.promptToolNamesHash).toBe(fresh.context.promptToolNamesHash);
+
+  const { call } = persisted;
+  expect(await call("skills_search", { query: "forecasts" })).toMatchObject(toolText('"weather"'));
+  // With reads granted, search also matches instruction bodies.
+  expect(await call("skills_search", { query: "complete" })).toMatchObject(toolText('"weather"'));
+  expect(await call("skills_read", { name: "weather" })).toMatchObject(
+    toolText("Every weather rule, complete."),
+  );
+  // A successful read counts as skill use, also for a skill the prompt left out.
+  await waitForDiagnosticEventsDrained();
+  await stop();
+  const { DatabaseSync } = requireNodeSqlite();
+  using db = new DatabaseSync(resolveOpenClawStateSqlitePath(), { readOnly: true });
+  expect(db.prepare("SELECT skill_name, use_count FROM skill_usage").all()).toEqual([
+    { skill_name: "weather", use_count: 1 },
+  ]);
+});
+
+it("keeps skills_search metadata-only when the grant leaves out skills_read", async () => {
+  const { snapshot, prepare } = await prepareSkillTurns();
+  const { call } = await prepare(snapshot, { native: [], openClaw: ["skills_search"] });
+  expect(await call("skills_search", { query: "forecasts" })).toMatchObject(toolText('"weather"'));
+  // "complete" appears only in the instruction bodies.
+  expect(await call("skills_search", { query: "complete" })).toMatchObject(toolText('"skills":[]'));
+});
