@@ -306,8 +306,18 @@ final class WatchReplyCoordinator {
         }
         guard let route = await self.gateway.currentRoute(ifGatewayID: command.context.gatewayStableID) else { return }
         let deadline = Date().addingTimeInterval(75)
-        let observation = await transport.waitForRunCompletion(runId: runID, timeoutMs: 60000, ifCurrentRoute: route)
-        if case let .terminal(.failed(message)) = observation {
+        let result = await transport.waitForRunResult(runId: runID, timeoutMs: 60000, ifCurrentRoute: route)
+        guard !self.stopped, !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
+        if let side = result?.sideReply(for: runID) {
+            let text = OpenClawWatchChatDeliveryCodec.boundedReplyText(side.text)
+            await self.finish(
+                entry,
+                outcome: side.isError
+                    ? .failed(code: "gateway_run_failed", message: text)
+                    : .reply(text: text))
+            return
+        }
+        if case let .terminal(.failed(message)) = result?.observation {
             await self.finish(entry, outcome: .failed(
                 code: "gateway_run_failed",
                 message: OpenClawWatchChatDeliveryCodec.boundedReplyText(message)))

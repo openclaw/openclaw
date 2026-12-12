@@ -618,21 +618,25 @@ export async function fetchGitUpdateTarget(params: {
     });
     return result(false);
   }
-  // Only the release authority may replace shared tag refs. Disable pruning
-  // even when Git config enables it, so operator-only tags survive.
-  const tags = await runStep(
-    work(
-      "git-fetch-tags",
-      "fetch",
-      "--no-tags",
-      "--no-prune",
-      "--no-prune-tags",
-      ...(params.releaseTag
-        ? ["--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "--"]
-        : []),
+  let tagArgs = [tagRemote, "+refs/tags/*:refs/tags/*"];
+  if (params.releaseTag) {
+    const ref = `refs/tags/${params.releaseTag}`;
+    const localTag = await readGit("tag", "--list", params.releaseTag);
+    if (localTag === null) {
+      return result(false);
+    }
+    tagArgs = [
+      "--no-write-fetch-head",
+      "--no-recurse-submodules",
+      "--refmap=",
+      ...(localTag ? [] : ["--update-shallow"]),
+      "--",
       tagRemote,
-      params.releaseTag ? `refs/tags/${params.releaseTag}` : "+refs/tags/*:refs/tags/*",
-    ),
+      localTag ? ref : `${ref}:${ref}`,
+    ];
+  }
+  const tags = await runStep(
+    work("git-fetch-tags", "fetch", "--no-tags", "--no-prune", "--no-prune-tags", ...tagArgs),
   );
   return {
     ...result(tags.exitCode === 0 && !isFailedUpdateStep(tags)),
