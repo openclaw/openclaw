@@ -189,7 +189,8 @@ export async function confirmAndStartUpdateRuntime(
         readError,
         showRecovery,
         disconnected,
-        restartScheduled: latestProgress?.restartScheduled === true,
+        seenBeforeRestart: latestProgress?.seenBeforeRestart === true,
+        live: latestProgress?.live === true,
         body,
         confirmed: current.kind === "confirm",
         updateAvailable,
@@ -284,7 +285,8 @@ export async function confirmAndStartUpdateRuntime(
                     <UpdateRunView
                       run={run()}
                       connected={!view.disconnected}
-                      restartScheduled={view.restartScheduled}
+                      seenBeforeRestart={view.seenBeforeRestart}
+                      live={view.live}
                     />
                   )}
                 </Show>

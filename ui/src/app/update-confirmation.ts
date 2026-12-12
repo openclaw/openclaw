@@ -19,8 +19,10 @@ export type UpdateProgress = {
   /** An update request, run, or outcome reconciliation is still pending. */
   busy: boolean;
   connected: boolean;
-  /** The run's restart is scheduled and this connection has outlived that point. */
-  restartScheduled: boolean;
+  /** This connection first saw the run before its restart phase and has served since. */
+  seenBeforeRestart: boolean;
+  /** The current connection has read this run, so its timing is live. */
+  live: boolean;
   /** Set once the update produced a definitive failure. */
   failure: string | null;
   /** Reading fresh progress failed; the retained run remains authoritative. */
@@ -36,7 +38,8 @@ export function createUpdateProgressWatcher(context: {
   overlays: {
     snapshot: {
       updateRun: UpdateRunRecord | null;
-      updateRunRestartScheduled: boolean;
+      updateRunSeenBeforeRestart: boolean;
+      updateRunLive: boolean;
       updateRunning: boolean;
       updateReconciliationPending: boolean;
       updateStatusBanner: { tone: string; text: string; source?: "read" } | null;
@@ -53,7 +56,8 @@ export function createUpdateProgressWatcher(context: {
         run: update.updateRun,
         busy: update.updateRunning || update.updateReconciliationPending,
         connected: context.gateway.snapshot.phase === "connected",
-        restartScheduled: update.updateRunRestartScheduled,
+        seenBeforeRestart: update.updateRunSeenBeforeRestart,
+        live: update.updateRunLive,
         failure: banner && banner.tone !== "info" && banner.source !== "read" ? banner.text : null,
         readError:
           update.updateStatusCheckBanner?.text ?? (banner?.source === "read" ? banner.text : null),

@@ -23,7 +23,8 @@ function makeProgress(overrides: Partial<UpdateProgress> = {}): UpdateProgress {
     run: null,
     busy: false,
     connected: true,
-    restartScheduled: false,
+    seenBeforeRestart: false,
+    live: true,
     failure: null,
     ...overrides,
   };
@@ -583,6 +584,87 @@ it.each([
     }
   },
 );
+
+it("keeps retained progress static after a reconnect until the run is read again", async () => {
+  const buildStartedAtMs = Date.now() - 90_000;
+  let current = createUpdateRunFixture({
+    phase: "staging",
+    target: { kind: "git", sha: "b".repeat(40) },
+    steps: [
+      { step: "staging", status: "in_progress", startedAtMs: buildStartedAtMs - 5_000 },
+      { step: "prepare:build", status: "in_progress", startedAtMs: buildStartedAtMs },
+    ],
+  });
+  let reads: Promise<void> = Promise.resolve();
+  const request = vi.fn<RequestFn>(async (method) => {
+    if (method === "update.runs.get" || method === "update.status") {
+      await reads;
+    }
+    return method === "update.runs.get"
+      ? { run: current }
+      : method === "update.status"
+        ? { activeRun: current }
+        : {};
+  });
+  const harness = updateRunHarness(request);
+  const selfUser = { id: "gateway-owner" };
+  harness.update({ selfUser });
+  const overlays = createApplicationOverlays(harness.gateway);
+  const details = () => document.body.querySelector(".update-run-view__details")?.textContent;
+  const buildRow = () =>
+    document.body.querySelector('.update-run-view [data-step="prepare:build"]')?.textContent;
+  let settled: Promise<void> | undefined;
+  try {
+    await overlays.refreshUpdateStatus();
+    settled = confirmAndStartUpdateRuntime({
+      isCurrentTarget: overlays.captureUpdateTarget(),
+      existingRun: overlays.snapshot.updateRun!,
+      startGatewayUpdate: vi.fn(),
+      onCheckStatus: () => overlays.refreshUpdateStatus(),
+      watchUpdateProgress: createUpdateProgressWatcher({ gateway: harness.gateway, overlays }),
+      updateAvailable: UPDATE_AVAILABLE,
+      updateSchedule: null,
+      viaNativeApp: false,
+    });
+    const { modal } = await getRenderedModalDialog(document.body);
+    await waitForSolid(() => expect(details()).toContain("Running for 1m 30s"));
+    expect(buildRow()).toContain("In progress · 1m 30s");
+
+    const held = createDeferred();
+    reads = held.promise;
+    harness.update({ phase: "reconnecting", selfUser: undefined });
+    harness.update({ phase: "connected", selfUser: undefined });
+    await flushMicrotasks();
+    harness.update({ selfUser });
+    harness.emitEvent("update.run.changed", { ...current, updatedAtMs: current.updatedAtMs + 1 });
+    await flushMicrotasks();
+    flush();
+    // Connected again, but the run shown is the one retained from the dropped connection.
+    expect(modal.querySelector(".update-run-view")?.getAttribute("data-run-id")).toBe(
+      current.runId,
+    );
+    expect(details()).toBe("No step details recorded yet.");
+    expect(buildRow()).not.toContain("·");
+
+    held.reject(new Error("Run status read failed"));
+    reads = Promise.resolve();
+    await flushMicrotasks();
+    flush();
+    await waitForSolid(() => expect(modal.textContent).toContain("Run status read failed"));
+    expect(details()).toBe("No step details recorded yet.");
+    expect(buildRow()).not.toContain("·");
+    expect(findButton("Check status").disabled).toBe(false);
+
+    current = createUpdateRunFixture({ ...current, updatedAtMs: current.updatedAtMs + 2 });
+    harness.emitEvent("update.run.changed", current);
+    await waitForSolid(() => expect(details()).toContain("Running for 1m 3"));
+    expect(buildRow()).toContain("In progress · 1m 3");
+  } finally {
+    document.body.querySelector("openclaw-modal-dialog")?.dispatchEvent(new Event("modal-cancel"));
+    await settled;
+    overlays.dispose();
+  }
+});
 
 it.each(["close", "retire"] as const)(
   "keeps streaming progress and recovery controls live while checking status until %s",

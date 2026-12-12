@@ -33,8 +33,10 @@ export type ApplicationUpdateOverlaySnapshot = {
   updateFailureReportNotice: UpdateFailureReportNotice | null;
   updateRun: UpdateRunRecord | null;
   updateRunAcknowledged: boolean;
-  /** In the restarting phase, this connection has served since before the restart was scheduled. */
-  updateRunRestartScheduled: boolean;
+  /** This connection first saw the run before its restart phase and has served since. */
+  updateRunSeenBeforeRestart: boolean;
+  /** The current connection has read this run; otherwise it is retained from an earlier one. */
+  updateRunLive: boolean;
   controlUiRefreshRequired: boolean;
 };
 

@@ -19,7 +19,8 @@ const project = (patch: Partial<Run>) => projectUpdateRun(run(patch));
 function mount(initial: Partial<Run>) {
   const [current, setRecord] = createSignal(run(initial));
   const [connected, setConnected] = createSignal(true);
-  const [restartScheduled, setRestartScheduled] = createSignal(false);
+  const [seenBeforeRestart, setSeenBeforeRestart] = createSignal(false);
+  const [live, setLive] = createSignal(true);
   const { container } = mountSolid(() =>
     createComponent(UpdateRunView, {
       get run() {
@@ -28,8 +29,11 @@ function mount(initial: Partial<Run>) {
       get connected() {
         return connected();
       },
-      get restartScheduled() {
-        return restartScheduled();
+      get seenBeforeRestart() {
+        return seenBeforeRestart();
+      },
+      get live() {
+        return live();
       },
     }),
   );
@@ -52,7 +56,8 @@ function mount(initial: Partial<Run>) {
     update,
     setRecord,
     setConnected,
-    setRestartScheduled,
+    setSeenBeforeRestart,
+    setLive,
   };
 }
 
@@ -333,7 +338,7 @@ it.each([
 it("names a silent Git build and shows how long it has been running", () => {
   vi.useFakeTimers({ now: 1_000_000 });
   const startedAtMs = 1_000_000 - 331_500;
-  const { element, output, summary, setConnected } = mount({
+  const { element, output, summary, setConnected, setLive } = mount({
     target: { kind: "git", sha: "target" },
     steps: [
       makeStep("requested"),
@@ -362,14 +367,21 @@ it("names a silent Git build and shows how long it has been running", () => {
 
   // A retained run may have ended while disconnected: stop claiming live progress.
   setConnected(false);
+  setLive(false);
   vi.advanceTimersByTime(30_000);
   flush();
-  expect(output()).toBe("No step details recorded yet.");
-  expect(element.querySelector('[data-step="prepare:build"]')?.textContent).not.toContain("·");
-  expect(element.querySelector('[data-step="staging"]')?.textContent).not.toContain("·");
-
+  const retained = () => {
+    expect(output()).toBe("No step details recorded yet.");
+    expect(element.querySelector('[data-step="prepare:build"]')?.textContent).not.toContain("·");
+    expect(element.querySelector('[data-step="staging"]')?.textContent).not.toContain("·");
+  };
+  retained();
+  // Reconnecting alone republishes the retained row; only a fresh read resumes timing.
   setConnected(true);
   vi.advanceTimersByTime(1000);
+  flush();
+  retained();
+  setLive(true);
   flush();
   expect(output()).toBe("Running for 6m 3s. This step has not recorded any output.");
   expect(element.querySelector('[data-step="prepare:build"]')?.textContent).toContain(
@@ -378,7 +390,7 @@ it("names a silent Git build and shows how long it has been running", () => {
 });
 
 it("says the restart is only scheduled while its owner vouches for the serving connection", () => {
-  const { element, text, setConnected, setRestartScheduled } = mount({
+  const { element, text, setConnected, setSeenBeforeRestart } = mount({
     phase: "restarting",
     steps: [makeStep("restarting", "in_progress")],
   });
@@ -388,7 +400,7 @@ it("says the restart is only scheduled while its owner vouches for the serving c
       ?.getAttribute("aria-label");
   expect(text("h3")).toContain("OpenClaw update in progress: restarting");
   expect(restartLabel()).toBe("Restarting: In progress");
-  setRestartScheduled(true);
+  setSeenBeforeRestart(true);
   flush();
   expect(text("h3")).toBe("Restart scheduled · the Gateway is still running");
   expect(restartLabel()).toBe("Waiting to restart: In progress");

@@ -113,8 +113,10 @@ function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number })
 export function UpdateRunView(props: {
   run: UpdateRunRecord | null;
   connected: boolean;
-  /** The run owner saw this connection outlive the scheduling of the restart. */
-  restartScheduled?: boolean;
+  /** The run owner saw this connection serve the run since before its restart phase. */
+  seenBeforeRestart?: boolean;
+  /** The current connection has read this run; retained progress shows no live timing. */
+  live?: boolean;
   serving?: UpdateRunServingIdentity;
 }) {
   const [clock, setClock] = createSignal(Date.now());
@@ -122,10 +124,11 @@ export function UpdateRunView(props: {
     const timer = setInterval(() => props.run?.status === "running" && setClock(Date.now()), 1000);
     return () => clearInterval(timer);
   });
-  // A retained run may have ended while disconnected; only a live connection keeps time.
-  const nowMs = () => (props.connected ? clock() : undefined);
+  // A retained run may have ended unseen; only a run read on this connection keeps time.
+  const live = () => props.connected && props.live === true;
+  const nowMs = () => (live() ? clock() : undefined);
   const waitingToRestart = () =>
-    props.restartScheduled === true &&
+    props.seenBeforeRestart === true &&
     props.connected &&
     props.run?.status === "running" &&
     props.run.phase === "restarting";
@@ -233,7 +236,7 @@ export function UpdateRunView(props: {
                 {current().details ||
                   (current().detailStep === "updater-runtime-retention"
                     ? t("updates.run.prepareUpdaterDetails")
-                    : current().detailRunning && props.connected
+                    : current().detailRunning && live()
                       ? formatSilentStep(current().detailRunning?.startedAtMs, clock())
                       : t("updates.run.noDetails"))}
               </pre>

@@ -110,7 +110,7 @@ describe("running update status", () => {
         createProps({
           connected,
           updateBusy: true,
-          update: { updateRun: run, updateRunRestartScheduled: restartScheduled },
+          update: { updateRun: run, updateRunSeenBeforeRestart: restartScheduled },
         }),
       );
       const current = now();
