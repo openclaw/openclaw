@@ -30,6 +30,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
 const EXA_SEARCH_ENDPOINT = "https://api.exa.ai/search";
 const EXA_SEARCH_TYPES = ["auto", "neural", "fast", "deep", "deep-reasoning", "instant"] as const;
@@ -121,6 +122,7 @@ export async function executeExaWebSearchProviderTool(
   }
 
   const query = readStringParam(args, "query", { required: true });
+  const objective = truncateUtf16Safe(readStringParam(args, "objective") ?? "", 4096);
   const rawType = readStringParam(args, "type");
   const type = EXA_SEARCH_TYPES.find((candidate) => candidate === rawType) ?? "auto";
   const count =
@@ -243,7 +245,8 @@ export async function executeExaWebSearchProviderTool(
     sha256Hex(apiKey),
     endpoint,
     type,
-    query,
+    sha256Hex(query),
+    objective ? sha256Hex(objective) : undefined,
     resolvedCount,
     freshness,
     dateAfter,
@@ -261,6 +264,7 @@ export async function executeExaWebSearchProviderTool(
   const body: Record<string, unknown> = {
     ...nativeWebSearchCodecs["exa.search"].request(endpoint, query, resolvedCount).body,
     type,
+    ...(objective ? { objective } : {}),
     contents: contents ?? { highlights: true },
   };
 

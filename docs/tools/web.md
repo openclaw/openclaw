@@ -605,6 +605,7 @@ provider, OpenClaw does not show the `x_search` prompt.
 | Parameter             | Description                                                        |
 | --------------------- | ------------------------------------------------------------------ |
 | `query`               | Search query (required)                                            |
+| `objective`           | Search goal, sources, and facts (Exa Search and Parallel only)     |
 | `count`               | Results to return (1-10, default: 5)                               |
 | `country`             | 2-letter ISO country code (e.g. "US", "DE")                        |
 | `language`            | ISO 639-1 language code (e.g. "en", "de")                          |
