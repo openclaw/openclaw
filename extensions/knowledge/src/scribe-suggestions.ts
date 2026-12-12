@@ -6,6 +6,7 @@ import {
   DRAFTED_TOOLS,
   listWords,
   SCRIBE_NAME,
+  scribeDeclarationKey,
   SCRIBES,
   type ScribeDefinition,
 } from "./scribes-catalog.js";
@@ -79,7 +80,7 @@ export function assessedScribe(
     supplied: {
       ...scribe.supplied!,
       blurb: reason,
-      work: `Read what is new in ${source}: ${reads.join(", and ")}. This run has only those tools and Knowledge's tools, so it can't open other files or change ${source}.\n\n${recipe}\n\nFollow the knowledge-source-ingest skill so each run starts where the last one stopped, and save the decisions, commitments, project news and facts worth remembering through knowledge-ingest. If ${source} holds nothing new worth remembering, say so in the status line.`,
+      work: `Read what is new in ${source}: ${reads.join(", and ")}. This run has only those tools and Knowledge's tools, so it can't open other files or change ${source}.\n\n${recipe}\n\nUse only the per-item progress rule from the Scribe runs section of knowledge-source-ingest. Skip the manifest scripts. Before reading, call knowledge_scribe_checkpoint with operation "read", scribe "drafted" and prefix "${scribeDeclarationKey(scribe.id)}/". Follow next as after. Use that prefix plus a stable item ID as the key. Skip only items whose saved version still matches. For new or changed items, check knowledge_grep for existing facts, use knowledge_ontology and knowledge_create_claim to save new facts with their evidence, and check the saved records with knowledge_verify. Only after verifying an item, call knowledge_scribe_checkpoint with operation "record", the same scribe and an entry containing its key and version in state. Leave incomplete items pending and never infer deletion from a partial read. If ${source} holds nothing new worth remembering, say so in the status line.`,
     },
   };
 }

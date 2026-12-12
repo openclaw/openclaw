@@ -535,9 +535,11 @@ and the prompt its runs get before anything is saved or run.
   **Nothing to learn from** the source and why, and nothing is created. If so,
   the model writes what each run reads and what it saves, and the start dialog
   shows that before you start it. Its runs open that source's
-  skills and read the files in their skill folders, follow the
-  `knowledge-source-ingest` skill so each run starts where the last one
-  stopped, and save what is worth remembering. Its automation allows only
+  skills and read the files in their skill folders. Each run checks the
+  source against the versions it has already processed. It saves new facts
+  with their evidence and records progress for an item only after verifying
+  the result. Incomplete items stay pending for the next run.
+  Its automation allows only
   `skills_read`, which can't open a file outside a skill's folder, the source's
   read-only MCP tools, and Knowledge's tools other than `knowledge_attach_file`, so a run cannot open
   other files, change the source, run commands, or use other plugins' tools.

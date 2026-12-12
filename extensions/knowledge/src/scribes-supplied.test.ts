@@ -445,6 +445,13 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
     const { toolsAllow } = add.payload as { toolsAllow: string[] };
     expect(add.payload).toMatchObject({ toolsAllowExact: true });
     expect(toolsAllow).toContain("skills_read");
+    expect(toolsAllow).toContain("knowledge_scribe_checkpoint");
+    expect(add.payload).toMatchObject({
+      message: expect.stringContaining("knowledge_scribe_checkpoint"),
+    });
+    expect(add.payload).toMatchObject({
+      message: expect.stringContaining(`${String(add.declarationKey)}/`),
+    });
     expect(toolsAllow.filter((tool) => FILE_OR_ANY.has(tool))).toEqual([]);
   }
   expect(
