@@ -24,6 +24,7 @@ import {
 import type { MediaFact } from "../media/media-facts.js";
 import { probeMediaFilesWithinBudget } from "../media/media-probe.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
+import { sniffMimeFromBase64 } from "../media/sniff-mime-from-base64.js";
 import { deleteMediaBuffer, saveMediaBuffer, type SavedMedia } from "../media/store.js";
 import { DEFAULT_CHAT_ATTACHMENT_MAX_BYTES } from "./chat-attachment-policy.js";
 import { registerMediaCleanupDrain } from "./server-media-cleanup-lifecycle.js";
@@ -316,6 +317,11 @@ export async function parseMessageWithAttachments(
     acceptNonImage?: boolean | { allowedMimes: ReadonlySet<string>; maxBytes: number };
     /** Ephemeral image-only callers keep bounded image bytes in their request, not the media store. */
     imageStorage?: "inline";
+    /**
+     * Sessions that cannot receive staged files accept only images the model reads. The bytes
+     * decide, before anything is probed or saved; anything else is refused with this message.
+     */
+    imagesForModelOnly?: { refusal: string };
     signal?: AbortSignal;
     assertCurrent?: () => void;
   },
@@ -367,6 +373,9 @@ export async function parseMessageWithAttachments(
       }
 
       if (att.videoUploadId !== undefined) {
+        if (opts?.imagesForModelOnly) {
+          throw new Error(opts.imagesForModelOnly.refusal);
+        }
         if (!opts?.claimVideo) {
           throw new Error("This entry point cannot accept a video upload.");
         }
@@ -390,6 +399,13 @@ export async function parseMessageWithAttachments(
 
       if (b64.length === 0) {
         throw new UnsupportedAttachmentError("empty-payload", `attachment ${label}: empty payload`);
+      }
+      if (
+        opts?.imagesForModelOnly &&
+        (!(await sniffMimeFromBase64(b64))?.startsWith("image/") ||
+          !(await resolveSupportsImages()))
+      ) {
+        throw new Error(opts.imagesForModelOnly.refusal);
       }
       const prepared = await prepareMediaAttachment(
         { base64: b64, label, mime, imageStorage: opts?.imageStorage },

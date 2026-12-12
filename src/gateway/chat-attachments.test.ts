@@ -533,6 +533,31 @@ describe("parseMessageWithAttachments validation errors", () => {
       "see these\n[image attachment omitted: text-only attachment limit reached]",
     );
   });
+
+  it("accepts only byte-confirmed images for a model that reads them before saving anything", async () => {
+    const imagesForModelOnly = { refusal: "images only" };
+    const untyped = pngAttachment({ fileName: "shot", mimeType: "application/octet-stream" });
+    const parsed = await parseMessageWithAttachments("see", [pngAttachment(), untyped], {
+      imagesForModelOnly,
+    });
+    expect(parsed.images).toHaveLength(2);
+    expect(parsed.offloadedRefs).toEqual([]);
+    probeMediaFilesWithinBudgetMock.mockClear();
+
+    const text = Buffer.from("plain notes").toString("base64");
+    for (const [attachments, options] of [
+      [[pngAttachment({ content: text, mimeType: "application/octet-stream" })], {}],
+      [[pngAttachment(), pdfAttachment()], {}],
+      [[pngAttachment()], { supportsImages: false }],
+      [[{ type: "video", videoUploadId: "upload-1" }], { claimVideo: vi.fn() }],
+    ] as const) {
+      await expect(
+        parseMessageWithAttachments("see", [...attachments], { ...options, imagesForModelOnly }),
+      ).rejects.toThrow("images only");
+    }
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+    expect(probeMediaFilesWithinBudgetMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("attachment validation", () => {
