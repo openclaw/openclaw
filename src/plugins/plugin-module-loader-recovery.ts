@@ -126,7 +126,10 @@ export function preparePluginModuleLoaderRecovery(
     ),
   );
   return (load, hasSource, resolveSource) => {
-    const mapSource = params.recoverySourceMap;
+    const recoverSource = params.recoverySourceMap;
+    const mapSource = recoverSource
+      ? (source: string) => (hasSource?.(source) ? source : recoverSource(source))
+      : undefined;
     params.instance.bindModuleLoader(
       mapSource ? (source) => load(mapSource(source)) : load,
       mapSource && hasSource
