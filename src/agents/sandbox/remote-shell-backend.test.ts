@@ -86,12 +86,16 @@ async function createCommandCancellationFixture(
 describe("remote shell command execution", () => {
   it("passes the configured shell through the production backend", async () => {
     const workspaceDir = tempDirs.make("remote-shell-configured-");
+    const prepareExec = vi.fn<RemoteShellSandboxSession["prepareExec"]>(async () => ({
+      argv: ["/bin/sh", "-c", "prepared"],
+      env: {},
+      cwd: workspaceDir,
+      cleanup: async () => {},
+    }));
     const session = {
       runCommand: vi.fn<RemoteShellSandboxSession["runCommand"]>(async () => emptyResult()),
       uploadDirectory: vi.fn<RemoteShellSandboxSession["uploadDirectory"]>(async () => {}),
-      prepareExec: async () => {
-        throw new Error("unexpected exec preparation");
-      },
+      prepareExec,
       dispose: vi.fn(async () => {}),
     } satisfies RemoteShellSandboxSession;
     const backend = await createBackend(
@@ -100,11 +104,9 @@ describe("remote shell command execution", () => {
       { cfg: sandboxConfig(path.join(workspaceDir, "remote"), undefined, "/bin/bash") },
     );
 
-    await run(backend);
-    session.runCommand.mockClear();
-    await backend.runShellCommand({ script: "printf '%s\\n' ok" });
+    await backend.buildExecSpec({ command: "printf '%s\\n' ok", env: {}, usePty: false });
 
-    expect(session.runCommand).toHaveBeenCalledWith(
+    expect(prepareExec).toHaveBeenCalledWith(
       expect.objectContaining({ remoteCommand: expect.stringContaining("'/bin/bash'") }),
     );
   });
