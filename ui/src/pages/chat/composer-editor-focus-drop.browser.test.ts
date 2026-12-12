@@ -2,17 +2,89 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import "../../test-helpers/load-styles.ts";
 import { composerInputHasFocus } from "../../lib/composer-input.ts";
+import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
 import {
   composerFixture,
   mention,
   resetMentionComposerFixture,
 } from "./chat-composer-mentions.test-support.ts";
+import { ChatPageRetainedSessions } from "./chat-page-retained-sessions.ts";
 import { focusBrowserAnnotationComposerAfterUpdate } from "./chat-pane-browser-annotation.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
 import { focusChatComposerFromKeydown } from "./chat-pane-shared.ts";
 import { RouteDraftComposerFocus } from "./route-draft-focus-handoff.ts";
+import { singlePaneLayout } from "./split-layout.ts";
 
 afterEach(resetMentionComposerFixture);
+
+it.each([
+  ["ab", "before ab after", 9, false],
+  ["ab", "@Alex ab", 8, true],
+  ["x{Backspace}", "before  after", 7, false],
+] as const)(
+  "hands sidebar edits (%s) only to the settled retained composer",
+  async (keys, expected, caret, rich) => {
+    const host = document.createElement("div");
+    const link = document.createElement("a");
+    link.href = "#destination";
+    document.body.append(host, link);
+    onTestFinished(() => {
+      host.remove();
+      link.remove();
+    });
+    let layout = singlePaneLayout("column", "pane", "agent:main:a");
+    const retained = new ChatPageRetainedSessions(host, {
+      context: () => undefined,
+      presented: () => true,
+      routeHref: () => location.href,
+      layout: () => layout,
+      narrow: () => false,
+      selectReplacement: vi.fn(),
+      adoptNavigation: vi.fn(),
+    });
+    const editor = rich ? await fixture("chat", true) : undefined;
+    function mount(sessionKey: string, value: string, existing?: typeof editor) {
+      const composerElement =
+        existing?.input ?? Object.assign(document.createElement("textarea"), { value });
+      const pane = Object.assign(document.createElement("div"), {
+        paneId: "pane",
+        sessionKey,
+        composerElement,
+      });
+      pane.append(existing?.container ?? composerElement);
+      host.append(pane);
+      onTestFinished(registerChatPane(pane));
+      retained.retain([{ id: "pane", sessionKey }]);
+      return composerElement;
+    }
+    const original = editor?.draft ?? "before old after";
+    const target = mount("agent:main:b", original, editor);
+    const source = mount("agent:main:a", "origin");
+    target.setSelectionRange(rich ? 6 : 7, rich ? 6 : 10);
+    retained.connect();
+    onTestFinished(() => retained.disconnect());
+    function preview() {
+      link.focus();
+      runSessionNavigationIntent(link, {
+        sessionKey: "agent:main:b",
+        face: "chat",
+        commit: () => true,
+      });
+    }
+    preview();
+    await userEvent.keyboard("x");
+    preview();
+    await userEvent.keyboard(keys);
+    expect(target.value).toBe(original);
+    layout = singlePaneLayout("column", "pane", "agent:main:b");
+    retained.settleRoute();
+    expect(target.value).toBe(expected);
+    editor?.expectValue(expected, [mention("alex-one", 0, 5)]);
+    expect(composerInputHasFocus(target)).toBe(true);
+    expect([target.selectionStart, target.selectionEnd]).toEqual([caret, caret]);
+    expect(source.value).toBe("origin");
+  },
+);
 
 async function fixture(kind: "chat" | "new-session", rich: boolean) {
   const draft = rich ? "@Alex " : "hello ";
