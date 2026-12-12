@@ -2,6 +2,7 @@ import { createMemo, Show } from "solid-js";
 import type { CronJob } from "../../api/types.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
@@ -96,6 +97,9 @@ export function DetailView(
           reads={editing() ? props.reads : undefined}
         />
         <NoticeBanner notice={props.notice} />
+        <Show when={selectedJob()?.reauthorizationRequired}>
+          <InlineAlert tone="warning">{t("cron.attention.reauthorizationNotice")}</InlineAlert>
+        </Show>
         <div id="cron-detail-panel" class="cron-tab-panel">
           {editing() ? (
             <>

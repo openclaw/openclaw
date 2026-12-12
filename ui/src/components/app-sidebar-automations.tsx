@@ -320,7 +320,12 @@ export function SidebarAutomations(props: {
               {row.job.displayName ?? row.job.name}
             </span>
             <span class="sidebar-automations__byline sidebar-row-byline text-ellipsis">
-              {automationByline(row.job, row.group)}
+              {[
+                row.job.reauthorizationRequired && t("cron.attention.reauthorizationRequired"),
+                automationByline(row.job, row.group),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           </span>
           <Show
