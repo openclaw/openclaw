@@ -18,9 +18,9 @@ vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => ({
   resolveAcpSessionAvailability: acpRuntimeMocks.resolveAcpSessionAvailability,
 }));
 
-vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
+vi.mock("openclaw/plugin-sdk/session-transcript-lock-runtime", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
+    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-lock-runtime")>();
   return {
     ...actual,
     withSessionTranscriptWrite: async (

@@ -7,6 +7,7 @@ import { createVitestSourcePackageAliases } from "./vitest.source-package-alias.
 
 const sourcePluginSdkSubpaths = [
   ...new Set([...pluginSdkSubpaths, ...privateLocalOnlyPluginSdkSubpaths]),
+  "session-transcript-lock-runtime",
 ].toSorted((left, right) => left.localeCompare(right));
 
 // Native fixture configs need aliases without loading the test runner plugins.
