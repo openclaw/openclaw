@@ -82,13 +82,13 @@ async function readCodexWorkspaceSessionMetaRecord(
   if (!state || state.closed) {
     throw new Error("Codex native metadata requires a live selected client");
   }
-  const cached = state.sessionMetadata.get(threadId);
+  const cachedRecord = state.sessionMetadata.get(threadId);
   if (
-    cached &&
-    cached.sessionsRoot === sessionsRoot &&
-    (!rolloutPath || cached.rolloutPath === rolloutPath)
+    cachedRecord &&
+    cachedRecord.sessionsRoot === sessionsRoot &&
+    (!rolloutPath || cachedRecord.rolloutPath === rolloutPath)
   ) {
-    return cached;
+    return cachedRecord;
   }
   if (!rolloutPath) {
     // The original imported-target materializer may bind before native storage
