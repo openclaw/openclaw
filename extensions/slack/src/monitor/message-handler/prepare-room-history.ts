@@ -16,6 +16,7 @@ import {
   resolveSlackThreadHistory,
   type SlackThreadStarter,
 } from "../thread.js";
+import { resolveSlackUserMentions } from "./prepare-content.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
@@ -126,9 +127,14 @@ export async function resolveSlackRoomHistory(params: {
         messageId: message.ts,
       });
       params.assertCurrent();
+      const { render } = await resolveSlackUserMentions([message.text], (id) => {
+        params.assertCurrent();
+        return params.ctx.resolveUserName(id, params.eventScope);
+      });
+      params.assertCurrent();
       entries.push({
         sender,
-        body: message.text,
+        body: render(message.text),
         timestamp: resolveSlackTimestampMs(message.ts),
         messageId: message.ts,
         ...(media.length > 0 ? { media } : {}),
