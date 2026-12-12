@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { clearCronJobActive, markCronJobActive } from "../active-jobs.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { pluginCommandSchedule } from "../plugin-command-schedule.test-support.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
@@ -122,6 +123,36 @@ describe("wake (cron timer)", () => {
     await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" });
     expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe("reminder");
   });
+
+  it.each(["running", "active"] as const)(
+    "does not bind a new notice to a once watcher that is already %s",
+    async (phase) => {
+      const watcher = receiverJob({
+        id: "once-watcher",
+        schedule: { kind: "every", everyMs: 45_000, anchorMs: 0 },
+        trigger: { script: "return { fire: true };", once: true },
+        state: { nextRunAtMs: 5_000, ...(phase === "running" && { runningAtMs: 5_000 }) },
+      });
+      const { state, enqueueSessionEvent, deferSessionEvent } = createState([watcher]);
+      const marker = phase === "active" ? markCronJobActive(watcher.id) : undefined;
+      const opts = { mode: "next-heartbeat", text: "Import finished" } as const;
+      try {
+        expect(await wake(state, opts)).toEqual(noReceiver);
+        expect(deferSessionEvent).not.toHaveBeenCalled();
+        const later = receiverJob({ id: "later", state: { nextRunAtMs: 120_000 } });
+        state.store!.jobs.push(later);
+        expect(await wake(state, opts)).toEqual({ ok: true });
+        expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+          [later.id, 120_000],
+        ]);
+        expect(enqueueSessionEvent).not.toHaveBeenCalled();
+      } finally {
+        if (marker) {
+          clearCronJobActive(watcher.id, marker);
+        }
+      }
+    },
+  );
 
   it.each<[CronJob["schedule"], string, string]>([
     [oneShot, "09:00", "09:00"],
