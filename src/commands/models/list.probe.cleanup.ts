@@ -4,6 +4,7 @@ import { resolveAuthProfileDatabasePath } from "../../agents/auth-profiles/sqlit
 import { clearRuntimeAuthProfileStoreSnapshot } from "../../agents/auth-profiles/store.js";
 import { recordAgentCleanupFailure } from "../../agents/run-cleanup-timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../../infra/sqlite-database-admission.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   AsyncWorkScope,
@@ -22,14 +23,16 @@ export async function disposeAuthProbeDirectory(
   env?: NodeJS.ProcessEnv,
 ): Promise<void> {
   clearRuntimeAuthProfileStoreSnapshot(ownedDir);
+  const databasePath = resolveAuthProfileDatabasePath(ownedDir);
   try {
-    await disposeOpenClawAgentDatabaseByPath(resolveAuthProfileDatabasePath(ownedDir), { env });
+    await disposeOpenClawAgentDatabaseByPath(databasePath, { env });
   } catch (cause) {
     throw new Error(
       `Auth probe database cleanup failed; retained ${ownedDir}: ${formatErrorMessage(cause)}`,
       { cause },
     );
   }
+  retireSqliteDatabaseAdmissionForPath(databasePath, { requireSoleDescriptor: true });
   await fs.rm(ownedDir, { recursive: true, force: true });
 }
 
