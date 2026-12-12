@@ -347,6 +347,8 @@ openclaw browser evaluate --fn 'const title = document.title; return title;'
 openclaw browser evaluate --timeout-ms 30000 --fn 'async () => { await window.ready; return true; }'
 ```
 
+To hold Command on macOS or Control on Windows and Linux while clicking, use `openclaw browser click <ref> --modifiers ControlOrMeta`.
+
 `press` accepts named keys and shortcuts such as `Escape`, `Control+Shift+T`, and `Control++`. Common `Esc`, `Return`, `Del`, `Ctrl`, and `Cmd` aliases are normalized.
 
 For managed browser profiles, `select` preserves option values exactly. Quote empty or whitespace-sensitive values, such as `openclaw browser select <ref> ""` or `openclaw browser select <ref> " padded "`.
@@ -472,7 +474,7 @@ Current existing-session limits:
 
 - Snapshot-driven actions use refs, not CSS selectors.
 - Supported `act` requests use a built-in 60000 ms default when callers omit `timeoutMs`. Accepted per-call overrides set that action budget.
-- `click` is left-click only.
+- `click` accepts only an unmodified left click.
 - `type` does not support `slowly=true`.
 - `press` does not support `delayMs`.
 - `hover`, `scrollintoview`, `drag`, `select`, and `fill` reject per-call timeout overrides. `evaluate` accepts `--timeout-ms`.
