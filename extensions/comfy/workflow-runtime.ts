@@ -20,6 +20,7 @@ import {
   redactProviderResponseErrorText,
   resolveProviderHttpRequestConfig,
 } from "openclaw/plugin-sdk/provider-http";
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import {
   normalizeSecretInputString,
   resolveConfiguredSecretInputString,
@@ -40,7 +41,7 @@ import {
   normalizeOptionalString,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveUserPath, sleep } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   createComfyTimeoutError,
   readJsonResponse,
@@ -95,18 +96,6 @@ type ComfyMode = "local" | "cloud";
 type ComfyCapability = "image" | "music" | "video";
 type ComfyWorkflow = Record<string, unknown>;
 type ComfyProviderConfig = Record<string, unknown>;
-type ComfyApiKeyResolution =
-  | {
-      status: "available";
-      apiKey: string;
-    }
-  | {
-      status: "missing";
-    }
-  | {
-      status: "configured_unavailable";
-    };
-
 type ComfySourceImage = {
   buffer: Buffer;
   mimeType: string;
@@ -150,10 +139,7 @@ function resolveComfyMode(config: ComfyProviderConfig): ComfyMode {
   return normalizeOptionalString(config.mode) === "cloud" ? "cloud" : "local";
 }
 
-function resolveComfyApiKey(
-  config: ComfyProviderConfig,
-  cfg?: OpenClawConfig,
-): ComfyApiKeyResolution {
+function resolveComfyApiKey(config: ComfyProviderConfig, cfg?: OpenClawConfig) {
   const resolved = resolveSecretInputString({
     value: config.apiKey,
     path: "plugins.entries.comfy.config.apiKey",
@@ -164,14 +150,14 @@ function resolveComfyApiKey(
     const apiKey = normalizeSecretInputString(resolved.value);
     return apiKey
       ? {
-          status: "available",
+          status: "available" as const,
           apiKey,
         }
-      : { status: "missing" };
+      : { status: "missing" as const };
   }
   if (resolved.status === "configured_unavailable") {
     if (resolved.ref.source !== "env") {
-      return { status: "configured_unavailable" };
+      return { status: "configured_unavailable" as const };
     }
     const envVarName = resolved.ref.id.trim();
     if (
@@ -181,17 +167,17 @@ function resolveComfyApiKey(
         id: envVarName,
       })
     ) {
-      return { status: "configured_unavailable" };
+      return { status: "configured_unavailable" as const };
     }
     const apiKey = normalizeSecretInputString(process.env[envVarName]);
     return apiKey
       ? {
-          status: "available",
+          status: "available" as const,
           apiKey,
         }
-      : { status: "configured_unavailable" };
+      : { status: "configured_unavailable" as const };
   }
-  return { status: "missing" };
+  return { status: "missing" as const };
 }
 
 async function loadComfyWorkflow(config: ComfyProviderConfig): Promise<ComfyWorkflow> {
@@ -417,6 +403,7 @@ export async function runComfyWorkflow(params: {
   prompt: string;
   model?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   capability: ComfyCapability;
   inputImage?: ComfySourceImage;
 }) {
@@ -530,6 +517,7 @@ export async function runComfyWorkflow(params: {
       url: `${baseUrl}${mode === "cloud" ? "/api/upload/image" : "/upload/image"}`,
       init: {
         method: "POST",
+        signal: params.signal,
         headers: uploadHeaders,
         body: form,
       },
@@ -555,6 +543,7 @@ export async function runComfyWorkflow(params: {
     init: {
       method: "POST",
       headers,
+      signal: params.signal,
       body: JSON.stringify(submitPayload),
     },
     deadline,
@@ -578,6 +567,7 @@ export async function runComfyWorkflow(params: {
         url: `${baseUrl}${path}`,
         init: {
           method: "GET",
+          signal: params.signal,
           headers,
         },
         deadline,
@@ -610,7 +600,7 @@ export async function runComfyWorkflow(params: {
         }
       }
       const pollDelayMs = resolveComfyRemainingMs(deadline, timeoutMs, pollIntervalMs);
-      await sleep(pollDelayMs);
+      await sleepWithAbort(pollDelayMs, params.signal);
     }
   };
   const history = await waitForHistory();
@@ -680,6 +670,7 @@ export async function runComfyWorkflow(params: {
       url: `${baseUrl}${viewPath}?${query.toString()}`,
       init: {
         method: "GET",
+        signal: params.signal,
         headers,
       },
       auditContext,
@@ -698,7 +689,7 @@ export async function runComfyWorkflow(params: {
       const buffer = await readProviderBinaryResponse(
         firstResponse.response,
         downloadLabel,
-        params.capability,
+        params.capability === "music" ? "audio" : params.capability,
         {
           maxBytes,
           chunkTimeoutMs: remainingMs(),

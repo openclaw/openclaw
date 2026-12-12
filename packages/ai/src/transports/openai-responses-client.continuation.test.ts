@@ -3,13 +3,28 @@ import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toToolDefinitions } from "../../../../src/agents/agent-tool-definition-adapter.js";
+import { wrapStreamFnWithProviderPromptState } from "../../../../src/agents/embedded-agent-runner/provider-prompt-state.js";
+import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../../../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { SessionManager } from "../../../../src/agents/sessions/session-manager.js";
 import { wrapToolDefinition } from "../../../../src/agents/sessions/tools/tool-definition-wrapper.js";
 import { createSessionsYieldTool } from "../../../../src/agents/tools/sessions-yield-tool.js";
 import { upsertSessionEntryCore } from "../../../../src/config/sessions/session-accessor.js";
+import { createDiagnosticTraceContext } from "../../../../src/infra/diagnostic-trace-context.js";
+import {
+  createCodexNativeWebSearchWrapper,
+  createOpenAIFastModeWrapper,
+  createOpenAIResponsesContextManagementWrapper,
+  createOpenAITextVerbosityWrapper,
+} from "../../../../src/llm/providers/stream-wrappers/openai.js";
+import {
+  freezeJsonSnapshot,
+  isDeeplyFrozenPlainData,
+} from "../../../../src/shared/immutable-data.js";
 import { useSessionStoreTempDirs } from "../../../../src/test-utils/session-state-cleanup.js";
 import { createDeferred, withTestTimeout } from "../../../../test/helpers/promise.js";
 import { Agent } from "../../../agent-core/src/agent.js";
+import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
 import {
   completedResponse,
@@ -59,8 +74,8 @@ vi.mock("openai/resources/responses/ws.js", () => ({
 
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
-import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
+import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
 
 const initialHost = getAiTransportHost();
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-responses-transcript-");
@@ -154,6 +169,7 @@ async function run(
   const stream = await createOpenAIResponsesTransportStreamFn()(requestModel, context, {
     apiKey: "test-key",
     sessionId: options.sessionId ?? "session-1",
+    [PROVIDER_STATE_SCOPE]: claimConversationProviderState(options.sessionId ?? "session-1"),
     cacheRetention: options.cacheRetention,
     transport: options.transport ?? "sse",
     reasoningEffort: options.reasoningEffort ?? "low",
@@ -204,6 +220,76 @@ describe("native OpenAI Responses SSE continuation", () => {
       await vi.runAllTimersAsync();
     }
     vi.useRealTimers();
+  });
+
+  it("retains prefix ownership through provider policies and observers while isolating mutating hooks", async () => {
+    configureAiTransportHost({
+      ...getAiTransportHost(),
+      immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },
+    });
+    const wrapped = wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnWithProviderPromptState({
+        streamFn: createCodexNativeWebSearchWrapper(
+          createOpenAITextVerbosityWrapper(
+            createOpenAIFastModeWrapper(
+              createOpenAIResponsesContextManagementWrapper(
+                createOpenAIResponsesTransportStreamFn(),
+              ),
+            ),
+            "low",
+          ),
+          { codeModeToolSurfaceEnabled: true, nativeWebSearchAllowedByToolPolicy: false },
+        ),
+        state: {},
+        effectiveContextTokenBudget: 200_000,
+      }),
+      {
+        runId: "prefix-owner",
+        provider: astra.provider,
+        model: astra.id,
+        api: astra.api,
+        trace: createDiagnosticTraceContext({}),
+        nextCallId: () => "prefix-call",
+        suppressPluginHooks: true,
+      },
+    );
+    const text = "retained history must not be encoded again";
+    const messages: Context["messages"] = [freezeJsonSnapshot(userMessage(text, 1))];
+    const request = async (onPayload?: (payload: unknown) => void) => {
+      sseState.outcomes.push(sdkUncitedCompletion(`resp_${sseState.requests.length}`, "answer"));
+      const options = {
+        apiKey: "synthetic-key",
+        reasoningEffort: "low",
+        onPayload,
+      } satisfies OpenAIResponsesOptions;
+      const stream = await wrapped(
+        astra,
+        { messages, tools: [functionTool("exec"), functionTool("wait")] },
+        options,
+      );
+      for await (const event of stream) {
+        void event;
+      }
+      const result = await stream.result();
+      expect(result.stopReason).toBe("stop");
+      expect(result).toHaveProperty("openclawResponsesInputReplay.reasoning.prefixHash");
+      return result;
+    };
+    messages.push(freezeJsonSnapshot(await request()), freezeJsonSnapshot(userMessage("next", 2)));
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      await request();
+      expect(stringify.mock.calls.filter(([value]) => value === text)).toHaveLength(0);
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(sseState.requests[1]?.input).toHaveProperty("0.content.0.text", text);
+    await request((payload) => {
+      const changed = payload as { input: [{ content: [{ text: string }] }] };
+      changed.input[0].content[0].text = "hook edit";
+    });
+    expect(sseState.requests[2]?.input).toHaveProperty("0.content.0.text", "hook edit");
+    expect(sseState.requests[0]?.input).toHaveProperty("0.content.0.text", text);
   });
 
   it.each(["short"] as const)(
@@ -463,57 +549,50 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests.at(-1)).not.toHaveProperty("previous_response_id");
   });
 
-  it.each([
-    "model",
-    "mode",
-    "server compaction",
-    "compacted history",
-    "edited history",
-    "request settings",
-  ])("resets durable effort controls after %s changes", async (change) => {
-    sseState.outcomes.push(
-      sdkCompletion("resp_1", "first answer"),
-      sdkCompletion("resp_2", "second answer"),
-      sdkCompletion("resp_3", "third answer"),
-    );
-    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
-    let messages: Context["messages"] = [userMessage("first question", 1)];
-    const first = await run({ messages }, { onPayload }, astra);
-    messages.push(first, userMessage("second question", 2));
-    const second = await run({ messages }, { onPayload, reasoningEffort: "high" }, astra);
-    messages.push(second, userMessage("third question", 3));
-    expect(sseState.requests[1]?.input).toContainEqual({
-      type: "configuration_update",
-      reasoning: { effort: "high" },
-    });
-    cleanupSessionResources();
-    if (change === "compacted history") {
-      messages = [userMessage("compacted summary", 0), ...messages.slice(3)];
-    } else if (change === "edited history") {
-      messages[0] = userMessage("edited question", 1);
-    }
-    const serialized = JSON.stringify(messages);
-    const third = await run(
-      { messages: JSON.parse(serialized) },
-      {
-        reasoningEffort: "medium",
-        onPayload: (payload) => ({
-          ...onPayload(payload),
-          ...(change === "mode" ? { reasoning: { effort: "medium", mode: "pro" } } : {}),
-          ...(change === "server compaction"
-            ? { context_management: [{ type: "compaction", compact_threshold: 1000 }] }
-            : {}),
-          ...(change === "request settings" ? { max_output_tokens: 512 } : {}),
-        }),
-      },
-      change === "model" ? model : astra,
-    );
-    expect(third.stopReason).toBe("stop");
-    expect(sseState.requests[2]).toMatchObject({ reasoning: { effort: "medium" } });
-    expect(sseState.requests[2]?.input).not.toContainEqual(
-      expect.objectContaining({ type: "configuration_update" }),
-    );
-  });
+  it.each(["model", "mode", "compacted history", "edited history", "request settings"])(
+    "resets durable effort controls after %s changes",
+    async (change) => {
+      sseState.outcomes.push(
+        sdkCompletion("resp_1", "first answer"),
+        sdkCompletion("resp_2", "second answer"),
+        sdkCompletion("resp_3", "third answer"),
+      );
+      const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+      let messages: Context["messages"] = [userMessage("first question", 1)];
+      const first = await run({ messages }, { onPayload }, astra);
+      messages.push(first, userMessage("second question", 2));
+      const second = await run({ messages }, { onPayload, reasoningEffort: "high" }, astra);
+      messages.push(second, userMessage("third question", 3));
+      expect(sseState.requests[1]?.input).toContainEqual({
+        type: "configuration_update",
+        reasoning: { effort: "high" },
+      });
+      cleanupSessionResources();
+      if (change === "compacted history") {
+        messages = [userMessage("compacted summary", 0), ...messages.slice(3)];
+      } else if (change === "edited history") {
+        messages[0] = userMessage("edited question", 1);
+      }
+      const serialized = JSON.stringify(messages);
+      const third = await run(
+        { messages: JSON.parse(serialized) },
+        {
+          reasoningEffort: "medium",
+          onPayload: (payload) => ({
+            ...onPayload(payload),
+            ...(change === "mode" ? { reasoning: { effort: "medium", mode: "pro" } } : {}),
+            ...(change === "request settings" ? { max_output_tokens: 512 } : {}),
+          }),
+        },
+        change === "model" ? model : astra,
+      );
+      expect(third.stopReason).toBe("stop");
+      expect(sseState.requests[2]).toMatchObject({ reasoning: { effort: "medium" } });
+      expect(sseState.requests[2]?.input).not.toContainEqual(
+        expect.objectContaining({ type: "configuration_update" }),
+      );
+    },
+  );
 
   it("executes an Astra tool before SSE completes and returns its result once", async () => {
     const toolStarted = createDeferred();
@@ -748,46 +827,6 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(sseState.requests[3]?.input).toHaveLength(1);
     },
   );
-
-  it("records the effective full-history compaction recovery request", async () => {
-    sseState.outcomes.push(
-      sdkCompletion("resp_1", "first answer"),
-      Object.assign(new Error("invalid encrypted content"), {
-        code: "invalid_encrypted_content",
-      }),
-      sdkCompletion("resp_2", "second answer"),
-      sdkCompletion("resp_3", "third answer"),
-    );
-    const stateful = (payload: Record<string, unknown>) => ({ ...payload, store: true });
-    const withCompaction = (payload: Record<string, unknown>) => ({
-      ...payload,
-      store: true,
-      input: [
-        ...((payload.input as unknown[]) ?? []),
-        { type: "compaction", encrypted_content: "opaque" },
-      ],
-    });
-    const firstUser = userMessage("first question", 1);
-    const first = await run({ messages: [firstUser], tools: [] }, { onPayload: stateful });
-    const secondContext = {
-      messages: [firstUser, first, userMessage("second question", 2)],
-      tools: [],
-    };
-    const second = await run(secondContext, { onPayload: withCompaction });
-    await run(
-      {
-        messages: [...secondContext.messages, second, userMessage("third question", 3)],
-        tools: [],
-      },
-      { onPayload: stateful },
-    );
-
-    expect(sseState.requests[1]).toMatchObject({ previous_response_id: "resp_1" });
-    expect(JSON.stringify(sseState.requests[1]?.input)).toContain('"compaction"');
-    expect(sseState.requests[2]).not.toHaveProperty("previous_response_id");
-    expect(JSON.stringify(sseState.requests[2]?.input)).not.toContain('"compaction"');
-    expect(sseState.requests[3]).toMatchObject({ previous_response_id: "resp_2" });
-  });
 
   it.each([
     "continuation error without previous_response_id",

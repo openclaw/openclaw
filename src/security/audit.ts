@@ -27,6 +27,7 @@ import {
   normalizeConfiguredSafeBins,
   normalizeConfiguredTrustedSafeBinDirs,
 } from "../infra/exec-safe-bin-config.js";
+import { normalizeSafeBinProfileFixtures } from "../infra/exec-safe-bin-policy.js";
 import {
   listInterpreterLikeSafeBins,
   resolveMergedSafeBinProfileFixtures,
@@ -44,6 +45,7 @@ import {
   type McporterRegistryRejectReason,
 } from "./audit-mcporter-registry.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
+import { collectElevatedFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
 import type {
   SecurityAuditFinding,
   SecurityAuditReport,
@@ -431,36 +433,6 @@ async function collectPluginSecurityAuditFindings(
   return collectorResults.flat();
 }
 
-function collectElevatedFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
-  const findings: SecurityAuditFinding[] = [];
-  const enabled = cfg.tools?.elevated?.enabled;
-  const allowFrom = cfg.tools?.elevated?.allowFrom ?? {};
-
-  if (enabled === false) {
-    return findings;
-  }
-  for (const [provider, list] of Object.entries(allowFrom)) {
-    const normalized = normalizeStringEntries(Array.isArray(list) ? list : []);
-    if (normalized.includes("*")) {
-      findings.push({
-        checkId: `tools.elevated.allowFrom.${provider}.wildcard`,
-        severity: "critical",
-        title: "Elevated exec allowlist contains wildcard",
-        detail: `tools.elevated.allowFrom.${provider} includes "*" which effectively approves everyone on that channel for elevated mode.`,
-      });
-    } else if (normalized.length > 25) {
-      findings.push({
-        checkId: `tools.elevated.allowFrom.${provider}.large`,
-        severity: "warn",
-        title: "Elevated exec allowlist is large",
-        detail: `tools.elevated.allowFrom.${provider} has ${normalized.length} entries; consider tightening elevated access.`,
-      });
-    }
-  }
-
-  return findings;
-}
-
 function collectExecRuntimeFindings(
   cfg: OpenClawConfig,
   openExecSurfacePaths: string[],
@@ -526,7 +498,18 @@ function collectExecRuntimeFindings(
       (exec?.security ?? defaultsExec?.security) === "full" ||
       (exec?.mode ?? defaultsExec?.mode) === "full" ||
       (exec?.ask ?? defaultsExec?.ask) === "off";
-    return { id: agentId, security: resolved.security, host: resolved.host, configured };
+    const legacyPolicy =
+      exec?.mode === undefined &&
+      [defaultsExec, exec].some(
+        (policy) => policy?.security !== undefined || policy?.ask !== undefined,
+      );
+    return {
+      id: agentId,
+      security: resolved.security,
+      host: resolved.host,
+      configured,
+      legacyPolicy,
+    };
   });
   const fullExecScopes = effectiveExecScopes.filter((entry) => entry.security === "full");
   const execEnabledScopes = effectiveExecScopes.filter((entry) => entry.security !== "deny");
@@ -544,6 +527,9 @@ function collectExecRuntimeFindings(
           ? ` Open channel access was also detected at:\n${openExecSurfacePaths.map((entry) => `- ${entry}`).join("\n")}`
           : ""),
       remediation:
+        (configuredFullScopes.some((entry) => entry.legacyPolicy)
+          ? 'Run "openclaw doctor --fix" to migrate supported legacy tools.exec.security/ask settings, then change mode at the flagged scope. Remove any remaining security/ask keys from that exec object when setting mode. '
+          : "") +
         'Prefer tools.exec.mode="ask" or "allowlist", and reserve "full" for tightly scoped break-glass agents only.',
     });
   }
@@ -671,12 +657,20 @@ function collectExecRuntimeFindings(
 
   const interpreterHits: string[] = [];
   const riskySemanticSafeBinHits: string[] = [];
+  const unboundedSafeBinProfileHits: string[] = [];
   const collectSafeBinHits = (
     scopePath: string,
-    configuredBins: unknown,
+    exec: typeof globalExec,
     profiles: Parameters<typeof resolveMergedSafeBinProfileFixtures>[0],
   ) => {
-    const safeBins = normalizeConfiguredSafeBins(configuredBins);
+    for (const [bin, profile] of Object.entries(
+      normalizeSafeBinProfileFixtures(exec?.safeBinProfiles),
+    )) {
+      if (profile.maxPositional === undefined) {
+        unboundedSafeBinProfileHits.push(`- ${scopePath}.safeBinProfiles.${bin}`);
+      }
+    }
+    const safeBins = normalizeConfiguredSafeBins(exec?.safeBins);
     if (safeBins.length === 0) {
       return;
     }
@@ -689,10 +683,10 @@ function collectExecRuntimeFindings(
       riskySemanticSafeBinHits.push(`- ${scopePath}.safeBins: ${hit.bin} (${hit.warning})`);
     }
   };
-  collectSafeBinHits("tools.exec", globalExec?.safeBins, { global: globalExec });
+  collectSafeBinHits("tools.exec", globalExec, { global: globalExec });
   for (const entry of agents) {
     const agentExec = entry.tools?.exec;
-    collectSafeBinHits(`agents.entries.${entry.id}.tools.exec`, agentExec?.safeBins, {
+    collectSafeBinHits(`agents.entries.${entry.id}.tools.exec`, agentExec, {
       global: globalExec,
       local: agentExec,
     });
@@ -708,6 +702,19 @@ function collectExecRuntimeFindings(
         "These entries can turn safeBins into a broad execution surface when used with permissive argv profiles.",
       remediation:
         "Remove interpreter/runtime bins from safeBins (prefer allowlist entries) or define hardened tools.exec.safeBinProfiles.<bin> rules.",
+    });
+  }
+
+  if (unboundedSafeBinProfileHits.length > 0) {
+    findings.push({
+      checkId: "tools.exec.safe_bin_profiles_unbounded",
+      severity: "warn",
+      title: "Custom safe-bin profiles have no positional argument limit",
+      detail:
+        `Detected safeBinProfiles entries without maxPositional:\n${unboundedSafeBinProfileHits.join("\n")}\n` +
+        "When enabled in safeBins, these profiles can accept file operands without an approval prompt.",
+      remediation:
+        "Set tools.exec.safeBinProfiles.<bin>.maxPositional (or the per-agent equivalent); use { maxPositional: 0 } for stdin-only bins. Prefer explicit allowlist entries or approval-gated execution for file-oriented commands.",
     });
   }
 
@@ -1017,6 +1024,8 @@ export async function runSecurityAuditCore(
     : [];
   const openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg, channelMetadata);
 
+  findings.push(...collectNodeRuntimeSecurityFindings());
+
   findings.push(
     ...(await auditNonDeep.collectAttackSurfaceSummaryFindings(cfg, openInboundPolicies)),
   );
@@ -1181,4 +1190,3 @@ export async function runSecurityAuditCore(
     deep,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

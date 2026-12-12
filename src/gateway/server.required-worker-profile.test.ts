@@ -71,7 +71,6 @@ function createRequiredWorkerSessionPreparation(
     options.dispatch as WorkerPlacementDispatchService,
     createGatewayWorkerDispatchAdmission(),
     undefined,
-    undefined,
     options,
   );
   return createRequiredPreparation({ getConfig: options.getConfig, dispatch });
@@ -581,7 +580,7 @@ test.each(["unchanged", "caller", "runtime"] as const)(
       } else {
         await expect(pending).rejects.toThrow(
           change === "runtime"
-            ? "SQLite session state changed while preparing session-entry.patch"
+            ? "Session state changed while preparing session-entry.patch"
             : "Session changed during worker admission",
         );
         expect(dispatch).not.toHaveBeenCalled();

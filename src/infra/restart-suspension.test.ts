@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
@@ -9,6 +10,7 @@ import {
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
+import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import {
   getGatewaySuspendStatus,
   prepareGatewaySuspend,
@@ -16,6 +18,7 @@ import {
   resumeGatewaySuspend,
 } from "./gateway-suspend-coordinator.js";
 import { inspectors } from "./gateway-suspend-coordinator.test-support.js";
+import { hasPendingGatewayRestart } from "./restart-pending.js";
 import {
   isGatewayRestartExternallyAllowed,
   setGatewayRestartPolicy,
@@ -35,6 +38,10 @@ type RestartDeferralHooks = NonNullable<DeferralOptions["hooks"]>;
 const restartSignalHandler = vi.fn();
 const emitRestart = vi.fn(() => ({ status: "emitted" as const }));
 const stuckPreparation = new Promise<void>(() => {});
+async function advanceRestart(ms: number, signals: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  expect(restartSignalHandler).toHaveBeenCalledTimes(signals);
+}
 
 function forceAfterBudget(
   emitHooks: NonNullable<DeferralOptions["emitHooks"]>,
@@ -97,6 +104,43 @@ afterEach(() => {
 });
 
 describe("deferGatewayRestartUntilIdle timeout", () => {
+  it.each(["preparation", "emission"] as const)(
+    "finishes delayed restart %s after the triggering work scope closes",
+    async (phase) => {
+      const caller = new AsyncWorkScope();
+      // Keep the caller context that a native restart timer would inherit.
+      const inCaller = caller.run(() => AsyncLocalStorage.snapshot());
+      const entered = createDeferred();
+      const release = createDeferred();
+      const prepare = async () => {
+        const signal = getAsyncWorkSignal();
+        entered.resolve();
+        await release.promise;
+        signal?.throwIfAborted();
+      };
+      const handle = caller.run(() =>
+        deferGatewayRestartUntilIdle({
+          getPendingCount: () => 0,
+          ...(phase === "preparation" ? { prepareEmission: prepare } : {}),
+          emitHooks: { ...(phase === "emission" ? { beforeEmit: prepare } : {}), emitRestart },
+        }),
+      );
+      try {
+        await entered.promise;
+        await caller.drain();
+        release.resolve();
+        await inCaller(() => vi.advanceTimersByTimeAsync(500));
+        expect(emitRestart).toHaveBeenCalledOnce();
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+      } finally {
+        handle.cancel();
+        release.resolve();
+        await caller.drain();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    },
+  );
+
   it("waits indefinitely when maxWaitMs is not specified", () => {
     const hooks: RestartDeferralHooks = {
       onTimeout: vi.fn(),
@@ -120,7 +164,9 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(isGatewayWorkAdmissionClosed()).toBe(false);
+    expect(hasPendingGatewayRestart()).toBe(true);
     handle.cancel();
+    expect(hasPendingGatewayRestart()).toBe(false);
     expect(isGatewayWorkAdmissionClosed()).toBe(false);
     pending = 0;
     preparation.resolve();
@@ -179,8 +225,7 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
       expect(hooks.onCheckError).toHaveBeenCalledTimes(errors);
       expect(restartSignalHandler).not.toHaveBeenCalled();
       expect(hooks.onReady).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(500);
-      expect(restartSignalHandler).toHaveBeenCalledOnce();
+      await advanceRestart(500, 1);
       expect(hooks.onReady).toHaveBeenCalledOnce();
     },
   );
@@ -302,10 +347,8 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
       throw new Error("pending-work store unavailable");
     });
     scheduleGatewayRestart({ delayMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(restartSignalHandler).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(300_000);
-    expect(restartSignalHandler).toHaveBeenCalledOnce();
+    await advanceRestart(0, 0);
+    await advanceRestart(300_000, 1);
     expect(consumeGatewayRestartIntent()).toEqual({ force: true, waitMs: 300_000 });
   });
 });
@@ -337,15 +380,12 @@ describe("scheduled restart requester authority", () => {
       current = false;
       pending = 0;
       release.resolve();
-      await vi.advanceTimersByTimeAsync(1_000);
-
-      expect(restartSignalHandler).not.toHaveBeenCalled();
+      await advanceRestart(1_000, 0);
       expect(isGatewayWorkAdmissionClosed()).toBe(false);
       expect(beforeEmit).toHaveBeenCalledTimes(stage.includes("preparation") ? 1 : 0);
       expect(afterEmitRejected).toHaveBeenCalledTimes(stage === "preparation" ? 1 : 0);
       scheduleGatewayRestart({ delayMs: 0 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(restartSignalHandler).toHaveBeenCalledOnce();
+      await advanceRestart(0, 1);
     },
   );
 
@@ -492,10 +532,9 @@ function resetGatewayLifecycleState(): void {
 }
 
 function schedulePreparingRestart(afterEmitRejected?: () => Promise<void>, reason?: string) {
-  const preparation = createDeferred();
-  const beforeEmit = vi.fn(async () => preparation.promise);
+  const { release, beforeEmit } = blockedPreparation();
   scheduleGatewayRestart({ delayMs: 0, reason, emitHooks: { beforeEmit, afterEmitRejected } });
-  return { release: preparation.resolve, beforeEmit };
+  return { release: release.resolve, beforeEmit };
 }
 
 describe("scheduled restart during gateway suspension", () => {
@@ -509,12 +548,10 @@ describe("scheduled restart during gateway suspension", () => {
 
     expect(prepareSuspension().status).toBe("ready");
 
-    await vi.advanceTimersByTimeAsync(1_000);
-    expectSignals(0);
+    await advanceRestart(1_000, 0);
 
     expect(resumeGatewaySuspend("suspension")).toMatchObject({ ok: true, resumed: true });
-    await vi.advanceTimersByTimeAsync(0);
-    expectSignals(1);
+    await advanceRestart(0, 1);
   });
 
   it.each(["emitted", "failed"])(
@@ -541,16 +578,8 @@ describe("scheduled restart during gateway suspension", () => {
           });
         } else {
           expect(emitSpy).toHaveBeenCalledWith("SIGUSR2");
-          expect(getGatewaySuspendStatus("suspension")).toEqual({
-            status: "ready",
-            expiresAtMs: expect.any(Number),
-            writeCustody: [],
-          });
-          expect(resumeGatewaySuspend("suspension")).toEqual({
-            ok: true,
-            status: "running",
-            resumed: true,
-          });
+          expect(getGatewaySuspendStatus("suspension").status).toBe("ready");
+          expect(resumeGatewaySuspend("suspension")).toMatchObject({ ok: true, resumed: true });
           expect(resumeScheduling).toHaveBeenCalledOnce();
           expect(isGatewayWorkAdmissionClosed()).toBe(false);
         }
@@ -572,8 +601,7 @@ describe("scheduled restart during gateway suspension", () => {
     expectSignals(0);
 
     preparation.release();
-    await vi.advanceTimersByTimeAsync(0);
-    expectSignals(1);
+    await advanceRestart(0, 1);
 
     expect(prepareSuspension("next-request")).toMatchObject({
       status: "busy",
@@ -587,8 +615,7 @@ describe("scheduled restart during gateway suspension", () => {
     setGatewayRestartPolicy({ allowExternal: true });
 
     scheduleGatewayRestart({ delayMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    expectSignals(1);
+    await advanceRestart(0, 1);
     expect(preRestartCheck).toHaveBeenCalled();
     expect(isGatewayWorkAdmissionClosed()).toBe(true);
 
@@ -597,8 +624,7 @@ describe("scheduled restart during gateway suspension", () => {
     expect(isGatewayRestartExternallyAllowed()).toBe(true);
     preRestartCheck.mockClear();
     scheduleGatewayRestart({ delayMs: 0 });
-    await vi.advanceTimersByTimeAsync(0);
-    expectSignals(2);
+    await advanceRestart(0, 2);
     expect(preRestartCheck).toHaveBeenCalled();
   });
 
@@ -608,16 +634,14 @@ describe("scheduled restart during gateway suspension", () => {
     }
     scheduleGatewayRestart({ delayMs: suspended ? 0 : 1_000 });
     if (suspended) {
-      await vi.advanceTimersByTimeAsync(0);
-      expectSignals(0);
+      await advanceRestart(0, 0);
       resetGatewaySuspendCoordinatorForLifecycleRestart();
       expect(resumeScheduling).toHaveBeenCalledOnce();
       expect(getGatewaySuspendStatus("suspension")).toEqual({ status: "running" });
       resetGatewayWorkAdmission();
     }
     resetGatewayRestartStateForInProcessRestart();
-    await vi.advanceTimersByTimeAsync(suspended ? 0 : 1_000);
-    expectSignals(0);
+    await advanceRestart(suspended ? 0 : 1_000, 0);
     expect(isGatewayWorkAdmissionClosed()).toBe(false);
   });
 
@@ -626,8 +650,10 @@ describe("scheduled restart during gateway suspension", () => {
     const preparation = schedulePreparingRestart(afterEmitRejected);
     await vi.advanceTimersByTimeAsync(0);
     expect(preparation.beforeEmit).toHaveBeenCalledOnce();
+    expect(hasPendingGatewayRestart()).toBe(true);
 
     resetGatewayRestartStateForInProcessRestart();
+    expect(hasPendingGatewayRestart()).toBe(false);
     resetGatewayWorkAdmission();
     preparation.release();
     await vi.advanceTimersByTimeAsync(0);

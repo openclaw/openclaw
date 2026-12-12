@@ -19,7 +19,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { hasUnjoinedWork, runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
-import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-process-env.mts";
+import { resolveNodeCompilerArgs } from "../../scripts/lib/vitest-node-args.mts";
+import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
@@ -36,9 +37,13 @@ import {
 } from "../helpers/fixture-receipts.js";
 import { createDeferred, withinTest } from "../helpers/promise.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { preparedScriptWrapperEnv } from "./prepared-script-wrapper.test-support.js";
 import { toolingMtsEntrypoints } from "./tooling-mts-runtime.test-support.mts";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
+const capsuleUrl = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxSourceCapsule);
+const wrapperSource = new URL("../../scripts/crabbox-wrapper.mts", import.meta.url);
+const wrapperUrl = resolveRuntimeWorkerUrl(scriptModuleEntrypoints.crabboxWrapper);
 let fixtureReceipts: FixtureReceiptChannel;
 beforeAll(async () => {
   fixtureReceipts = await openFixtureReceiptChannel();
@@ -101,7 +106,7 @@ async function withFixture(scenario: (context: ReturnType<typeof createFixture>)
 
 function createFixture(diagnostics?: FixtureDiagnostics) {
   const nodeExecutable = resolveTestNodeExecPath();
-  const nodeArgs = resolveVitestNodeArgs();
+  const nodeArgs = resolveNodeCompilerArgs();
   // openclaw-temp-dir: allow retain input ownership when a child cannot be joined
   const root = mkdtempSync(join(tmpdir(), "openclaw-crabbox-recovery-"));
   const source = join(root, "source"),
@@ -282,10 +287,7 @@ if (plan.gate) {
       nodeExecutable,
       [
         ...nodeArgs,
-        ...resolveRuntimeWorkerArgv(
-          resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxSourceCapsule),
-          nodeExecutable,
-        ).slice(0, -1),
+        ...resolveRuntimeWorkerArgv(capsuleUrl, nodeExecutable).slice(0, -1),
         "--input-type=module",
         "-e",
         `import fs from 'node:fs';
@@ -301,7 +303,7 @@ function notifyFixturePhase(path) {
 }
 ${prelude}
 syncBuiltinESMExports();
-${includeCapsule ? `const {prepareCrabboxSourceCapsule} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxSourceCapsule).href)});` : ""}
+${includeCapsule ? `const {prepareCrabboxSourceCapsule} = await import(${JSON.stringify(capsuleUrl.href)});` : ""}
 const {createStaging,createMirrorStaging,runStagingCommand} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStaging).href)});
 const {captureClaimNamespace} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStagingClaims).href)});
 const {preserveCrabboxArtifacts} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStagingArtifacts).href)});
@@ -344,7 +346,7 @@ process.kill(process.pid,'SIGKILL');`,
     command(
       nodeExecutable,
       [...nodeArgs, resolve(repository, "scripts/crabbox-wrapper.mjs"), "staging", ...args],
-      override,
+      preparedScriptWrapperEnv([[wrapperSource, wrapperUrl]], { ...env, ...override }),
       undefined,
       "wrapper",
     );
@@ -376,8 +378,6 @@ process.kill(process.pid,'SIGKILL');`,
     root,
     source,
     staging,
-    env,
-    cli,
     calls,
     nodePolicies: () =>
       readFileSync(nodePolicy, "utf8")
@@ -393,7 +393,6 @@ process.kill(process.pid,'SIGKILL');`,
     initialize,
     commit,
     git: (...args: string[]) => gitAt(source, ...args),
-    gitAt,
     waitForPhase,
     stage: (value: string) => diagnostics?.stage(value),
     receipt: (stage: Stage) =>
@@ -480,6 +479,22 @@ ${hook}`;
 }
 
 describe.skipIf(process.platform === "win32")("Crabbox reusable staging ownership", () => {
+  it("flushes piped inspection JSON before exiting", async () =>
+    withFixture(async (f) => {
+      const preload = join(f.root, "cork-stdout.mjs");
+      writeFileSync(
+        preload,
+        "process.stdout.cork(); process.once('beforeExit', () => process.stdout.uncork());\n",
+      );
+      const result = await f.wrapper(["inspect"], {
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
+          .filter(Boolean)
+          .join(" "),
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ entries: [], incomplete: false });
+    }));
+
   it("waits for allocation contention and reuses the other repository's warm mirror", async ({
     signal,
   }) =>
@@ -940,7 +955,7 @@ console.log(JSON.stringify({bytes}));`);
       expect(JSON.parse(result.stdout).bytes).toBeGreaterThan(64 * 1024 * 1024);
     }));
 
-  it("holds an exclusive command view and only adopts an explicit idle handoff", async () =>
+  it.each(["prepared", "settled"])("hands off %s mirrors after preservation", async (state) =>
     withFixture(async (f) => {
       const result = await f.program(`${seedMirror}
 const first=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(first);
@@ -949,7 +964,7 @@ const busy=createMirrorStaging(ctx.staging,ctx.repository)===undefined;
 fs.mkdirSync(join(source,'.crabbox','runs'),{recursive:true});
 fs.mkdirSync(join(source,'.crabbox','captures'));
 fs.writeFileSync(join(source,'.crabbox','runs','output.log'),'native output');
-first.staging.admitted(captureClaimNamespace(source));first.staging.settled();
+if(${state === "settled"}){first.staging.admitted(captureClaimNamespace(source));first.staging.settled();}
 const artifacts=preserveCrabboxArtifacts(source,ctx.repository);first.staging.preserved(artifacts);
 first.finish();
 const pruned=!fs.existsSync(join(source,'.crabbox'));
@@ -957,7 +972,7 @@ const preserved=fs.readFileSync(join(artifacts.destination.path,'runs','output.l
 const next=createMirrorStaging(ctx.staging,ctx.repository);
 const reused=next?.reused===true&&next.staging.root===first.staging.root;
 const unchanged=fs.statSync(join(source,'source.txt')).ino===inode;
-next.discard();
+next?.discard();
 console.log(JSON.stringify({busy,reused,unchanged,pruned,preserved,removed:!fs.existsSync(first.staging.root)}));`);
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toEqual({
@@ -968,6 +983,29 @@ console.log(JSON.stringify({busy,reused,unchanged,pruned,preserved,removed:!fs.e
         preserved: true,
         removed: true,
       });
+    }),
+  );
+
+  it("records artifacts without advancing incomplete preparation or admitted users", async () =>
+    withFixture(async (f) => {
+      const result = await f.program(`
+const states=[];
+for(const state of ['preparing','admitted']){
+  const owner=createStaging(ctx.staging,ctx.repository);
+  const source=join(owner.payload,'source');fs.mkdirSync(source);
+  if(state==='admitted'){owner.prepared({files:[],deleted:[]});owner.admitted();}
+  const artifacts=preserveCrabboxArtifacts(source,ctx.repository);owner.preserved(artifacts);
+  const receipt=JSON.parse(fs.readFileSync(join(owner.root,'staging.json'),'utf8'));
+  const saved=fs.readFileSync(join(owner.root,'artifacts-'+receipt.artifactManifest+'.json'));
+  states.push({state:receipt.state,users:receipt.users,durable:receipt.durable,
+    recorded:crypto.createHash('sha256').update(saved).digest('hex')===receipt.artifactManifest&&JSON.stringify(JSON.parse(saved))===JSON.stringify(artifacts)});
+}
+console.log(JSON.stringify(states));`);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual([
+        { state: "preparing", users: "none", durable: true, recorded: true },
+        { state: "admitted", users: "admitted", durable: true, recorded: true },
+      ]);
     }));
 
   it("preserves admitted, merely settled, and unverified writers instead of inferring idle authority", async () =>
@@ -1165,6 +1203,11 @@ describe.skipIf(process.platform === "win32")(
             users: "none",
             durable: true,
           });
+          const index = join(stage.source, ".git", "index");
+          const beforeIndex = readFileSync(index);
+          f.git("-C", stage.source, "write-tree");
+          f.git("-C", stage.source, "update-index", "--index-version=4");
+          expect(readFileSync(index)).not.toEqual(beforeIndex);
           const recovered = await f.recover(stage);
           expect(recovered.status, recovered.stderr + recovered.stdout).toBe(0);
           expect(recovered.report).toMatchObject({ id: stage.receipt.id, recovered: true });
@@ -1173,12 +1216,67 @@ describe.skipIf(process.platform === "win32")(
             new Set(["source-selection", "claims-cli"]),
           );
           for (const policy of policies) {
-            expect(policy.nodeArgs, policy.entry).toEqual(resolveVitestNodeArgs());
+            expect(policy.nodeArgs, policy.entry).toEqual(resolveNodeCompilerArgs());
           }
           expect(readdirSync(f.staging)).toEqual([]);
           expect(readFileSync(join(f.source, "source.txt"), "utf8")).toBe("retained source\n");
           expect(f.git("rev-parse", "HEAD")).toBe(before);
           expect(f.git("status", "--porcelain")).toBe("");
+        }),
+      60_000,
+    );
+
+    it(
+      "recovers legacy capsules after native sync writes their final transport tree",
+      async () =>
+        withFixture(async (f) => {
+          mkdirSync(join(f.source, "nested"));
+          writeFileSync(join(f.source, "nested", "é.txt"), "nested source\n");
+          writeFileSync(join(f.source, "nested.txt"), "sibling source\n");
+          f.commit();
+          const result = await f.program(`
+const owner=createStaging(ctx.staging,ctx.repository);
+const source=join(owner.payload,'source');
+const git=(cwd,...args)=>cp.execFileSync('git',['-C',cwd,...args],{encoding:'utf8'});
+git(ctx.repository,'clone','--quiet','--no-hardlinks',ctx.repository,source);
+const files=git(source,'ls-files','--stage','-z').split('\\0').filter(Boolean).map(line=>{
+  const [metadata,path]=line.split('\\t');const [mode,blob]=metadata.split(' ');return {path,mode,blob};
+});
+const bundle='.openclaw-crabbox-changed-gate.bundle';
+git(source,'bundle','create',bundle,'--all');git(source,'add',bundle);
+// The old producer sealed here; native SSH sync materialized the final root tree later.
+owner.prepared({files,deleted:[]},{gitDir:join(ctx.repository,'.git'),ref:'refs/heads/main',commit:git(ctx.repository,'rev-parse','HEAD').trim()});
+git(source,'write-tree');git(source,'update-index','--index-version=4');
+fs.writeSync(1,JSON.stringify({root:owner.root,source,receipt:JSON.parse(fs.readFileSync(join(owner.root,'staging.json'),'utf8'))}));
+process.kill(process.pid,'SIGKILL');`);
+          expect(result.signal, result.stderr).toBe("SIGKILL");
+          const stage = JSON.parse(result.stdout) as Stage;
+          const index = join(stage.source, ".git", "index");
+          const savedIndex = readFileSync(index);
+          const manifest = readFileSync(join(stage.root, "manifest.json"));
+          f.git("-C", stage.source, "update-index", "--force-remove", "source.txt");
+          expect((await f.recover(stage)).report).toMatchObject({
+            recovered: false,
+            reason: expect.stringContaining("transport index no longer matches"),
+          });
+          writeFileSync(index, savedIndex);
+          const unknown = join(f.root, "unknown-object");
+          writeFileSync(unknown, "unrelated Git data must survive\n");
+          const hash = f.git("-C", stage.source, "hash-object", "-w", unknown);
+          const objectDirectory = join(stage.source, ".git", "objects", hash.slice(0, 2));
+          const object = join(objectDirectory, hash.slice(2));
+          const objectBytes = readFileSync(object);
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          expect(readFileSync(object)).toEqual(objectBytes);
+          rmSync(object);
+          if (readdirSync(objectDirectory).length === 0) {
+            rmSync(objectDirectory, { recursive: true });
+          }
+          expect(readFileSync(join(stage.root, "manifest.json"))).toEqual(manifest);
+          const recovered = await f.recover(stage);
+          expect(recovered.report.recovered, recovered.stdout + recovered.stderr).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+          expect(readFileSync(join(f.source, "source.txt"), "utf8")).toBe("retained source\n");
         }),
       60_000,
     );
@@ -1330,6 +1428,64 @@ registerHooks({ load(url, context, nextLoad) {
             ),
           ).toEqual(artifactBytes);
           expect(existsSync(admitted.root)).toBe(true);
+        }),
+      90_000,
+    );
+
+    it(
+      "reconciles only independently retained added outputs and resumes interrupted removal",
+      async () =>
+        withFixture(async (f) => {
+          const output = ".openclaw/tmp/failure.bin";
+          const stage = await f.prepare(
+            admit +
+              diagnostics +
+              "cap.staging.settled();" +
+              `fs.mkdirSync(join(cap.directory,'.openclaw','tmp'),{recursive:true});fs.writeFileSync(join(cap.directory,${JSON.stringify(output)}),Buffer.from([0,255,128,10,65]));`,
+          );
+          const manifest = readFileSync(join(stage.root, "manifest.json"));
+          const witness = join(f.root, "retained-output");
+          mkdirSync(witness);
+          f.initialize(witness);
+          writeFileSync(join(witness, "source.txt"), "retained source\n");
+          f.commit(witness);
+          const selected = ["--witness-repo", witness, "--witness-ref", "refs/heads/main"];
+          expect((await f.recover(stage, selected)).report.recovered).toBe(false);
+          expect(readFileSync(join(stage.source, output))).toEqual(artifactBytes);
+          mkdirSync(join(witness, ".openclaw/tmp"), { recursive: true });
+          writeFileSync(join(witness, output), "wrong output");
+          f.commit(witness);
+          expect((await f.recover(stage, selected)).report.recovered).toBe(false);
+          writeFileSync(join(witness, output), artifactBytes, { mode: 0o755 });
+          chmodSync(join(witness, output), 0o755);
+          f.commit(witness);
+          expect((await f.recover(stage, selected)).report.recovered).toBe(false);
+          chmodSync(join(witness, output), 0o644);
+          f.commit(witness);
+          writeFileSync(join(stage.source, "source.txt"), "changed sealed source\n");
+          expect((await f.recover(stage, selected)).report).toMatchObject({
+            recovered: false,
+            reason: expect.stringContaining("changed or gained an entry"),
+          });
+          writeFileSync(join(stage.source, "source.txt"), "retained source\n");
+          const link = join(stage.source, "unrecorded-link");
+          symlinkSync(output, link);
+          expect((await f.recover(stage, selected)).report.recovered).toBe(false);
+          rmSync(link);
+          expect(readFileSync(join(stage.root, "manifest.json"))).toEqual(manifest);
+          const interrupted = await f.program(
+            `process.exitCode=await runStagingCommand(['recover',${JSON.stringify(stage.receipt.id)},...${JSON.stringify(selected)}],ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
+            `const originalRm=fs.rmSync;fs.rmSync=(path,options)=>{if(path===${JSON.stringify(join(stage.root, "payload"))}){originalRm(${JSON.stringify(join(stage.source, output))});throw new Error('fixture interrupted output removal');}return originalRm(path,options);};`,
+          );
+          expect(JSON.parse(interrupted.stdout)).toMatchObject({
+            recovered: false,
+            reason: "fixture interrupted output removal",
+          });
+          expect(f.receipt(stage).state).toBe("removing");
+          expect((await f.recover(stage)).report.recovered).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+          expect(readFileSync(join(witness, output))).toEqual(artifactBytes);
+          expect(readFileSync(join(witness, "source.txt"), "utf8")).toBe("retained source\n");
         }),
       90_000,
     );

@@ -1,6 +1,7 @@
+import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { z } from "zod";
 import type { CallBrief } from "./call-brief-schema.js";
-import type { CallMode, VoiceCallConfig } from "./config.js";
+import type { CallMode, VoiceCallConfig, VoiceCallTtsConfig } from "./config.js";
 
 const ProviderNameSchema = z.enum(["telnyx", "twilio", "plivo", "mock"]);
 export type ProviderName = z.infer<typeof ProviderNameSchema>;
@@ -184,9 +185,13 @@ export type AnswerCallInput = CallControlInput & {
 export type PlayTtsInput = CallControlInput & {
   text: string;
   voice?: string;
+  /** The call's TTS config, with any number route merged over the global voice-call TTS. */
+  tts?: VoiceCallTtsConfig;
   locale?: string;
   /** Keep collecting speech after playback when the provider owns the listening XML. */
   listenAfterPlayback?: boolean;
+  /** Correlate speech gathered after playback with an explicit conversation turn. */
+  turnToken?: string;
 };
 
 export type SendDtmfInput = CallControlInput & {
@@ -225,4 +230,12 @@ export type OutboundCallOptions = {
   requesterSessionKey?: string;
   /** Agent selected for this call instead of the plugin default. */
   agentId?: string;
+  /** Required sandbox of whoever placed the call; its turns' session must carry it. */
+  sessionCreation?: CallSessionCreation;
+};
+
+/** Creator and required sandbox a call's agent session owes whoever placed the call. */
+export type CallSessionCreation = {
+  actor?: SessionEntry["createdActor"];
+  sandbox: "required";
 };

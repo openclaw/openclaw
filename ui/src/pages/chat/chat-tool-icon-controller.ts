@@ -1,11 +1,12 @@
-import { createMemo, createSignal, onCleanup } from "solid-js";
+import { createMemo, createSignal, lazyModule, onCleanup } from "solid-js";
 import type { ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
-import { fetchPluginActivityIconBlobUrl } from "../plugins/icon-loader.ts";
-import { PluginIconOwner } from "../plugins/plugin-icon-owner.ts";
 
-type PluginToolIcon = { url: string; onError: () => void };
+const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
+
+type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
 export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get">;
 
 type ToolIconSource = {
@@ -19,7 +20,9 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
   const readBinding = () => {
     const { context, session } = readSource();
     const { snapshot, connectionRevision: revision } = context.gateway;
-    return snapshot.phase === "connected" && snapshot.client && session
+    return snapshot.client &&
+      session &&
+      canCallGatewayMethod(snapshot, "plugins.list", "operator.read")
       ? { client: snapshot.client, session, revision }
       : null;
   };
@@ -41,47 +44,22 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       loading?: boolean;
     } = { ...current, controller: new AbortController() };
     let disposed = false;
-    const [toolKeys, setToolKeys] = createSignal(new Map<string, string | undefined>());
+    const [toolKeys, setToolKeys] = createSignal(new Map<string, string[]>());
     const [urls, setUrls] = createSignal<Record<string, string>>({});
-    const activityIcons = new Map<string, { pluginId: string; tool?: string }>();
+    const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
     // Request admission must see same-turn misses before Solid publishes icon data.
     const known = new Set<string>();
     const requested = new Set<string>();
     const pending = new Set<string>();
     const isCurrent = () => !disposed && sameBinding(owner, readBinding());
-    const loader = new PluginIconOwner({
-      getFetchContext: () => {
-        const {
-          context: { gateway, resourceBasePath },
-        } = readSource();
-        return {
-          resourceBasePath,
-          gatewayUrl: gateway.connection.gatewayUrl,
-          auth: {
-            hello: gateway.snapshot.hello,
-            settings: { token: gateway.connection.token },
-            password: gateway.connection.password,
-          },
-        };
-      },
-      isConnected: isCurrent,
-      fetchIcon: (key, context, signal) => {
-        const icon = activityIcons.get(key);
-        return icon
-          ? fetchPluginActivityIconBlobUrl({ ...context, ...icon, signal })
-          : Promise.resolve(null);
-      },
-      onUrlsChange: (next) => {
-        if (!disposed) {
-          setUrls(next);
-        }
-      },
-    });
+    let loader:
+      | ReturnType<typeof import("./chat-tool-icon-artwork.ts").createToolArtworkLoader>
+      | undefined;
     // Computation cleanup retires requests without publishing presentation state.
     onCleanup(() => {
       disposed = true;
       owner.controller.abort();
-      loader.reset();
+      loader?.reset();
     });
 
     function refresh() {
@@ -97,6 +75,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       active.loading = true;
       const options = { signal: active.controller.signal };
       void Promise.all([
+        loadToolArtwork(),
         active.client.request<ToolsEffectiveResult>("tools.effective", active.session, options),
         (active.plugins ??= active.client
           .request<PluginListResult>("plugins.list", {}, options)
@@ -106,40 +85,30 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
             throw error;
           })),
       ])
-        .then(([tools, plugins]) => {
+        .then(([{ createToolArtworkLoader, resolveToolArtwork }, tools, plugins]) => {
           if (!isCurrent()) {
             return;
           }
-          const availableIcons = new Map(
-            plugins.plugins.map((plugin) => [
-              plugin.id,
-              { default: plugin.hasActivityIcon, tools: new Set(plugin.activityIconTools) },
-            ]),
-          );
-          const keys = new Map<string, string | undefined>();
-          activityIcons.clear();
-          // Effective inventory retains plugin ownership for built-ins such as Browser and Canvas.
-          for (const group of tools.groups) {
-            for (const tool of group.tools) {
-              const pluginId = tool.pluginId;
-              const available = pluginId ? availableIcons.get(pluginId) : undefined;
-              const override = available?.tools.has(tool.id) ? tool.id : undefined;
-              const key =
-                pluginId && (override || available?.default)
-                  ? JSON.stringify([pluginId, override ?? null])
-                  : undefined;
-              if (key && pluginId) {
-                activityIcons.set(key, { pluginId, tool: override });
+          loader ??= createToolArtworkLoader(
+            () => readSource().context,
+            isCurrent,
+            artwork,
+            () => setUrls((previous) => ({ ...previous })),
+            (next) => {
+              if (!disposed) {
+                setUrls(next);
               }
-              keys.set(tool.id, key);
-              known.add(tool.id);
-              pending.delete(tool.id);
-            }
+            },
+          );
+          const keys = resolveToolArtwork(tools, plugins, artwork);
+          for (const key of keys.keys()) {
+            known.add(key);
+            pending.delete(key);
           }
           setToolKeys((previous) => new Map([...previous, ...keys]));
-          loader.reconcileKeys(new Set(activityIcons.keys()));
+          loader.reconcileKeys(new Set(artwork.keys()));
           for (const name of requested) {
-            const key = keys.get(name);
+            const key = keys.get(name)?.[0];
             if (key) {
               loader.load(key);
             }
@@ -172,13 +141,25 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
             queueMicrotask(refresh);
           }
         }
-        const key = keys.get(name);
-        if (!key) {
+        const currentLoader = loader;
+        if (!currentLoader) {
           return undefined;
         }
-        loader.load(key);
-        const url = images[key];
-        return url ? { url, onError: () => loader.handleError(key) } : undefined;
+        for (const key of keys.get(name) ?? []) {
+          if (currentLoader.isUnavailable(key)) {
+            continue;
+          }
+          currentLoader.load(key);
+          const url = images[key];
+          return url
+            ? {
+                url,
+                branding: artwork.get(key)?.branding,
+                onError: () => currentLoader.handleError(key),
+              }
+            : undefined;
+        }
+        return undefined;
       },
     };
   });

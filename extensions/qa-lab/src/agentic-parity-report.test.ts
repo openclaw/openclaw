@@ -12,7 +12,7 @@ import {
   measureRuntimeParityCellTiming,
   summarizeRuntimeParityTiming,
 } from "./runtime-parity-timing.js";
-import type { RuntimeParityResult } from "./runtime-parity.js";
+import type { RuntimeParityResult } from "./runtime-parity.types.js";
 
 type QaParityReportScenario = QaParitySuiteSummary["scenarios"][number];
 
@@ -43,7 +43,7 @@ const FULL_PARITY_PASS_SCENARIOS: QaParityReportScenario[] = [
   { name: "Image understanding from attachment", status: "pass" },
   { name: "Subagent handoff", status: "pass" },
   { name: "Subagent fanout synthesis", status: "pass" },
-  { name: "Subagent stale child links", status: "pass" },
+  { name: "Durable native and stale non-native child links", status: "pass" },
   { name: "Memory recall after context switch", status: "pass" },
   { name: "Thread memory isolation", status: "pass" },
   { name: "Config restart capability flip", status: "pass" },
@@ -339,6 +339,20 @@ it.each([
     expect(report.scenarios[0]).toMatchObject({ fasterRuntime, speedupPercent });
   },
 );
+
+it("keeps an archived missed checkpoint in the compact report without inventing boots", () => {
+  const { summary, captured } = runtimeScenario();
+  captured.cells.codex.status = "fail";
+  captured.cells.codex.details =
+    "Pending restart checkpoint not observed; checkpoint=2 nativeWait=unconfirmed";
+  expect(buildQaRuntimeParityReport({ summary }).scenarios[0]?.codexRestartTrace).toEqual({
+    checkpoint: "checkpoint=2 nativeWait=unconfirmed",
+    turn: "unknown",
+    gatewayRestarts: null,
+  });
+  captured.cells.codex.details += " PRIVATE";
+  expect(buildQaRuntimeParityReport({ summary }).scenarios[0]?.codexRestartTrace).toBeUndefined();
+});
 
 it("reports missing runtime timing as unavailable instead of zero", () => {
   const report = buildQaRuntimeParityReport({

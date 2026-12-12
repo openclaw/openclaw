@@ -20,6 +20,11 @@ export function resolveCompactionTimeoutMs(cfg?: OpenClawConfig): number {
   );
 }
 
+/** Epoch ms ceiling of one whole compaction whose requests each get `timeoutMs` of silence. */
+export function compactionDeadlineAt(timeoutMs: number): number {
+  return Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+}
+
 export async function compactWithSafetyTimeout<T>(
   compact: (abortSignal: AbortSignal | undefined, resetTimeout: () => void) => Promise<T>,
   timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
@@ -30,7 +35,7 @@ export async function compactWithSafetyTimeout<T>(
     deadlineAt?: number;
   },
 ): Promise<T> {
-  const deadlineAt = opts?.deadlineAt ?? Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+  const deadlineAt = opts?.deadlineAt ?? compactionDeadlineAt(timeoutMs);
   let canceled = false;
   const cancel = () => {
     if (canceled) {
@@ -73,6 +78,9 @@ export async function compactWithSafetyTimeout<T>(
     },
     timeoutMs,
     "Compaction",
+    // The ceiling stays epoch-valued for callers (the host watchdog and the delegated
+    // summary share it); convert it once here into the elapsed budget the helper
+    // enforces on the monotonic clock.
     deadlineAt - Date.now(),
   );
 }
@@ -89,7 +97,7 @@ export function compactContextEngineWithSafetyTimeout(
   timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
   abortSignal?: AbortSignal,
 ): Promise<CompactResult> {
-  const deadlineAt = Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+  const deadlineAt = compactionDeadlineAt(timeoutMs);
   return compactWithSafetyTimeout(
     (compactionAbortSignal, resetTimeout) => {
       if (!compactionAbortSignal) {

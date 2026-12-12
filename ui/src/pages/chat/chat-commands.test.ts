@@ -2,6 +2,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
+import { i18n } from "../../i18n/index.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { beginChatMetadataPublication } from "../../lib/chat/chat-metadata-store.ts";
 import {
@@ -27,6 +28,7 @@ const commandResult = (name: string) => ({ commands: [remoteCommand(name, name)]
 
 function catalogFixture() {
   const client = new GatewayBrowserClient({ url: "ws://127.0.0.1:12345" });
+  vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
   const request = vi.spyOn(client, "request");
   onTestFinished(async () => {
     request.mockRestore();
@@ -104,8 +106,69 @@ describe("refreshSlashCommands", () => {
     expect(commandByName("old_pin")).toBeUndefined();
   });
 
+  it("keeps New session catalogs separate per selected project", async () => {
+    const { client, request } = catalogFixture();
+    request
+      .mockResolvedValueOnce(commandResult("alpha_skill"))
+      .mockResolvedValueOnce(commandResult("beta_skill"));
+    // Agent-scoped startup metadata must not stand in for a project's catalog.
+    beginChatMetadataPublication(client, { agentId: "main" }).publish(commandResult("agent_only"));
+    const refreshProject = (projectId?: string) =>
+      refreshSlashCommands({ client, agentId: "main", projectId });
+    await refreshProject("project-alpha");
+    expect(commandByName("alpha_skill")).toBeDefined();
+    await refreshProject("project-beta");
+    expect(commandByName("beta_skill")).toBeDefined();
+    expect(commandByName("alpha_skill")).toBeUndefined();
+    await refreshProject();
+    expect(commandByName("agent_only")).toBeDefined();
+    expect(commandByName("beta_skill")).toBeUndefined();
+    await refreshProject("project-alpha");
+    expect(commandByName("alpha_skill")).toBeDefined();
+    const projectRequest = (projectId: string) => [
+      "commands.list",
+      { agentId: "main", projectId, includeArgs: true, scope: "text" },
+    ];
+    expect(request.mock.calls).toEqual([
+      projectRequest("project-alpha"),
+      projectRequest("project-beta"),
+    ]);
+  });
+
+  it("reads a project session's own catalog instead of agent-scoped metadata", async () => {
+    const { client, request } = catalogFixture();
+    request
+      .mockResolvedValueOnce(commandResult("alpha_session_skill"))
+      .mockResolvedValueOnce(commandResult("rebound_session_skill"));
+    const sessionKey = "agent:main:project-session";
+    beginChatMetadataPublication(client, { agentId: "main", sessionKey }).publish(
+      commandResult("agent_only"),
+    );
+    // An existing session owns its project, so a stray projectId never selects a catalog.
+    const projectId = "project-alpha";
+    // Sessions without an execution root keep the startup metadata catalog.
+    await refreshSlashCommands({ client, agentId: "main", sessionKey, projectId });
+    expect(commandByName("agent_only")).toBeDefined();
+    expect(request).not.toHaveBeenCalled();
+    const refreshScoped = (sessionSkillScope: string) =>
+      refreshSlashCommands({ client, agentId: "main", sessionKey, projectId, sessionSkillScope });
+    await refreshScoped('[null,"/alpha"]');
+    expect(commandByName("alpha_session_skill")).toBeDefined();
+    expect(commandByName("agent_only")).toBeUndefined();
+    expect(request).toHaveBeenLastCalledWith("commands.list", {
+      agentId: "main",
+      sessionKey,
+      includeArgs: true,
+      scope: "text",
+    });
+    // A changed execution root is a different catalog, never the cached one.
+    await refreshScoped('["wt",null]');
+    expect(commandByName("rebound_session_skill")).toBeDefined();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("resolves localized UI command metadata", () => {
-    expect(getSlashCommandDescription(commandByName("clear")!)).toBe("Clear chat history");
+    expect(getSlashCommandDescription(commandByName("clear")!)).toBe("Clear this conversation");
     expect(getSlashCommandCategoryLabel("tools")).toBe("Tools");
   });
 
@@ -167,7 +230,44 @@ describe("refreshSlashCommands", () => {
   });
 });
 
-describe("local command loading", () => {
+describe("local command dispatch", () => {
+  const commandHost = () =>
+    makeChatHost({
+      requestHandlers: {},
+      renderLifecycle: { afterCommit: () => () => undefined },
+    });
+
+  it("keeps an unexpected command diagnostic separate from the transcript fallback", async () => {
+    const host = commandHost();
+    const executor = await import("./chat-command-executor.ts");
+    const execute = vi
+      .spyOn(executor, "executeSlashCommand")
+      .mockRejectedValueOnce(new Error("Example command exception"));
+    onTestFinished(() => {
+      execute.mockRestore();
+    });
+
+    await expect(dispatchChatSlashCommand(host, "help", "")).resolves.toBe("failed");
+    expect(host.chatMessages).toMatchObject([
+      { role: "system", content: "OpenClaw couldn’t finish `/help`." },
+    ]);
+    expect(host.chatError).toBe("Example command exception");
+  });
+
+  it("explains the /fast options without making a request for an invalid mode", async () => {
+    const host = commandHost();
+
+    await expect(dispatchChatSlashCommand(host, "fast", "turbo")).resolves.toBe("completed");
+    expect(host.chatMessages).toMatchObject([
+      {
+        role: "system",
+        content:
+          "“turbo” isn’t a fast mode option. Use on, off, auto, or default to change it, or status to check it.",
+      },
+    ]);
+    expect(host.request).not.toHaveBeenCalled();
+  });
+
   it("does not run a command after its Gateway changes while loading", async () => {
     const host = makeChatHost({ requestHandlers: {} });
     const pending = dispatchChatSlashCommand(host, "model", "example/model");
@@ -198,8 +298,8 @@ describe("conversation reset confirmation", () => {
       expect(host.request).toHaveBeenCalledTimes(sharingRole === "owner" ? 1 : 0);
       if (sharingRole === "owner") {
         expect(host.request).toHaveBeenCalledWith("sessions.abort", {
+          userInitiated: true,
           key: sessionKey,
-          clearQueued: true,
         });
       }
     },
@@ -242,7 +342,7 @@ describe("conversation reset confirmation", () => {
   it.each([
     ["run", "deferred", null],
     ["Gateway", "failed", "connection changed"],
-    ["scope", "failed", "operator.admin"],
+    ["scope", "failed", "You don’t have permission to do this."],
   ] as const)(
     "does not clear when %s changes during confirmation",
     async (change, result, error) => {
@@ -268,4 +368,19 @@ describe("conversation reset confirmation", () => {
       }
     },
   );
+});
+
+it.each([
+  ["new", "newUnavailable"],
+  ["fork", "forkUnavailable"],
+])("routes /%s unavailable errors through the catalog", async (command, key) => {
+  const host = makeChatHost();
+  const translate = vi.spyOn(i18n, "t");
+  try {
+    await dispatchChatSlashCommand(host, command, "");
+    expect(translate).toHaveBeenCalledWith(`chat.commandResults.${key}`, undefined);
+    expect(host.chatError).toBe(i18n.t(`chat.commandResults.${key}`));
+  } finally {
+    translate.mockRestore();
+  }
 });

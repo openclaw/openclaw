@@ -5,10 +5,63 @@ import Testing
 
 @MainActor
 struct ChatComposerTextViewTests {
+    @Test func `a Finder file attaches without changing the draft`() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let file = URL(fileURLWithPath: "/tmp/Field notes.png")
+        pasteboard.writeObjects([file as NSURL])
+        pasteboard.setString(file.path, forType: .string)
+        let textView = ChatComposerTextViewFactory.makeConfiguredTextView()
+        textView.string = "My draft"
+        var files: [URL] = []
+        textView.onPasteFiles = { files.append(contentsOf: $0) }
+
+        _ = textView.readSelection(from: pasteboard, type: .string)
+
+        #expect(files == [file])
+        #expect(textView.string == "My draft")
+    }
+
     @Test func `configured composer text view enables undo`() {
         let textView = ChatComposerTextViewFactory.makeConfiguredTextView()
 
         #expect(textView.allowsUndo)
+    }
+
+    @Test(arguments: [
+        ("\r\n", NSRange(location: 2, length: 0), false),
+        ("a\u{2028}b", NSRange(location: 2, length: 0), false),
+        ("a\u{2029}b", NSRange(location: 2, length: 0), false),
+        ("ab\nc", NSRange(location: 1, length: 0), true),
+        ("ab\nc", NSRange(location: 0, length: 1), false),
+    ])
+    func `plain Up reports whether the caret is on the first logical line`(
+        _ draft: String,
+        _ selection: NSRange,
+        _ expectedFirstLine: Bool) throws
+    {
+        let textView = ChatComposerTextViewFactory.makeConfiguredTextView()
+        textView.string = draft
+        textView.setSelectedRange(selection)
+        var reportedFirstLine: Bool?
+        textView.onKeyCommand = { command, context in
+            guard command == .moveUp else { return false }
+            reportedFirstLine = context.caretOnFirstLine
+            return context.caretOnFirstLine
+        }
+        let up = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "\u{F700}",
+            charactersIgnoringModifiers: "\u{F700}",
+            isARepeat: false,
+            keyCode: 126))
+        textView.keyDown(with: up)
+        #expect(reportedFirstLine == expectedFirstLine)
     }
 
     @Test func `composer expands for wrapped drafts and shrinks when cleared without moving the caret`() {

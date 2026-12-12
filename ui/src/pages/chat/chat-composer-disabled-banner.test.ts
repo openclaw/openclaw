@@ -10,7 +10,7 @@ import {
 afterEach(() => resetComposerFixture());
 
 type Banner = NonNullable<Parameters<typeof renderComposerFixture>[0]>["disabledBanner"];
-function drawBanner(overrides: Partial<NonNullable<Banner>> = {}) {
+function drawBanner(overrides: Partial<NonNullable<Banner>>) {
   const view = renderComposerFixture({
     canSend: false,
     disabledBanner: {
@@ -21,7 +21,9 @@ function drawBanner(overrides: Partial<NonNullable<Banner>> = {}) {
       ...overrides,
     },
   });
+  // A cached archived pane paints the banner in its first frame.
   const banner = view.container.querySelector(".agent-chat__disabled-banner")!;
+  expect(banner).not.toBeNull();
   const update = (disabledBanner: Banner) =>
     renderComposerInto(view.container, { ...view.props, disabledBanner });
   return { ...view, update, banner, action: banner.querySelector<HTMLButtonElement>("button")! };
@@ -69,15 +71,15 @@ it("disables its action with the mutation reason", () => {
 });
 
 it("renders a standard primary action with progress feedback", () => {
-  const title = "This task was interrupted by a restart.";
-  const text = "Your transcript is safe. Resume to continue in this session.";
-  const busyLabel = "Resuming…";
+  const title = "This session is archived.";
+  const text = "Unarchive this session to continue.";
+  const busyLabel = "Restoring…";
   const { banner, action } = drawBanner({
     title,
     text,
     tone: "neutral",
     icon: "warning",
-    actionLabel: "Resume",
+    actionLabel: "Unarchive",
     actionStyle: "primary",
     busy: true,
     busyLabel,

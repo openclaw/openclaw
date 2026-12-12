@@ -143,7 +143,9 @@ Each person’s history page and each member section in daily, weekly, and month
 reports also shows **Current work / owned sessions**, including when filtering a
 report by person. These direct conversation links reflect current ownership, not
 the historical report window. **All owned sessions** opens a paginated directory
-filtered to that member before pagination.
+filtered to that member before pagination. **Back to @member** returns to their
+profile. When you return to People from a member you opened there, Reports
+keeps your **Hide quiet** setting and returns you to that member’s card.
 
 Members are matched case-insensitively using their configured and report GitHub
 aliases against linked GitHub identities on Gateway profiles. Merged profiles
@@ -217,6 +219,8 @@ restarting the Gateway with the updated environment.
 `peopleFile` supports symlinks to regular JSON files. FIFOs and other special
 files fail the regular-file check without waiting for a writer. Replace the
 input with a regular roster file before reloading the plugin.
+The file must contain valid UTF-8. If its encoding is invalid, correct the source
+file and reload the plugin; the rejected file is left unchanged.
 
 ### GitHub
 

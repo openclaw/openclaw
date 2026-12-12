@@ -17,6 +17,7 @@ private actor TalkReplyWire {
     enum Scenario: Equatable, Sendable {
         case terminalAck
         case terminalSendFailure
+        case startupRefusals
         case acceptedTimeout
         case stopWhileWaiting
         case terminalFailure
@@ -40,6 +41,7 @@ private actor TalkReplyWire {
     private var methods: [String] = []
     private var waitRunIDs: [String] = []
     private var sendKeys: [String] = []
+    private var sendMessages: [String] = []
     private var waitCount = 0
     private var historyCount = 0
     private var historyInputRunIDs: [[String]?] = []
@@ -72,8 +74,12 @@ private actor TalkReplyWire {
         self.routeSource.setURL(URL(string: "ws://127.0.0.1:2")!)
     }
 
-    func snapshot() -> (methods: [String], waitRunIDs: [String], sendKeys: [String]) {
-        (self.methods, self.waitRunIDs, self.sendKeys)
+    func snapshot() -> (methods: [String], waitRunIDs: [String], sendKeys: [String], sendMessages: [String]) {
+        (self.methods, self.waitRunIDs, self.sendKeys, self.sendMessages)
+    }
+
+    func rejectStartupSend() -> Bool {
+        self.scenario == .startupRefusals && self.sendKeys.count <= 2
     }
 
     func requestedCustodyRunIDs() -> [[String]] {
@@ -109,6 +115,7 @@ private actor TalkReplyWire {
             return #"{"provider":"fixture","audiobase64":""}"#
         case "chat.send":
             self.sendKeys.append(params["idempotencyKey"] as? String ?? "")
+            self.sendMessages.append(params["message"] as? String ?? "")
             let status = switch self.scenario {
             case .terminalAck: "ok"
             case .terminalSendFailure: "error"
@@ -335,6 +342,15 @@ private func makeTalkReplyFixture(
             }
             let isCustodyProbe = method == "chat.history" && params["inputRunIds"] != nil
             let payload = try await wire.payload(method: method, params: params)
+            if method == "chat.send", await wire.rejectStartupSend() {
+                socket.emitReceiveSuccess(.data(Data(
+                    #"""
+                    {"type":"res","id":"\#(id)","ok":false,"error":{"code":"UNAVAILABLE",
+                     "message":"Agent has not completed startup inspection and preparation",
+                     "retryable":true,"retryAfterMs":100,"details":{"reason":"startup-sidecars","method":"chat.send"}}}
+                    """#.utf8)))
+                return
+            }
             if method == "chat.history", let rejection = await wire.historyRejection(hasInputRunIDs: isCustodyProbe) {
                 try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
                     id: id, code: rejection.code, message: rejection.message, details: [:])))
@@ -386,12 +402,27 @@ private func withTalkReplyFixture(
 extension TalkModeRuntime {
     fileprivate func _test_enableForReply() async {
         self.isEnabled = true
-        await self.commitTalkConfig(self.fetchTalkConfig(), locale: "en-US")
+        await self.commitTalkConfig(self.fetchTalkConfig())
+    }
+
+    fileprivate func _test_setPhase(_ phase: TalkModePhase) {
+        self.phase = phase
     }
 }
 
 @Suite(.testWaitLimit)
 struct TalkModeRuntimeReplyTests {
+    @Test func `startup refusal keeps the spoken turn until admitted once`() async throws {
+        try await withTalkReplyFixture(.startupRefusals) { runtime, wire, sink in
+            await runtime.sendAndSpeak("synthetic")
+            let requests = await wire.snapshot()
+            #expect(requests.sendKeys.count == 3)
+            #expect(Set(requests.sendKeys).count == 1)
+            #expect(Set(requests.sendMessages).count == 1)
+            #expect(await sink.snapshot() == ["Matching reply"])
+        }
+    }
+
     @Test(arguments: [false, true])
     func `older Gateway history rejection retries without losing reply ownership`(truncated: Bool) async throws {
         try await withTalkReplyFixture(.unsupportedHistory(truncated: truncated)) { runtime, wire, sink in
@@ -502,6 +533,29 @@ struct TalkModeRuntimeReplyTests {
             let delivery = await sink.snapshot()
             #expect(delivery.isEmpty)
             #expect(await runtime.recognitionGeneration == 1)
+        }
+    }
+
+    @Test func `unpause after a reply finished while paused resumes listening`() async throws {
+        try await withTalkReplyFixture(.stopWhileWaiting) { runtime, wire, sink in
+            await runtime._test_setPhase(.thinking)
+            let sending = Task { await runtime.sendAndSpeak("synthetic") }
+            do {
+                try await wire.waitUntilHeld()
+                await runtime.setPaused(true)
+                await wire.releaseHeldWait()
+                try await TestWait.value(of: sending, "reply finished while paused")
+            } catch {
+                sending.cancel()
+                await wire.releaseHeldWait()
+                _ = await sending.value
+                throw error
+            }
+            #expect(await sink.snapshot().isEmpty)
+            #expect(await runtime.phase == .idle)
+            let pausedRecognition = await runtime.recognitionGeneration
+            await runtime.setPaused(false)
+            #expect(await runtime.recognitionGeneration == pausedRecognition + 1)
         }
     }
 

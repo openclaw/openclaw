@@ -12,10 +12,8 @@ import {
   commitMemory,
   failSessionActorMemoryPublication,
 } from "./session-actor-memory-publication.test-support.js";
-import {
-  acquireSessionActorStorage,
-  runWithSessionActorStorage,
-} from "./session-actor-storage-binding.js";
+import { acquireSessionActorStorage } from "./session-actor-storage-acquisition.js";
+import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
 import type { SessionActorStorageWrites } from "./session-actor-storage-contract.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
@@ -170,6 +168,33 @@ describe("memory conversation registry", () => {
         { target: delivery.target, sessionKey: secondKey, sessionId: "second" },
       ]);
     });
+  });
+
+  it("keeps both owners of canonical Telegram General in an alias lookup", async () => {
+    const target = "telegram:-100123:topic:1";
+    for (const index of [1, 2]) {
+      await createMemoryConversation(`${sessionKey}-${index}`, {
+        entry: {
+          sessionId: `general-${index}`,
+          updatedAt: index,
+          chatType: "group",
+          delivery: {
+            kind: "external",
+            context: { channel: "telegram", to: target, threadId: 1 },
+            route: { channel: "telegram", target: { to: target }, thread: { id: "1" } },
+            origin: { provider: "telegram", to: target, chatType: "group", threadId: 1 },
+          },
+        },
+      });
+    }
+    expect(
+      await registry.resolveCurrentConversationByDelivery(scope, {
+        channel: "telegram",
+        accountId: "default",
+        target,
+        threadId: "1",
+      }),
+    ).toEqual({ ambiguous: true });
   });
 
   it("retains observed identity through generic writes and changes current bindings at rebind/reset", async () => {

@@ -8,11 +8,10 @@ import {
   reserveSessionControllerSource,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import { waitForAgentInputRecovery } from "../../state/agent-input-recovery-context.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
-  controlRealtimeVoiceAgentRun,
+  controlTalkAgentRun,
   parseRealtimeVoiceAgentControlToolArgs,
   REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
 } from "../../talk/agent-run-control.js";
@@ -42,7 +41,6 @@ import { createTalkRealtimeRunControlOwner, createTalkRunCancel } from "./realti
 import { resolveOwnedActiveTalkRunTarget } from "./run-ownership.js";
 import { registerTalkConnectionCleanup } from "./session-registry.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
-import { isTalkVoiceSessionReplacing } from "./voice-selection.js";
 
 const owners = new Map<string, GatewayControlOwner>();
 const pendingOwners = new Set<GatewayControlOwner>();
@@ -67,7 +65,6 @@ export function createTalkClientGatewayControlOwner(
   });
   const entryPrefix = `gateway-${randomUUID()}`;
   const consults = new Set<Promise<void>>();
-  let consultAdmission: Promise<void> | undefined;
   let consultAdmissionSealed = false;
   const consultControllers = new Map<
     string | symbol,
@@ -75,12 +72,13 @@ export function createTalkClientGatewayControlOwner(
   >();
   const warn = (message: string) => params.context.logGateway.warn(message);
   const talkPayload = () => ({ voiceSessionId: params.voiceSessionId });
+  const brain = params.controlSource === "none" ? "none" : "agent-consult";
   const harness = createRealtimeVoiceSessionHarness({
     talk: {
       sessionId: params.voiceSessionId,
       mode: "realtime",
       transport: "webrtc",
-      brain: "agent-consult",
+      brain,
       provider: params.providerId,
     },
     talkPayloads: {
@@ -131,15 +129,6 @@ export function createTalkClientGatewayControlOwner(
   const awaitProviderConsultReadiness = async (consultSignal: AbortSignal): Promise<void> => {
     assertActive();
     consultSignal.throwIfAborted();
-    const recovery = waitForAgentInputRecovery(params.sessionTarget.agentId, {
-      signal: AbortSignal.any([signal, consultSignal]),
-      owner: params.context.inputRecovery,
-    });
-    if (recovery) {
-      await recovery;
-      assertActive();
-      consultSignal.throwIfAborted();
-    }
     await transcriptReadiness.wait(consultSignal);
     // Keep accepted work detached, but reject pending admission if either owner
     // changed while transcript writes were draining.
@@ -188,10 +177,10 @@ export function createTalkClientGatewayControlOwner(
     const getToolAuthorityOverlay = params.getToolAuthorityOverlay;
     return async () => {
       assertActive();
-      const result = await (params.controlAgentRun ?? controlRealtimeVoiceAgentRun)({
+      const result = await (params.controlAgentRun ?? controlTalkAgentRun)({
         sessionKey: params.sessionTarget.canonicalKey,
         runTarget,
-        getToolAuthorityOverlay: getToolAuthorityOverlay
+        getToolAuthorityOverlayAsync: getToolAuthorityOverlay
           ? () => getToolAuthorityOverlay(runTarget?.toolAuthoritySource)
           : undefined,
         text: parsed.text,
@@ -331,7 +320,7 @@ export function createTalkClientGatewayControlOwner(
   );
 
   const handleToolCall = (event: RealtimeVoiceToolCallEvent): void => {
-    if (signal.aborted) {
+    if (brain === "none" || signal.aborted) {
       return;
     }
     if (event.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
@@ -365,35 +354,7 @@ export function createTalkClientGatewayControlOwner(
         bindGatewayContextResolver(input, params.context.resolveGatewayContext);
         return input;
       };
-      const waitForRecovery = () =>
-        waitForAgentInputRecovery(params.sessionTarget.agentId, {
-          signal: admissionSignal,
-          owner: params.context.inputRecovery,
-        });
-      const pendingAdmission = consultAdmission
-        ? consultAdmission.then(async () => {
-            const recovery = waitForRecovery();
-            if (recovery) {
-              await recovery;
-            }
-            return reserve();
-          })
-        : waitForRecovery()?.then(reserve);
-      // Keep arrival order through recovery without holding the next reservation
-      // behind the preceding model run. Ready agents still reserve synchronously.
-      const input = pendingAdmission ?? reserve();
-      if (pendingAdmission) {
-        const tail = pendingAdmission.then(
-          () => undefined,
-          () => undefined,
-        );
-        consultAdmission = tail;
-        void tail.then(() => {
-          if (consultAdmission === tail) {
-            consultAdmission = undefined;
-          }
-        });
-      }
+      const input = reserve();
       consultControllers.set(event.callId, { controller, closeDisposition: "abort" });
       const consult = runConsult(event, controller, input)
         .catch((error: unknown) => {
@@ -421,7 +382,7 @@ export function createTalkClientGatewayControlOwner(
     if (!acceptingProviderTranscripts || (signal.aborted && !final)) {
       return;
     }
-    if (!text.trim()) {
+    if (final ? !text.trim() : !text) {
       return;
     }
     if (!signal.aborted) {
@@ -459,6 +420,7 @@ export function createTalkClientGatewayControlOwner(
   };
 
   const owner: GatewayControlOwner = {
+    brain,
     signal,
     connId: params.connId,
     sessionTarget: params.sessionTarget,
@@ -596,13 +558,7 @@ export function createTalkClientGatewayControlOwner(
       }
       ready = false;
       retainedExactSpeechTexts = [];
-      const preserveRuns =
-        options?.preserveRuns ??
-        isTalkVoiceSessionReplacing(
-          params.voiceSessionId,
-          params.connId,
-          params.sessionTarget.agentId,
-        );
+      const preserveRuns = options?.preserveRuns ?? true;
       acceptingProviderTranscripts = !options?.skipProvider && closeProvider !== undefined;
       // Disconnect and restart must still join retired transports while teardown drains.
       pendingOwners.add(owner);
@@ -676,6 +632,13 @@ export function createTalkClientGatewayControlOwner(
     await Promise.all(pendingCloses);
   });
   return owner;
+}
+
+/** A legacy client may submit a tool even though this voice call advertised none. */
+export function assertTalkClientVoiceConsultSupported(voiceSessionId: string): void {
+  if (owners.get(voiceSessionId)?.brain === "none") {
+    throw new Error("This operation requires an agent-backed Talk session");
+  }
 }
 
 export function sendTalkClientGatewayControlSpeech(params: {

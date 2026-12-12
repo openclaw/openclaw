@@ -8,6 +8,7 @@ export type RuntimeParityCacheMiss = {
 };
 
 export type RuntimeParityCacheDiagnostics = {
+  evidenceComplete?: boolean;
   assistantTurns: number;
   cacheTelemetryTurns: number;
   cacheHitTurns: number;
@@ -19,7 +20,7 @@ export type RuntimeParityCacheDiagnostics = {
 
 /** Detect complete cache losses only after this conversation has actually warmed its cache. */
 export function buildRuntimeParityCacheDiagnostics(
-  turns: readonly RuntimeParityUsage[],
+  turns: readonly (RuntimeParityUsage & { cacheScope?: string; cacheWarmthEligible?: boolean })[],
 ): RuntimeParityCacheDiagnostics {
   const diagnostics: RuntimeParityCacheDiagnostics = {
     assistantTurns: turns.length,
@@ -30,19 +31,20 @@ export function buildRuntimeParityCacheDiagnostics(
     cacheMissInputTokens: 0,
     unmeasuredPostWarmTurns: [],
   };
-  let cacheWasWarmed = false;
+  const warmedScopes = new Set<string | undefined>();
 
   for (const [index, usage] of turns.entries()) {
     const cacheRead = usage.cacheRead;
     const cacheWrite = usage.cacheWrite;
-    const cacheWasWarmBeforeTurn = cacheWasWarmed;
+    const cacheWasWarmBeforeTurn = warmedScopes.has(usage.cacheScope);
     if (cacheRead !== undefined && cacheRead > 0) {
       diagnostics.cacheHitTurns += 1;
-      cacheWasWarmed = true;
     }
     if (cacheWrite !== undefined && cacheWrite > 0) {
       diagnostics.cacheWriteTurns += 1;
-      cacheWasWarmed = true;
+    }
+    if (usage.cacheWarmthEligible !== false && ((cacheRead ?? 0) > 0 || (cacheWrite ?? 0) > 0)) {
+      warmedScopes.add(usage.cacheScope);
     }
     if (cacheRead === undefined || cacheWrite === undefined) {
       if (cacheWasWarmBeforeTurn) {

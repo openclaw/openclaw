@@ -19,7 +19,7 @@ Three independent settings control sandbox behavior:
 **Mode** controls when sandboxing applies:
 
 - `off`: no agent-wide sandboxing; sessions whose creator role requires a sandbox still run sandboxed.
-- `non-main`: sandbox every session except the agent's main session. The main session key is always `agent:<agentId>:main` (or `global` when `session.scope` is `"global"`); it is not configurable. Group/channel sessions use their own keys, so they always count as non-main and get sandboxed.
+- `non-main`: sandbox every session except the agent's main session. The main session key is always `agent:<agentId>:main` (or `global` when `session.scope` is `"global"`); it is not configurable. External DMs use a separate per-account runtime policy key, so their tools and reply attachments stay sandboxed even when they share the main conversation. Group/channel sessions use their own keys under the default `groupScope: "per-group"`, so they count as non-main and get sandboxed.
 - `all`: every session runs in a sandbox.
 
 Set a named operator role's `sandbox` policy to `"required"` to sandbox that
@@ -52,7 +52,7 @@ Clearing the override does not remove sandbox containers or change other chats.
 Older versions that do not support this preference follow their configured
 sandbox policy instead.
 
-Native runtime selection and sending can offer **Continue for this chat** when an
+Native runtime selection and sending can offer **Continue for this session** when an
 administrator explicitly chooses the native agent's own permissions. This
 combines the optional sandbox opt-out with Full access and consent bound to that
 chat and runtime. Optional native tool and workspace restrictions are then
@@ -74,6 +74,14 @@ execution placement remain independently enforced. See
 - `agent`: one container per agent.
 - `session`: one container per session.
 - `shared`: one container shared by all sandboxed sessions (per-agent `docker`/`ssh`/`browser` overrides are ignored under this scope).
+
+For ordinary `session` scope, `/new` and `/reset` reset conversation context
+under the same session key; they do not remove the existing container or its
+sandbox workspace. The next turn can reuse both. To replace the container, use
+`openclaw sandbox recreate --session "<scope key>"` with the key from
+`openclaw sandbox list`; host-backed workspace files remain. Managed project
+sessions instead retire their runtimes on reset (see
+[Workspace access](/gateway/sandboxing/workspace-access#managed-project-workspaces)).
 
 Required sandboxes with proven Gateway-profile creators use that profile as
 their isolation boundary. Different guests on the same agent receive separate

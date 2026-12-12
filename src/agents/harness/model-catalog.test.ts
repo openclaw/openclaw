@@ -1,17 +1,41 @@
 import { describe, expect, it, vi } from "vitest";
+import { resolveThinkingSelectionForModel } from "../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { hasProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { enrichHarnessRows } from "../model-catalog-entry.js";
 import { harnessRegistry } from "../model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../model-catalog.types.js";
+import {
+  prepareProfileOwnedThinkingRow,
+  prepareThinkingProfileFixture,
+} from "../model-profile-thinking.test-support.js";
 import { mergePreparedNativeCatalog } from "../prepared-model-runtime.catalog-publication.js";
 import {
   augmentModelCatalogWithAgentHarness,
   augmentPreparedModelCatalogWithAgentHarness,
   isPreparedNativeModelCatalogReady,
 } from "./model-catalog.js";
+import type { AgentHarness } from "./types.js";
 
-function row(id: string, fields: Partial<ModelCatalogEntry> = {}): ModelCatalogEntry {
+vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../plugins/provider-manifest-defaults.generated.js")
+  >()),
+  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+    {
+      profileId: "fixture/catalog-default",
+      pluginId: "fixture",
+      providerCatalogEntry: "catalog.ts",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "medium",
+    },
+  ],
+}));
+
+function row(id: string, fields: Partial<ModelCatalogEntry>): ModelCatalogEntry {
   return { provider: "fixture", id, name: id, ...fields };
 }
 const catalog = (entries: ModelCatalogEntry[]): ModelCatalogSnapshot => ({
@@ -77,10 +101,13 @@ const snapshot: ModelCatalogSnapshot = {
   ],
 };
 
-function catalogRegistry(loaders: Record<string, () => Promise<readonly ModelCatalogEntry[]>>) {
+function catalogRegistry(
+  loaders: Record<string, NonNullable<AgentHarness["loadModelCatalog"]>>,
+  extra: Partial<AgentHarness> = {},
+) {
   const registry = createEmptyPluginRegistry();
   registry.agentHarnesses = Object.entries(loaders).flatMap(
-    ([id, loadModelCatalog]) => harnessRegistry(id, { loadModelCatalog }).agentHarnesses,
+    ([id, loadModelCatalog]) => harnessRegistry(id, { loadModelCatalog, ...extra }).agentHarnesses,
   );
   return registry;
 }
@@ -125,6 +152,103 @@ function sharedRuntimes(snapshotToInspect: ModelCatalogSnapshot) {
 }
 
 describe("agent harness model catalog", () => {
+  it.each(["model", "Native model"])(
+    "does not donate a profile default to the native row named %s",
+    (name) => {
+      const donor = prepareProfileOwnedThinkingRow();
+      const native: ModelCatalogEntry = {
+        provider: donor.provider,
+        id: donor.id,
+        name,
+        nativeRuntime: "codex",
+        reasoning: true,
+        compat: { defaultThinkingLevel: "low", thinkingLevels: ["low", "medium"] },
+      };
+      const [enriched] = enrichHarnessRows([native], catalog([donor]));
+      expect(hasProfileDefaultOrigin(donor.compat)).toBe(true);
+      expect(hasProfileDefaultOrigin(enriched?.compat)).toBe(false);
+      expect(enriched?.compat).toBe(native.compat);
+      expect(
+        resolveThinkingSelectionForModel({
+          provider: donor.provider,
+          model: donor.id,
+          agentRuntime: "codex",
+          catalog: [enriched!],
+          preparedModelProfile: prepareThinkingProfileFixture({
+            provider: donor.provider,
+            modelId: donor.id,
+            wireModelId: donor.id,
+            runtime: "codex",
+            level: "high",
+          }),
+        }),
+      ).toEqual({ requestedLevel: "low", level: "low", supported: true });
+    },
+  );
+
+  it("passes the selected provider scope without restricting picker enumeration", async () => {
+    const load = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async () => []);
+    const input = pickerInput(pickerConfig("native-one"));
+    const registry = catalogRegistry({ "native-one": load });
+    await augmentPreparedModelCatalogWithAgentHarness({
+      input,
+      snapshot: catalog([]),
+      pluginRegistry: registry,
+      nativeSelection: { provider: "custom", modelId: "model", runtime: "native-one" },
+    });
+    expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ providerIds: ["custom"] }));
+    await augmentPreparedModelCatalogWithAgentHarness({
+      input,
+      snapshot: catalog([]),
+      pluginRegistry: registry,
+    });
+    expect(load.mock.lastCall?.[0]).not.toHaveProperty("providerIds");
+  });
+
+  it.each([{ providerIds: undefined }, { providerIds: [] }])(
+    "enumerates unconfigured picker runtimes only for an unscoped request ($providerIds)",
+    async ({ providerIds }) => {
+      const load = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async () => []);
+      await augmentPreparedModelCatalogWithAgentHarness({
+        input: pickerInput(pickerConfig("openclaw", "model", {}, [])),
+        snapshot: catalog([]),
+        pluginRegistry: catalogRegistry({ "native-one": load }),
+        providerIds,
+      });
+      expect(load).toHaveBeenCalledTimes(providerIds === undefined ? 1 : 0);
+    },
+  );
+
+  it.each([false, true])(
+    "uses catalog ownership for cross-provider refresh (declared: %s)",
+    async (declared) => {
+      const load = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async () => [
+        { provider: "github-copilot", id: "fusion", name: "Fusion", nativeRuntime: "native-one" },
+      ]);
+      const result = await augmentPreparedModelCatalogWithAgentHarness({
+        input: pickerInput(pickerConfig("native-one")),
+        snapshot: catalog([]),
+        pluginRegistry: catalogRegistry(
+          { "native-one": load },
+          declared ? { modelCatalogProviderIds: ["github-copilot"] } : {},
+        ),
+        providerIds: ["github-copilot"],
+        includesProvider: (provider) => provider === "github-copilot",
+      });
+      expect(load).toHaveBeenCalledTimes(declared ? 1 : 0);
+      if (declared) {
+        expect(load).toHaveBeenCalledWith(
+          expect.objectContaining({ providerIds: ["github-copilot"] }),
+        );
+        expect(result.entries).toEqual([
+          expect.objectContaining({ provider: "github-copilot", id: "fusion" }),
+        ]);
+      } else {
+        expect(result.entries).toEqual([]);
+      }
+    },
+  );
+
   it.each([
     { baseRuntime: "openclaw", agentRuntime: undefined, observedRuntime: undefined },
     { baseRuntime: "native-one", agentRuntime: undefined, observedRuntime: "native-one" },
@@ -255,6 +379,46 @@ describe("agent harness model catalog", () => {
       expect(refreshed.entries.find((entry) => entry.id === "shared")).toEqual(host);
     },
   );
+
+  it("does not infer provider ownership from picker runtimes when replaying a scope", async () => {
+    const config = pickerConfig(
+      "openclaw",
+      "shared",
+      { "fixture/shared": { pickerRuntimes: ["native-owner", "native-picker"] } },
+      ["native-owner", "native-picker"],
+    );
+    const native = row("discovered", { nativeRuntime: "native-owner" });
+    const loadOwner = vi.fn(async () => [native]);
+    const loadPicker = vi.fn(async () => []);
+    const registry = catalogRegistry(
+      { "native-owner": loadOwner },
+      {
+        modelCatalogProviderIds: ["fixture"],
+      },
+    );
+    registry.agentHarnesses.push(
+      ...catalogRegistry({ "native-picker": loadPicker }).agentHarnesses,
+    );
+    const params = {
+      input: pickerInput(config),
+      snapshot: catalog([]),
+      pluginRegistry: registry,
+      providerIds: ["fixture"],
+    };
+    // The ordinary picker can still discover from a runtime choice without a declaration.
+    await augmentPreparedModelCatalogWithAgentHarness(params);
+    expect(loadPicker).toHaveBeenCalledOnce();
+    loadOwner.mockClear();
+    loadPicker.mockClear();
+
+    const replay = await augmentPreparedModelCatalogWithAgentHarness({
+      ...params,
+      requireProviderOwnership: true,
+    });
+    expect(loadOwner).toHaveBeenCalledOnce();
+    expect(replay.entries).toContainEqual(expect.objectContaining(native));
+    expect(loadPicker).not.toHaveBeenCalled();
+  });
 
   it("does not donate host transport or capabilities to native-owned rows beside host rows", async () => {
     const native = {

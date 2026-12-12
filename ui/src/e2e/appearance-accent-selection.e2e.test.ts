@@ -62,6 +62,11 @@ suite.define(() => {
       await accentSection.scrollIntoViewIfNeeded();
       expect(await swatches.first().getAttribute("data-accent-preset")).toBe("default");
       await expectSelection("default", 0);
+      expect(
+        await page
+          .getByRole("group", { name: "Theme", exact: true })
+          .getAttribute("id", { timeout: 2000 }),
+      ).toBe("local.theme");
       await capture(page, "theme-default-selected.png");
 
       await selectAccent("coral", "#ff8066");
@@ -74,7 +79,7 @@ suite.define(() => {
           ),
         )
         .toBe("#ff8066");
-      await polledText(accentSection.locator("#settings-accent-status")).toContain("Using Coral");
+      await polledText(accentSection.locator("#settings-accent-status")).toContain("Coral");
       await expect.poll(storedSettings).toMatchObject({ accent: "#ff8066" });
       await capture(page, "coral-selected-with-reset.png");
 

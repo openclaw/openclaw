@@ -353,9 +353,12 @@ it("threads requester context into shared outbound media access", async () => {
     workspaceDir: "/tmp/agent-workspace",
     messageProvider: "whatsapp",
     accountId: "source-account",
-    groupId: "ops",
-    groupChannel: "whatsapp",
-    groupSpace: "team",
+    requesterOrigin: {
+      sessionKey: "agent:main:main",
+      messageProvider: "whatsapp",
+      chatType: "group" as const,
+      groupId: "ops",
+    },
     requesterSenderId: "sender-1",
     requesterSenderName: "Sender Name",
     requesterSenderUsername: "sender-user",
@@ -370,4 +373,23 @@ it("threads requester context into shared outbound media access", async () => {
   expect(resolveAgentScopedHostOutboundMediaAccess).toHaveBeenCalledExactlyOnceWith(
     expectedRequest,
   );
+});
+
+it("maps a Markdown file link through the sandbox reader without trusting the file URL", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const result = await createTestReplyMediaNormalizer()(
+    parseReplyDirectives("[Download ZIP](file:///workspace/output/final.zip)"),
+  );
+  expectOutboundAttachmentCall(0, path.join(sandboxWorkspace.workspaceDir, "output/final.zip"));
+  expect(result.mediaUrl).toBeDefined();
+  expect(result.text).not.toContain("file://");
+});
+
+it("does not promote a Markdown file link outside the sandbox into a host read", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const result = await createTestReplyMediaNormalizer()(
+    parseReplyDirectives("[Download ZIP](file:///private/other-session/final.zip)"),
+  );
+  expectNoMedia(result);
+  expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
 });

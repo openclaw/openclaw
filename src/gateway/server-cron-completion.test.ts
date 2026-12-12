@@ -2,6 +2,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
+import { setRuntimeConfigSnapshot } from "../config/config.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntryReadOnly,
@@ -16,8 +17,10 @@ import {
   noteActiveCronJobRemoval,
   requestActiveCronJobCancellation,
 } from "../cron/active-jobs.js";
+import { readCronRunHistoryPageForTests } from "../cron/run-history.test-support.js";
 import { createNoopLogger } from "../cron/service.test-harness.js";
 import { createCronCompletionDeliveryFence } from "../cron/service/delivery-attempt-fence.js";
+import { finishCronRun } from "../cron/service/run-history.js";
 import { markServiceCronJobActive } from "../cron/service/run-receipts.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { loadCronStore, saveCronStore } from "../cron/store.js";
@@ -126,7 +129,7 @@ async function createCompletionFixture(
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(),
   });
-  const marker = markServiceCronJobActive(service, job, receipt);
+  const marker = markServiceCronJobActive(job, receipt);
   const controller = new AbortController();
   const deliveryAttemptFence = createCronCompletionDeliveryFence({
     state: service,
@@ -195,7 +198,7 @@ async function createCompletionFixture(
       );
     }
   };
-  const assertText = (value: string) => assertMessages(destination, value);
+  const assertText = (value: string, metadata = {}) => assertMessages(destination, value, metadata);
   const assertResult = (scope = destination) =>
     assertMessages(scope, scope.sessionKey === source.sessionKey ? text : inspectText, {
       model: "automation-result",
@@ -218,6 +221,8 @@ async function createCompletionFixture(
     });
   return {
     cfg,
+    cronStorePath,
+    pluginRegistry,
     source,
     destination,
     job,
@@ -228,6 +233,17 @@ async function createCompletionFixture(
     assertText,
     assertNoResults: () => assertMessages(),
     finalize,
+    async recordHistory(result: Awaited<ReturnType<typeof finalize>>) {
+      await finishCronRun(service, {
+        job,
+        event: { ...result, jobId: job.id, action: "finished", status: "ok", runAtMs: 1000 },
+      });
+      return readCronRunHistoryPageForTests({
+        storeKey: cronStoreKey(cronStorePath),
+        jobId: job.id,
+        limit: 1,
+      }).entries[0];
+    },
     async loadReleasedRows() {
       const jobJson = JSON.stringify(releasedJob);
       runOpenClawStateWriteTransaction(({ db }) => {
@@ -328,40 +344,89 @@ async function withCompletionFixture(
 describe("completion announcement", () => {
   const confirmed = { deliveryAttempted: true, delivered: true };
 
-  it("records a failure alert once in its destination, not the creating conversation", async () => {
-    await withCompletionFixture("command", async (fixture) => {
-      fixture.cfg.gateway = undefined;
-      fixture.job.sessionKey = fixture.destination.sessionKey;
-      const onDeliverySettled = vi.fn(async () => {});
-      await sendGatewayCronFailureAlert({
+  it("delivers a script announcement with its producing session", async () => {
+    await withCompletionFixture("script", async (fixture) => {
+      setRuntimeConfigSnapshot(fixture.cfg);
+      const { buildGatewayCronService } = await import("./server-cron.js");
+      const { cron } = buildGatewayCronService({
+        cfg: fixture.cfg,
+        storePath: fixture.cronStorePath,
+        scheduler: createTestGatewayScheduler(),
         deps: {},
-        logger: { warn: vi.fn() },
-        resolveCronAgent: () => ({ agentId: "main", cfg: fixture.cfg }),
-        job: fixture.job,
-        routing: { defaultAgentId: "main" },
-        payload: { text: "Scheduled command failed." },
-        channel: "telegram",
-        to: "123",
-        mode: "announce",
-        onDeliverySettled,
+        broadcast: () => {},
+        resolvePluginRegistry: () => fixture.pluginRegistry,
       });
-      expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ text: "Scheduled command failed." }),
-      );
-      expect(await fixture.messages(fixture.destination)).toEqual([
-        expect.objectContaining({
-          content: [{ type: "text", text: "Scheduled command failed." }],
-          provider: "openclaw",
-          model: "automation-result",
-        }),
-      ]);
-      await fixture.assertText("Scheduled command failed.");
-      expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith({
-        delivered: true,
-        status: "delivered",
-      });
+      try {
+        const job = await cron.add({
+          name: "sender-bound script",
+          agentId: "main",
+          enabled: true,
+          schedule: { kind: "at", at: new Date(Date.now() - 1000).toISOString() },
+          deleteAfterRun: false,
+          sessionTarget: "isolated",
+          wakeMode: "next-heartbeat",
+          payload: {
+            kind: "script",
+            toolsAllow: [],
+            script: 'return { notify: "done", sessionKey: "forged" };',
+          },
+          delivery: { mode: "announce", channel: "telegram", to: "123" },
+        });
+        fixture.sendText.mockImplementation(async ({ sessionKey }) => {
+          if (sessionKey !== `agent:main:cron:${job.id}:trigger`) {
+            throw new PlatformMessageNotDispatchedError("wrong producer session", {
+              cause: undefined,
+              retryable: false,
+            });
+          }
+          return { channel: "telegram", messageId: "accepted" };
+        });
+        await cron.run(job.id, "due");
+        const result = cron.getJob(job.id)?.state;
+        expect(result?.lastDeliveryStatus, JSON.stringify(result)).toBe("delivered");
+        expect(fixture.sendText).toHaveBeenCalled();
+      } finally {
+        cron.stop();
+      }
     });
   });
+
+  it.each(["explicit", "session"])(
+    "records a failure alert once for its %s owner, not the creating conversation",
+    async (ownership) => {
+      await withCompletionFixture("command", async (fixture) => {
+        fixture.cfg.gateway = undefined;
+        fixture.job.sessionKey = fixture.destination.sessionKey;
+        if (ownership === "session") {
+          fixture.job.agentId = undefined;
+        }
+        const onDeliverySettled = vi.fn(async () => {});
+        await sendGatewayCronFailureAlert({
+          deps: {},
+          logger: { warn: vi.fn() },
+          resolveCronAgent: (requested) => ({ agentId: requested ?? "other", cfg: fixture.cfg }),
+          job: fixture.job,
+          routing: { defaultAgentId: "other" },
+          payload: { text: "Scheduled command failed." },
+          channel: "telegram",
+          to: "123",
+          mode: "announce",
+          onDeliverySettled,
+        });
+        expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ text: "Scheduled command failed." }),
+        );
+        await fixture.assertText("Scheduled command failed.", {
+          provider: "openclaw",
+          model: "automation-result",
+        });
+        expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith({
+          delivered: true,
+          status: "delivered",
+        });
+      });
+    },
+  );
 
   it("commits the effective post-hook payload shown to the recipient", async () => {
     await withCompletionFixture(
@@ -407,6 +472,12 @@ describe("completion announcement", () => {
 
         const result = await fixture.finalize();
         if (failure === "none") {
+          expect(await fixture.recordHistory(result)).toMatchObject({
+            delivered: true,
+            delivery: {
+              receipts: [{ channel: "telegram", to: "123", messageId: "notification-message" }],
+            },
+          });
           await expect(fixture.finalize()).resolves.toMatchObject(confirmed);
         }
 
@@ -611,6 +682,28 @@ describe("completion announcement", () => {
       });
     },
   );
+
+  it("routes a route-less job to its session-key owner's default destination", async () => {
+    await withCompletionFixture("script", async (fixture) => {
+      // The job names its agent only through its session key; the resolver's
+      // fallback agent must not select the defaults.
+      fixture.job.agentId = undefined;
+      fixture.job.delivery = { mode: "announce" };
+      const cfg = {
+        ...fixture.cfg,
+        cron: {
+          delivery: { channel: "telegram", to: "999" },
+          agents: { main: { delivery: { channel: "telegram", to: "123" } } },
+        },
+      };
+      const result = await fixture.finalize({
+        resolveCronAgent: (requested) => ({ agentId: requested ?? "other", cfg }),
+      });
+      expect(result.delivery.intended).toMatchObject({ channel: "telegram", to: "123" });
+      expect(result).toMatchObject(confirmed);
+      await fixture.assertResult();
+    });
+  });
 
   it("does not commit or notify an aborted occurrence", async () => {
     await withCompletionFixture("script", async (fixture) => {

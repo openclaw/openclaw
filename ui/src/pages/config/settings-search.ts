@@ -5,10 +5,7 @@ import {
   type SettingsSearchBlock,
 } from "../../app-navigation.ts";
 import { pathForMemoryTab } from "../../app-route-paths.ts";
-import type {
-  NativeDeviceSettingsCapability,
-  NativeDeviceSettingsSnapshot,
-} from "../../app/native-device-settings.ts";
+import type { NativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
 import { currentThemeBranding } from "../../app/theme-branding.ts";
 import { SECTION_META } from "../../components/config-form.meta.ts";
 import {
@@ -36,34 +33,6 @@ registerProfileEnglish();
 const STATIC_SETTINGS_BLOCKS: readonly SettingsSearchTarget[] =
   Object.values(SETTINGS_SEARCH_TARGETS);
 
-function resolveStaticSettingsBlock(
-  block: SettingsSearchTarget,
-  snapshot: NativeDeviceSettingsSnapshot | null,
-): SettingsSearchBlock & { searchText: string } {
-  const label = t(block.labelKey);
-  const nativeKeys = snapshot
-    ? Object.entries(block.nativeSearchKeys ?? {})
-        .filter(([, available]) => available(snapshot))
-        .map(([key]) => key)
-    : [];
-  return {
-    routeId: block.routeId,
-    ...(block.search === undefined ? {} : { search: block.search }),
-    hash: block.hash,
-    label,
-    searchText: [
-      label,
-      ...[...block.searchKeys, ...nativeKeys]
-        .filter(
-          (key) =>
-            currentThemeBranding().lobsterdex || key !== "configView.appearance.tabIcon.lobsterdex",
-        )
-        .map((key) => t(key)),
-      block.aliases ?? "",
-    ].join(" "),
-  };
-}
-
 // Curated pages render only a subset of their section's schema; search must
 // promise exactly what the destination page can edit, or the result is a
 // dead-end.
@@ -77,6 +46,7 @@ const preparedSectionsBySchema = new WeakMap<
   JsonSchema,
   {
     hints: ConfigUiHints;
+    openclawIdEnabled: boolean;
     sections: Map<
       string,
       { schema: JsonSchema; tiers: ReturnType<typeof splitConfigSchemaByTier> }
@@ -101,6 +71,7 @@ function visibleSectionSchema(routeId: string, sectionSchema: JsonSchema): JsonS
 
 export function findSettingsSearchBlocks(params: {
   query: string;
+  openclawIdEnabled?: boolean;
   schema: unknown;
   value: Record<string, unknown> | null;
   uiHints: ConfigUiHints;
@@ -127,9 +98,34 @@ export function findSettingsSearchBlocks(params: {
               params.nativeDeviceSettings,
             ),
         )
-          .map((block) =>
-            resolveStaticSettingsBlock(block, params.nativeDeviceSettings?.snapshot ?? null),
-          )
+          .map((block): SettingsSearchBlock & { searchText: string } => {
+            const snapshot = params.nativeDeviceSettings?.snapshot ?? null;
+            const label = t(block.labelKey);
+            const nativeKeys = snapshot
+              ? Object.entries(block.nativeSearchKeys ?? {})
+                  .filter(([, available]) => available(snapshot))
+                  .map(([key]) => key)
+              : [];
+            return Object.assign(
+              { routeId: block.routeId },
+              block.search === undefined ? {} : { search: block.search },
+              {
+                hash: block.hash,
+                label,
+                searchText: [
+                  label,
+                  ...[...block.searchKeys, ...nativeKeys]
+                    .filter(
+                      (key) =>
+                        currentThemeBranding().lobsterdex ||
+                        key !== "configView.appearance.tabIcon.lobsterdex",
+                    )
+                    .map((key) => t(key)),
+                  block.aliases ?? "",
+                ].join(" "),
+              },
+            );
+          })
           .filter((block) => settingsSearchTextMatches(block.searchText, criteria.text))
       : [];
   const schema = isRecord(params.schema) ? (params.schema as JsonSchema) : null;
@@ -139,8 +135,13 @@ export function findSettingsSearchBlocks(params: {
   let prepared = preparedSectionsBySchema.get(schema);
   // Schema responses replace both objects. Keep only the current hint revision;
   // draft values, query text, locale, and route visibility are evaluated below.
-  if (!prepared || prepared.hints !== params.uiHints) {
-    prepared = { hints: params.uiHints, sections: new Map() };
+  const openclawIdEnabled = params.openclawIdEnabled === true;
+  if (
+    !prepared ||
+    prepared.hints !== params.uiHints ||
+    prepared.openclawIdEnabled !== openclawIdEnabled
+  ) {
+    prepared = { hints: params.uiHints, openclawIdEnabled, sections: new Map() };
     preparedSectionsBySchema.set(schema, prepared);
   }
   const value = params.value ?? {};
@@ -162,6 +163,7 @@ export function findSettingsSearchBlocks(params: {
           ? setupVisibleSchema(rawSectionSchema)
           : visibleSectionSchema(routeId, rawSectionSchema),
         key,
+        openclawIdEnabled,
       );
       section = {
         schema: sectionSchema,
@@ -183,7 +185,7 @@ export function findSettingsSearchBlocks(params: {
           schema: tierSchema,
           value: value[key],
           hints: params.uiHints,
-          query: params.query,
+          criteria,
           label: meta?.label,
           description: meta?.description,
           textMatcher: settingsSearchTextMatches,

@@ -500,6 +500,102 @@ describe("diagnostic support export", () => {
     expect(sanitizedConfig).toHaveProperty("agents.entries.main.instructions", "<redacted>");
   });
 
+  it("redacts credential arguments in config and service snapshots without changing config", async () => {
+    const opaque = "Zx81SyntheticSupportCredential4f9a0c2e77b1";
+    const configPath = path.join(tempDir, "openclaw.json");
+    writeJson(configPath, {
+      mcp: {
+        servers: {
+          search: { command: "npx", args: ["-y", "example-mcp", "--api-key", opaque] },
+          office: {
+            command: "openclaw",
+            args: ["mcp", "serve", "--url", "wss://gateway.example:18789", "--token", opaque],
+          },
+          inline: { command: "node", args: [`--client-secret=${opaque}\n${opaque}`] },
+        },
+      },
+      nodeHost: { mcp: { servers: { node: { args: ["--github-pat", opaque, "--verbose"] } } } },
+      models: {
+        providers: {
+          local: { localService: { args: ["--active-key", opaque, "--port", "8080"] } },
+        },
+      },
+      browser: {
+        extraArgs: ["--password-file", opaque],
+        profiles: { work: { mcpArgs: ["--access-token", opaque, "--headless"] } },
+      },
+      plugins: {
+        entries: {
+          example: { config: { launch: ["--provider-env", opaque, "--region", "west"] } },
+        },
+      },
+    });
+    const original = fs.readFileSync(configPath, "utf8");
+
+    const entries = await exportEntries({
+      readStatusSnapshot: async () => ({
+        service: {
+          command: {
+            programArguments: [
+              "node",
+              "--github-pat",
+              opaque,
+              `--password-file=${opaque}\n${opaque}`,
+              "--port",
+              "18789",
+            ],
+          },
+        },
+      }),
+    });
+
+    expect(Object.values(entries).join("\n")).not.toContain(opaque);
+    const config = readJsonEntry(entries, "config/sanitized.json");
+    expect(config).toHaveProperty("mcp.servers.search.args", [
+      "-y",
+      "example-mcp",
+      "--api-key",
+      "<redacted>",
+    ]);
+    expect(config).toHaveProperty("mcp.servers.office.args", [
+      "mcp",
+      "serve",
+      "--url",
+      "wss://gateway.example:18789",
+      "--token",
+      "<redacted>",
+    ]);
+    expect(config).toHaveProperty("mcp.servers.inline.args", ["--client-secret=<redacted>"]);
+    expect(config).toHaveProperty("nodeHost.mcp.servers.node.args", [
+      "--github-pat",
+      "<redacted>",
+      "--verbose",
+    ]);
+    expect(config).toHaveProperty("models.providers.local.localService.args", [
+      "--active-key",
+      "<redacted>",
+      "--port",
+      "8080",
+    ]);
+    expect(config).toHaveProperty("browser.extraArgs", ["--password-file", "<redacted>"]);
+    expect(config).toHaveProperty("browser.profiles.work.mcpArgs", [
+      "--access-token",
+      "<redacted>",
+      "--headless",
+    ]);
+    expect(config).toHaveProperty("plugins.entries.example.config.launch", [
+      "--provider-env",
+      "<redacted>",
+      "--region",
+      "west",
+    ]);
+    expect(readJsonEntry(entries, "status/gateway-status.json")).toHaveProperty(
+      "data.service.command.programArguments",
+      ["node", "--github-pat", "<redacted>", "--password-file=<redacted>", "--port", "18789"],
+    );
+    expect(fs.readFileSync(configPath, "utf8")).toBe(original);
+  });
+
   it.each([
     { agents: { defaults: {} }, expected: undefined },
     { agents: { entries: [] }, expected: undefined },
@@ -712,5 +808,57 @@ describe("diagnostic support export", () => {
     const combined = Object.values(entries).join("\n");
     expect(combined).not.toContain(fakeToken);
     expect(combined).toContain("Attach this zip to the bug report");
+  });
+
+  // Windows normalizes trailing whitespace in both directory and file names.
+  it.skipIf(process.platform === "win32")(
+    "preserves a quoted output directory name instead of trimming its whitespace",
+    async () => {
+      const quotedDir = path.join(tempDir, " quoted dir ");
+      fs.mkdirSync(quotedDir);
+      const result = await writeDiagnosticSupportExport({ outputPath: quotedDir });
+
+      // beforeEach freezes the clock at 2026-04-22T12:00:01.000Z.
+      const expectedName = `openclaw-diagnostics-2026-04-22T12-00-01-000Z-${process.pid}.zip`;
+      expect(result.path).toBe(path.join(quotedDir, expectedName));
+      expect(fs.existsSync(path.join(quotedDir, expectedName))).toBe(true);
+      expect(fs.existsSync(path.join(tempDir, " quoted dir"))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves leading and trailing whitespace in an explicit output file path",
+    async () => {
+      const literalPath = path.join(tempDir, "spaced bundle ");
+      const result = await writeDiagnosticSupportExport({ outputPath: literalPath });
+
+      expect(result.path).toBe(literalPath);
+      expect(fs.existsSync(literalPath)).toBe(true);
+      expect(fs.existsSync(path.join(tempDir, "spaced bundle"))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "writes where a symlinked parent's `..` leads, not to the lexical neighbor",
+    async () => {
+      const physical = path.join(tempDir, "physical");
+      fs.mkdirSync(path.join(physical, "nested"), { recursive: true });
+      fs.symlinkSync(path.join(physical, "nested"), path.join(tempDir, "selected"));
+      const result = await writeDiagnosticSupportExport({
+        outputPath: `${tempDir}/selected/../bundle.zip`,
+      });
+
+      expect(result.path).toBe(path.join(fs.realpathSync(physical), "bundle.zip"));
+      expect(fs.existsSync(result.path)).toBe(true);
+      expect(fs.existsSync(path.join(tempDir, "bundle.zip"))).toBe(false);
+    },
+  );
+
+  it("treats a blank output path as omitted and writes to the default support directory", async () => {
+    const result = await writeDiagnosticSupportExport({ outputPath: "   " });
+
+    const expectedName = `openclaw-diagnostics-2026-04-22T12-00-01-000Z-${process.pid}.zip`;
+    expect(result.path).toBe(path.join(tempDir, "logs", "support", expectedName));
+    expect(fs.existsSync(result.path)).toBe(true);
   });
 });

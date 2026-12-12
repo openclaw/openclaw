@@ -34,7 +34,11 @@ import {
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { publishCommittedSessionGoalChange } from "./session-goal-change.js";
 import { fingerprintSessionGoalRequest } from "./session-goal-request.js";
-import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
+import type {
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+  SessionMutationAuthorization,
+} from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 async function handleSessionGoalMutation(
@@ -46,6 +50,7 @@ async function handleSessionGoalMutation(
   let targetRead:
     | Awaited<ReturnType<typeof captureSessionEntryCurrentCheckAsyncInternal>>
     | undefined;
+  let targetReadTransferred = false;
   try {
     const resolvedAuthorization = options.sessionMutationAuthorization
       ? { authorization: options.sessionMutationAuthorization, error: null }
@@ -185,33 +190,39 @@ async function handleSessionGoalMutation(
     if (!actorFacts) {
       assertCurrent();
     }
-    if (request.action === "replace") {
-      const { replaceExecutingSessionGoal } = await import("./sessions-goal-replace.js");
-      await replaceExecutingSessionGoal({
-        options,
-        request,
-        target,
-        source,
-        requestFingerprint: identity.requestFingerprint,
-      });
-      return;
-    }
+    const resumeAuthorization: SessionMutationAuthorization = {
+      retainForRun: authorization.authorization?.retainForRun,
+      assertCurrent: source,
+      assertTargetCurrent: source,
+      takeRelease: () => {
+        const releaseSharing =
+          authorization.authorization?.takeRelease?.() ??
+          authorization.authorization?.retain?.() ??
+          authorization.authorization?.release;
+        // The ACK ends this request; accepted chat keeps both current-source owners.
+        targetReadTransferred = true;
+        return () => {
+          try {
+            targetRead?.release();
+          } finally {
+            releaseSharing?.();
+          }
+        };
+      },
+    };
     if (request.action === "resume") {
       const { handleSessionGoalResumeChat } = await import("./chat-send-handler.js");
+      const message =
+        "Continue pursuing the current goal.\nBefore continuing, call get_goal to read its current objective and constraints.";
       await handleSessionGoalResumeChat(
         {
           ...options,
-          sessionMutationAuthorization: {
-            assertCurrent: source,
-            assertTargetCurrent: source,
-          },
+          sessionMutationAuthorization: resumeAuthorization,
           params: {
             sessionKey: target.canonicalKey,
             agentId: target.agentId,
             sessionId: target.entry.sessionId,
-            message: request.note
-              ? `Continue pursuing the current goal.\nOperator note: ${request.note}`
-              : "Continue pursuing the current goal.",
+            message: request.note ? `${message}\nOperator note: ${request.note}` : message,
             idempotencyKey: request.operationId,
             deliver: false,
           },
@@ -223,11 +234,18 @@ async function handleSessionGoalMutation(
     const operation = (
       request.action === "edit"
         ? { ...identity, action: "edit", objective: request.objective }
-        : {
-            ...identity,
-            action: request.action,
-            ...("note" in request && request.note ? { note: request.note } : {}),
-          }
+        : request.action === "replace"
+          ? {
+              ...identity,
+              action: "replace",
+              objective: request.objective,
+              expectedGoalUpdatedAt: request.expectedGoalUpdatedAt,
+            }
+          : {
+              ...identity,
+              action: request.action,
+              ...("note" in request && request.note ? { note: request.note } : {}),
+            }
     ) satisfies SessionGoalOperation;
     const committed = await runSessionMutation({
       target: captureSessionTarget({
@@ -283,7 +301,9 @@ async function handleSessionGoalMutation(
       );
     }
   } finally {
-    targetRead?.release();
+    if (!targetReadTransferred) {
+      targetRead?.release();
+    }
   }
 }
 

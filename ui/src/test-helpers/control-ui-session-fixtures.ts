@@ -7,6 +7,7 @@ import type {
   SessionVisibility,
   SessionVisibilitySetResult,
 } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
+import type { ModelCatalogEntry } from "../api/types.ts";
 
 export type ControlUiSessionFixture = {
   key: string;
@@ -46,6 +47,7 @@ export function createControlUiSessionRow(
       modelProvider: "openai",
       status: "done",
       totalTokens: 0,
+      workspaceReadDisabledReason: null,
       updatedAt,
     },
     options,
@@ -60,39 +62,12 @@ export function createControlUiSessionRow(
   );
 }
 
-export function createControlUiMockSessionRow(
-  key: string,
-  label: string,
-  updatedAt: number,
-  options?: { model?: string; modelProvider?: string } & Record<string, unknown>,
-) {
-  return createControlUiSessionRow(
-    key,
-    label,
-    updatedAt,
-    Object.assign({ contextTokens: 200_000 }, options, {
-      model: options?.model ?? "gpt-5-mini",
-      modelProvider: options?.modelProvider ?? "openai",
-    }),
-  );
-}
-
-export function createControlUiChatHistoryMessage(
-  role: "assistant" | "user",
-  text: string,
-  timestamp: number,
-) {
-  return {
-    content: [{ text, type: "text" }],
-    role,
-    timestamp,
-  };
-}
-
 export function createControlUiSessionFixtures(
   input: {
     rows: ControlUiSessionFixture[];
     mainKey: string;
+    models?: ModelCatalogEntry[];
+    hasMessages?: (row: Record<string, unknown>) => boolean | undefined;
   },
   isRecord: (value: unknown) => value is Record<string, unknown>,
 ) {
@@ -129,6 +104,7 @@ export function createControlUiSessionFixtures(
     records.set(key, {
       row: {
         sessionId: `session:${key}`,
+        workspaceReadDisabledReason: null,
         ...fixture,
         key,
         archivedAt,
@@ -141,11 +117,11 @@ export function createControlUiSessionFixtures(
     listed.add(key);
   }
   const read = (key: string) => ({ ...record(key).row });
-  // Match Gateway projection clocks so a cached descriptor cannot outrank a fresh list.
-  const sample = <T extends Record<string, unknown>>(row: T, now: number) => ({
-    ...row,
-    snapshotAt: row.snapshotAt ?? now,
-  });
+  // Sample history and projection clocks at read time; explicit row facts override defaults.
+  const sample = <T extends Record<string, unknown>>(row: T, now: number) =>
+    Object.assign({ hasMessages: input.hasMessages?.(row) }, row, {
+      snapshotAt: row.snapshotAt ?? now,
+    });
   const patch = (key: string, fields: Record<string, unknown>) => {
     const value = record(key);
     const next = { ...value.row };
@@ -159,10 +135,9 @@ export function createControlUiSessionFixtures(
         },
       };
     }
-    const changed = new Set<string>();
     const set = (field: string, fieldValue: unknown) => {
       next[field] = fieldValue;
-      changed.add(field);
+      value.changed.add(field);
     };
     for (const field of [
       "model",
@@ -187,7 +162,30 @@ export function createControlUiSessionFixtures(
       }
     }
     if (Object.hasOwn(fields, "model")) {
+      const selectedModel = input.models?.find(
+        (candidate) => fields.model === `${candidate.provider}/${candidate.id}`,
+      );
+      if (selectedModel) {
+        set("model", selectedModel.id);
+        set("modelProvider", selectedModel.provider);
+      }
       set("modelOverrideSource", fields.model == null ? null : "user");
+    }
+    if (fields.agentRuntime !== undefined) {
+      const model = input.models?.find(
+        (candidate) =>
+          `${candidate.provider}/${candidate.id}` === next.model ||
+          (candidate.id === next.model && candidate.provider === next.modelProvider),
+      );
+      const runtime = fields.agentRuntime;
+      const selected = model?.runtimeChoices?.find((choice) => choice.agentRuntime.id === runtime);
+      set("agentRuntimeOverride", runtime ?? undefined);
+      set(
+        "agentRuntime",
+        runtime === null
+          ? (model?.agentRuntime ?? { id: "openclaw", source: "implicit" })
+          : { ...selected?.agentRuntime, id: runtime, source: "session" },
+      );
     }
     if (Object.hasOwn(fields, "unread")) {
       if (fields.unread === true) {
@@ -233,10 +231,12 @@ export function createControlUiSessionFixtures(
     );
     set("updatedAt", latestUpdatedAt + 1);
     value.row = next;
-    for (const field of changed) {
-      value.changed.add(field);
-    }
-    return { ok: true, key: next.key, entry: read(key) };
+    return {
+      ok: true,
+      key: next.key,
+      entry: read(key),
+      resolved: fields.agentRuntime !== undefined ? { agentRuntime: next.agentRuntime } : undefined,
+    };
   };
   type RunStatus = Extract<SessionRunStatus, "running" | "done" | "failed" | "killed">;
   let runEventSequence = 0;
@@ -420,7 +420,14 @@ export function createControlUiSessionFixtures(
     }
     return undefined;
   };
-  const materializeResponse = (params: unknown, response: unknown) => {
+  const materializeResponse = (method: string, params: unknown, response: unknown) => {
+    if (
+      method !== "sessions.create" &&
+      method !== "sessions.catalog.continue" &&
+      method !== "beam.owned.continue"
+    ) {
+      return;
+    }
     if (!isRecord(response)) {
       return;
     }
@@ -539,6 +546,59 @@ export function createControlUiSessionFixtures(
           );
         })
       : projectedSessions;
+    if (
+      spawnedBy &&
+      isRecord(params) &&
+      (params.subagentView === "working" || params.subagentView === "finished")
+    ) {
+      // The mock is serialized into the browser. Its rows supply the work and
+      // descendant flags that the Gateway would obtain from its registry.
+      const matching = childSessions.filter((row) => {
+        if (
+          !isRecord(row) ||
+          (row.classification !== "subagent" &&
+            !(typeof row.key === "string" && row.key.includes(":subagent:")))
+        ) {
+          return false;
+        }
+        const running = row.hasActiveRun === true && (!row.status || row.status === "running");
+        const working =
+          running ||
+          row.status === "queued" ||
+          (row.status === "running" && row.hasActiveRun !== false) ||
+          row.hasActiveSubagentRun === true ||
+          row.subagentRunState === "paused";
+        return (
+          working === (params.subagentView === "working") &&
+          (!options.archiveFiltering ||
+            archivedFilter === "all" ||
+            (row.archived === true) === (archivedFilter === "archived"))
+        );
+      });
+      // Explicit partial-response cases retain their server-owned boundaries.
+      if (
+        response.hasMore === true ||
+        response.nextOffset != null ||
+        Number(response.offset) > 0 ||
+        (response.totalCount != null && response.totalCount !== response.sessions.length)
+      ) {
+        return { ...response, sessions: matching, count: matching.length };
+      }
+      const offset = typeof params.offset === "number" ? params.offset : 0;
+      const limit = typeof params.limit === "number" ? params.limit : matching.length;
+      const sessions = matching.slice(offset, offset + limit);
+      const nextOffset = offset + sessions.length;
+      const hasMore = nextOffset < matching.length;
+      return {
+        ...response,
+        sessions,
+        count: sessions.length,
+        totalCount: matching.length,
+        offset,
+        hasMore,
+        nextOffset: hasMore ? nextOffset : null,
+      };
+    }
     // A complete fixture becomes a complete child window after local projection.
     // Partial pages retain their explicit server-owned pagination metadata.
     const completeChildFixture =
@@ -628,6 +688,13 @@ export function createControlUiSessionFixtures(
     read,
     resolve,
     sessionInfo,
+    requireSessionInfo(this: void, key: string) {
+      const row = sessionInfo(key);
+      if (!row) {
+        throw new Error(`Mock Gateway did not return session ${key}`);
+      }
+      return row;
+    },
     readResponse(
       method: string,
       params: unknown,
@@ -699,6 +766,15 @@ export function createControlUiSessionFixtures(
     list,
     listResponse,
     materializedCount: () => materializedSequence,
+    replaceCanonicalRow(this: void, row: ControlUiSessionFixture) {
+      const value = record(row.key);
+      // Published snapshots and mutation replies share the same canonical row.
+      for (const field of [...Object.keys(value.row), ...Object.keys(row)]) {
+        value.changed.add(field);
+      }
+      value.row = { ...row, key: canonicalKey(row.key) };
+      listed.add(value.row.key);
+    },
     replaceCanonicalList(rows: unknown[]) {
       const replacements: ControlUiSessionFixture[] = [];
       for (const row of rows) {

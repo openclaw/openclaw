@@ -15,12 +15,12 @@ import type {
 } from "../config/types.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { normalizeSpeechProviderId } from "./provider-registry-core.js";
-import type { SpeechProviderConfig } from "./provider-types.js";
 import { withSpeakerSelectionCompat } from "./speaker.js";
 import { normalizeTtsAutoMode } from "./tts-auto-mode.js";
 import {
   isTtsConfigReservedKey,
   readTtsPrefs,
+  readTtsPrefsAsync,
   resolveEffectiveTtsConfig,
   resolveTtsAutoModeFromPrefs,
   resolveTtsPrefsPathValue,
@@ -29,10 +29,11 @@ import {
 } from "./tts-config.js";
 import { DEFAULT_MAX_TEXT_LENGTH } from "./tts-limits.js";
 import type { PreparedTtsPreferences } from "./tts-preferences.js";
+import type { SpeechProviderConfig } from "./tts-runtime-types.js";
 import type { ResolvedTtsConfig, ResolvedTtsModelOverrides } from "./tts-types.js";
 
 export type { ResolvedTtsConfig, ResolvedTtsModelOverrides };
-export { readTtsPrefs, type TtsUserPrefs } from "./tts-config.js";
+export { readTtsPrefs, readTtsPrefsAsync, type TtsUserPrefs } from "./tts-config.js";
 
 export const DEFAULT_TTS_TIMEOUT_MS = 30_000;
 const DEFAULT_TTS_MAX_LENGTH = 1500;
@@ -233,48 +234,55 @@ export function resolveTtsPersonaFromPrefs(
   return personaId ? config.personas[personaId] : undefined;
 }
 
-export type TtsProviderPreference = {
-  provider: TtsProvider;
-  source: "prefs" | "persona" | "config";
-};
-
-export function resolveTtsSettingsSnapshot(params: {
+type TtsSettingsSnapshotParams = {
   cfg: OpenClawConfig;
   preparedTtsPreferences?: PreparedTtsPreferences;
   sessionAuto?: string;
   agentId?: string;
   channelId?: string;
   accountId?: string;
-}) {
-  const config = resolveTtsConfig(params.cfg, {
-    agentId: params.agentId,
-    channelId: params.channelId,
-    accountId: params.accountId,
-  });
+};
+
+export function resolveTtsSettingsSnapshot(params: TtsSettingsSnapshotParams) {
+  const config = resolveTtsConfig(params.cfg, params);
   const prefsPath = resolveTtsPrefsPath(config, params.preparedTtsPreferences);
-  const prefs = readTtsPrefs(prefsPath);
+  return projectTtsSettingsSnapshot(params.sessionAuto, config, prefsPath, readTtsPrefs(prefsPath));
+}
+
+export async function resolveTtsSettingsSnapshotAsync(params: TtsSettingsSnapshotParams) {
+  const config = resolveTtsConfig(params.cfg, params);
+  const prefsPath = await resolveTtsPrefsPathAsync(config, params.preparedTtsPreferences);
+  return projectTtsSettingsSnapshot(
+    params.sessionAuto,
+    config,
+    prefsPath,
+    await readTtsPrefsAsync(prefsPath),
+  );
+}
+
+function projectTtsSettingsSnapshot(
+  sessionAuto: string | undefined,
+  config: ResolvedTtsConfig,
+  prefsPath: string,
+  prefs: TtsUserPrefs,
+) {
   const personaId = resolveTtsPersonaIdFromPrefs(config, prefs);
   const persona = personaId ? config.personas[personaId] : undefined;
-  const prefsProvider = normalizeConfiguredSpeechProviderId(prefs.tts?.provider);
-  const personaProvider = normalizeConfiguredSpeechProviderId(persona?.provider);
-  const configuredProvider = config.providerSource === "config" ? config.provider : undefined;
-  const providerPreference: TtsProviderPreference | undefined = prefsProvider
-    ? { provider: prefsProvider, source: "prefs" }
-    : personaProvider
-      ? { provider: personaProvider, source: "persona" }
-      : configuredProvider
-        ? { provider: configuredProvider, source: "config" }
-        : undefined;
+  // What the user asked for, for status display; which provider runs is decided in
+  // tts-provider-resolution.ts.
+  const preferredProvider =
+    normalizeConfiguredSpeechProviderId(prefs.tts?.provider) ??
+    normalizeConfiguredSpeechProviderId(persona?.provider) ??
+    (config.providerSource === "config" ? config.provider : undefined);
   return {
     autoMode:
-      normalizeTtsAutoMode(params.sessionAuto) ?? resolveTtsAutoModeFromPrefs(prefs) ?? config.auto,
+      normalizeTtsAutoMode(sessionAuto) ?? resolveTtsAutoModeFromPrefs(prefs) ?? config.auto,
     config,
     maxLength: prefs.tts?.maxLength ?? DEFAULT_TTS_MAX_LENGTH,
     ...(persona ? { persona } : {}),
     ...(personaId ? { personaId } : {}),
-    ...(providerPreference
-      ? { preferredProvider: providerPreference.provider, providerPreference }
-      : {}),
+    ...(preferredProvider ? { preferredProvider } : {}),
+    prefs,
     prefsPath,
     summarize: prefs.tts?.summarize ?? DEFAULT_TTS_SUMMARIZE,
   };
@@ -305,15 +313,25 @@ export function buildTtsSystemPromptHint(
         "api.runtime.tts.buildSystemPromptHintAsync (bundled callers can also pass awaited prepareTtsPreferences())",
     });
   }
-  const settings = resolveTtsSettingsSnapshot({
-    cfg,
-    agentId,
-    preparedTtsPreferences: options?.preparedTtsPreferences,
-  });
+  return renderTtsSystemPromptHint(
+    resolveTtsSettingsSnapshot({
+      cfg,
+      agentId,
+      preparedTtsPreferences: options?.preparedTtsPreferences,
+    }),
+    options?.messageToolOnly,
+  );
+}
+
+function renderTtsSystemPromptHint(
+  settings: ReturnType<typeof resolveTtsSettingsSnapshot>,
+  messageToolOnly?: boolean,
+): string | undefined {
   if (settings.autoMode === "off") {
     return undefined;
   }
-  const structured = options?.messageToolOnly === true;
+  const structured = messageToolOnly === true;
+  const overrides = settings.config.modelOverrides.enabled;
   const autoHint =
     settings.autoMode === "inbound"
       ? "Only use TTS when the user's last message includes audio/voice."
@@ -331,10 +349,14 @@ export function buildTtsSystemPromptHint(
     `Keep spoken text ≤${settings.maxLength} chars to avoid auto-summary (summary ${settings.summarize ? "on" : "off"}).`,
     structured
       ? "If workspace context (especially MEMORY.md) tells you not to use TTS or to use a local voice workflow, follow that workspace instruction instead."
-      : "If workspace context (especially MEMORY.md) tells you not to use [[tts:...]] or to use a local/non-tagged voice workflow, follow that workspace instruction instead.",
+      : overrides || settings.autoMode === "tagged"
+        ? "If workspace context (especially MEMORY.md) tells you not to use [[tts:...]] or to use a local/non-tagged voice workflow, follow that workspace instruction instead."
+        : undefined,
     structured
       ? "Use message(action=send) with voiceText and optional voiceProvider/voiceId."
-      : "Use [[tts:...]] and optional [[tts:text]]...[[/tts:text]] to control voice/expressiveness.",
+      : overrides
+        ? "Use [[tts:...]] and optional [[tts:text]]...[[/tts:text]] to control voice/expressiveness."
+        : undefined,
   ]
     .filter(Boolean)
     .join("\n");
@@ -346,11 +368,14 @@ export async function buildTtsSystemPromptHintAsync(
   agentId?: string,
   options?: { messageToolOnly?: boolean; preparedTtsPreferences?: PreparedTtsPreferences },
 ): Promise<string | undefined> {
-  const preparedTtsPreferences = await prepareTtsPreferencesForConfig(
-    resolveTtsConfig(cfg, agentId),
-    options?.preparedTtsPreferences,
+  return renderTtsSystemPromptHint(
+    await resolveTtsSettingsSnapshotAsync({
+      cfg,
+      agentId,
+      preparedTtsPreferences: options?.preparedTtsPreferences,
+    }),
+    options?.messageToolOnly,
   );
-  return buildTtsSystemPromptHint(cfg, agentId, { ...options, preparedTtsPreferences });
 }
 
 export function isTtsEnabled(
@@ -375,7 +400,7 @@ export function listTtsPersonas(config: ResolvedTtsConfig): ResolvedTtsPersona[]
 export async function resolveTtsPersonaList(cfg: OpenClawConfig) {
   const config = resolveTtsConfig(cfg);
   const prefsPath = await resolveTtsPrefsPathAsync(config);
-  const active = getTtsPersona(config, prefsPath);
+  const active = resolveTtsPersonaFromPrefs(config, await readTtsPrefsAsync(prefsPath));
   return {
     active: active?.id ?? null,
     personas: listTtsPersonas(config).map((persona) => ({

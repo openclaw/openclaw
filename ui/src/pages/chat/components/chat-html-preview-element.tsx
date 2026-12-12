@@ -1,10 +1,12 @@
 import type {
   CanvasDocumentViewResult,
   SessionsFilesAssetsResult,
+  SessionsFilesPreviewResult,
 } from "@openclaw/gateway-protocol";
 import { defaultTreeAdapter, html, parse, type DefaultTreeAdapterTypes } from "parse5";
 import { Errored, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
+import { derivedRemoteSandboxOrigin } from "../../../components/board/board-widget-error.tsx";
 import { resolveSandboxHostUrl } from "../../../components/sandbox-host.ts";
 import { registerBoardEnglish } from "../../../i18n/locales/en-board.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
@@ -18,7 +20,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { WidgetSandboxHost, WIDGET_LOAD_TIMEOUT_MS } from "../../../lib/widget-sandbox-host.ts";
-import { prepareHtmlPreviewAssets } from "./chat-html-preview-assets.ts";
+import { inspectHtmlPreviewSource, prepareHtmlPreviewAssets } from "./chat-html-preview-assets.ts";
 import { applyHtmlPreviewEdits, type HtmlPreviewEdit } from "./chat-html-preview-source.ts";
 import { HtmlPreviewLoading } from "./chat-html-preview-view.tsx";
 import type { SessionFileSource } from "./chat-sidebar-content-types.ts";
@@ -92,6 +94,7 @@ type HtmlPreviewProps = {
   html: string;
   sourceIdentity: string;
   sessionFileSource?: SessionFileSource;
+  assetBaseUrl?: string;
   title: string;
   embedSandboxMode: EmbedSandboxMode;
 };
@@ -103,6 +106,8 @@ type PreviewBinding = {
   html: string;
   sourceIdentity: string;
   sessionFileSource?: SessionFileSource;
+  assetBaseUrl?: string;
+  cspMode?: EmbedSandboxMode;
 };
 
 type PreviewView = {
@@ -110,6 +115,8 @@ type PreviewView = {
   binding: PreviewBinding;
   url: string;
   origin: string;
+  preparedCsp?: SessionsFilesPreviewResult;
+  release: () => void;
 };
 
 /** Only transfers document bytes. Ordinary files never receive widget host APIs. */
@@ -133,15 +140,21 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         candidate.generation === getCanvasWidgetFrameConnectionGeneration() &&
         candidate.html === host.html &&
         candidate.sourceIdentity === host.sourceIdentity &&
+        candidate.assetBaseUrl === host.assetBaseUrl &&
+        (candidate.cspMode === undefined || candidate.cspMode === host.embedSandboxMode) &&
         candidate.sessionFileSource?.sessionKey === host.sessionFileSource?.sessionKey &&
         candidate.sessionFileSource?.agentId === host.sessionFileSource?.agentId &&
         candidate.sessionFileSource?.path === host.sessionFileSource?.path &&
         candidate.sessionFileSource?.messageEntryId === host.sessionFileSource?.messageEntryId,
       );
 
+    const sourceFacts = createMemo(() =>
+      inspectHtmlPreviewSource(props.html, props.embedSandboxMode !== "strict"),
+    );
     const sourceInput = createMemo(
       () => {
         const snapshot = gateway?.read().snapshot;
+        const facts = sourceFacts();
         return [
           props.html,
           props.sourceIdentity,
@@ -153,13 +166,16 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           snapshot?.phase === "connected",
           getCanvasWidgetFrameConnectionGeneration(),
           retry(),
+          facts.hasAuthoredCsp ? props.embedSandboxMode : undefined,
+          facts.hasAuthoredCsp && facts.hasRelativeAssets,
+          props.assetBaseUrl,
         ] as const;
       },
       { equals: (previous, next) => previous.every((value, index) => value === next[index]) },
     );
 
-    const ErrorNotice = (notice: { message: string }) => (
-      <div class="chat-html-preview__error" role="alert">
+    const ErrorNotice = (notice: { message: string; hint?: boolean }) => (
+      <div class="chat-html-preview__error" role="alert" style={{ "flex-wrap": "wrap" }}>
         {notice.message}
         <button
           class="btn btn--sm"
@@ -171,21 +187,30 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         >
           {t("common.retry")}
         </button>
+        <Show when={notice.hint}>
+          <details style={{ "flex-basis": "100%" }}>
+            <summary>{t("board.widget.moreInfo")}</summary>
+            <p>{t("board.widget.sandboxUnreachableHint")}</p>
+          </details>
+        </Show>
       </div>
     );
 
     // The keyed branches pass plain identity values and own all transport presentation state.
     const renderFrame = (preview: PreviewView, mode: EmbedSandboxMode) => {
       const [frameError, setFrameError] = createSignal("");
+      const [unreachable, setUnreachable] = createSignal(false);
       const [rendered, setRendered] = createSignal(false);
-      const [omittedAssets, setOmittedAssets] = createSignal(0);
+      const [omittedAssets, setOmittedAssets] = createSignal(preview.preparedCsp?.omitted ?? 0);
       const generation = ++frameGeneration;
       let frame!: HTMLIFrameElement;
       let transport: WidgetSandboxHost | undefined;
+      const source = preview.binding.sessionFileSource;
       const currentFrame = () =>
         isCurrent(preview.binding) && host.embedSandboxMode === mode && sandboxHost === transport;
       const release = () => {
         transport?.dispose();
+        preview.release();
         if (sandboxHost === transport) {
           sandboxHost = undefined;
         }
@@ -202,24 +227,44 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           frame,
           sandboxUrl: preview.url,
           sandboxOrigin: preview.origin,
+          sandboxShellHtml: preview.preparedCsp?.sandboxPath
+            ? undefined
+            : preview.document.sandboxShellHtml,
           documentKey: String(generation),
           allowScripts,
-          loadDocument: async () => {
-            let content = prepareHtmlPreviewLinks(preview.document.html, allowScripts);
-            const source = preview.binding.sessionFileSource;
-            if (source) {
-              const prepared = await prepareHtmlPreviewAssets(content, allowScripts, (refs) => {
-                if (!currentFrame()) {
-                  throw new DOMException("Preview changed", "AbortError");
-                }
-                return preview.binding.client.request<SessionsFilesAssetsResult>(
-                  "sessions.files.assets",
-                  { ...source, refs },
-                );
-              });
-              if (currentFrame()) {
-                setOmittedAssets(prepared.omitted);
+          loadDocument: async (signal) => {
+            const ensureCurrent = () => {
+              if (!currentFrame() || signal.aborted) {
+                throw new DOMException("Preview changed", "AbortError");
               }
+            };
+            ensureCurrent();
+            if (preview.preparedCsp) {
+              return preview.preparedCsp.status === "ready"
+                ? prepareHtmlPreviewLinks(preview.preparedCsp.html, allowScripts)
+                : prepareHtmlPreviewLinks(preview.binding.html, allowScripts);
+            }
+            let content = prepareHtmlPreviewLinks(preview.document.html, allowScripts);
+            const assetBaseUrl = preview.binding.assetBaseUrl;
+            const readAssets = source
+              ? (refs: string[]) =>
+                  preview.binding.client.request<SessionsFilesAssetsResult>(
+                    "sessions.files.assets",
+                    { ...source, refs },
+                  )
+              : assetBaseUrl
+                ? async (refs: string[]) =>
+                    (
+                      await import("./chat-html-preview-gateway-assets.ts")
+                    ).readGatewayDocumentAssets(assetBaseUrl, refs, signal)
+                : undefined;
+            if (readAssets) {
+              const prepared = await prepareHtmlPreviewAssets(content, allowScripts, (refs) => {
+                ensureCurrent();
+                return readAssets(refs);
+              });
+              ensureCurrent();
+              setOmittedAssets(prepared.omitted);
               content = prepared.html;
             }
             return content;
@@ -232,7 +277,15 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
           },
           onError: fail,
           // A failed frame stays terminal until Retry or a mode change.
-          onReadyTimeout: () => fail(new Error(t("board.widget.sandboxUnavailable"))),
+          onReadyTimeout: () => {
+            fail(new Error(t("board.widget.sandboxUnavailable")));
+            setUnreachable(
+              derivedRemoteSandboxOrigin(
+                preview.preparedCsp?.sandboxPath ? preview.preparedCsp : preview.document,
+                preview.origin,
+              ),
+            );
+          },
         });
         sandboxHost = transport;
         const stopMessages = listen(window, "message", (event) => {
@@ -253,24 +306,35 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         };
       });
       return (
-        <Show when={!frameError()} fallback={<ErrorNotice message={frameError()} />}>
+        <Show
+          when={!frameError()}
+          fallback={<ErrorNotice message={frameError()} hint={unreachable()} />}
+        >
+          <Show when={preview.preparedCsp?.status === "unsupported"}>
+            <div class="file-view__save-notice" role="status">
+              {t("chat.detailPanel.cspPreviewUnsupported")}
+            </div>
+          </Show>
           <Show when={omittedAssets()}>
             <div class="file-view__save-notice" role="status">
               {t("chat.detailPanel.assetsUnavailable", { count: String(omittedAssets()) })}
             </div>
           </Show>
-          <Show when={!rendered()}>
-            <HtmlPreviewLoading />
-          </Show>
-          <iframe
-            ref={(element) => (frame = element)}
-            class="chat-html-preview__frame"
-            title={props.title}
-            src={preview.url}
-            sandbox="allow-scripts allow-same-origin allow-forms"
-            referrerpolicy="origin"
-            onError={() => fail(new Error(t("board.widget.sandboxUnavailable")))}
-          />
+          <div class="chat-html-preview__viewport">
+            <Show when={!rendered()}>
+              <HtmlPreviewLoading overlay />
+            </Show>
+            <iframe
+              ref={(element) => (frame = element)}
+              class="chat-html-preview__frame"
+              style={{ visibility: rendered() ? undefined : "hidden" }}
+              title={props.title}
+              src={preview.url}
+              sandbox="allow-scripts allow-same-origin allow-forms"
+              referrerpolicy="origin"
+              onError={() => fail(new Error(t("board.widget.sandboxUnavailable")))}
+            />
+          </div>
         </Show>
       );
     };
@@ -286,12 +350,31 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
         html: input[0],
         sourceIdentity: input[1],
         sessionFileSource: host.sessionFileSource && { ...host.sessionFileSource },
+        assetBaseUrl: input[12],
         generation: input[8],
+        cspMode: input[10],
       };
       const view = createMemo<PreviewView | undefined>(
         async () => {
           binding = current;
+          let previewId: string | undefined;
+          const release = () => {
+            const id = previewId;
+            previewId = undefined;
+            if (id && current.sessionFileSource) {
+              // The original connection/source own this grant, even after replacement.
+              void client
+                .request("sessions.files.preview.release", {
+                  ...current.sessionFileSource,
+                  previewId: id,
+                })
+                .catch(() => {
+                  // Connection teardown and grant expiry retain the server-side fallback.
+                });
+            }
+          };
           onCleanup(() => {
+            release();
             if (binding === current) {
               binding = undefined;
             }
@@ -310,15 +393,40 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
             if (!isCurrent(current)) {
               return undefined;
             }
+            let preparedCsp: SessionsFilesPreviewResult | undefined;
+            if (current.cspMode !== undefined) {
+              preparedCsp = current.sessionFileSource
+                ? await client.request<SessionsFilesPreviewResult>("sessions.files.preview", {
+                    ...current.sessionFileSource,
+                    html: current.html,
+                    allowScripts: current.cspMode !== "strict",
+                  })
+                : { status: input[11] ? "unsupported" : "ready", html: current.html, omitted: 0 };
+              previewId = preparedCsp.previewId;
+              if (!isCurrent(current)) {
+                release();
+                return undefined;
+              }
+            }
             const url = resolveSandboxHostUrl(
-              document.sandboxUrl,
+              preparedCsp?.sandboxPath ?? document.sandboxUrl,
               document.sandboxPort,
-              document.sandboxOrigin,
+              preparedCsp?.sandboxPath ? preparedCsp.sandboxOrigin : document.sandboxOrigin,
               context.gateway.connection.gatewayUrl,
               window.location.origin,
+              undefined,
+              preparedCsp?.sandboxPath,
             );
-            return { document, binding: current, url, origin: new URL(url).origin };
+            return {
+              document,
+              binding: current,
+              url,
+              origin: new URL(url).origin,
+              preparedCsp,
+              release,
+            };
           } catch (reason) {
+            release();
             if (isCurrent(current)) {
               throw reason;
             }
@@ -352,6 +460,7 @@ export const ChatHtmlPreview = defineSolidBridge<HtmlPreviewProps>(
       html: { default: "", attribute: false },
       sourceIdentity: { default: "" },
       sessionFileSource: { default: undefined, attribute: false },
+      assetBaseUrl: { default: undefined, attribute: false },
       title: { default: "" },
       embedSandboxMode: { default: "scripts" },
     },

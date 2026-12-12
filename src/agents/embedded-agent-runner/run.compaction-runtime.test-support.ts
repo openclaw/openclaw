@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { expect, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import {
@@ -17,7 +15,6 @@ import type { PreparedEmbeddedRunInput } from "./run/execution-context.js";
 import { clearEmbeddedSessionPromptStates } from "./session-prompt-state.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
-type RecoveryKind = "overflow" | "timeout";
 type AuthorityLoss = "closed" | "replaced" | "writer-replaced";
 type FixtureOptions = {
   oversized?: boolean;
@@ -53,7 +50,6 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
     await import("../admitted-run-context.js");
   const { getAgentRunLifecycleGeneration } = await import("../../infra/agent-run-registry.js");
   const { recoverEmbeddedRunOverflow } = await import("./run/overflow-context-recovery.js");
-  const { recoverEmbeddedRunTimeout } = await import("./run/timeout-context-recovery.js");
   const { onInternalSessionTranscriptUpdate } = await import("../../sessions/transcript-events.js");
   const { forgetActiveSessionForShutdown } =
     await import("../../gateway/active-sessions-shutdown-tracker.js");
@@ -287,14 +283,13 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
       vi.spyOn(sessionPromptState, "continueFromCurrentTranscript"),
       vi.spyOn(sessionPromptState, "markOwnedTranscriptRetry"),
     ];
-    const armPostCompactionGuard = vi.fn();
     const updates = vi.fn();
     unsubscribe = onInternalSessionTranscriptUpdate((event) => {
       if (event.sessionKey === target.sessionKey) {
         updates(event);
       }
     });
-    const recover = (kind: RecoveryKind, mixedPreflight = false) => {
+    const recover = () => {
       const promptError = makeOverflowError();
       const input: EmbeddedRunCompactionRecoveryInput = {
         runParams,
@@ -304,12 +299,9 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
         contextTokenBudget: options.contextTokenBudget ?? 4_096,
         genericCompactionRecoveryAllowed: true,
         attempt: makeAttemptResult({
-          ...(kind === "timeout" ? { timedOut: true } : { promptError }),
+          promptError,
           sessionIdUsed: sessionId,
           messagesSnapshot: messages,
-          ...(mixedPreflight
-            ? { preflightRecovery: { route: "compact_then_truncate", source: "mid-turn" } }
-            : {}),
         }),
         runtimeAuthPlan: undefined,
         resolvedSessionKey: target.sessionKey,
@@ -337,19 +329,7 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
           target: sessionPromptState.sessionTarget,
         }),
         prepareCompactedTranscriptRetry: sessionPromptState.prepareCompactedTranscriptRetry,
-        armPostCompactionGuard,
       };
-      if (kind === "timeout") {
-        return recoverEmbeddedRunTimeout({
-          ...input,
-          timedOut: true,
-          signalOwnedInterruption: false,
-          timedOutDuringCompaction: false,
-          timedOutDuringToolExecution: false,
-          timedOutByRunBudget: false,
-          lastRunPromptUsage: { input: 3_100, total: 3_100 },
-        });
-      }
       return recoverEmbeddedRunOverflow({
         ...input,
         aborted: false,
@@ -419,7 +399,7 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
       }
     };
     const expectNoContinuation = () => {
-      for (const retry of [...retries, armPostCompactionGuard]) {
+      for (const retry of retries) {
         expect(retry).not.toHaveBeenCalled();
       }
       expect(
@@ -431,6 +411,7 @@ async function createRecoveryFixture(state: OpenClawTestState, options: FixtureO
       ).toEqual([]);
     };
     return {
+      runParams,
       compact,
       maintain,
       target,
@@ -497,25 +478,4 @@ export async function withRecoveryFixture(
       }
     },
   );
-}
-
-export async function waitForCompactionAbort(
-  signal: AbortSignal | undefined,
-  onStarted?: () => void,
-): Promise<never> {
-  if (!signal) {
-    throw new Error("Compaction must receive the real safety-wrapper signal");
-  }
-  if (signal.aborted) {
-    throw toErrorObject(signal.reason, "Compaction aborted");
-  }
-  const pending = createDeferred<never>();
-  const onAbort = () => pending.reject(toErrorObject(signal.reason, "Compaction aborted"));
-  signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    onStarted?.();
-    return await pending.promise;
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
 }

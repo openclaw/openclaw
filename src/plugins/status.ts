@@ -44,10 +44,7 @@ import { buildPluginRuntimeLoadOptions } from "./runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
 import { loadPluginMetadataRegistrySnapshot } from "./runtime/metadata-registry-loader.js";
 import { buildPluginSdkDeprecationNotices } from "./sdk-deprecation-notices.js";
-import {
-  formatPluginCompatibilityNotice,
-  type PluginCompatibilityNotice,
-} from "./status-compatibility.js";
+import type { PluginCompatibilityNotice } from "./status-compatibility.js";
 import { projectPluginInstallHealth } from "./status-snapshot.js";
 import type { PluginHookName, PluginLogger } from "./types.js";
 
@@ -569,7 +566,7 @@ function buildPluginInspectRecord(
     bundleCapabilities: plugin.bundleCapabilities ?? [],
     diagnostics,
     policy: {
-      allowPromptInjection: policyEntry?.hooks?.allowPromptInjection,
+      allowPromptInjection: policyEntry?.hooks?.allowPromptModification,
       allowConversationAccess: policyEntry?.hooks?.allowConversationAccess,
       hookTimeoutMs: policyEntry?.hooks?.timeoutMs,
       hookTimeouts: policyEntry?.hooks?.timeouts ? { ...policyEntry.hooks.timeouts } : undefined,
@@ -608,10 +605,6 @@ export function buildAllPluginInspectReports(params: PluginInspectParams): Plugi
       gatewayMethodDescriptors: gatewayMethodDescriptors.get(plugin.id) ?? [],
     }),
   );
-}
-
-export function buildPluginCompatibilityWarnings(params: PluginInspectParams): string[] {
-  return buildPluginCompatibilityNotices(params).map(formatPluginCompatibilityNotice);
 }
 
 export function buildPluginCompatibilityNotices(

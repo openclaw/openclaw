@@ -2,7 +2,10 @@ import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classif
 import { inspectBase64 } from "@openclaw/media-core/base64";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { mimeTypeFromFilePath, normalizeMimeType } from "@openclaw/media-core/mime";
-import { readImageMetadataFromHeader } from "./image-ops.js";
+import {
+  readImageMetadataFromHeader,
+  readImageMetadataFromPrefix,
+} from "./image-header-metadata.js";
 import { sniffMimeFromBase64 } from "./sniff-mime-from-base64.js";
 
 export const ATTACHMENT_OFFLOAD_THRESHOLD_BYTES = 2_000_000;
@@ -24,6 +27,35 @@ export type PreparedAttachment = {
 
 export function isGenericContainerMime(mime?: string): boolean {
   return mime === "application/zip" || mime === "application/octet-stream";
+}
+
+function readAttachmentImageMetadata(base64: string) {
+  // Fixed headers are selected from bytes, never MIME hints.
+  if (base64.startsWith("iVBORw0KGgoAAAAN")) {
+    return readImageMetadataFromHeader(Buffer.from(base64.slice(0, 32), "base64"));
+  }
+  if (base64.startsWith("R0lGODdh") || base64.startsWith("R0lGODlh")) {
+    return readImageMetadataFromHeader(Buffer.from(base64.slice(0, 16), "base64"));
+  }
+  const head = Buffer.from(base64.slice(0, 40), "base64");
+  if (head.toString("ascii", 0, 4) === "RIFF" && head.toString("ascii", 8, 12) === "WEBP") {
+    return readImageMetadataFromHeader(head);
+  }
+  if (head[0] === 0xff && head[1] === 0xd8) {
+    for (let bytes = 4096; bytes <= 256 * 1024; bytes *= 4) {
+      const chars = Math.ceil(bytes / 3) * 4;
+      const prefix = Buffer.from(base64.slice(0, chars), "base64");
+      if (chars >= base64.length) {
+        return readImageMetadataFromHeader(prefix);
+      }
+      const metadata = readImageMetadataFromPrefix(prefix);
+      if (metadata) {
+        return metadata;
+      }
+    }
+  }
+  // Preserve permissive parsing of malformed or unusually long headers and other formats.
+  return readImageMetadataFromHeader(Buffer.from(base64, "base64"));
 }
 
 export async function prepareAttachment(input: AttachmentInput): Promise<PreparedAttachment> {
@@ -61,11 +93,11 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
       mime = `${mime}; charset=${classification.charset}`;
     }
   }
-  // The existing attachment worker owns large base64 decodes and header scans.
-  // Preserve displayed axes (including EXIF rotation) without decoding pixels.
   const dimensions =
     mime.startsWith("image/") && facts.decodedBytes <= MAX_IMAGE_BYTES
-      ? readImageMetadataFromHeader(buffer ?? Buffer.from(input.base64, "base64"))
+      ? buffer
+        ? readImageMetadataFromHeader(buffer)
+        : readAttachmentImageMetadata(input.base64)
       : null;
   return { sizeBytes: facts.decodedBytes, mime, buffer, ...dimensions };
 }

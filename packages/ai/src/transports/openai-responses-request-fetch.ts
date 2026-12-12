@@ -1,7 +1,23 @@
 import type { Model } from "@openclaw/llm-core";
-import { buildGuardedModelFetch } from "./host-policy.js";
-import { createBoundedOpenAIResponsesCompactionFetch } from "./openai-responses-compaction-window.js";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import type { AiTransportHost } from "../host.js";
+import { buildGuardedModelFetch, buildManagedModelFetch } from "./host-policy.js";
 import type { ResponsesRequestLifecycle } from "./openai-responses-request-lifecycle.js";
+
+export function formatResponsesJsonSseData(data: string): string {
+  const snapshot = safeParseJsonRecord(data);
+  // The SDK throws on a top-level error before the Responses parser can see completed output.
+  return snapshot?.object === "response" &&
+    snapshot.type === undefined &&
+    snapshot.status === "failed" &&
+    snapshot.error
+    ? `{"type":"response.failed","response":${data}}`
+    : data;
+}
+
+export function buildManagedResponsesFetch(model: Model, host: AiTransportHost) {
+  return buildManagedModelFetch(model, host, { formatJsonSseData: formatResponsesJsonSseData });
+}
 
 function withDefaultResponsesStreamEncoding(
   fetch: typeof globalThis.fetch,
@@ -24,28 +40,19 @@ function withDefaultResponsesStreamEncoding(
 export function createResponsesRequestFetch(
   model: Model,
   options: {
-    compact: boolean;
     stream?: boolean;
     lifecycle?: ResponsesRequestLifecycle;
     onSseComment?: () => void;
   },
-): typeof globalThis.fetch | undefined {
+): typeof globalThis.fetch {
   const lifecycle = options.lifecycle;
-  if (lifecycle && options.compact) {
-    throw new Error(
-      "Provider review continuation cannot replace its reviewed input with compaction",
-    );
-  }
-  let fetchOverride = options.compact
-    ? createBoundedOpenAIResponsesCompactionFetch(buildGuardedModelFetch(model))
-    : options.stream
-      ? withDefaultResponsesStreamEncoding(
-          buildGuardedModelFetch(model, undefined, { onSseComment: options.onSseComment }),
-        )
-      : undefined;
+  const fetch = buildGuardedModelFetch(model, undefined, {
+    formatJsonSseData: formatResponsesJsonSseData,
+    onSseComment: options.stream ? options.onSseComment : undefined,
+  });
+  const dispatchFetch = options.stream ? withDefaultResponsesStreamEncoding(fetch) : fetch;
   if (lifecycle) {
-    const dispatchFetch = fetchOverride ?? buildGuardedModelFetch(model);
-    fetchOverride = async (input, init) => {
+    return async (input, init) => {
       const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       await lifecycle.beforeDispatch(signal ?? undefined);
       signal?.throwIfAborted();
@@ -53,5 +60,5 @@ export function createResponsesRequestFetch(
       return dispatchFetch(input, init);
     };
   }
-  return fetchOverride;
+  return dispatchFetch;
 }

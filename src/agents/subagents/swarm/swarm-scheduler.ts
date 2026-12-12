@@ -89,6 +89,7 @@ const runLocations = new Map<
   | { lane: SwarmGroupLane; state: "active"; item?: QueuedSwarmRun }
   | { lane: SwarmGroupLane; state: "queued"; item: QueuedSwarmRun }
 >();
+let reservationRevision = 0;
 
 function publishCapacityChange(item: QueuedSwarmRun) {
   if (!item.owner) {
@@ -97,7 +98,7 @@ function publishCapacityChange(item: QueuedSwarmRun) {
   const waiting = isSwarmRunWaitingForCapacity(item.runId, item.owner);
   if (waiting !== (item.reportedCapacityWait === true)) {
     item.reportedCapacityWait = waiting;
-    notifyGatewayWorkMetricsChanged();
+    notifyGatewayWorkMetricsChanged({ runId: item.runId });
     item.onCapacityChange?.();
   }
 }
@@ -285,10 +286,16 @@ export function bindSwarmRunReservation(
   const item = runLocations.get(runId)?.item;
   if (item && item.owner === undefined) {
     item.owner = owner;
+    reservationRevision++;
     item.onCapacityChange = onCapacityChange;
-    notifyGatewayWorkMetricsChanged();
+    notifyGatewayWorkMetricsChanged({ runId });
     publishCapacityChange(item);
   }
+}
+
+/** Retire derived ownership facts only when reservation ownership changes. */
+export function readSwarmReservationRevision(): number {
+  return reservationRevision;
 }
 
 /** Includes held/preactivation work and the launch awaiting Gateway acceptance. */
@@ -338,20 +345,6 @@ export function activateSwarmRun(
   pumpLane(lane);
 }
 
-export function enqueueSwarmRun(
-  params: SwarmLaunch & {
-    groupId: string;
-    runId: string;
-    maxConcurrent: number;
-    activeRunIds: readonly string[];
-  },
-): void {
-  if (!reserveSwarmRun(params)) {
-    throw new Error(`swarm scheduler run already exists: ${params.runId}`);
-  }
-  activateSwarmRun(params);
-}
-
 export function releaseSwarmRun(runId: string): boolean {
   const location = runLocations.get(runId);
   if (!location || location.state !== "active") {
@@ -360,7 +353,10 @@ export function releaseSwarmRun(runId: string): boolean {
   const previouslyFull = location.lane.active.size >= location.lane.limit;
   location.lane.active.delete(runId);
   runLocations.delete(runId);
-  notifyGatewayWorkMetricsChanged();
+  if (location.item?.owner !== undefined) {
+    reservationRevision++;
+  }
+  notifyGatewayWorkMetricsChanged({ runId });
   publishLaneCapacityChange(location.lane, previouslyFull);
   pumpLane(location.lane);
   deleteLaneIfIdle(location.lane);
@@ -375,7 +371,10 @@ function removeQueuedSwarmRun(runId: string): boolean {
   const index = location.lane.queue.indexOf(location.item);
   location.lane.queue.splice(index, 1);
   runLocations.delete(runId);
-  notifyGatewayWorkMetricsChanged();
+  if (location.item.owner !== undefined) {
+    reservationRevision++;
+  }
+  notifyGatewayWorkMetricsChanged({ runId });
   void finalizeRemovedRun(location.item);
   publishCapacityChange(location.item);
   pumpLane(location.lane);
@@ -479,24 +478,5 @@ export function holdQueuedSwarmRun(runId: string) {
         (await item.removal) && !item.pendingLaunch && item.removalReason === "cancelled",
       );
     },
-  };
-}
-
-const testing = {
-  reset() {
-    for (const location of runLocations.values()) {
-      location.item?.removeAbortListener?.();
-    }
-    lanes.clear();
-    runLocations.clear();
-    notifyGatewayWorkMetricsChanged();
-    pendingRemovals.clear();
-    pendingLaunches.clear();
-  },
-};
-
-if (process.env.VITEST || process.env.NODE_ENV === "test") {
-  (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.swarmSchedulerTestApi")] = {
-    testing,
   };
 }

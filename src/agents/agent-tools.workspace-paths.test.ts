@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import "./test-helpers/fast-coding-tools.js";
 import "./test-helpers/fast-openclaw-tools.js";
+import { prepareSkillReadIndex } from "../skills/runtime/skill-read-index.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { wrapToolWorkspaceRootGuardWithOptions } from "./agent-tools.read.js";
@@ -236,6 +237,80 @@ it("rejects symlink escapes inside resolved skill roots", async () => {
 
   await rejectRead(readTool, linkPath, /symlink|sandbox|outside|escape/i);
 });
+
+it.runIf(process.platform !== "win32")(
+  "reuses the same skill read roots on a second coding-tool assembly",
+  async () => {
+    const workspaceSkill = path.join(workspaceDir, "skills/project");
+    const agentRoot =
+      process.platform === "darwin" ? tempDirs.make("openclaw-skill-root-", "/var/tmp") : rootDir;
+    const agentSkill = path.join(agentRoot, ".agents/skills/local");
+    const pluginSkill = path.join(rootDir, "plugin/skills/bundled");
+    const remoteSkill = path.join(rootDir, "remote/skills/other");
+    const pluginAlias = path.join(rootDir, "plugin-alias");
+    for (const root of [workspaceSkill, agentSkill, pluginSkill, remoteSkill]) {
+      await putFile(path.join(root, "guide.txt"), path.basename(root));
+    }
+    await fs.symlink(pluginSkill, pluginAlias);
+    const outside = path.join(outsideDir, "private.txt");
+    await fs.writeFile(outside, "outside");
+    await fs.symlink(outside, path.join(pluginSkill, "escape.txt"));
+
+    const skillSources = [
+      ["workspace", workspaceSkill, "workspace"],
+      ["agent", agentSkill, "agents-project"],
+      ["plugin", pluginAlias, "plugin"],
+      ["remote", remoteSkill, "workspace"],
+    ] as const;
+    const resolvedSkills = skillSources.map(([name, baseDir, source]) => {
+      const skill = createCanonicalFixtureSkill({
+        name,
+        description: name,
+        baseDir,
+        filePath: path.join(baseDir, "SKILL.md"),
+        source,
+      });
+      if (name === "remote") {
+        skill.fileHost = "workspace";
+      }
+      return skill;
+    });
+    const snapshot = { skills: [], prompt: "", resolvedSkills };
+    prepareSkillReadIndex(snapshot);
+    const assemble = () => workspaceTools(workspaceDir, { skillsSnapshot: snapshot }).readTool;
+    const first = assemble();
+    const second = (() => {
+      using resolve = vi.spyOn(path, "resolve");
+      const read = assemble();
+      expect(
+        resolve.mock.calls.filter(
+          ([root, ...rest]) =>
+            root !== undefined &&
+            rest.length === 0 &&
+            [workspaceSkill, agentSkill, pluginAlias].includes(root),
+        ),
+      ).toEqual([]);
+      return read;
+    })();
+
+    const canonicalAgentSkill = await fs.realpath(agentSkill);
+    for (const read of [first, second]) {
+      for (const [file, expected] of [
+        [path.join(workspaceSkill, "guide.txt"), "project"],
+        [path.join(agentSkill, "guide.txt"), "local"],
+        [path.join(canonicalAgentSkill, "guide.txt"), "local"],
+        [path.join(pluginAlias, "guide.txt"), "bundled"],
+        [path.join(pluginSkill, "guide.txt"), "bundled"],
+      ] as const) {
+        expect(await readText(read, file, file)).toContain(expected);
+      }
+      await rejectRead(read, path.join(remoteSkill, "guide.txt"));
+      await rejectRead(read, outside);
+      await rejectRead(read, path.join(pluginAlias, "escape.txt"), /symlink|outside|escape/i);
+    }
+  },
+);
+
 it("guards file URLs before registered legacy bridge reads", async () => {
   await withUnsafeMountedSandboxHarness(async ({ sandboxRoot, agentRoot, sandbox }) => {
     // Older external bridges omit descriptors but may expose additional roots.

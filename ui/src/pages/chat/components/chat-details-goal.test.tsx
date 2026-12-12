@@ -120,6 +120,17 @@ it("retains the objective while hidden and keeps recovery available after the go
   }
 });
 
+it("offers review instead of retry when a saved goal request is invalid", () => {
+  const onCheck = vi.fn(async () => true);
+  const view = createGoalView({ recovery: { pending: false, retired: "invalid", onCheck } });
+  expect(view.getByRole("status").textContent).toContain(
+    "Couldn’t restore the saved goal request. Review the current goal before a new edit.",
+  );
+  expect(view.queryByRole("button", { name: "Check outcome" })).toBeNull();
+  view.getByRole("button", { name: "Review current goal" }).click();
+  expect(onCheck).toHaveBeenCalledOnce();
+});
+
 it.each(["session", "goal", "presentation", "retry"] as const)(
   "retains a rejected goal edit through %s",
   async (changed) => {
@@ -159,7 +170,7 @@ it.each(["session", "goal", "presentation", "retry"] as const)(
     const callbackFailure = changed === "retry";
     submissionError = callbackFailure
       ? "Goal save failed"
-      : "Goal update is invalid. Check the objective and try again.";
+      : "Couldn’t update the goal. Check the objective and try again.";
     if (callbackFailure) {
       pending.reject(new Error(submissionError));
     } else {

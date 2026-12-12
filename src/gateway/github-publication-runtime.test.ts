@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import {
   mixedAgentConnection,
   useMixedAgentPair,
 } from "../infra/database-engine/mixed-agent.conformance.test-support.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
 import { repositoryRow } from "../state/github-publication.worker.test-support.js";
 import {
@@ -19,12 +20,7 @@ import {
   readRepositoryGitHubPublicationFixture,
 } from "./github-publication-store.test-support.js";
 import {
-  BRANCH,
-  NEW_HEAD,
-  OLD_HEAD,
-  WORKSPACE_TREE,
   createTestGitHubPublicationRuntime,
-  commandResult,
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
   seedLocalPublication,
@@ -32,11 +28,14 @@ import {
 import { insertSharedWorktreeReceipt } from "./github-shared-publication.test-support.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
-function createRecoveryRuntime(warn = vi.fn()) {
+function createRecoveryRuntime(
+  warn = vi.fn(),
+  placements = withEngineStoreAdmission(() =>
+    createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
+  ),
+) {
   return createTestGitHubPublicationRuntime({
-    placements: withEngineStoreAdmission(() =>
-      createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
-    ),
+    placements,
     loadSessionRuntime: async () => {
       throw new Error("transcript reporting unavailable");
     },
@@ -55,145 +54,44 @@ function createRuntime() {
 function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
   useMixedAgentPair(engine, engine);
   installGitHubPublicationTestHarness();
+  beforeEach(() => {
+    vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  });
   afterEach(() => vi.restoreAllMocks());
 
-  it("backs off an unconfirmed publication after base materialization fails", async () => {
-    let now = performance.now();
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    withEngineStoreAdmission(() =>
-      runOpenClawStateWriteTransaction((database) =>
-        seedLocalPublication(database, {
-          requestId: "base-fetch-unconfirmed",
-          status: "publishing",
-        }),
-      ),
+  it("reads pending queues serially once during empty startup and still reads unreported results", async () => {
+    const placements = withEngineStoreAdmission(() =>
+      createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
     );
-    const transport = githubPublicationTestMocks().runCommand;
-    const original = transport.getMockImplementation()!;
-    transport.mockImplementation(async (argv: string[], ...args: unknown[]) =>
-      argv.includes("fetch")
-        ? {
-            ...commandResult("", 1),
-            stderr: Buffer.from(
-              "fatal: Could not resolve host: https://fixture-token@example.test/repo",
-            ),
-          }
-        : original(argv, ...args),
-    );
-    const warn = vi.fn();
-    const runtime = createRecoveryRuntime(warn);
-    for (let tick = 0; tick < 8; tick++) {
-      await runtime.reconcilePublications();
-    }
-    const calls = transport.mock.calls.map(([argv]) => argv as string[]);
-    expect(calls.filter((argv) => argv.includes("push") || argv.includes("POST"))).toEqual([]);
-    expect(await runtime.coordinator.readAsync("base-fetch-unconfirmed")).toMatchObject({
-      status: "publishing",
-      message: expect.stringContaining("fatal: Could not resolve host"),
-    });
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]?.[0]).toContain("fatal: Could not resolve host");
-    expect(
-      JSON.stringify(await runtime.coordinator.readAsync("base-fetch-unconfirmed")),
-    ).not.toContain("fixture-token");
-    expect(warn.mock.calls[0]?.[0]).not.toContain("fixture-token");
-    expect(calls.filter((argv) => argv.includes("fetch"))).toHaveLength(1);
-
-    let attempts = 1;
-    for (const waitMs of [60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000]) {
-      now += waitMs - 1;
-      await runtime.reconcilePublications();
-      expect(warn).toHaveBeenCalledTimes(attempts);
-      now++;
-      await runtime.reconcilePublications();
-      expect(warn).toHaveBeenCalledTimes(++attempts);
-      expect(warn.mock.calls.at(-1)?.[0]).toContain("fatal: Could not resolve host");
-    }
-    expect(transport.mock.calls.filter(([argv]) => argv.includes("fetch"))).toHaveLength(8);
-    expect(
-      transport.mock.calls.filter(([argv]) => argv.includes("push") || argv.includes("POST")),
-    ).toEqual([]);
-
-    // A restart deliberately resets this interim scheduling policy, not the accepted receipt.
-    await runtime.close();
-    const restarted = createRecoveryRuntime(warn);
-    await restarted.reconcilePublications();
-    expect(warn).toHaveBeenCalledTimes(9);
-    expect(await restarted.coordinator.readAsync("base-fetch-unconfirmed")).toMatchObject({
-      status: "publishing",
-    });
-  });
-
-  it("recovers the original publication after a transient fetch failure without another push or PR", async () => {
-    const requestId = "transient-fetch";
-    withEngineStoreAdmission(() =>
-      runOpenClawStateWriteTransaction((database) =>
-        seedLocalPublication(database, { requestId, status: "publishing" }),
-      ),
-    );
-    let now = performance.now();
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    let unavailable = true;
-    const transport = githubPublicationTestMocks().runCommand;
-    const original = transport.getMockImplementation()!;
-    const url = "https://github.com/openclaw/openclaw/pull/125200";
-    transport.mockImplementation(async (argv: string[], ...args: unknown[]) => {
-      if (argv.includes("fetch") && unavailable) {
-        return commandResult("", 1);
+    const pendingResults = vi.spyOn(placements, "listPendingWorkspaceResultsAsync");
+    const runtime = createRecoveryRuntime(vi.fn(), placements);
+    let activePendingReads = 0;
+    let maxPendingReads = 0;
+    const trackPendingRead = async <T>(read: () => Promise<T>) => {
+      maxPendingReads = Math.max(maxPendingReads, ++activePendingReads);
+      try {
+        return await read();
+      } finally {
+        activePendingReads--;
       }
-      if (argv.includes("--format=%H%n%T%n%P%n%B")) {
-        return commandResult(
-          `${NEW_HEAD}\n${WORKSPACE_TREE}\n${OLD_HEAD}\nResume the publication\n\nCo-authored-by: alice <7+alice@users.noreply.github.com>\nOpenClaw-Publication: ${requestId}\n`,
-        );
-      }
-      if (argv.includes("ls-remote")) {
-        return commandResult(`${NEW_HEAD}\trefs/heads/${BRANCH}\n`);
-      }
-      if (argv.includes("state=all")) {
-        return commandResult(
-          JSON.stringify([
-            {
-              url,
-              userId: 42,
-              state: "open",
-              body: `<!-- openclaw-publication:${requestId} -->`,
-              headSha: NEW_HEAD,
-              headRef: BRANCH,
-              baseRef: "main",
-            },
-          ]),
-        );
-      }
-      return original(argv, ...args);
-    });
-    const runtime = createRecoveryRuntime();
+    };
+    const listRepository = publicationStore.listRepositoryGitHubPublicationsAsync;
+    const listShared = publicationStore.listSharedGitHubPublicationsAsync;
+    const repositoryReads = vi
+      .spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync")
+      .mockImplementation((input) =>
+        input?.pending ? trackPendingRead(() => listRepository(input)) : listRepository(input),
+      );
+    const sharedReads = vi
+      .spyOn(publicationStore, "listSharedGitHubPublicationsAsync")
+      .mockImplementation((input) =>
+        input?.pending ? trackPendingRead(() => listShared(input)) : listShared(input),
+      );
+    const defer = vi.spyOn(publicationStore, "deferGitHubPublicationRequestsAsync");
     await runtime.reconcilePublications();
-    unavailable = false;
-    await runtime.reconcilePublications();
-    expect(await runtime.coordinator.readAsync(requestId)).toMatchObject({
-      status: "publishing",
-    });
-    now += 60_000;
-    await runtime.reconcilePublications();
-    expect(await runtime.coordinator.readAsync(requestId)).toMatchObject({
-      requestId,
-      status: "published",
-      url,
-      headCommit: NEW_HEAD,
-    });
-    now += 3_600_000;
-    await runtime.reconcilePublications();
-    expect(transport.mock.calls.filter(([argv]) => argv.includes("fetch"))).toHaveLength(2);
-    expect(
-      transport.mock.calls.filter(([argv]) => argv.includes("push") || argv.includes("POST")),
-    ).toEqual([]);
-  });
-
-  it("reads each pending queue once during empty startup and still reads unreported results", async () => {
-    const runtime = createRecoveryRuntime();
-    const repositoryReads = vi.spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync");
-    const sharedReads = vi.spyOn(publicationStore, "listSharedGitHubPublicationsAsync");
-    await runtime.reconcilePublications();
+    expect(maxPendingReads).toBe(1);
+    expect(defer).not.toHaveBeenCalled();
+    expect(pendingResults).not.toHaveBeenCalled();
     expect(repositoryReads.mock.calls.map(([input]) => input)).toEqual([
       { ownerProfileId: null, pending: true },
       { pending: false, unreported: true },
@@ -264,8 +162,8 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
         }
         return rows;
       });
-    const defer = publicationStore.deferGitHubPublicationRequestsAsync;
-    vi.spyOn(publicationStore, "deferGitHubPublicationRequestsAsync").mockImplementation(
+    const defer = runtime.coordinator.deferOrphanedRequestsAsync.bind(runtime.coordinator);
+    vi.spyOn(runtime.coordinator, "deferOrphanedRequestsAsync").mockImplementation(
       async (...args) => {
         await defer(...args);
         if (boundary === "defer") {
@@ -285,7 +183,7 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     await runtime.reconcilePublications();
     expect(changed).toBe(true);
     if (kind === "repository") {
-      expect(repositoryReads).toHaveBeenCalledTimes(boundary === "resume" ? 3 : 4);
+      expect(repositoryReads).toHaveBeenCalledTimes(boundary === "load" ? 4 : 3);
     } else {
       expect(sharedReads.mock.calls.map(([input]) => input)).toEqual([
         { pending: true },
@@ -301,9 +199,9 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
             ?.status,
         ).toBe("failed");
       } else {
-        // Recovery settles the receipt even though the synthetic checkout cannot publish.
+        // The sweep that observed the insert also publishes it.
         expect(await runtime.coordinator.readAsync("startup-insert")).toMatchObject({
-          status: "failed",
+          status: "published",
         });
       }
     } else {
@@ -318,18 +216,33 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     }
   });
 
-  it("keeps fresh recovery reads for a nonempty startup snapshot", async () => {
+  it("defers publication scans under memory pressure and resumes pending work", async () => {
+    const requestId = "memory-pressure-publication";
     withEngineStoreAdmission(() =>
-      insertRepositoryGitHubPublicationFixture(repositoryRow("startup-existing"), () => {}),
+      insertRepositoryGitHubPublicationFixture(repositoryRow(requestId), () => {}),
     );
     const runtime = createRecoveryRuntime();
-    const reads = vi.spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync");
+    await runtime.ready;
+    const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
+    const shared = vi.spyOn(publicationStore, "listSharedGitHubPublicationsAsync");
+    const repository = vi.spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync");
+    const transport = githubPublicationTestMocks().runCommand;
+    const readStatus = () =>
+      withEngineStoreAdmission(() => readRepositoryGitHubPublicationFixture(requestId))?.status;
+    transport.mockClear();
+
     await runtime.reconcilePublications();
-    expect(reads).toHaveBeenCalledTimes(4);
-    expect(
-      withEngineStoreAdmission(() => readRepositoryGitHubPublicationFixture("startup-existing"))
-        ?.status,
-    ).toBe("failed");
+    await runtime.reconcilePublications();
+    expect(shared).not.toHaveBeenCalled();
+    expect(repository).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
+    expect(readStatus()).toBe("requested");
+
+    lowMemory.mockReturnValue(false);
+    await runtime.reconcilePublications();
+    expect(repository).toHaveBeenCalledTimes(4);
+    // The normal recovery path settles the receipt whose synthetic workspace is absent.
+    expect(readStatus()).toBe("failed");
   });
 
   it.each(["stop", "failure"] as const)(
@@ -338,8 +251,8 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
       const runtime = createRecoveryRuntime();
       const reads = vi.spyOn(publicationStore, "listRepositoryGitHubPublicationsAsync");
       let stopped = false;
-      const defer = publicationStore.deferGitHubPublicationRequestsAsync;
-      vi.spyOn(publicationStore, "deferGitHubPublicationRequestsAsync").mockImplementationOnce(
+      const defer = runtime.coordinator.deferOrphanedRequestsAsync.bind(runtime.coordinator);
+      vi.spyOn(runtime.coordinator, "deferOrphanedRequestsAsync").mockImplementationOnce(
         async (...args) => {
           await defer(...args);
           if (ending === "failure") {

@@ -2,6 +2,7 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import {
   findChangedDatabasePaths,
+  readDatabasePathIdentity,
   inspectDatabasePathIdentitySync,
   readDatabasePathIdentitySync,
   type DatabasePathIdentity,
@@ -43,7 +44,9 @@ export type OpenClawStateDatabaseReadAdmission = {
   /** Stable across first creation and aliases; coordinates work but grants no authority. */
   readonly coordinationKey: string;
   readonly identity: DatabasePathIdentity;
+  readonly createdIdentity?: DatabasePathIdentity;
   captureIntegrity?: () => OpenClawStateIntegrityAdmission;
+  isCurrent: () => boolean;
   assertCurrent: () => void;
 };
 export type OpenClawStateIntegrityAdmission = {
@@ -65,6 +68,7 @@ export type OpenClawStateDatabaseAsyncResource = {
 type IdentityRecord = {
   readonly coordinationKey: string;
   identity: DatabasePathIdentity;
+  createdIdentity?: DatabasePathIdentity;
   paths: Set<string>;
   generation: { integrity: OpenClawStateIntegrityAdmission };
   admissions: Map<string, OpenClawStateDatabaseReadAdmission>;
@@ -121,6 +125,7 @@ export function createOpenClawDatabaseMaintenanceScope(
     ownsSchemaMaintenance:
       options?.schemaMaintenance === true || parent?.ownsSchemaMaintenance === true,
     sqliteIntegrityCheck: options?.sqliteIntegrityCheck ?? parent?.sqliteIntegrityCheck,
+    assertAdmissionLifecycle,
     assertOwnerCurrent(access) {
       assertOpen();
       if (checkingOwner) {
@@ -482,6 +487,18 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
       }
     }
   };
+  const retireReplacedRecord = (record: IdentityRecord) => {
+    const failed = attempts.get(record);
+    if (failed) {
+      // The replaced file still has unretired native custody. Its path stays
+      // bound to that record, so reads there wait for the close retry.
+      failed.superseded = true;
+      failed.seal ??= seal(record);
+    } else {
+      invalidate(record);
+    }
+    forget(record);
+  };
   // Keep closure creation off capture's warm branch: V8 otherwise allocates its
   // captured environment even when returning an already retained admission.
   const captureRecord = (
@@ -493,11 +510,18 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
       return previous;
     }
     const generation = record.generation;
+    // Invalidation clears admissions when it replaces the generation.
+    const isRetained = () =>
+      records.get(record.identity.key) === record &&
+      record.admissions.get(databasePath) === admission;
     const admission: OpenClawStateDatabaseReadAdmission = Object.freeze({
       databasePath,
       coordinationKey: record.coordinationKey,
       get identity() {
         return record.identity;
+      },
+      get createdIdentity() {
+        return record.createdIdentity;
       },
       captureIntegrity() {
         admission.assertCurrent();
@@ -515,13 +539,10 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
         }
         return generation.integrity;
       },
+      isCurrent: () => !isSealed(record) && isRetained(),
       assertCurrent() {
         assertOpen(record);
-        if (
-          records.get(record.identity.key) !== record ||
-          record.generation !== generation ||
-          record.admissions.get(databasePath) !== admission
-        ) {
+        if (!isRetained()) {
           throw new StateDatabaseReadAdmissionInvalidatedError(
             "OpenClaw state database read admission changed",
           );
@@ -547,6 +568,7 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
     publish(
       pathname: string,
       preparedIdentity?: DatabasePathIdentity,
+      createdIdentity?: DatabasePathIdentity,
     ): {
       identity: DatabasePathIdentity;
       admission: OpenClawStateDatabaseReadAdmission;
@@ -565,27 +587,32 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
           publishCreatedIdentity(previous, identity);
           record = previous;
         } else {
-          const failed = attempts.get(previous);
-          if (failed) {
-            // The replaced file still has unretired native custody. Its path stays
-            // bound to that record, so reads there wait for the close retry.
-            failed.superseded = true;
-            failed.seal ??= seal(previous);
-          } else {
-            invalidate(previous);
-          }
-          forget(previous);
+          retireReplacedRecord(previous);
         }
       }
       if (!record) {
         record = resolve(resolvedPath, identity);
       }
+      if (createdIdentity) {
+        record.createdIdentity = createdIdentity;
+      }
       bindPath(record, resolvedPath);
       // A retained actor's opening path cannot restore an alias retired by relocation.
-      bindPath(record, record.identity.canonicalPath);
+      // Native publication has just observed its own canonical alias.
+      bindPath(record, preparedIdentity ? record.identity.canonicalPath : identity.canonicalPath);
       // Private native binding may publish while reads are sealed. Retain its
       // generation now; every later worker use still checks the seal and lifetime.
       return { identity, admission: captureRecord(record, resolvedPath) };
+    },
+    async retireChangedAdmission(admission: OpenClawStateDatabaseReadAdmission): Promise<void> {
+      admission.assertCurrent();
+      const record = records.get(admission.identity.key);
+      const observed = await readDatabasePathIdentity(admission.databasePath);
+      admission.assertCurrent();
+      if (record && record.identity.key !== observed.key) {
+        // Failed opening retires only its predecessor; later admission qualifies the successor.
+        retireReplacedRecord(record);
+      }
     },
     invalidate(pathname?: string): void {
       if (pathname === undefined) {
@@ -606,7 +633,11 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
         resources.delete(resource);
       };
     },
-    capture(this: void, pathname: string): OpenClawStateDatabaseReadAdmission {
+    capture(
+      this: void,
+      pathname: string,
+      preparedIdentity?: DatabasePathIdentity,
+    ): OpenClawStateDatabaseReadAdmission {
       const cached = recordsByPath.get(pathname);
       const retained = cached?.admissions.get(pathname);
       if (cached && retained && cached.identity.key.startsWith("file:")) {
@@ -614,7 +645,7 @@ export function createOpenClawStateDatabaseAsyncLifecycle() {
         return retained;
       }
       const databasePath = resolveDatabasePath({ path: pathname });
-      const record = resolve(databasePath);
+      const record = resolve(databasePath, preparedIdentity);
       assertOpen(record);
       return captureRecord(record, databasePath);
     },

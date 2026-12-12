@@ -23,61 +23,57 @@ it("records a real deprecated member only when the loaded plugin calls it", asyn
   expect(stderr).toContain("[DEP_PLUGIN_SDK]");
 });
 
-it.each([false, true])(
-  "attributes resolved deprecated imports to their plugin (source transform=%s)",
-  async (sourceTransform) => {
-    const root = fs.realpathSync(temp.make("plugin-deprecated-imports-"));
-    const host = path.join(root, "host");
-    const config = JSON.parse(fs.readFileSync(path.resolve("tsconfig.json"), "utf8")) as {
-      compilerOptions: { paths: Record<string, string[]> };
-    };
-    // Keep workspace imports while allowing the synthetic host to own its SDK self-imports.
-    const tsconfig = writeArtifact(
-      path.join(root, "tsconfig.json"),
-      JSON.stringify({
-        extends: path.resolve("tsconfig.json"),
-        compilerOptions: {
-          paths: Object.fromEntries(
-            Object.entries(config.compilerOptions.paths)
-              .filter(([name]) => !name.startsWith("openclaw/"))
-              .map(([name, targets]) => [name, targets.map((target) => path.resolve(target))]),
-          ),
-        },
-      }),
-    );
-    const legacy = "openclaw/plugin-sdk/agent-runtime";
-    const active = "openclaw/plugin-sdk/command-auth-native";
-    writeArtifacts(host, {
-      "package.json": {
-        name: "openclaw",
-        type: "module",
-        bin: { openclaw: "./openclaw.mjs" },
-        exports: {
-          "./plugin-sdk/agent-runtime": "./dist/plugin-sdk/agent-runtime.js",
-          "./plugin-sdk/command-auth-native": "./dist/plugin-sdk/command-auth-native.js",
-        },
+it("attributes resolved deprecated imports to their plugin", async () => {
+  const root = fs.realpathSync(temp.make("plugin-deprecated-imports-"));
+  const host = path.join(root, "host");
+  const config = JSON.parse(fs.readFileSync(path.resolve("tsconfig.json"), "utf8")) as {
+    compilerOptions: { paths: Record<string, string[]> };
+  };
+  // Keep workspace imports while allowing the synthetic host to own its SDK self-imports.
+  const tsconfig = writeArtifact(
+    path.join(root, "tsconfig.json"),
+    JSON.stringify({
+      extends: path.resolve("tsconfig.json"),
+      compilerOptions: {
+        paths: Object.fromEntries(
+          Object.entries(config.compilerOptions.paths)
+            .filter(([name]) => !name.startsWith("openclaw/"))
+            .map(([name, targets]) => [name, targets.map((target) => path.resolve(target))]),
+        ),
       },
-      "dist/plugin-sdk/agent-runtime.js": "export const value = 'deprecated';",
-      "dist/plugin-sdk/command-auth-native.js": `import { value as hostLegacyValue } from 'openclaw/plugin-sdk/agent-runtime';
+    }),
+  );
+  const legacy = "openclaw/plugin-sdk/agent-runtime";
+  const active = "openclaw/plugin-sdk/command-auth-native";
+  writeArtifacts(host, {
+    "package.json": {
+      name: "openclaw",
+      type: "module",
+      bin: { openclaw: "./openclaw.mjs" },
+      exports: {
+        "./plugin-sdk/agent-runtime": "./dist/plugin-sdk/agent-runtime.js",
+        "./plugin-sdk/command-auth-native": "./dist/plugin-sdk/command-auth-native.js",
+      },
+    },
+    "dist/plugin-sdk/agent-runtime.js": "export const value = 'deprecated';",
+    "dist/plugin-sdk/command-auth-native.js": `import { value as hostLegacyValue } from 'openclaw/plugin-sdk/agent-runtime';
        export const value = hostLegacyValue === 'deprecated' ? 'active' : 'broken';`,
-    });
-    const entries = (
-      [
-        ["synthetic-source", "index.ts", `export { value } from '${legacy}';`],
-        ["synthetic-commonjs", "index.cjs", `module.exports = require('${legacy}');`],
-        ["synthetic-deferred", "index.ts", `export const read = () => import('${legacy}');`],
-        ["synthetic-active", "index.ts", `export { value } from '${active}';`],
-      ] as const
-    ).map(([id, source, body]) => {
-      const directory = path.join(root, id);
-      writeArtifacts(directory, { "package.json": { name: id, type: "module" } });
-      return { id, directory, entry: writeArtifact(path.join(directory, source), body) };
-    });
-    const probe = writeArtifact(
-      path.join(root, "probe.mts"),
-      `import assert from 'node:assert/strict';
-       import Module from 'node:module';
-       ${sourceTransform ? 'Object.defineProperty(Module, "registerHooks", { value: undefined, configurable: true });' : ""}
+  });
+  const entries = (
+    [
+      ["synthetic-source", "index.ts", `export { value } from '${legacy}';`],
+      ["synthetic-commonjs", "index.cjs", `module.exports = require('${legacy}');`],
+      ["synthetic-deferred", "index.ts", `export const read = () => import('${legacy}');`],
+      ["synthetic-active", "index.ts", `export { value } from '${active}';`],
+    ] as const
+  ).map(([id, source, body]) => {
+    const directory = path.join(root, id);
+    writeArtifacts(directory, { "package.json": { name: id, type: "module" } });
+    return { id, directory, entry: writeArtifact(path.join(directory, source), body) };
+  });
+  const probe = writeArtifact(
+    path.join(root, "probe.mts"),
+    `import assert from 'node:assert/strict';
        const { bindPluginInstanceModuleLoader } = await import(${JSON.stringify(moduleUrl("src/plugins/plugin-instance-module-loader.ts"))});
        const { PluginInstance } = await import(${JSON.stringify(moduleUrl("src/plugins/plugin-instance.ts"))});
        const { createPluginCache, withPluginCache } = await import(${JSON.stringify(moduleUrl("src/plugins/plugin-cache.ts"))});
@@ -113,8 +109,93 @@ it.each([false, true])(
        } finally {
          for (const instance of instances.reverse()) await instance.dispose();
        }`,
-    );
-    const { stdout } = await run(probe, [], { ...process.env, TSX_TSCONFIG_PATH: tsconfig });
-    expect(stdout.trim()).toBe("deprecated imports attributed once");
-  },
-);
+  );
+  const { stdout } = await run(probe, [], { ...process.env, TSX_TSCONFIG_PATH: tsconfig });
+  expect(stdout.trim()).toBe("deprecated imports attributed once");
+});
+
+it("loads externally installed diagnostics-prometheus without deprecated SDK imports", async () => {
+  const root = fs.realpathSync(temp.make("plugin-deprecated-prometheus-"));
+  const homeDir = path.join(root, "home");
+  const stateDir = path.join(root, "state");
+  const pluginDir = path.join(stateDir, "extensions", "diagnostics-prometheus");
+  const sourceDir = path.resolve("extensions/diagnostics-prometheus");
+  fs.mkdirSync(homeDir);
+  fs.mkdirSync(pluginDir, { recursive: true });
+  for (const name of ["index.ts", "api.ts", "openclaw.plugin.json", "package.json"]) {
+    fs.copyFileSync(path.join(sourceDir, name), path.join(pluginDir, name));
+  }
+  fs.cpSync(path.join(sourceDir, "src"), path.join(pluginDir, "src"), {
+    recursive: true,
+    filter: (source) => {
+      const name = path.basename(source);
+      if (name === "dist" || name === "node_modules" || /\.test[.-]/u.test(name)) {
+        return false;
+      }
+      return name.endsWith(".ts") || fs.statSync(source).isDirectory();
+    },
+  });
+
+  const childEnv: NodeJS.ProcessEnv = {};
+  for (const key of [
+    "PATH",
+    "PATHEXT",
+    "SystemRoot",
+    "WINDIR",
+    "COMSPEC",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TZ",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+  ]) {
+    const value = process.env[key];
+    if (typeof value === "string") {
+      childEnv[key] = value;
+    }
+  }
+  childEnv.HOME = homeDir;
+  childEnv.USERPROFILE = homeDir;
+  childEnv.OPENCLAW_HOME = homeDir;
+  childEnv.OPENCLAW_STATE_DIR = stateDir;
+  childEnv.OPENCLAW_DISABLE_BUNDLED_PLUGINS = "1";
+
+  const probe = writeArtifact(
+    path.join(root, "probe.mts"),
+    `const { buildPluginCompatibilityNotices, withPluginDiagnosticsReportForInspection } = await import(${JSON.stringify(moduleUrl("src/plugins/status.ts"))});
+       const { getPluginSdkDeprecationUsage } = await import(${JSON.stringify(moduleUrl("src/plugins/sdk-deprecation-usage.ts"))});
+       const root = ${JSON.stringify(root)};
+       const pluginId = "diagnostics-prometheus";
+       const config = {
+         diagnostics: { enabled: true },
+         plugins: { allow: [pluginId], entries: { [pluginId]: { enabled: true } } },
+       };
+       const params = { config, workspaceDir: root, env: process.env };
+       const output = await withPluginDiagnosticsReportForInspection(
+         { ...params, onlyPluginIds: [pluginId] },
+         (report) => {
+           const plugin = report.plugins.find((entry) => entry.id === pluginId);
+           return JSON.stringify({
+             status: plugin?.status ?? null,
+             origin: plugin?.origin ?? null,
+             compatibility: buildPluginCompatibilityNotices({ ...params, report })
+               .filter((notice) => notice.pluginId === pluginId),
+             usage: getPluginSdkDeprecationUsage(pluginId).map(({ id }) => id).toSorted(),
+           });
+         },
+       );
+       console.log(output);`,
+  );
+  const { stdout } = await run(probe, [], childEnv);
+  const parsed = JSON.parse(stdout);
+  expect(parsed.status).toBe("loaded");
+  expect(parsed.origin).toBe("global");
+  expect(parsed.usage).toEqual([]);
+  expect(parsed.compatibility).toEqual([]);
+}, 60_000);

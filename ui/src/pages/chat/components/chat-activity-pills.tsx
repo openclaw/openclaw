@@ -4,25 +4,26 @@ import type {
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequestSnapshot,
 } from "../../../../../src/gateway/control-ui-contract.js";
+import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { observeScrollState } from "../../../components/scroll-state-observer.ts";
 import { progressCardPresentation } from "../../../components/session-progress-card.ts";
 import { BrandIcon, Icon, type IconName } from "../../../components/solid/icon.tsx";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
-import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerGitHubEnglish } from "../../../i18n/locales/en-github.ts";
-import { fnv1aUtf16 } from "../../../lib/fnv1a.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { hasVisibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
-import { chatPullRequestId } from "./chat-pull-requests.ts";
+import { chatPullRequestId, publicationPullRequestTarget } from "./chat-pull-requests.ts";
 import "./chat-activity-pills.css";
 
-registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 registerEnglishCatalog(registerChatGoalsEnglish);
 registerEnglishCatalog(registerGitHubEnglish);
@@ -139,54 +140,85 @@ function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView 
 }
 
 function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): PillView {
+  const { pane, card } = input;
+  const session = pane.selectedSession;
+  const runtime = projectProgressCardRuntime(session, pane, card.updatedAt, pane.connected);
   const view = progressCardPresentation(
-    input.card,
-    input.sessionStatus,
-    input.startedAt,
-    input.endedAt,
+    card,
+    session?.status,
+    session?.startedAt,
+    session?.endedAt,
     input.hasActiveRun,
+    runtime,
   );
-  let badge: Badge;
+  let status: Badge;
   if (input.refresh === "pending") {
-    badge = { icon: "spinner", tone: "normal", label: t("chat.activityPills.progress.updating") };
+    status = { icon: "spinner", tone: "normal", label: t("chat.activityPills.progress.updating") };
   } else if (input.refresh === "failed" || input.refresh === "timeout") {
-    badge = {
+    status = {
       icon: "alertTriangle",
       tone: "warn",
       label: t("chat.activityPills.progress.updateUnavailable"),
     };
+  } else if (runtime.connected === false || runtime.known === false) {
+    status = {
+      icon: "alertTriangle",
+      tone: "warn",
+      label: t(
+        runtime.connected === false
+          ? "sessionProgressCard.runtime.offline"
+          : "sessionProgressCard.runtime.unknown",
+      ),
+    };
+  } else if (runtime.children?.failed) {
+    status = {
+      icon: "x",
+      tone: "danger",
+      label: t("sessionProgressCard.runtime.failed", {
+        count: String(runtime.children.failed),
+      }),
+    };
   } else if (!view.counts) {
     return { label: t("sessionProgressCard.composerTitle"), icon: "listChecks" };
   } else if (view.hasCurrentRunActivity) {
-    badge = { icon: "spinner", tone: "normal", label: t("common.running") };
+    status = { icon: "spinner", tone: "normal", label: t("common.running") };
   } else if (view.complete) {
-    badge = { icon: "check", tone: "ok", label: t("common.completed") };
+    status = { icon: "check", tone: "ok", label: t("common.completed") };
   } else if (view.effectiveSessionStatus === "timeout") {
-    badge = {
+    status = {
       icon: "alertTriangle",
       tone: "warn",
       label: t("chat.activityPills.progress.timedOut"),
     };
   } else if (view.terminalOutcome === "failed") {
-    badge = { icon: "x", tone: "danger", label: t("chat.activityPills.progress.failed") };
+    status = { icon: "x", tone: "danger", label: t("chat.activityPills.progress.failed") };
   } else if (view.terminalOutcome === "stopped") {
-    badge = { icon: "filledStop", tone: "danger", label: t("chat.activityPills.progress.stopped") };
+    status = {
+      icon: "filledStop",
+      tone: "danger",
+      label: t("chat.activityPills.progress.stopped"),
+    };
   } else if (view.presentedCurrentStatus === "paused") {
-    badge = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
+    status = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
   } else {
-    badge = { icon: "clock", tone: "warn", label: t("chat.activityPills.pending") };
+    status = { icon: "clock", tone: "warn", label: t("chat.activityPills.pending") };
   }
   if (!view.counts) {
     return {
       label: t("sessionProgressCard.composerTitle"),
-      icon: "listChecks",
-      badge,
+      icon: status.icon,
+      tone: status.tone,
+      description: t("chat.activityPills.withBadge", {
+        label: t("sessionProgressCard.composerTitle"),
+        badge: status.label,
+      }),
       attention: input.refresh === "failed" || input.refresh === "timeout",
     };
   }
   return {
     label: view.stepLabel,
-    icon: "listChecks",
+    icon: status.icon,
+    tone: status.tone,
     count: t("chat.activityPills.progress.count", {
       completed: String(view.counts.completed),
       total: String(view.counts.total),
@@ -195,9 +227,8 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
       step: view.stepLabel,
       completed: String(view.counts.completed),
       total: String(view.counts.total),
-      status: badge.label,
+      status: status.label,
     }),
-    badge,
     attention:
       input.refresh === "failed" ||
       input.refresh === "timeout" ||
@@ -296,8 +327,12 @@ function publicationView(view: GitHubPublicationView): PillView {
     };
   }
   if (view.result?.status === "published") {
+    // Bridges the receipt until the PR snapshot lists it and the PR pill takes over.
+    const target = publicationPullRequestTarget(view);
     return {
-      label: t("chat.activityPills.publication.published"),
+      label: target
+        ? t("chat.activityPills.pullRequest.number", { number: String(target.number) })
+        : t("chat.activityPills.publication.published"),
       icon: "gitPullRequest",
       badge: {
         icon: "check",
@@ -420,16 +455,8 @@ function ActivityPill(props: {
       >
         {leading()}
       </Show>
-      <span
-        ref={labelRef}
-        class={["activity-pill__label", { "activity-pill__label--shine": props.view.shine }]}
-      >
+      <span ref={labelRef} class={["activity-pill__label", { "text-shimmer": props.view.shine }]}>
         {props.view.label}
-        <Show when={props.view.shine}>
-          <span class="activity-pill__shimmer" aria-hidden="true">
-            {props.view.label}
-          </span>
-        </Show>
       </span>
       <Show when={props.view.count}>
         {(count) => <span class="activity-pill__count">{count()}</span>}

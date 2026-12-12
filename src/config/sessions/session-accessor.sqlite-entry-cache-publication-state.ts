@@ -10,6 +10,7 @@ import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db
 import {
   readSessionEntryCreationIdentity,
   projectSessionSharingEntry,
+  sessionSharingEntriesEqual,
   type CreatedSessionEntryReceipt,
   type CreationRecord,
   type PendingSessionEntryPublication,
@@ -49,6 +50,13 @@ const unknownSharingAuthorities = resolveGlobalSet<string>(
   Symbol.for("openclaw.unknownSessionSharingAuthorities"),
   "close-and-restart",
 );
+
+export class SessionSharingAuthorityUnknownError extends Error {
+  constructor() {
+    super("Session sharing authority is unknown until the Gateway restarts");
+    this.name = "SessionSharingAuthorityUnknownError";
+  }
+}
 
 /** ID selection cannot pass a worker commit whose identity facts are not yet published. */
 export function isSessionIdSelectionPublished(params: {
@@ -100,18 +108,23 @@ export function stageSessionSharingPublication(
   database: SessionEntryCacheDatabase,
   sessionKey: string,
   change?: Extract<SessionRowFacts, { kind: "member" | "owner" }>,
+  entry?: SessionSharingEntry,
 ) {
   const reads = [...(retainedSharingReads(database, sessionKey) ?? [])];
   const token = {};
   const release = () => {
     for (const read of reads) {
       read.pending.delete(token);
+      read.pendingEntries?.delete(token);
       read.predicate?.pending.delete(token);
     }
   };
   try {
     for (const read of reads) {
       read.pending.add(token);
+      if (entry) {
+        (read.pendingEntries ??= new Map()).set(token, entry);
+      }
       const predicate = read.predicate;
       const postimage =
         predicate && change && projectSessionEntryPredicateChange(predicate, change);
@@ -259,19 +272,34 @@ export function publishRetainedSessionEntryChange(
   known: boolean,
   metadataEntry?: SessionEntry,
   fullEntry?: SessionEntry,
+  membership?: ReadonlySet<string>,
+  memberAccess?: CommittedSessionSharingFacts["memberAccess"],
 ): void {
   recordCommittedSessionEntryPublication(database, sessionKey);
   for (const read of retainedSharingReads(database, sessionKey) ?? []) {
     publishRetainedSessionEntryPredicate(read, metadataEntry, known, { fullEntry });
     recordAcquiringSessionEntry(read.acquisition, entry, previousIdentity);
+    if (read.acquisition && membership) {
+      // A complete actor postimage supersedes older deltas and an in-flight read's membership.
+      read.acquisition.membershipPostimage = membership;
+      read.acquisition.memberAccessPostimage = memberAccess;
+      read.acquisition.memberAccess = {};
+      read.acquisition.membership.clear();
+    }
     publishRetainedSessionGeneration(read, entry, known);
     const previous = read.facts;
+    read.lastPublishedEntry = entry;
     read.facts =
       entry &&
       previous?.entry &&
-      previous.entry.sessionId === entry.sessionId &&
-      (read.followLifecycle || previous.entry.lifecycleRevision === entry.lifecycleRevision)
-        ? { entry, membership: previous.membership }
+      ((previous.entry.sessionId === entry.sessionId &&
+        (read.followLifecycle || previous.entry.lifecycleRevision === entry.lifecycleRevision)) ||
+        (read.followTranscript && previous.entry.lifecycleRevision === entry.lifecycleRevision))
+        ? {
+            entry,
+            membership: membership ?? previous.membership,
+            memberAccess: membership ? memberAccess : previous.memberAccess,
+          }
         : undefined;
   }
 }
@@ -283,12 +311,14 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
   const initial = "acquiring" in params ? undefined : params;
   const read: PreparedSessionSharingRead = {
     followLifecycle: params.followLifecycle,
+    followTranscript: params.followTranscript,
     predicate: params.predicate,
     pending: new Set(),
     facts: initial && {
       entry: initial.entry,
       placeholder: initial.placeholder,
       membership: initial.membership,
+      memberAccess: initial.memberAccess,
     },
     generation: initial?.generation,
     acquisition: initial ? undefined : { invalidated: false, membership: new Map() },
@@ -297,13 +327,22 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
   reads.add(read);
   preparedSharingReads.set(key, reads);
   let active = true;
-  const pending = () =>
+  let lastReadFacts = read.facts;
+  const pending = (scope: "sharing" | "session-access") =>
     read.pending.size > 0 ||
     [...(pendingSessionEntryPublications.get(key) ?? [])].some(
       (publication) =>
         !publication.settled &&
         ((!publication.superseded.has(sessionKey) &&
-          !publication.sharingUnchanged.has(sessionKey)) ||
+          !publication.sharingUnchanged.has(sessionKey) &&
+          !(
+            scope === "session-access" &&
+            sessionSharingEntriesEqual(
+              read.facts?.entry,
+              publication.entryPostimages?.get(sessionKey),
+              scope,
+            )
+          )) ||
           publication.membershipInvalidated.has(sessionKey)),
     );
   // Unchanged identity and settings remain usable during unrelated metadata writes.
@@ -386,10 +425,14 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
     },
     initialize: (snapshot: CommittedSessionSharingFacts) => {
       const acquisition = read.acquisition;
-      if (!active || !acquisition || unknownSharingAuthorities.has(key)) {
+      if (unknownSharingAuthorities.has(key)) {
+        throw new SessionSharingAuthorityUnknownError();
+      }
+      if (!active || !acquisition) {
         throw new Error("Session sharing acquisition is no longer current");
       }
       read.facts = reconcileSessionSharingAcquisition(acquisition, snapshot);
+      lastReadFacts = read.facts;
       read.acquisition = undefined;
       return read.facts;
     },
@@ -399,13 +442,55 @@ export function retainPreparedSessionSharingFacts(params: SessionSharingRetentio
     readGeneration: () => (active && !generationPending() ? read.generation?.current : undefined),
     readGenerationSettings: () =>
       active && !generationPending(true) ? read.generation?.current : undefined,
-    readCurrent: () => (pending() || unknownSharingAuthorities.has(key) ? undefined : read.facts),
+    readCurrent: (scope: "sharing" | "session-access" = "sharing") => {
+      const current = pending(scope) || unknownSharingAuthorities.has(key) ? undefined : read.facts;
+      if (current) {
+        lastReadFacts = current;
+      }
+      return current;
+    },
+    describeUnavailable: (scope: "sharing" | "session-access") => {
+      const publications = [...(pendingSessionEntryPublications.get(key) ?? [])].filter(
+        (publication) => !publication.settled && !publication.superseded.has(sessionKey),
+      );
+      const postimages = [
+        ...(read.pendingEntries?.values() ?? []),
+        ...publications.flatMap(
+          (publication) => publication.entryPostimages?.get(sessionKey) ?? [],
+        ),
+      ];
+      const postimage = postimages.find(
+        (entry) => !sessionSharingEntriesEqual(lastReadFacts?.entry, entry, scope),
+      );
+      return {
+        publicationState: pending(scope) ? ("pending" as const) : ("committed" as const),
+        before: {
+          ...lastReadFacts?.entry,
+          retainedFacts: true,
+          pendingMembership: false,
+          pendingLocalPublication: false,
+          unknownAuthority: false,
+        },
+        after: {
+          ...(postimage ?? read.facts?.entry ?? read.lastPublishedEntry),
+          retainedFacts: read.facts !== undefined,
+          pendingMembership: publications.some((publication) =>
+            publication.membershipInvalidated.has(sessionKey),
+          ),
+          pendingLocalPublication: read.pending.size > 0,
+          unknownAuthority: unknownSharingAuthorities.has(key),
+        },
+      };
+    },
     release: () => {
       if (!active) {
         return;
       }
       active = false;
       read.facts = undefined;
+      lastReadFacts = undefined;
+      read.lastPublishedEntry = undefined;
+      read.pendingEntries?.clear();
       read.acquisition = undefined;
       read.predicate = undefined;
       if (read.generation) {

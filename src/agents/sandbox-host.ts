@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
+import { WIDGET_SIZE_CONFIRMATION_HTML } from "../canvas/wrap.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { KEYBOARD_SHORTCUT_MATCHER_SOURCE } from "../shared/keyboard-shortcuts.generated.js";
 import { COMMAND_PALETTE_SHORTCUTS } from "../shared/keyboard-shortcuts.js";
@@ -287,7 +288,7 @@ export function decodeSandboxHostCsp(value: string | null): SandboxHostCsp | und
 }
 
 /** Trusted outer document. Untrusted content is written only into its inner iframe. */
-function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
+export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   const blockDescendantFrames = csp?.blockDescendantFrames === true;
   // Runtime insertion reaches existing saved widgets without changing their
   // approved bytes. Capture listeners consume private host state before stored
@@ -295,7 +296,8 @@ function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   const serializedDocumentGuard = JSON.stringify(
     buildSandboxDocumentGuardHtml(blockDescendantFrames) +
       buildSandboxShortcutBridgeHtml() +
-      buildSandboxWidgetScrollBridgeHtml(),
+      buildSandboxWidgetScrollBridgeHtml() +
+      WIDGET_SIZE_CONFIRMATION_HTML,
   ).replaceAll("<", "\\u003c");
   return `<!doctype html>
 <meta charset="utf-8" />
@@ -306,7 +308,7 @@ function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   if (initialTheme === "light" || initialTheme === "dark") document.documentElement.style.colorScheme = initialTheme;
 </script>
 <title>MCP App sandbox</title>
-<style>html,body{height:100%;margin:0;background:transparent}iframe{display:block;width:100%;height:100%;border:0;background:transparent}</style>
+<style>html,body{height:100%;margin:0;background:transparent}iframe{display:block;width:100%;height:100%;border:0;background:transparent}@media (width:0px){iframe{width:var(--widget-slot-width,100%)}}</style>
 <body>
 <script>
 (() => {
@@ -330,6 +332,7 @@ function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
     return frame;
   };
   let inner = createInner();
+  let slotObserver;
   document.body.appendChild(inner);
   const widgetPortsOffered = new Set();
   const blockDescendantFrames = ${blockDescendantFrames};
@@ -360,19 +363,53 @@ function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
           // Replace the browsing context so a superseded document cannot race
           // the new wrapper's first private bridge-port offer.
           const nextInner = createInner(params.allowScripts !== false);
-          nextInner.addEventListener("load", () => {
-            if (inner !== nextInner || typeof params.renderId !== "string") return;
-            window.parent.postMessage({
-              jsonrpc: "2.0",
-              method: "ui/notifications/sandbox-resource-loaded",
-              params: { renderId: params.renderId },
-            }, hostOrigin);
-          }, { once: true });
+          const navigate = () => {
+            nextInner.addEventListener("load", () => {
+              if (inner !== nextInner || typeof params.renderId !== "string") return;
+              window.parent.postMessage({
+                jsonrpc: "2.0",
+                method: "ui/notifications/sandbox-resource-loaded",
+                params: { renderId: params.renderId },
+              }, hostOrigin);
+            }, { once: true });
+            nextInner.srcdoc = guardedHtml;
+          };
+          slotObserver?.disconnect();
+          slotObserver = undefined;
           widgetPortsOffered.clear();
-          nextInner.srcdoc = guardedHtml;
+          const fitToSlot = Number.isFinite(params.slotWidth) && params.slotWidth >= 0;
+          if (fitToSlot && params.slotWidth > 0) nextInner.style.setProperty("--widget-slot-width", params.slotWidth + "px");
+          if (!fitToSlot) navigate();
           inner.replaceWith(nextInner);
           inner = nextInner;
+          if (fitToSlot) {
+            // The host width is only a fallback for a zero viewport. Flush the
+            // new frame's layout so its first script sees the real slot width.
+            if (nextInner.clientWidth > 0) {
+              navigate();
+            } else {
+              slotObserver = new ResizeObserver(([entry], observer) => {
+                if (inner !== nextInner || !entry || entry.contentRect.width <= 0) return;
+                observer.disconnect();
+                slotObserver = undefined;
+                navigate();
+              });
+              slotObserver.observe(nextInner);
+            }
+          }
         }
+        return;
+      }
+      if (event.data?.method === "ui/notifications/sandbox-activation-query") {
+        // Transient activation reaches this frame only from input inside its own
+        // widget (activation propagates to ancestors), so the host can bind a
+        // widget request to a gesture in that widget. The widget cannot forge
+        // the answer: this proxy never relays its sandbox- notifications.
+        window.parent.postMessage({
+          jsonrpc: "2.0",
+          method: "ui/notifications/sandbox-activation",
+          params: { id: event.data.params?.id, active: navigator.userActivation?.isActive === true },
+        }, hostOrigin);
         return;
       }
       if (typeof event.data?.method === "string" && event.data.method.startsWith("ui/notifications/sandbox-")) return;

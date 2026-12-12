@@ -243,6 +243,58 @@ describe("Code Mode worker lifecycle", () => {
     });
   });
 
+  it("caps pending requests when a guest method value re-enters the host callback", async () => {
+    const { wasmModule: wasm } = await modules;
+    let snapshot: Snapshot;
+    {
+      using vm = await QuickJS.create({ wasm, memoryLimit: config.memoryLimitBytes });
+      vm.newFunction("__openclawHostRequest", (_method, _args, id) =>
+        vm.newString(id.toString()),
+      ).consume((handle) => vm.global.setProp("__openclawHostRequest", handle));
+      for (const name of ["__openclawHostCancelRequest", "__openclawHostTakeBridgeReply"]) {
+        vm.newFunction(name, () => vm.undefined).consume((handle) =>
+          vm.global.setProp(name, handle),
+        );
+      }
+      vm.hostToHandle(config.maxPendingToolCalls).consume((handle) =>
+        vm.global.setProp("__openclawMaxPendingToolCalls", handle),
+      );
+      // The controller hides this callback; the alias stands in for a guest that reached it.
+      // On resume the worker binds the restored function to its real request handler.
+      vm.evalCode("globalThis.hostRequest = __openclawHostRequest;").dispose();
+      vm.evalCode(CODE_MODE_CONTROLLER_SOURCE, "openclaw-code-mode:controller.js").dispose();
+      vm.evalCode(
+        `globalThis.__openclawResult = (async () => {
+          await yield_control();
+          let sent = 0;
+          const send = () => {
+            const id = "bridge:yield:" + (++sent + 1);
+            hostRequest({ toString() { if (sent < 32) send(); return "yield"; } }, "[]", id, "");
+          };
+          send();
+        })()`,
+        "openclaw-code-mode:user.js",
+        EvalFlags.ASYNC,
+      ).dispose();
+      vm.executePendingJobs();
+      snapshot = vm.snapshot();
+    }
+    const result = await runQuickJsWire(
+      {
+        kind: "resume",
+        continuation: snapshot,
+        config,
+        settledRequests: [{ id: "bridge:yield:1", ok: true, json: "null" }],
+      },
+      10000,
+    );
+    expect(result).toMatchObject({
+      status: "failed",
+      code: "invalid_input",
+      error: expect.stringContaining("too many pending code mode tool calls"),
+    });
+  });
+
   it.each<[string, string, string, unknown]>([
     [
       "Unicode syntax location",
@@ -407,6 +459,19 @@ describe("Code Mode worker lifecycle", () => {
       expect(result.error).not.toContain("memory access out of bounds");
     },
   );
+
+  it("keeps diagnostic getters inside the guest deadline and recovers", async () => {
+    const result = await run({
+      ...input(`text("before diagnostics");
+        throw Object.defineProperty(new Error("fixture failure"), "stack", {
+          get() { while (true) {} },
+        });`),
+      executionTimeoutMs: 250,
+    });
+    expectFailed(result, "timeout", { failurePhase: "guest" });
+    expect(completeOutput(result.output)).toEqual([{ type: "text", text: "before diagnostics" }]);
+    expectCompleted(await run(input("return 42;")), { kind: "complete", json: "42" });
+  });
 
   it.each(
     (["exec", "resume"] as const).flatMap((kind) =>

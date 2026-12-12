@@ -1,3 +1,6 @@
+/* The initial sign-in panel and later wizard controls share one lazy stylesheet. */
+@import "./wizard-sign-in.css";
+
 .wizard-step__form {
   display: grid;
   gap: 12px;
@@ -37,11 +40,6 @@
   font-size: 24px;
   font-weight: 700;
   letter-spacing: 0.15em;
-}
-
-.wizard-step__options {
-  display: grid;
-  gap: 8px;
 }
 
 .wizard-step__option {
@@ -110,8 +108,7 @@
   width: 18px;
   height: 18px;
   flex: 0 0 18px;
-  border: 2px solid color-mix(in srgb, var(--accent) 24%, transparent);
-  border-top-color: var(--accent);
+  color: var(--accent);
   border-radius: 50%;
   animation: btn-spinner-spin 800ms linear infinite;
 }
@@ -119,6 +116,5 @@
 @media (prefers-reduced-motion: reduce) {
   .wizard-step__spinner {
     animation: none;
-    border-color: var(--accent);
   }
 }

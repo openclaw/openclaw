@@ -401,8 +401,14 @@ export const taskSuggestionsHandlers: GatewayRequestHandlers = {
         const visibilityFilter = createSessionListEntryFilter({ client, cfg: currentConfig });
         const visible = visibilityFilter
           ? suggestions.filter((suggestion) => {
-              const target = reads.get(sourceKey(suggestion))?.readCurrent(currentConfig).target;
-              return Boolean(target && visibilityFilter(target.storeKey, target.entry));
+              const facts = reads.get(sourceKey(suggestion))?.readCurrent(currentConfig);
+              const target = facts?.target;
+              const currentFilter = createSessionListEntryFilter({
+                client,
+                cfg: currentConfig,
+                membership: facts?.membership,
+              });
+              return Boolean(target && currentFilter?.(target.storeKey, target.entry) !== false);
             })
           : suggestions;
         respond(true, { suggestions: visible }, undefined);
@@ -444,8 +450,7 @@ export const taskSuggestionsHandlers: GatewayRequestHandlers = {
         return;
       }
       const { suggestion } = created;
-      // The registry is ephemeral; live events keep open Control UI tabs in sync
-      // without turning suggestions into durable task state.
+      // Notify connected clients when pending suggestions leave the in-memory registry.
       for (const evicted of created.evictedPendingSuggestions) {
         broadcastResolvedTaskSuggestion(context, evicted, "expired");
       }

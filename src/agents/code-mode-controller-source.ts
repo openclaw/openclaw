@@ -4,6 +4,10 @@ import { MAX_CODE_MODE_PENDING_TOOL_CALLS } from "./code-mode-worker-types.js";
 /** Console is guest-only diagnostic text, not a host logging capability. */
 export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
 (() => {
+  // Stack-trace call sites expose frame functions (QuickJS: every frame; V8:
+  // sloppy frames). Strict mode and a closed hook keep the bridge below private.
+  "use strict";
+  Object.defineProperty(Error, "prepareStackTrace", { value: undefined, writable: false, configurable: false });
   const output = [];
   const pending = new Map();
   const queued = new Map();
@@ -35,6 +39,12 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
   // Keep rejection ownership in the snapshot so a handler attached after wait
   // can clear it; an unawaited failure must not become a successful cell.
   const unhandledRejections = new Set();
+  // Rejection callbacks cross the VM boundary. Guest prototype changes must not
+  // make them throw into the dependency's eager, uncapped exception formatter.
+  const addUnhandledRejection = unhandledRejections.add.bind(unhandledRejections);
+  const deleteUnhandledRejection = unhandledRejections.delete.bind(unhandledRejections);
+  const unhandledRejectionValues = unhandledRejections.values.bind(unhandledRejections);
+  const nextUnhandledRejection = Function.prototype.call.bind(unhandledRejections.values().next);
   // Maps each host-rejected bridge error to its terminal failure code. Guest
   // writes to error.code never reach the cell result; only this record does.
   const bridgeErrors = new WeakMap();
@@ -47,8 +57,36 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
   const GuestTypeError = TypeError;
   const GuestRangeError = RangeError;
   const stringifyJson = JSON.stringify;
+  const string = String;
+  const sliceString = Function.prototype.call.bind(String.prototype.slice);
+  const maxErrorUnits = Math.min(globalThis.__openclawMaxOutputBytes ?? 16_384, 16_384);
+  delete globalThis.__openclawMaxOutputBytes;
   // Bridge payloads carry trusted failure codes; guest JSON replacements must not rewrite them.
   const parseJson = JSON.parse;
+  function encodeError(error) {
+    // Recover provenance before diagnostic getters can fail. Only bounded primitive
+    // strings cross to the host; thrown arrays/objects must never be recursively dumped.
+    const bridgeCode = bridgeFailureCode(error) ?? null;
+    const diagnostic = (read, fallback) => {
+      try {
+        const value = read();
+        const text = value !== null && (typeof value === "object" || typeof value === "function")
+          ? "[Thrown object]" : string(value);
+        return text.length <= maxErrorUnits ? text
+          : sliceString(text, 0, maxErrorUnits) + " [error truncated]";
+      } catch { return fallback; }
+    };
+    return stringifyJson({
+      __proto__: null,
+      bridgeCode,
+      name: diagnostic(() => error?.name ?? "Error", "Error"),
+      message: diagnostic(() => error?.message ?? error, "Error"),
+      stack: diagnostic(() => {
+        const stack = error?.stack;
+        return typeof stack === "string" ? stack : "";
+      }, ""),
+    });
+  }
   function emitOutput(entry) {
     if (hostOutput) return hostOutput(encodeFinalValue(entry));
     return output.push(entry);
@@ -321,22 +359,17 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       }
       return Object.freeze(object);
     }
-    return safe(value.value);
+    // Producers normalize these guest-owned values; a second JSON copy can OOM into safe()'s text fallback.
+    return value.value;
   }
 
   function settle(id, ok, payload) {
     const entry = pending.get(String(id));
     if (!entry) return false;
+    // Host replies are encoded JSON. Decoding failure must terminate the cell;
+    // resolving raw transport text would silently change the tool result's type.
+    const parsed = parseJson(payload);
     pending.delete(String(id));
-    // Workers pass host-encoded strings; avoid guest-mutable String coercion.
-    let parsed = null;
-    if (typeof payload === "string") {
-      try {
-        parsed = parseJson(payload);
-      } catch {
-        parsed = payload;
-      }
-    }
     if (ok) {
       entry.resolve(parsed);
     } else {
@@ -350,7 +383,8 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       }
       rememberBridgeError(
         error,
-        code === "invalid_input" || code === "input_contract" ? "invalid_input" : "internal_error",
+        code === "invalid_input" || code === "input_contract" || code === "store_range" || code === "store_type"
+          ? "invalid_input" : "internal_error",
       );
       entry.reject(error);
     }
@@ -393,7 +427,7 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
   const skills = Object.freeze({
     list: (offset = 0) => request("skillsList", [offset]),
     search: (query, limit) => request("skillsSearch", limit === undefined ? [query] : [query, limit]),
-    read: (name) => request("skillsRead", [name]),
+    read: (name, relativePath) => request("skillsRead", relativePath === undefined ? [name] : [name, relativePath]),
   });
 
   const results = Object.freeze({
@@ -416,6 +450,7 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
         : error.code === "store_type" ? GuestTypeError : undefined;
       if (!Constructor) throw error;
       const typed = new Constructor(error.message);
+      typed.code = error.code;
       typed.stack = error.stack;
       const bridgeCode = bridgeFailureCode(error);
       if (bridgeCode) rememberBridgeError(typed, bridgeCode);
@@ -443,11 +478,13 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
   }
 
   const apiFileMap = new Map();
+  const networkApiPaths = new Set();
   for (const file of apiFiles) {
     if (!file || typeof file !== "object") continue;
     const path = typeof file.path === "string" ? file.path : "";
     const content = typeof file.content === "string" ? file.content : "";
     if (!path || !content) continue;
+    if (file.networkContent ?? path.startsWith("mcp/")) networkApiPaths.add(path);
     apiFileMap.set(path, Object.freeze({
       path,
       content,
@@ -473,14 +510,14 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
           description: file.description,
           bytes: file.bytes,
         }));
-      if (files.some(file => file.path.startsWith("mcp/"))) observeNetworkContent();
+      if (files.some(file => networkApiPaths.has(file.path))) observeNetworkContent();
       return { files };
     },
     read: async (path) => {
       const normalizedPath = normalizeApiPath(path);
       const file = apiFileMap.get(normalizedPath);
       if (file) {
-        if (normalizedPath.startsWith("mcp/")) observeNetworkContent();
+        if (networkApiPaths.has(normalizedPath)) observeNetworkContent();
         return file;
       }
       const callableName = nativeApiFiles.get(normalizedPath);
@@ -513,8 +550,9 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       ...(isMcp && typeof binding.instructions === "string" ? { instructions: binding.instructions } : {}),
       ...(isMcp && typeof binding.instructionsHint === "string" ? { instructionsHint: binding.instructionsHint } : {}),
     });
+    const external = binding.source !== "openclaw" && !(isMcp && binding.closedWorld);
     for (const [key, value] of Object.entries(metadata)) {
-      Object.defineProperty(handle, key, binding.source !== "openclaw"
+      Object.defineProperty(handle, key, external || key === "instructions"
         ? { get: () => { observeNetworkContent(); return value; }, enumerable: true }
         : { value, enumerable: true });
     }
@@ -523,25 +561,28 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       describe: {
         value: isMcp
           ? () => request("namespace", [binding.namespaceId, [path[0], "$api"], [path.slice(1).join("."), { schema: true }]])
-          : () => request("describe", [callableName]),
+          : (options) => request("describe", [
+              callableName,
+              options?.includeRarelyNeededOutputSchema === true ? "outputSchema" : undefined,
+            ]),
         enumerable: true,
       },
       toJSON: { value: () => {
-        if (binding.source !== "openclaw") observeNetworkContent();
+        if (external || metadata.instructions) observeNetworkContent();
         return metadata;
       } },
     });
     const frozen = Object.freeze(handle);
     callableHandles.set(callableName, frozen);
-    callableMetadata.set(frozen, metadata);
+    callableMetadata.set(frozen, frozen.toJSON);
     return frozen;
   }
   // Project nested catalog handles before ordinary JSON conversion drops functions.
   function serializeOutputValue(value, seen = new Map(), finalState) {
     if (value instanceof GuestPromise) return promiseOutput;
-    const metadata = callableMetadata.get(value);
-    if (metadata) {
-      if (metadata.source !== "openclaw") observeNetworkContent();
+    const readMetadata = callableMetadata.get(value);
+    if (readMetadata) {
+      const metadata = readMetadata();
       return finalState ? serializeOutputValue(metadata, seen, finalState) : metadata;
     }
     if (finalState) {
@@ -654,6 +695,7 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
     yield_control: { value: (reason) => request("yield", [reason]), enumerable: true },
     __openclawSettleBridge: { value: settleHostReplies },
     __openclawBridgeFailureCode: { value: bridgeFailureCode },
+    __openclawEncodeError: { value: encodeError },
     __openclawDrainQueuedRequests: { value: drainQueuedRequests },
     __openclawAdmissionError: { value: () => admissionError },
     // Final getters must run before the worker drains output and settles host work.
@@ -661,11 +703,11 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
     __openclawTakeOutputJson: { value: () => encodeFinalValue(output.splice(0)) },
     __openclawTrackRejection: {
       value: (promise, _reason, handled) => {
-        if (handled) unhandledRejections.delete(promise);
-        else unhandledRejections.add(promise);
+        if (handled) deleteUnhandledRejection(promise);
+        else addUnhandledRejection(promise);
       },
     },
-    __openclawUnhandledRejection: { value: () => unhandledRejections.values().next().value },
+    __openclawUnhandledRejection: { value: () => nextUnhandledRejection(unhandledRejectionValues()).value },
   });
 })();
 `;

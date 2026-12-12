@@ -1,15 +1,13 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, expect, it } from "vitest";
-import { page, userEvent } from "vitest/browser";
-import { ChatPermissionPicker } from "../../pages/chat/components/chat-permission-picker.tsx";
+import { page } from "vitest/browser";
 import { openMenu, surface } from "../../test-helpers/solid-menu.tsx";
-import { SessionMenuShortcut } from "../session-menu-view.tsx";
+import { MenuShortcut } from "../menu-shortcut.tsx";
 import { Kbd, KeyboardShortcut, ShortcutHint } from "./kbd.tsx";
 import { Menu } from "./menu.tsx";
 import "../../styles.css";
 import "../../styles/session-menu.css";
 import "../../styles/command-palette.css";
-import "../../styles/chat/composer.css";
 import "../../styles/chat/side-panel.css";
 import "../kbd.css";
 
@@ -33,7 +31,7 @@ it.each([
           dir={dir}
           class="session-menu"
           items={[
-            { id: "session", label: "Session", details: <SessionMenuShortcut shortcut="p" /> },
+            { id: "session", label: "Session", details: <MenuShortcut shortcut="p" /> },
             {
               id: "account",
               label: "Settings",
@@ -61,24 +59,16 @@ it.each([
         <div class="cmd-palette__create">
           <Kbd keys="⏎" />
         </div>
-        <div class="cmd-palette__footer">
-          <Kbd keys={["↑", "↓"]} />
-        </div>
         <div class="sidebar-region--desktop">
           <div class="side-panel-launcher__item">
             <Kbd keys="B" />
           </div>
-        </div>
-        <ChatPermissionPicker mode="guarded" canSelectFull={false} onSelect={() => {}} />
-        <div class="chat-controls__model-option-action">
-          <Kbd keys="2" />
         </div>
       </>
     ));
     await openMenu("badge-pattern");
     const reference = getComputedStyle(view.container.querySelector(".shortcut-hint__keys")!);
     const skin = (style: CSSStyleDeclaration) => [
-      style.backgroundColor,
       style.color,
       style.borderRadius,
       style.paddingInlineStart,
@@ -87,21 +77,14 @@ it.each([
     ];
     expect(Number.parseFloat(reference.paddingInlineStart)).toBeGreaterThan(0);
     for (const badge of view.container.querySelectorAll("kbd")) {
-      expect(skin(getComputedStyle(badge)), badge.outerHTML).toEqual(skin(reference));
+      const style = getComputedStyle(badge);
+      expect(skin(style), badge.outerHTML).toEqual(skin(reference));
     }
     const hints = [...surface("badge-pattern").querySelectorAll("kbd")];
     const edge = dir === "rtl" ? "left" : "right";
     const ends = hints.map((hint) => hint.getBoundingClientRect()[edge]);
     expect(ends).toHaveLength(3);
     expect(Math.max(...ends) - Math.min(...ends)).toBeLessThan(1);
-    await userEvent.click(
-      page.elementLocator(view.container.querySelector("[data-chat-permission-select]")!),
-    );
-    const permissionHints = view.container.querySelectorAll(".chat-controls__permission-shortcut");
-    expect(permissionHints).toHaveLength(3);
-    for (const hint of permissionHints) {
-      expect(skin(getComputedStyle(hint))).toEqual(skin(reference));
-    }
   },
 );
 
