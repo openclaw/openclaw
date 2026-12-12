@@ -88,7 +88,7 @@ type IncompleteTurnRecoveryParams = {
 /** A failed model step can continue only if it still owes the source a reply. */
 export async function needsReplyAfterFailedModelStep(
   attempt: EmbeddedRunAttemptResult & {
-    answerSegments?: readonly { messageEnd: number }[];
+    answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
     keptAnswer?: CompletedAssistantAnswer;
   },
   observer: ReplyDeliveryObserver | undefined,
