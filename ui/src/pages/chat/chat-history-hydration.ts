@@ -25,6 +25,7 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
+  ownsChatInputHistory,
   ownsHistoryRequest,
   acceptsHistoryResult,
   resetChatHistoryProjection,
@@ -87,8 +88,9 @@ export async function hydrateChatHistory(
   const captureRun = () => captureChatHistoryRun(state, isCurrent);
   const previousRunProjections = readRunProjections(state, sessionKey, requestAgentId);
   const previousRunId = state.chatRunId;
-  // Any pending input-history snapshot becomes invalid once we start reloading transcript state.
-  state.resetChatInputHistoryNavigation?.();
+  if (!ownsChatInputHistory(state) || requests.windowReset?.isCurrent()) {
+    state.resetChatInputHistoryNavigation?.();
+  }
   state.chatLoading = true;
   const request = (cursor?: string) => {
     const initialHistory = requests.initialHistory;
@@ -327,6 +329,9 @@ export async function hydrateChatHistory(
       !requests.windowReset?.isCurrent() &&
       res.windowReset !== true &&
       (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId);
+    if (!retainsTranscriptIdentity || previousSessionId !== nextSessionId) {
+      state.resetChatInputHistoryNavigation?.();
+    }
     const reconciledHistory =
       retainsTranscriptIdentity && reconcileHistoryTail
         ? reconcileHistoryTail({

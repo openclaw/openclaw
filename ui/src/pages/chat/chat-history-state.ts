@@ -269,6 +269,20 @@ function isAcceptedForSelectedAgent(state: ChatState, requestAgentId: string | u
   );
 }
 
+/** Input recall stays with its accepted transcript across a reconnect of the same client. */
+export function ownsChatInputHistory(state: ChatState): boolean {
+  const accepted = chatHistoryRequests(state).acceptedHistory;
+  return Boolean(
+    accepted &&
+    accepted.client === state.client &&
+    accepted.sessions === state.sessions &&
+    accepted.sessionKey === state.sessionKey &&
+    isAcceptedForSelectedAgent(state, accepted.requestAgentId) &&
+    state.currentSessionId &&
+    (accepted.sessionInfo?.sessionId ?? accepted.sessionId) === state.currentSessionId,
+  );
+}
+
 /** Same-session refreshes retain the accepted transcript's identity until replacement commits. */
 export function getAcceptedChatHistorySession(state: ChatState) {
   const accepted = chatHistoryRequests(state).acceptedHistory;

@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, vi } from "vitest";
+import { loadChatHistory } from "./chat-history.ts";
 import {
   createNativeShowEarlierPane,
   nativeHistoryMessage,
@@ -59,4 +60,46 @@ it("bounds recall by users and refreshes only after leaving a round", async () =
     expect(press("ArrowDown", state.chatMessage.length).handled).toBe(true);
   }
   expect(state.chatMessage).toBe("Draft to retain");
+});
+
+it("restores a recalled draft and its mentions after reconnect, but not after transcript replacement", async () => {
+  const page = (sessionId: string, messages: ReturnType<typeof nativeHistoryMessage>[]) => ({
+    sessionInfo: { key: "agent:main:current", kind: "direct", sessionId, updatedAt: 1 },
+    messages,
+  });
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(page("original", [nativeHistoryMessage(1)]))
+    .mockResolvedValueOnce(page("original", [nativeHistoryMessage(1), nativeHistoryMessage(3)]))
+    .mockResolvedValueOnce(page("replacement", []));
+  const { state } = createNativeShowEarlierPane(request);
+  const refresh = () => loadChatHistory(state, { deferBranches: true });
+  const press = (key: "ArrowUp" | "ArrowDown") =>
+    handleChatInputHistoryKey(state, {
+      key,
+      selectionStart: 0,
+      selectionEnd: 0,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      isComposing: false,
+      keyCode: 0,
+    }).handled;
+
+  await refresh();
+  const draft = "Ask @Sam tomorrow";
+  const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+  state.handleChatDraftChange(draft, mentions);
+  expect(press("ArrowUp")).toBe(true);
+  expect(state.chatMessage).toBe("message 1");
+  state.connectionEpoch += 1;
+  await refresh();
+  expect(press("ArrowDown")).toBe(true);
+  expect(state.chatMessage).toBe(draft);
+  expect(state.chatMentions).toEqual(mentions);
+  expect(press("ArrowUp")).toBe(true);
+  expect(state.chatMessage).toBe("message 3");
+  await refresh();
+  expect(press("ArrowDown")).toBe(false);
 });
