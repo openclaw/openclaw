@@ -14,6 +14,11 @@ import {
   isSecretRefHeaderValueMarker,
 } from "../agents/model-auth-markers.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
+import {
+  ConfigBackupInspectionError,
+  listConfigBackupPaths,
+  readConfigBackupFile,
+} from "../config/backup-rotation.js";
 import { resolveStateDir, type OpenClawConfig } from "../config/config.js";
 import { coerceSecretRef, resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
@@ -27,6 +32,7 @@ import {
 import type { PlaintextAssignment } from "./audit-store.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
+import { listSecretsConfigBackupSources, parseSecretsConfigBackup } from "./config-backups.js";
 import { createSecretsConfigIO } from "./config-io.js";
 import { classifyConfigSecretTarget } from "./config-secret-target.js";
 import { getSkippedExecRefStaticError, selectRefsForExecPolicy } from "./exec-resolution-policy.js";
@@ -43,6 +49,7 @@ import {
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
 import { isNonEmptyString, isRecord, parseEnvValue } from "./shared.js";
 import { listAgentModelsJsonPaths, listSecretsDotEnvPaths } from "./storage-scan.js";
+import type { DiscoveredConfigSecretTarget } from "./target-registry-types.js";
 import { discoverConfigSecretTargets } from "./target-registry.js";
 
 /** Stable finding codes emitted by `openclaw secrets audit`. */
@@ -128,17 +135,19 @@ function collectConfigSecrets(params: {
   configPath: string;
   collector: AuditCollector;
   env: NodeJS.ProcessEnv;
+  backupTargets?: readonly DiscoveredConfigSecretTarget[];
 }): void {
-  for (const target of discoverConfigSecretTargets(params.config, { env: params.env })) {
+  for (const target of params.backupTargets ??
+    discoverConfigSecretTargets(params.config, { env: params.env })) {
     const { ref, plaintext } = classifyConfigSecretTarget(params.config, target);
-    if (plaintext && typeof target.value === "string") {
+    if (!params.backupTargets && plaintext && typeof target.value === "string") {
       params.collector.configPlaintextAssignments.push({
         file: params.configPath,
         path: target.path,
         value: target.value,
       });
     }
-    if (ref) {
+    if (ref && !params.backupTargets) {
       params.collector.refAssignments.push({
         file: params.configPath,
         path: target.path,
@@ -591,6 +600,63 @@ export async function runSecretsAudit(
       jsonPath: "<root>",
       message: "Config is invalid; cannot validate secret references reliably.",
     });
+  }
+
+  const seenBackupFields = new Set<string>();
+  for (const source of listSecretsConfigBackupSources(snapshot, { env })) {
+    let backupPaths: string[];
+    try {
+      backupPaths = [...new Set([...source.backupPaths].flatMap(listConfigBackupPaths))];
+    } catch {
+      collector.findings.push({
+        code: "REF_UNRESOLVED",
+        severity: "error",
+        file: source.path,
+        jsonPath: "<root>",
+        message: `Cannot enumerate the config backup directory for ${source.path}; plaintext audit is incomplete. Restore directory read access, then rerun secrets audit.`,
+      });
+      continue;
+    }
+    for (const backupPath of backupPaths) {
+      collector.filesScanned.add(backupPath);
+      try {
+        const backup = parseSecretsConfigBackup({
+          raw: readConfigBackupFile(backupPath),
+          backupPath,
+          source,
+          snapshot,
+          env,
+        });
+        const bySource = new Map(
+          backup.targets.map((target) => [JSON.stringify(target.sourcePath), target]),
+        );
+        collectConfigSecrets({
+          config: backup.config,
+          backupTargets: [...bySource.values()].filter(({ sourcePath }) => {
+            const key = JSON.stringify([backupPath, ...sourcePath.slice(source.prefix.length)]);
+            if (seenBackupFields.has(key)) {
+              return false;
+            }
+            seenBackupFields.add(key);
+            return true;
+          }),
+          configPath: backupPath,
+          collector,
+          env,
+        });
+      } catch (error) {
+        collector.findings.push({
+          code: "REF_UNRESOLVED",
+          severity: "error",
+          file: backupPath,
+          jsonPath: "<root>",
+          message:
+            error instanceof ConfigBackupInspectionError
+              ? `${error.message} Plaintext audit is incomplete.`
+              : `Config backup ${backupPath} failed secret-target inspection; plaintext audit is incomplete. Repair its credential configuration or securely move it outside the config backup set, then rerun secrets audit.`,
+        });
+      }
+    }
   }
 
   for (const envPath of envPaths) {

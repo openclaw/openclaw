@@ -12,6 +12,7 @@ import {
   resolveAuthProfileDatabasePath,
   writePersistedAuthProfileStoreRaw,
 } from "../agents/auth-profiles/sqlite.js";
+import { setConfigValueAtPath } from "../config/config-paths.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -197,6 +198,194 @@ describe("secrets audit", () => {
     await closeOpenClawStateDatabaseAsync();
     await fs.rm(fixture.rootDir, { recursive: true, force: true });
   });
+
+  it("does not import a channel plugin selected only by a config backup", async () => {
+    const pluginDir = path.join(fixture.rootDir, "retired-plugin");
+    const marker = path.join(pluginDir, "imported");
+    await fs.mkdir(pluginDir);
+    await writeJsonFile(path.join(pluginDir, "package.json"), {
+      name: "backup-only-channel",
+      version: "1.0.0",
+      type: "commonjs",
+      openclaw: { extensions: ["./index.cjs"] },
+    });
+    await writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
+      id: "backup-only-channel",
+      channels: ["backup-only-channel"],
+      configSchema: { type: "object", properties: {} },
+    });
+    await fs.writeFile(path.join(pluginDir, "index.cjs"), "module.exports = {};\n");
+    await fs.writeFile(
+      path.join(pluginDir, "secret-contract-api.cjs"),
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "imported");
+module.exports = { secretTargetRegistryEntries: [] };`,
+    );
+    await writeJsonFile(`${fixture.configPath}.bak`, {
+      plugins: {
+        load: { paths: [pluginDir] },
+        entries: { "backup-only-channel": { enabled: true } },
+      },
+      channels: { "backup-only-channel": { token: "synthetic-retired-token" } },
+    });
+
+    await audit();
+
+    await expectPathMissing(marker);
+  });
+
+  it("finds backup plaintext without resolving historical refs", async () => {
+    await writeConfig(modelsConfig(modelProvider()));
+    const base = fixture.configPath + ".bak";
+    const files = [base, base + ".4", base + ".20260808"];
+    const manual = base + ".manual";
+    await fs.writeFile(base, "{models:{providers:{openai:{apiKey:'backup-plaintext'}}}}");
+    for (const file of files.slice(1)) {
+      await writeJsonFile(file, modelsConfig(modelProvider("backup-plaintext")));
+    }
+    await writeJsonFile(manual, modelsConfig(modelProvider(execRef("historic-key"))));
+    const report = await audit(true);
+    expect(report.status).toBe("findings");
+    expect(report.summary.plaintextCount).toBe(files.length);
+    expect(report.summary.unresolvedRefCount).toBe(0);
+    expect(report.resolution.refsChecked).toBe(1);
+    expect(report.filesScanned).toEqual(
+      expect.arrayContaining([fixture.configPath, ...files, manual]),
+    );
+    for (const file of files) {
+      expectFinding(report, {
+        code: "PLAINTEXT_FOUND",
+        file,
+        jsonPath: "models.providers.openai.apiKey",
+      });
+    }
+    expect(JSON.stringify(report)).not.toContain("backup-plaintext");
+  });
+
+  it("reports each retired credential at its canonical path in the correct backup", async () => {
+    const mappings: [string, string][] = [
+      ["messages.tts.openai.apiKey", "tts.providers.openai.apiKey"],
+      ["tools.web.x_search.apiKey", "plugins.entries.xai.config.webSearch.apiKey"],
+      ["tools.web.search.apiKey", "plugins.entries.brave.config.webSearch.apiKey"],
+      ["tools.web.search.brave.apiKey", "plugins.entries.brave.config.webSearch.apiKey"],
+      ["tools.web.search.gemini.apiKey", "plugins.entries.google.config.webSearch.apiKey"],
+      ["tools.web.search.grok.apiKey", "plugins.entries.xai.config.webSearch.apiKey"],
+      ["tools.web.search.kimi.apiKey", "plugins.entries.moonshot.config.webSearch.apiKey"],
+      ["tools.web.fetch.firecrawl.apiKey", "plugins.entries.firecrawl.config.webFetch.apiKey"],
+      ["tts.edge.apiKey", "tts.providers.microsoft.apiKey"],
+      ["messages.tts.providers.edge.apiKey", "tts.providers.microsoft.apiKey"],
+      ["skills.entries.nano-banana-pro.apiKey", "models.providers.google.apiKey"],
+      ["skills.entries.nano-banana-pro.env.GEMINI_API_KEY", "models.providers.google.apiKey"],
+      ["channels.googlechat.serviceAccountRef", "channels.googlechat.serviceAccount"],
+    ];
+    const memorySearch = { remote: { apiKey: "synthetic-old" } };
+    const memory = { search: { remote: { apiKey: ENV_REF } } };
+    const agents = { entries: { main: { memory } }, list: [{ id: "main", memorySearch }] };
+    const cases: [unknown, string][] = [
+      [{ agents }, "agents.entries.main.memory.search.remote.apiKey"],
+      [{ agents: { defaults: { memorySearch } }, memory }, "memory.search.remote.apiKey"],
+    ];
+    for (const [source, target] of mappings) {
+      const backup = {};
+      setConfigValueAtPath(backup, source.split("."), "synthetic-retired-credential");
+      cases.push([backup, target]);
+    }
+    const file = (index: number) => fixture.configPath + ".bak." + index;
+    for (const [i, [backup]] of cases.entries()) {
+      await writeJsonFile(file(i), backup);
+    }
+    const report = await audit();
+    for (const [i, [, jsonPath]] of cases.entries()) {
+      const found = report.findings.filter(
+        (f) => f.file === file(i) && f.code === "PLAINTEXT_FOUND",
+      );
+      expect(
+        found.map((f) => f.jsonPath),
+        jsonPath,
+      ).toEqual([jsonPath]);
+    }
+    expect(report.summary.plaintextCount).toBe(cases.length);
+  });
+
+  it("reports unreadable backups and archives without exposing their contents", async () => {
+    const archive = fixture.configPath + ".bak.tgz";
+    const bytes = Buffer.from([0x1f, 0x8b, 0x08, 0x00]);
+    await fs.writeFile(archive, bytes);
+    const malformed = `${fixture.configPath}.bak`;
+    const oversized = `${fixture.configPath}.bak.1`;
+    const invalidUtf8 = `${fixture.configPath}.bak.2`;
+    await fs.writeFile(malformed, "{ apiKey: synthetic-private-value");
+    await fs.writeFile(oversized, "");
+    await fs.truncate(oversized, 16 * 1024 * 1024 + 1);
+    await fs.writeFile(invalidUtf8, Buffer.from([0xff]));
+
+    const report = await audit();
+
+    expect(report.status).toBe("unresolved");
+    expect(report.summary.unresolvedRefCount).toBe(4);
+    expect(await fs.readFile(archive)).toEqual(bytes);
+    for (const [file, message] of [
+      [archive, /archive.*not inspected/i],
+      [malformed, /JSON.*[Rr]epair/],
+      [oversized, /size|large|16777216/i],
+      [invalidUtf8, /UTF-8/],
+    ] as const) {
+      expect(report.findings).toContainEqual(
+        expect.objectContaining({
+          file,
+          code: "REF_UNRESOLVED",
+          jsonPath: "<root>",
+          message: expect.stringMatching(message),
+        }),
+      );
+    }
+    expect(JSON.stringify(report)).not.toContain("synthetic-private-value");
+  });
+
+  it("counts a shared include backup field once across agents", async () => {
+    const file = path.join(fixture.stateDir, "shared.json");
+    const agent = { sandbox: { ssh: { $include: "shared.json" } } };
+    await writeConfig({
+      agents: { ownership: "explicit", entries: { first: agent, second: agent } },
+    });
+    await writeJsonFile(file, { identityData: ENV_REF });
+    await writeJsonFile(file + ".bak", { identityData: "shared-old" });
+    const report = await audit();
+    expectFinding(report, { file: file + ".bak", code: "PLAINTEXT_FOUND" });
+    expect(report.summary.plaintextCount).toBe(1);
+  });
+
+  async function auditIncludeBackups(aliased: boolean) {
+    const source = path.join(fixture.stateDir, "providers.json");
+    await writeJsonFile(source, { openai: modelProvider() });
+    const files = [`${source}.bak`];
+    let include = "providers.json";
+    if (aliased) {
+      include = path.join(fixture.rootDir, "providers-alias.json");
+      fixture.env.OPENCLAW_INCLUDE_ROOTS = fixture.rootDir;
+      await fs.symlink(source, include);
+      files.push(`${include}.bak.manual`);
+    }
+    await writeConfig({ models: { providers: { $include: include } } });
+    for (const file of files) {
+      await writeJsonFile(file, { openai: modelProvider("included-backup-plaintext") });
+    }
+    const report = await audit();
+    for (const file of files) {
+      expectFinding(report, {
+        code: "PLAINTEXT_FOUND",
+        file,
+        jsonPath: "models.providers.openai.apiKey",
+      });
+    }
+    expect(report.summary.plaintextCount).toBe(files.length);
+    expect(report.resolution.refsChecked).toBe(1);
+  }
+
+  it("finds plaintext in active include backups", () => auditIncludeBackups(false));
+  it.skipIf(process.platform === "win32")(
+    "audits physical and logical backups behind an external alias",
+    () => auditIncludeBackups(true),
+  );
 
   it.each([
     { name: "inline SSH material", value: "synthetic-ssh-material", plaintext: true },

@@ -240,3 +240,31 @@ export function listLegacyWebSearchConfigPaths(raw: unknown): string[] {
   }
   return paths;
 }
+
+export function* listLegacyWebConfigMoves(raw: unknown) {
+  const search = resolveWebSlot(raw, "search");
+  if (search && Object.hasOwn(search, "apiKey")) {
+    yield {
+      source: ["tools", "web", "search", "apiKey"],
+      target: [...searchMove("brave", {}).targetPath.split("."), "apiKey"],
+    };
+  }
+  for (const provider of LEGACY_WEB_SEARCH_PROVIDER_IDS) {
+    if (isRecord(search?.[provider])) {
+      const move = searchMove(provider, {});
+      yield { source: move.legacyPath.split("."), target: move.targetPath.split(".") };
+    }
+  }
+  if (isRecord(resolveWebSlot(raw, "fetch")?.firecrawl)) {
+    yield {
+      source: ["tools", "web", "fetch", "firecrawl"],
+      target: ["plugins", "entries", "firecrawl", "config", "webFetch"],
+    };
+  }
+  if (Object.hasOwn(resolveWebSlot(raw, "x_search") ?? {}, "apiKey")) {
+    yield {
+      source: ["tools", "web", "x_search", "apiKey"],
+      target: ["plugins", "entries", "xai", "config", "webSearch", "apiKey"],
+    };
+  }
+}

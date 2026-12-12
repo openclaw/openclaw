@@ -20,7 +20,15 @@ import {
   restoreAuthProfileStorePersistenceSnapshot,
 } from "../agents/auth-profiles/store.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
+import { runWithConfigBackupTransform } from "../config/backup-rotation.js";
+import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
+import { captureConfigRootWriteTarget } from "../config/io.write-safety.js";
+import {
+  readRootBoundFileRawIfExists,
+  resolveExpectedRootBoundIncludeFile,
+} from "../config/mutate.include-io.js";
+import { resolveIncludeOwnedWriteCandidate } from "../config/mutate.js";
 import {
   collectEnvSecretRefIds,
   copyConfigResolutionFactsThroughRewrite,
@@ -40,6 +48,11 @@ import {
 import { resolveUserPath } from "../utils.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
+import {
+  createSecretsConfigBackupTransform,
+  listSecretsConfigBackupSources,
+  scrubSecretsConfigBackups,
+} from "./config-backups.js";
 import { createSecretsConfigIO, writeTextFileAtomic } from "./config-io.js";
 import { getSkippedExecRefStaticError } from "./exec-resolution-policy.js";
 import { deletePathStrict, getPath, setPathCreateStrict } from "./path-utils.js";
@@ -261,6 +274,7 @@ async function projectPlanState(params: {
   }));
   const scrubbedValues = new Set<string>();
   const providerTargets = new Set<string>();
+  const backupRefs = new Map<string, SecretsPlanTarget["ref"]>();
   let configChanged = false;
 
   for (const { target, resolved } of resolvedTargets) {
@@ -280,6 +294,7 @@ async function projectPlanState(params: {
       continue;
     }
 
+    backupRefs.set(JSON.stringify(resolved.pathSegments), target.ref);
     if (applySecretRefTargetMutation(nextConfig, target, resolved, scrubbedValues)) {
       configChanged = true;
     }
@@ -415,6 +430,48 @@ async function projectPlanState(params: {
       }
     }
   }
+  const liveFilesChanged = changedFiles.size > 0;
+  const configBackups = {
+    snapshot,
+    env: params.env,
+    sources: listSecretsConfigBackupSources(snapshot, {
+      env: params.env,
+      includeFileTargetsForWrite: writeOptions.includeFileTargetsForWrite,
+    }),
+    backupRefs,
+    providerUpserts: params.plan.providerUpserts,
+    changedFiles,
+    warnings,
+  };
+  if (liveFilesChanged && backupRefs.size) {
+    const transform = createSecretsConfigBackupTransform(configBackups);
+    const include = snapshot.includeProvenance?.length
+      ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
+      : null;
+    if (include) {
+      const expectedAbsolutePath = writeOptions.includeFileTargetsForWrite?.[include.includePath];
+      if (!expectedAbsolutePath) {
+        throw new Error("Cannot verify the config include for backup. Read the config again.");
+      }
+      const file = await resolveExpectedRootBoundIncludeFile({
+        configPath: snapshot.path,
+        includePath: include.includePath,
+        allowedRoots: [],
+        expectedAbsolutePath,
+      });
+      const raw = await readRootBoundFileRawIfExists(file);
+      if (raw !== null) {
+        transform(raw, file.absolutePath);
+      }
+    } else if (snapshot.raw !== null) {
+      transform(snapshot.raw, configBackups.sources[0]!.path);
+    }
+  }
+  scrubSecretsConfigBackups(configBackups, false);
+  if (params.write && changedFiles.size > 0) {
+    assertConfigWriteAllowedInCurrentMode({ configPath, env: params.env });
+    captureConfigRootWriteTarget(snapshot.path, fs);
+  }
   const checkFullRuntime = params.write ? changedFiles.size > 0 : params.allowExecInDryRun;
   const { env, write, allowExecInDryRun } = params;
   const cache = {};
@@ -481,9 +538,9 @@ async function projectPlanState(params: {
   return {
     nextConfig,
     authStoreEnv,
-    configSnapshot: snapshot,
-    configPath,
     configWriteOptions: writeOptions,
+    configBackups,
+    liveFilesChanged,
     authStores,
     envRawByPath,
     changedFiles,
@@ -673,19 +730,9 @@ export async function runSecretsApply(params: {
   if (!write || changedFiles.length === 0) {
     return result;
   }
-
   const io = createSecretsConfigIO({ env });
   const snapshots = new Map<string, FileSnapshot>();
   const authStoreSnapshots: AuthStoreSnapshot[] = [];
-  const capture = (pathname: string) => {
-    if (!snapshots.has(pathname)) {
-      snapshots.set(pathname, captureFileSnapshot(pathname));
-    }
-  };
-  capture(projected.configPath);
-  for (const pathname of projected.envRawByPath.keys()) {
-    capture(pathname);
-  }
   for (const { target, store, credentialsRaw, stateRaw } of projected.authStores.values()) {
     const persistence = captureAuthProfileStorePersistenceSnapshot(
       target.kind === "agent" ? target.agentDir : undefined,
@@ -703,14 +750,9 @@ export async function runSecretsApply(params: {
   }
 
   try {
-    await replaceConfigFile({
-      nextConfig: projected.nextConfig,
-      snapshot: projected.configSnapshot,
-      writeOptions: projected.configWriteOptions,
-      io,
-      afterWrite: { mode: "auto" },
-    });
+    scrubSecretsConfigBackups(projected.configBackups, true);
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
+      snapshots.set(pathname, captureFileSnapshot(pathname));
       writeTextFileAtomic(pathname, raw, 0o600, env);
     }
     for (const snapshot of authStoreSnapshots) {
@@ -723,17 +765,28 @@ export async function runSecretsApply(params: {
           agentDir: target.kind === "agent" ? target.agentDir : undefined,
           ...(target.kind === "shared" ? { stateDir: target.stateDir } : {}),
         });
-        // Persisted rows commit before runtime publication. Record their exact
-        // ownership first so a publication failure can still roll them back.
         snapshot.owned = committed.owned;
         if (!committed.publishRuntimeSnapshots()) {
           throw new Error(`auth profile runtime publication failed for ${target.path}`);
         }
       }
     }
+    if (projected.liveFilesChanged) {
+      await runWithConfigBackupTransform(
+        projected.configBackups.sources.map((source) => source.path),
+        createSecretsConfigBackupTransform(projected.configBackups),
+        () =>
+          replaceConfigFile({
+            nextConfig: projected.nextConfig,
+            snapshot: projected.configBackups.snapshot,
+            writeOptions: projected.configWriteOptions,
+            io,
+            afterWrite: { mode: "auto" },
+          }),
+      );
+    }
+    result.changedFiles = [...projected.changedFiles].toSorted();
   } catch (err) {
-    // Apply can touch multiple files; restore captured snapshots so partial writes do not leave
-    // config/auth/env stores out of sync when a later write fails.
     for (const [pathname, snapshot] of snapshots.entries()) {
       try {
         restoreFileSnapshot(pathname, snapshot, env);

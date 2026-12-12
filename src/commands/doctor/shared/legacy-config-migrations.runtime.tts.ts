@@ -8,6 +8,14 @@ import { mergeMissing } from "../../../config/merge-missing.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
 import { moveLegacyConfigKey, visitAgentEntries } from "./legacy-config-record-shared.js";
 
+const LEGACY_TTS_PROVIDER_MOVES = [
+  ["openai", "openai", "tts"],
+  ["elevenlabs", "elevenlabs", "tts"],
+  ["microsoft", "microsoft", "tts"],
+  ["edge", "microsoft", "providers"],
+  ["edge", "microsoft", "tts"],
+] as const;
+
 const LEGACY_TTS_PROVIDER_KEYS = ["openai", "elevenlabs", "microsoft", "edge"] as const;
 const CHANNEL_ROOT_TTS_UNSUPPORTED_IDS = new Set(["discord"]);
 
@@ -103,13 +111,7 @@ function migrateLegacyTtsConfig(
     tts.provider = "microsoft";
     changes.push(`Moved ${pathLabel}.provider "edge" → "microsoft".`);
   }
-  for (const [legacyKey, providerId, source] of [
-    ["openai", "openai", "tts"],
-    ["elevenlabs", "elevenlabs", "tts"],
-    ["microsoft", "microsoft", "tts"],
-    ["edge", "microsoft", "providers"],
-    ["edge", "microsoft", "tts"],
-  ] as const) {
+  for (const [legacyKey, providerId, source] of LEGACY_TTS_PROVIDER_MOVES) {
     if (!mergeLegacyTtsProviderConfig(tts, legacyKey, providerId, source)) {
       continue;
     }
@@ -212,6 +214,32 @@ function* visitKnownTtsConfigLocations(
   if (pluginEntries && Object.prototype.propertyIsEnumerable.call(pluginEntries, "voice-call")) {
     const voiceCall = getRecord(pluginEntries["voice-call"]);
     yield [getRecord(getRecord(voiceCall?.config)?.tts), "plugins.entries.voice-call.config.tts"];
+  }
+}
+
+export function* listLegacyTtsConfigMoves(raw: Record<string, unknown>) {
+  const legacyTts = getRecord(getRecord(raw.messages)?.tts);
+  const scopes = [
+    [legacyTts, "messages.tts"] as const,
+    ...visitKnownTtsConfigLocations({ tts: raw.tts, plugins: raw.plugins }),
+  ];
+  for (const [tts, path] of scopes) {
+    if (!tts) {
+      continue;
+    }
+    const source = path.split(".");
+    const target = path === "messages.tts" ? ["tts"] : source;
+    if (path === "messages.tts") {
+      yield { source, target };
+    }
+    for (const [key, provider, owner] of LEGACY_TTS_PROVIDER_MOVES) {
+      if (getRecord(owner === "providers" ? getRecord(tts.providers)?.[key] : tts[key])) {
+        yield {
+          source: [...source, ...(owner === "providers" ? ["providers"] : []), key],
+          target: [...target, "providers", provider],
+        };
+      }
+    }
   }
 }
 

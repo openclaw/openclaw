@@ -202,7 +202,7 @@ If you save a plan instead of applying during `configure`, apply that saved plan
 ## One-way safety policy
 
 <Warning>
-OpenClaw intentionally does not write rollback backups containing historical plaintext secret values.
+`secrets apply` removes migrated plaintext from the five managed config backups. Manual and dated copies stay untouched and may still contain plaintext. Check them with `secrets audit`. See [backup cleanup and failure behavior](/cli/secrets#why-no-rollback-backups).
 </Warning>
 
 Safety model:

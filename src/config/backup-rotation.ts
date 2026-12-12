@@ -1,14 +1,142 @@
 // Config publication stages candidates before consuming recovery history.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type fs from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
 import { tempFile } from "@openclaw/fs-safe/advanced";
 import { replaceFileAtomicSync, type ReplaceFileAtomicSyncOptions } from "@openclaw/fs-safe/atomic";
-import { isRootFileMissingFailure, openRootFileSync } from "../infra/boundary-file-read.js";
+import {
+  describeRootFileOpenFailure,
+  isRootFileMissingFailure,
+  openRootFileSync,
+  readFileDescriptorBoundedSync,
+} from "../infra/boundary-file-read.js";
+import { hasErrnoCode } from "../infra/errors.js";
+import { decodeUtf8Input, Utf8InputError } from "../infra/utf8-input.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import { createConfigWriteAuthorityGuard } from "./write-authority.js";
 
 export const CONFIG_BACKUP_COUNT = 5;
+
+type ConfigBackupTransform = (raw: string, configPath: string) => string;
+const configBackupTransforms = new AsyncLocalStorage<Map<string, ConfigBackupTransform>>();
+
+export async function runWithConfigBackupTransform<T>(
+  paths: readonly string[],
+  transform: ConfigBackupTransform,
+  run: () => Promise<T>,
+): Promise<T> {
+  const transforms = new Map(paths.map((pathname) => [pathname, transform]));
+  try {
+    return await configBackupTransforms.run(transforms, run);
+  } finally {
+    transforms.clear();
+  }
+}
+
+const MAX_CONFIG_BACKUP_BYTES = 16 * 1024 * 1024;
+
+export class ConfigBackupInspectionError extends Error {}
+
+function managedBackupPaths(configPath: string) {
+  const base = `${configPath}.bak`;
+  return Array.from({ length: CONFIG_BACKUP_COUNT }, (_, index) =>
+    index === 0 ? base : `${base}.${index}`,
+  );
+}
+
+function archiveWarning(backupPath: string) {
+  return /\.(?:tgz|tar|gz|bz2|xz|zip|7z|zst)$/i.test(backupPath)
+    ? `Config backup archive ${backupPath} was preserved and not inspected. Inspect it separately for plaintext credentials before treating the migration as complete.`
+    : undefined;
+}
+
+export function listConfigBackupPaths(configPath: string): string[] {
+  const directory = path.dirname(configPath);
+  const prefix = `${path.basename(configPath)}.bak`;
+  try {
+    return fs
+      .readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.name.startsWith(prefix) && !entry.isDirectory())
+      .map((entry) => path.join(directory, entry.name))
+      .toSorted();
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return [];
+    }
+    throw new Error(`Cannot list config backups for ${configPath}`, { cause: error });
+  }
+}
+
+export function readConfigBackupFile(backupPath: string): string {
+  const warning = archiveWarning(backupPath);
+  if (warning) {
+    throw new ConfigBackupInspectionError(warning);
+  }
+  const opened = openRootFileSync({
+    absolutePath: backupPath,
+    rootPath: path.dirname(backupPath),
+    boundaryLabel: "config backup directory",
+    maxBytes: MAX_CONFIG_BACKUP_BYTES,
+    rejectHardlinks: true,
+    rejectSymlinks: true,
+  });
+  if (!opened.ok) {
+    throw new ConfigBackupInspectionError(
+      `${describeRootFileOpenFailure({ failure: opened, subject: "Config backup", boundaryLabel: "config backup directory", filePath: backupPath })} (regular-file, alias and ${MAX_CONFIG_BACKUP_BYTES}-byte size checks). Restore access or repair the file boundary, then rerun secrets audit/apply.`,
+    );
+  }
+  try {
+    return decodeUtf8Input(
+      readFileDescriptorBoundedSync(opened.fd, MAX_CONFIG_BACKUP_BYTES),
+      `Config backup ${backupPath}`,
+    );
+  } catch (error) {
+    throw new ConfigBackupInspectionError(
+      `Config backup ${backupPath} failed ${error instanceof Utf8InputError ? "UTF-8 decoding" : error instanceof RangeError ? `${MAX_CONFIG_BACKUP_BYTES}-byte size validation` : "descriptor reading"}. Repair or restore this file, then rerun secrets audit/apply.`,
+    );
+  } finally {
+    fs.closeSync(opened.fd);
+  }
+}
+
+export function rewriteConfigBackups(
+  configPath: string,
+  transform: (raw: string, backupPath: string) => string,
+  write: boolean,
+  warnings?: string[],
+): void {
+  const managed = managedBackupPaths(configPath);
+  for (const backupPath of listConfigBackupPaths(configPath)) {
+    if (!managed.includes(backupPath)) {
+      const warning = archiveWarning(backupPath);
+      if (warning && warnings && !warnings.includes(warning)) {
+        warnings.push(warning);
+      }
+      continue;
+    }
+    const raw = readConfigBackupFile(backupPath);
+    const content = transform(raw, backupPath);
+    if (write && content !== raw) {
+      replaceFileAtomicSync({
+        filePath: backupPath,
+        content,
+        mode: 0o600,
+        dirMode: "preserve",
+        destinationHardlinks: "reject",
+        allowDrvfsRenameRecovery: true,
+        throwOnCleanupError: true,
+        beforeRename: () => {
+          if (readConfigBackupFile(backupPath) !== raw) {
+            throw new ConfigMutationConflictError("config backup changed during cleanup", {
+              retryable: false,
+            });
+          }
+        },
+      });
+    }
+  }
+}
 
 /** Prepare backup bytes without blocking unrelated Gateway requests. */
 export async function prepareConfigFileWrite(
@@ -45,9 +173,14 @@ export async function prepareConfigFileWrite(
   assertCurrent?.();
   // Refuse invalid source bytes before staging them as recovery history.
   assertBeforeMutation();
+  const previousRaw =
+    params.previousRaw === null
+      ? null
+      : (configBackupTransforms.getStore()?.get(configPath)?.(params.previousRaw, configPath) ??
+        params.previousRaw);
   let backup: Awaited<ReturnType<typeof tempFile>> | undefined;
   try {
-    if (params.previousRaw !== null) {
+    if (previousRaw !== null) {
       backup = await tempFile({
         rootDir: path.dirname(configPath),
         prefix: "openclaw-config-backup",
@@ -56,7 +189,7 @@ export async function prepareConfigFileWrite(
       assertCurrent?.();
       await using handle = await fsModule.promises.open(backup.path, "wx", 0o600);
       assertCurrent?.();
-      await handle.writeFile(params.previousRaw, "utf8");
+      await handle.writeFile(previousRaw, "utf8");
       assertCurrent?.();
       if (params.durable) {
         await handle.sync();
@@ -189,13 +322,11 @@ export async function prepareConfigFileWrite(
               warnBackupRotationFailure();
             }
           };
-          const base = `${configPath}.bak`;
-          mutateBackupArtifact(`${base}.${CONFIG_BACKUP_COUNT - 1}`);
-          for (let index = CONFIG_BACKUP_COUNT - 2; index >= 0; index--) {
-            const from = index === 0 ? base : `${base}.${index}`;
-            mutateBackupArtifact(from, `${base}.${index + 1}`);
+          const paths = managedBackupPaths(configPath);
+          for (let index = paths.length - 1; index >= 0; index--) {
+            mutateBackupArtifact(paths[index]!, paths[index + 1]);
           }
-          mutateBackupArtifact(backup.path, base);
+          mutateBackupArtifact(backup.path, paths[0]!);
         },
       });
     },
