@@ -4,8 +4,6 @@ import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-ru
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { inlineAuthProfileCredentialSchema } from "../../src/agents/auth-profiles/credential-schema.js";
-import { normalizeRawCredentialEntry } from "../../src/agents/auth-profiles/persisted-credential.js";
 import plugin from "./index.js";
 import {
   formatKilocodeAccountId,
@@ -111,11 +109,42 @@ function storedCredential(overrides: Partial<OAuthCredential> = {}): OAuthCreden
   };
 }
 
-function reloadCredential(credential: unknown) {
-  const normalized = normalizeRawCredentialEntry(
-    structuredClone(credential) as Record<string, unknown>,
-  );
-  return inlineAuthProfileCredentialSchema.parse(normalized);
+const DOCUMENTED_OAUTH_CREDENTIAL_KEYS: Record<string, true> = {
+  type: true,
+  provider: true,
+  access: true,
+  refresh: true,
+  expires: true,
+  clientId: true,
+  issuer: true,
+  tokenEndpoint: true,
+  deviceAuthorizationEndpoint: true,
+  authorizationScope: true,
+  grantedScope: true,
+  accountId: true,
+  email: true,
+  displayName: true,
+  refreshExpiresAt: true,
+};
+
+function expectDocumentedOAuthCredential(credential: object) {
+  expect(credential).not.toHaveProperty("organizationId");
+  for (const key of Object.keys(credential)) {
+    expect(DOCUMENTED_OAUTH_CREDENTIAL_KEYS[key]).toBe(true);
+  }
+  expect(credential).toMatchObject({
+    type: "oauth",
+    provider: "kilocode",
+    clientId: CLIENT_ID,
+    issuer: ISSUER,
+    tokenEndpoint: "https://uts.kiloapps.io/token",
+    deviceAuthorizationEndpoint: "https://uts.kiloapps.io/device_authorization",
+    authorizationScope: "kilo-gateway:inference kilo-gateway:profile.read",
+    grantedScope: "kilo-gateway:inference kilo-gateway:profile.read",
+    access: expect.any(String),
+    refresh: expect.any(String),
+    expires: expect.any(Number),
+  });
 }
 
 function authContext(overrides: Partial<ProviderAuthContext> = {}) {
@@ -306,7 +335,8 @@ describe("loopback login", () => {
     expect(login.email).toBe("ada@example.com");
     expect(login.accountId).toBe(formatKilocodeAccountId("account-123", "org-456"));
     expect(login).not.toHaveProperty("organizationId");
-    expect(login.profileId).toMatch(/^kilocode:[a-f0-9]{32}$/u);
+    expect(login.profileName).toMatch(/^[a-f0-9]{32}$/u);
+    expect(login).not.toHaveProperty("profileId");
     expect(login).not.toHaveProperty("profileAccess");
     expect(server.complete).toHaveBeenCalledWith(expect.objectContaining({ status: 200 }));
     expect(server.close).toHaveBeenCalled();
@@ -353,9 +383,9 @@ describe("loopback login", () => {
     const login = await loginKilocodeOAuth(ctx);
     const digest = createHash("sha256").update("account-789\norg-999").digest("hex").slice(0, 32);
     expect(login.access).toBe(inferenceAccess);
-    expect(login.profileId).toBe(`kilocode:${digest}`);
     expect(login.profileName).toBe(digest);
-    expect(login.profileId).not.toBe("kilocode:default");
+    expect(login.profileName).not.toBe("default");
+    expect(login).not.toHaveProperty("profileId");
     expect(login.accountId).toBe(formatKilocodeAccountId("account-789", "org-999"));
     expect(login).not.toHaveProperty("organizationId");
     expect(login).not.toHaveProperty("profileAccess");
@@ -363,6 +393,8 @@ describe("loopback login", () => {
 
   it("derives the same profileId and accountId from profile success and JWT fallback", async () => {
     mockLoopbackServer();
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
     const inferenceAccess = jwtAccessToken({ sub: "account-789", org: "org-999" });
     const payload = issuedTokens();
     payload.issued_tokens = payload.issued_tokens.map((entry) =>
@@ -377,16 +409,21 @@ describe("loopback login", () => {
         organization: { id: "org-999", name: "Acme" },
       }),
     );
-    const profileLogin = await loginKilocodeOAuth(authContext().ctx);
+    const profileResult = await method.run(authContext({ credentialOnly: true }).ctx);
 
     reply(payload);
     reply({ error: "temporarily_unavailable" }, 503);
-    const jwtLogin = await loginKilocodeOAuth(authContext().ctx);
+    const jwtResult = await method.run(authContext({ credentialOnly: true }).ctx);
 
-    expect(jwtLogin.profileId).toBe(profileLogin.profileId);
-    expect(jwtLogin.profileName).toBe(profileLogin.profileName);
-    expect(jwtLogin.accountId).toBe(profileLogin.accountId);
-    expect(jwtLogin.accountId).toBe(formatKilocodeAccountId("account-789", "org-999"));
+    expect(jwtResult.profiles[0]!.profileId).toBe(profileResult.profiles[0]!.profileId);
+    expect(jwtResult.profiles[0]!.credential.accountId).toBe(
+      profileResult.profiles[0]!.credential.accountId,
+    );
+    expect(jwtResult.profiles[0]!.credential.accountId).toBe(
+      formatKilocodeAccountId("account-789", "org-999"),
+    );
+    expectDocumentedOAuthCredential(jwtResult.profiles[0]!.credential);
+    expectDocumentedOAuthCredential(profileResult.profiles[0]!.credential);
   });
 
   it("uses the OAuth-only fallback slot when the profile read fails and the access token is opaque", async () => {
@@ -396,8 +433,9 @@ describe("loopback login", () => {
     const { ctx } = authContext();
     const login = await loginKilocodeOAuth(ctx);
     expect(login.access).toBe("inference-access");
-    expect(login.profileId).toBe("kilocode:oauth");
-    expect(login.profileId).not.toBe("kilocode:default");
+    expect(login.profileName).toBe("oauth");
+    expect(login.profileName).not.toBe("default");
+    expect(login).not.toHaveProperty("profileId");
     expect(login.accountId).toBeUndefined();
     expect(login).not.toHaveProperty("organizationId");
     expect(login).not.toHaveProperty("profileAccess");
@@ -660,9 +698,7 @@ describe("refresh", () => {
       displayName: "Ada Lovelace (Acme)",
     });
     expect(refreshed).not.toHaveProperty("organizationId");
-    expect(reloadCredential(refreshed)).toMatchObject({
-      accountId: formatKilocodeAccountId("account-123", "org-456"),
-    });
+    expectDocumentedOAuthCredential(refreshed);
     expect(guardedFetch).toHaveBeenCalledTimes(1);
     expect(formAt(0)).toEqual({
       client_id: CLIENT_ID,
@@ -855,21 +891,38 @@ describe("gateway guard", () => {
         model: { baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
       }),
     ).resolves.toBeUndefined();
-    await expect(
-      prepareKilocodeRuntimeAuth({
-        ...base,
-        model: {
-          baseUrl: "https://api.kilo.ai/api/gateway",
-          headers: { "X-KiloCode-OrganizationId": "org-123" },
-        },
-      }),
-    ).rejects.toThrow(/OrganizationId/u);
-    await expect(prepareKilocodeRuntimeAuth({ ...base, model: {} })).rejects.toThrow(
-      /approved Kilo Gateway/u,
+    const orgHeaderError = await prepareKilocodeRuntimeAuth({
+      ...base,
+      model: {
+        baseUrl: "https://api.kilo.ai/api/gateway",
+        headers: { "X-KiloCode-OrganizationId": "org-123" },
+      },
+    }).catch((caught: unknown) => caught);
+    expect(orgHeaderError).toBeInstanceOf(Error);
+    expect((orgHeaderError as Error).message).toMatch(/OrganizationId/u);
+    expect((orgHeaderError as Error).message).toMatch(
+      /Remove the X-KiloCode-OrganizationId header \(Kilo OAuth binds the organization during sign-in\)/u,
     );
-    await expect(
-      prepareKilocodeRuntimeAuth({ ...base, model: { baseUrl: "https://evil.example/api/v1" } }),
-    ).rejects.toThrow(/approved Kilo Gateway/u);
+    expect((orgHeaderError as Error).message).toMatch(/kilocode-api-key/u);
+    const missingBaseError = await prepareKilocodeRuntimeAuth({ ...base, model: {} }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(missingBaseError).toBeInstanceOf(Error);
+    expect((missingBaseError as Error).message).toMatch(/approved Kilo Gateway/u);
+    expect((missingBaseError as Error).message).toMatch(
+      /Remove the custom baseUrl override/u,
+    );
+    expect((missingBaseError as Error).message).toMatch(/kilocode-api-key/u);
+    const customBaseError = await prepareKilocodeRuntimeAuth({
+      ...base,
+      model: { baseUrl: "https://evil.example/api/v1" },
+    }).catch((caught: unknown) => caught);
+    expect(customBaseError).toBeInstanceOf(Error);
+    expect((customBaseError as Error).message).toMatch(/approved Kilo Gateway/u);
+    expect((customBaseError as Error).message).toMatch(
+      /Remove the custom baseUrl override \(or use https:\/\/ai-gateway\.kilo\.ai\/api\/v1\)/u,
+    );
+    expect((customBaseError as Error).message).toMatch(/kilocode-api-key/u);
     await expect(
       prepareKilocodeRuntimeAuth({
         ...base,
@@ -979,9 +1032,7 @@ describe("plugin wiring", () => {
       },
     });
     expect(result.profiles[0]!.credential).not.toHaveProperty("organizationId");
-    expect(inlineAuthProfileCredentialSchema.parse(result.profiles[0]!.credential)).toMatchObject({
-      accountId: formatKilocodeAccountId("account-123", "org-456"),
-    });
+    expectDocumentedOAuthCredential(result.profiles[0]!.credential);
     expect(result.profiles[0]!.credential).not.toHaveProperty("profileAccess");
     expect(JSON.stringify(result)).not.toContain("profile-access");
   });
@@ -1025,38 +1076,7 @@ describe("org-scoped accountId persistence", () => {
     });
   });
 
-  it("rejects a top-level organizationId under the strict persisted credential schema", () => {
-    const credential = { ...storedCredential(), organizationId: "org-456" };
-    expect(() => inlineAuthProfileCredentialSchema.parse(credential)).toThrow();
-  });
-
-  it("keeps Personal and Organization credentials distinct through strict schema and reload normalization", async () => {
-    const personal = storedCredential({ accountId: formatKilocodeAccountId("account-123", "") });
-    const organization = storedCredential();
-    const reloadedPersonal = reloadCredential(personal);
-    const reloadedOrganization = reloadCredential(organization);
-    expect(reloadedPersonal).not.toBe(reloadedOrganization);
-    expect(reloadedPersonal).toMatchObject({
-      accountId: formatKilocodeAccountId("account-123", ""),
-    });
-    expect(reloadedOrganization).toMatchObject({
-      accountId: formatKilocodeAccountId("account-123", "org-456"),
-    });
-    expect(reloadedPersonal).not.toHaveProperty("organizationId");
-    expect(reloadedOrganization).not.toHaveProperty("organizationId");
-
-    const provider = await registerSingleProviderPlugin(plugin);
-    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
-    expect(method.matchesPersonalAccount!(personal, reloadedOrganization as never)).toBe(false);
-    expect(
-      method.matchesPersonalAccount!(reloadedPersonal as never, reloadedOrganization as never),
-    ).toBe(false);
-    expect(method.matchesPersonalAccount!(reloadedOrganization as never, storedCredential())).toBe(
-      true,
-    );
-  });
-
-  it("persists distinct Personal and Organization logins that survive reload without overwriting", async () => {
+  it("emits documented keys only and keeps Personal vs Organization distinct after JSON round-trip", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
     mockLoopbackServer();
@@ -1069,19 +1089,30 @@ describe("org-scoped accountId persistence", () => {
     };
     const organizationCredential = await loginCredential({ id: "org-456", name: "Acme" });
     const personalCredential = await loginCredential(null);
-    const reloadedOrganization = reloadCredential(organizationCredential);
-    const reloadedPersonal = reloadCredential(personalCredential);
-    expect(reloadedOrganization).toMatchObject({
+    expectDocumentedOAuthCredential(organizationCredential);
+    expectDocumentedOAuthCredential(personalCredential);
+    expect(organizationCredential).toMatchObject({
       accountId: formatKilocodeAccountId("account-123", "org-456"),
     });
-    expect(reloadedPersonal).toMatchObject({
+    expect(personalCredential).toMatchObject({
       accountId: formatKilocodeAccountId("account-123", ""),
     });
-    expect(method.matchesPersonalAccount!(personalCredential, reloadedOrganization as never)).toBe(
+
+    const roundTrippedOrganization = JSON.parse(JSON.stringify(organizationCredential)) as unknown;
+    const roundTrippedPersonal = JSON.parse(JSON.stringify(personalCredential)) as unknown;
+    expectDocumentedOAuthCredential(roundTrippedOrganization as object);
+    expectDocumentedOAuthCredential(roundTrippedPersonal as object);
+    expect(method.matchesPersonalAccount!(personalCredential, roundTrippedOrganization as never)).toBe(
       false,
     );
-    expect(method.matchesPersonalAccount!(personalCredential, reloadedPersonal as never)).toBe(
+    expect(method.matchesPersonalAccount!(organizationCredential, roundTrippedPersonal as never)).toBe(
+      false,
+    );
+    expect(method.matchesPersonalAccount!(personalCredential, roundTrippedPersonal as never)).toBe(
       true,
     );
+    expect(
+      method.matchesPersonalAccount!(organizationCredential, roundTrippedOrganization as never),
+    ).toBe(true);
   });
 });

@@ -72,7 +72,6 @@ export type KilocodeOAuthLogin = {
   expires: number;
   refreshExpiresAt?: number;
   grantedScope: string;
-  profileId: string;
   profileName: string;
   accountId?: string;
   email?: string;
@@ -93,7 +92,6 @@ type Identity = {
   organizationId: string;
   email?: string;
   displayName: string;
-  profileId: string;
   profileName: string;
 };
 
@@ -375,7 +373,6 @@ async function fetchProfileIdentity(params: {
       organizationId,
       ...(email ? { email } : {}),
       displayName: `${label} (${organizationName ?? "Personal"})`,
-      profileId: `kilocode:${digest}`,
       profileName: digest,
     };
   } catch {
@@ -399,7 +396,6 @@ async function finishLogin(
   if (identity) {
     return {
       ...rest,
-      profileId: identity.profileId,
       profileName: identity.profileName,
       accountId: formatKilocodeAccountId(identity.subject, identity.organizationId),
       ...(identity.email ? { email: identity.email } : {}),
@@ -411,14 +407,12 @@ async function finishLogin(
     const profileName = profileDigest(jwtIdentity.subject, jwtIdentity.organizationId);
     return {
       ...rest,
-      profileId: `kilocode:${profileName}`,
       profileName,
       accountId: formatKilocodeAccountId(jwtIdentity.subject, jwtIdentity.organizationId),
     };
   }
   return {
     ...rest,
-    profileId: "kilocode:oauth",
     profileName: "oauth",
   };
 }
@@ -990,11 +984,15 @@ export function assertKilocodeOAuthGatewayBase(baseUrl: string | undefined): str
     url.hash ||
     (url.port !== "" && url.port !== "443")
   ) {
-    throw new Error("Kilo Gateway OAuth sign-in only allows approved Kilo Gateway base URLs.");
+    throw new Error(
+      "Kilo Gateway OAuth sign-in only allows approved Kilo Gateway base URLs. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or switch back to API-key authentication (kilocode-api-key).",
+    );
   }
   const normalized = `${url.protocol}//${url.hostname}${url.pathname.replace(/\/+$/u, "")}`;
   if (!APPROVED_GATEWAY_BASES[normalized]) {
-    throw new Error("Kilo Gateway OAuth sign-in only allows approved Kilo Gateway base URLs.");
+    throw new Error(
+      "Kilo Gateway OAuth sign-in only allows approved Kilo Gateway base URLs. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or switch back to API-key authentication (kilocode-api-key).",
+    );
   }
   return normalized;
 }
@@ -1017,12 +1015,12 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
   const headers = ctx.model.headers;
   if (headers && Object.keys(headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)) {
     throw new Error(
-      "Kilo Gateway OAuth sign-in does not allow an X-KiloCode-OrganizationId header.",
+      "Kilo Gateway OAuth sign-in does not allow an X-KiloCode-OrganizationId header. Remove the X-KiloCode-OrganizationId header (Kilo OAuth binds the organization during sign-in), or switch to API-key authentication (kilocode-api-key).",
     );
   }
   if (ctx.model.baseUrl === undefined) {
     throw new Error(
-      "Kilo Gateway OAuth sign-in requires an approved Kilo Gateway base URL; refusing to route the OAuth bearer to an unknown base URL.",
+      "Kilo Gateway OAuth sign-in requires an approved Kilo Gateway base URL; refusing to route the OAuth bearer to an unknown base URL. Remove the custom baseUrl override (or use https://ai-gateway.kilo.ai/api/v1), or switch back to API-key authentication (kilocode-api-key).",
     );
   }
   const normalizedBaseUrl = assertKilocodeOAuthGatewayBase(ctx.model.baseUrl);
