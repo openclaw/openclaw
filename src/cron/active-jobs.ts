@@ -105,8 +105,20 @@ export type CronActiveJobMarker = {
   preserveAcrossGenerationAdvance?: boolean;
   onInactive?: Set<() => void>;
   inactiveNotified?: true;
+  deliveryReceiptId?: string;
   idleAdmissionWait?: { replyOperation?: ReplyOperationObservation };
 };
+
+export function deliveringCronReceiptIds(): string[] {
+  const state = getCronActiveJobState();
+  const ids: string[] = [];
+  for (const marker of state.activeJobs.values()) {
+    if (marker.deliveryReceiptId && isMarkerActiveInGeneration(marker, state.generation)) {
+      ids.push(marker.deliveryReceiptId);
+    }
+  }
+  return ids;
+}
 
 function getCronActiveJobState(): CronActiveJobState {
   // Cron runs can cross module reload boundaries in tests and dev watch; keep

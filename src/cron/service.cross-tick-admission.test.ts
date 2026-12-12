@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as cron from "../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { trackReplyDestination } from "../auto-reply/reply/active-reply-destinations.js";
 import {
   applyGatewayLaneConcurrency,
   resolveGatewayLaneConcurrency,
@@ -17,6 +18,8 @@ import { CommandLane } from "../process/lanes.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import * as clocks from "../test-utils/gateway-scheduler-clock.js";
 import { createTestCronOperatorSource } from "./execution-context.test-support.js";
+import { waitForCronDeliveryConversation } from "./isolated-agent/delivery-dispatch-policy.js";
+import { makeResolvedDelivery } from "./isolated-agent/delivery-dispatch.test-fixtures.js";
 import { mockCronAvailableMemory } from "./service.test-harness.js";
 import { handOver, start, stop } from "./service/ops-lifecycle.js";
 import {
@@ -58,6 +61,54 @@ afterEach(work.resetGatewayWorkAdmission);
 // Capacity cases fill the default run slots; no spare memory admits an extra run.
 beforeEach(() => {
   mockCronAvailableMemory(0);
+});
+
+it("starts a ninth due job while eight finished reports wait for their replies", async () => {
+  let nowMs = Date.now();
+  const jobs = Array.from({ length: 9 }, (_, i) =>
+    dueJob(`report-${i}`, nowMs, nowMs + (i === 8 ? 2000 : 1000)),
+  );
+  const store = await seedJobs(jobs);
+  const turn = createReplyOperation({
+    sessionKey: "agent:main:telegram:direct:123456",
+    sessionId: "busy",
+    resetTriggered: false,
+  });
+  trackReplyDestination(turn, makeResolvedDelivery());
+  const waiting: string[] = [];
+  const finished: string[] = [];
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => nowMs,
+    runIsolatedAgentJob: async ({ job, onLaneWait }) => {
+      await waitForCronDeliveryConversation({
+        job,
+        resolvedDelivery: makeResolvedDelivery({ to: job.id === "report-8" ? "999999" : "123456" }),
+        onLaneWait: (info) => {
+          if (info?.waiting) {
+            waiting.push(job.id);
+          }
+          onLaneWait?.(info);
+        },
+      });
+      finished.push(job.id);
+      return { status: "ok" as const };
+    },
+  });
+  const { wake } = await captureCronSchedulerWakeForTest(() => start(state));
+  try {
+    nowMs += 1000;
+    await wake(state);
+    await vi.waitFor(() => expect(waiting).toHaveLength(8));
+    nowMs += 1000;
+    await wake(state);
+    await vi.waitFor(() => expect(finished).toEqual(["report-8"]));
+    expect(waiting).toHaveLength(8);
+  } finally {
+    turn.complete();
+    await waitForCronRunQueue(state);
+    stop(state);
+  }
 });
 
 it("runs the next future wake under its own Gateway root while an earlier batch runs", async () => {

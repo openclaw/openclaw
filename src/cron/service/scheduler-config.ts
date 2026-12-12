@@ -1,6 +1,7 @@
 import { readProcessMemory } from "../../infra/host-memory.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
+import { deliveringCronReceiptIds } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { currentPluginCommandHostProcessId } from "../plugin-command-schedule.js";
 import { resolveCronContinuationSessionKey } from "../session-target.js";
@@ -57,6 +58,7 @@ export async function captureCronSchedulerSnapshot(
       cronEnabled: state.deps.cronEnabled,
       preparingAgentIds: preparingCronAgentIds(state.deps.env),
       busyConversationJobIds: busyConversationCronJobIds(state),
+      deliveringReceiptIds: deliveringCronReceiptIds(),
       memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),
       providerBackoff: captureCronProviderBackoff(),
       cronConfig: state.deps.cronConfig,

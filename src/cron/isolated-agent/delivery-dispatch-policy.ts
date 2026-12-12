@@ -1,5 +1,7 @@
+import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 /** Formatting, retry, and idempotency policy for direct cron delivery. */
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { pendingRepliesTo } from "../../auto-reply/reply/active-reply-destinations.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
@@ -16,11 +18,6 @@ import { retryAsync } from "../../infra/retry.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
-import {
-  waitForReplyRunFollowupAdmission,
-  waitForSessionRunIdle,
-} from "../../sessions/session-controller.wait.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
@@ -414,56 +411,33 @@ export async function retryTransientDirectCronDelivery<T>(params: {
   });
 }
 
-/** Longest a detached run's announce waits for a turn running in the chat it posts into. */
-const CRON_ANNOUNCE_CONVERSATION_WAIT_MS = 5 * 60_000;
-
-/**
- * Holds a detached run's announce while the chat it posts into has a turn running, so a scheduled
- * result never lands between a person's question and its answer. A turn counts until its answer has
- * been delivered: the reply operation clears first and keeps a follow-up barrier until dispatch
- * settles. Only that chat counts; other activity on the agent does not delay the send. The wait is
- * bounded so a long turn still gets the result. Runs in a `session:` target are already parked
- * before they start, and their own run is the active turn there, so they never wait here.
- */
 export async function waitForCronDeliveryConversation(
   params: Pick<
     DispatchCronDeliveryParams,
     "job" | "resolvedDelivery" | "abortSignal" | "onLaneWait"
   >,
-  timeoutMs = CRON_ANNOUNCE_CONVERSATION_WAIT_MS,
+  timeoutMs = 5 * 60_000,
 ): Promise<"idle" | "waited" | "timed-out"> {
-  const conversation = params.resolvedDelivery.ok
-    ? params.resolvedDelivery.sessionRoute?.sessionKey
-    : undefined;
-  const busy = (entries: ReturnType<typeof findSessionControllerEntries>) =>
-    entries.some((entry) => entry.active || entry.followupBarrier);
-  if (
-    !conversation ||
-    !isDetachedCronSessionTarget(params.job.sessionTarget) ||
-    !busy(findSessionControllerEntries(conversation))
-  ) {
+  if (!params.resolvedDelivery.ok || !isDetachedCronSessionTarget(params.job.sessionTarget)) {
     return "idle";
   }
-  // The run's work is done; waiting for someone else's turn must not spend its job budget, or a
-  // short timeout would abort a finished report. Explicit cancellation still ends the wait.
+  const pending = pendingRepliesTo(params.resolvedDelivery);
+  if (!pending.length) {
+    return "idle";
+  }
   params.onLaneWait?.({ waiting: true, stage: "delivery-conversation" });
   try {
-    const deadline = Date.now() + timeoutMs;
-    const signal = params.abortSignal;
-    if (!(await waitForSessionRunIdle(conversation, timeoutMs, { signal }))) {
-      return "timed-out";
-    }
-    const remainingMs = deadline - Date.now();
-    if (findSessionControllerEntries(conversation).some((entry) => entry.followupBarrier)) {
-      if (remainingMs <= 0) {
-        return "timed-out";
-      }
-      const answer = await waitForReplyRunFollowupAdmission(conversation, remainingMs, { signal });
-      if (!answer.settled) {
-        return "timed-out";
-      }
-    }
-    return "waited";
+    const settled = await raceWithTimeout(
+      Promise.all(pending).then(() => true),
+      timeoutMs,
+      () => false,
+      {
+        signal: params.abortSignal,
+        onAbort: () => false,
+        ref: false,
+      },
+    );
+    return settled ? "waited" : "timed-out";
   } finally {
     params.onLaneWait?.({ waiting: false, stage: "delivery-conversation" });
   }

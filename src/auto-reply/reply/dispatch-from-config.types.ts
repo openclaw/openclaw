@@ -6,6 +6,7 @@ import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import type { FinalizedMsgContext } from "../templating.js";
 import type { FastAbortResolver, FormatAbortReplyText } from "./abort.types.js";
 import type { CommandSessionMetadataChange } from "./command-session-metadata.js";
+import type { EffectiveReplyRoute } from "./effective-reply-route.js";
 import type { InternalGetReplyFromConfig, InternalGetReplyOptions } from "./get-reply.types.js";
 import type {
   ReplyDispatchKind,
@@ -74,6 +75,7 @@ export type DispatchReplyOperationCoordinatorParams = {
   dispatcher: ReplyDispatcher;
   dispatchOperationSessionKey?: string;
   initialDispatchReplyOperation?: ReplyOperation;
+  replyDestination?: EffectiveReplyRoute;
   messageAuditTerminal?: InboundMessageAuditTerminalRecorder;
   operationSessionStoreEntry: {
     entry?: SessionEntry;

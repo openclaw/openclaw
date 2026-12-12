@@ -26,6 +26,7 @@ export type CronSchedulerConfig = {
   preparingAgentIds?: string[];
   /** See `cron.drainQueue`. */
   busyConversationJobIds?: string[];
+  deliveringReceiptIds?: string[];
   /** See `cron.drainQueue`. */
   memoryAllowsExtraRun?: boolean;
   /** See `cron.drainQueue`. */

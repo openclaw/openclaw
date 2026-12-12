@@ -67,6 +67,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   payload: ReplyPayload | ReplyPayload[];
   /** The isolated finalizer already selected the visible reply lanes. */
   admittedReasoning?: true;
+  beforeQueuedSend?: (signal?: AbortSignal) => Promise<void>;
   abortSignal: AbortSignal;
   bestEffort?: boolean;
   jobName?: string;
@@ -191,6 +192,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
     sessionKey: params.target.sessionKey,
   });
   const identity = resolveAgentOutboundIdentity(params.cfg, params.agentId);
+  let beforeQueuedSend = params.beforeQueuedSend;
   return await retryTransientDirectCronDelivery({
     jobId: params.jobId,
     signal: params.abortSignal,
@@ -286,6 +288,11 @@ export async function sendCronAnnouncePayloadStrict(params: {
           }
         },
         cronRunReceipt,
+        beforeQueuedSend &&
+          (async (signal) => {
+            await beforeQueuedSend?.(signal);
+            beforeQueuedSend = undefined;
+          }),
       );
       if (durableMessageBatchMayHaveReachedRecipient(result)) {
         reachRecipient();

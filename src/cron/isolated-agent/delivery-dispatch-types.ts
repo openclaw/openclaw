@@ -51,7 +51,6 @@ export type DispatchCronDeliveryParams = {
   summary?: string;
   outputText?: string;
   abortSignal?: AbortSignal;
-  /** Pauses the scheduler's job budget while the announce waits for its delivery chat. */
   onLaneWait?: CronLaneWaitCallback;
   isAborted: () => boolean;
   abortReason: () => string;

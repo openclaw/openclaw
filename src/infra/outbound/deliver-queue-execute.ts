@@ -346,6 +346,11 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
 
   try {
     throwIfProducerLeaseLost();
+    if (queueOwner && params.beforeQueuedSend) {
+      await params.beforeQueuedSend(params.abortSignal);
+      throwIfProducerLeaseLost();
+      throwIfAborted(params.abortSignal);
+    }
     writer = await prepareSessionWriterDeliveryAuthority(
       params.deliveryCompletion?.kind === "pending-final"
         ? params.deliveryCompletion.sessionWriterDeliveryAuthority

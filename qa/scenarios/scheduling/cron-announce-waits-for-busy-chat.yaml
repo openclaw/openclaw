@@ -97,7 +97,6 @@ flow:
                     wakeMode: now
                     payload:
                       kind: agentTurn
-                      # Shorter than the busy turn, so waiting for the chat must not spend it.
                       timeoutSeconds: 4
                       message:
                         expr: "`Busy chat announce QA report ${tag}`"

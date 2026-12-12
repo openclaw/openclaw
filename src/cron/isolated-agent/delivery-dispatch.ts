@@ -336,8 +336,6 @@ export async function dispatchCronDelivery(
     return failTarget(params.resolvedDelivery.error.message);
   }
   if (params.resolvedDelivery.ok && !sentByTool) {
-    // Checked after the wait, so a result held behind a long turn is still judged current.
-    await waitForCronDeliveryConversation(params);
     deliveryAttempted = true;
     const stale = resolveStaleCronDeliveryError(params);
     if (stale) {
@@ -360,6 +358,9 @@ export async function dispatchCronDelivery(
         },
         payload: deliveryPayloads,
         admittedReasoning: true,
+        beforeQueuedSend: async (signal) => {
+          await waitForCronDeliveryConversation({ ...params, abortSignal: signal });
+        },
         sessionGeneration,
         transcriptRoute: params.resolvedDelivery.sessionRoute,
         onTranscriptDiagnostic: (message) => {

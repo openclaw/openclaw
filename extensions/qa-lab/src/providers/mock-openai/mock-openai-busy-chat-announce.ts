@@ -7,11 +7,6 @@ const QA_BUSY_CHAT_QUESTION_RE = /Busy chat announce QA question (\S+)/i;
 const QA_BUSY_CHAT_REPORT_RE = /Busy chat announce QA report (\S+)/i;
 const QA_BUSY_CHAT_TURN_SECONDS = 12;
 
-/**
- * Scripts a chat question whose answer takes a while (one shell wait, then the answer) and an
- * isolated report that answers at once, so the report's announce is ready while the chat's
- * turn is still running.
- */
 export function planBusyChatAnnounceTurn(params: {
   prompt: string;
   input: ResponsesInputItem[];

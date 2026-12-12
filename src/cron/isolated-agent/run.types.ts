@@ -14,8 +14,8 @@ import type {
 /**
  * Lane wait transitions for isolated cron work. `waiting: false` ends a wait;
  * only signals without `stage` come from the execution lane and mean the run was admitted.
- * Session preparation and the announce's wait for its delivery chat report their own waits so
- * callers can pause timers without treating them as execution admission.
+ * Session preparation reports its own waits so callers can pause timers without
+ * treating per-session lane entry as execution admission.
  */
 export type CronLaneWaitCallback = (info?: {
   waiting?: boolean;
