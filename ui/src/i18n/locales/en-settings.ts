@@ -2441,6 +2441,7 @@ const enSettings = {
   },
   memoryPage: {
     tablistLabel: "Memory sections",
+    searchKnowledge: "Search Knowledge",
     tabs: {
       overview: "Overview",
       memories: "Memories",

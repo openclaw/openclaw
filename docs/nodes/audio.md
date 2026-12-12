@@ -93,7 +93,7 @@ The provider inventory reports the local fallback winner separately from global 
 
 ## OpenAI transcription alongside ChatGPT/Codex OAuth
 
-OpenAI audio uses the standard `/v1/audio/transcriptions` endpoint with the
+OpenAI transcription models use the standard `/v1/audio/transcriptions` endpoint with the
 selected API-key or ChatGPT/Codex OAuth profile. An OAuth login can transcribe
 when the account permits it; access, quota, and billing remain account-specific.
 The default model is `gpt-transcribe`; configured models, prompts, and language
@@ -102,6 +102,19 @@ Custom endpoints and request overrides require an API-key profile.
 OpenClaw explicitly requests JSON for `gpt-transcribe`, including namespaced
 model IDs such as `openai/openai/gpt-transcribe`, so proxies such as LiteLLM
 do not default to the unsupported `verbose_json` format.
+
+To ask GPT-6.3 Astra for a transcript, explicitly choose `openai/gpt-6.3-astra`
+with an OpenAI Platform API key, for example:
+
+```bash
+openclaw infer audio transcribe --file ./memo.ogg --model openai/gpt-6.3-astra
+```
+
+OpenClaw sends the recording inline to `/v1/responses` with `store: false`.
+Use WAV, MP3, M4A, OGG, or audio WebM clips of at most 20 minutes. The encoded
+data URL must fit in 50 MiB, and your configured audio limits still apply.
+This uses model inference, not file transcription. Choosing Astra as the chat
+model alone does not change transcription or forward voice notes to chat.
 
 Automatic selection can try another provider or local backend when the OpenAI
 plugin rejects authentication or configuration before uploading audio. The
