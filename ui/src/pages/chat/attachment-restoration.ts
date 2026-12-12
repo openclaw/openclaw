@@ -3,6 +3,8 @@ import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coer
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 
+export const RESTORED_ATTACHMENT_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
+
 /** Restores durable first-turn payloads into visible, locked composer chips. */
 export function restoreChatApiAttachments(attachments?: readonly unknown[]): ChatAttachment[] {
   return (attachments ?? []).flatMap((value) => {
@@ -15,7 +17,7 @@ export function restoreChatApiAttachments(attachments?: readonly unknown[]): Cha
     if (
       (mimeType !== HEADERLESS_CSV_MIME_TYPE &&
         !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(mimeType)) ||
-      !/^[A-Za-z0-9+/]+={0,2}$/.test(content)
+      !RESTORED_ATTACHMENT_BASE64.test(content)
     ) {
       return [];
     }
