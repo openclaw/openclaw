@@ -81,7 +81,7 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
   const pulls: Array<{ head: string; url: string }> = [];
   const titles: string[] = [];
   const bodies: string[] = [];
-  const github = { stopBeforeCreate: false, refuseCreate: false };
+  const github = { stopBeforeCreate: false, refuseCreate: false, merged: new Set<string>() };
   overrideCommands(async (argv, input) => {
     if (argv.includes("ls-remote")) {
       return commandResult(await workspace.git("ls-remote", "--refs", remote, argv.at(-1)!));
@@ -129,10 +129,11 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
     if (argv.includes("GET") && pulls[number - 1]) {
       const headRef = pulls[number - 1]!.head.split(":")[1]!;
       const headSha = (await workspace.git("ls-remote", remote, headRef)).split(/\s/u)[0]!;
+      const merged = github.merged.has(pulls[number - 1]!.url);
       const pr = publicationPullRequestResponse({
         url: pulls[number - 1]!.url,
         userId: 42,
-        state: "open",
+        state: merged ? "closed" : "open",
         body: bodies[number - 1]!,
         headSha,
         headRef,
@@ -143,7 +144,7 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
           ...pr,
           user: { id: 42, login: "fixture-bot" },
           draft: false,
-          merged: false,
+          merged,
           maintainer_can_modify: false,
           head: { ...pr.head, repo: repository },
           base: { ...pr.base, sha: headSha, repo: repository },
@@ -156,7 +157,11 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
       return commandResult(
         JSON.stringify(
           pulls
-            .filter((pull) => pull.head === head)
+            .filter(
+              (pull) =>
+                pull.head === head &&
+                !(lookup.includes("state=open") && github.merged.has(pull.url)),
+            )
             .map((pull) => ({ html_url: pull.url, base: { ref: "main" } })),
         ),
       );
@@ -311,6 +316,28 @@ describe("first publication of a generated fallback branch", () => {
 
     expect(await f.publish("unnamed")).toMatchObject({ status: "published", branch: FALLBACK });
     expect(await f.remoteRefs()).toEqual([`refs/heads/${FALLBACK}`]);
+  });
+
+  it("opens a new PR on the same branch after the session's PR merged", async () => {
+    const f = await fallbackSession({ displayName: TITLE });
+    expect(await f.publish("first")).toMatchObject({ status: "published", branch: READABLE });
+    const first = f.pulls[0]!.url;
+    f.github.merged.add(first);
+
+    await f.write("after merge\n");
+    const next = await f.publish("after-merge");
+    expect(next).toMatchObject({ status: "published", branch: READABLE });
+    expect(f.pulls).toEqual([
+      { head: `openclaw:${READABLE}`, url: first },
+      { head: `openclaw:${READABLE}`, url: expect.not.stringMatching(`^${first}$`) },
+    ]);
+    expect(f.session.read().worktree?.githubPullRequest).toMatchObject({
+      url: f.pulls[1]!.url,
+      head: { branch: READABLE },
+      origin: "session-publication",
+    });
+    expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
+    expect(await f.recorded()).toEqual(UNCHANGED);
   });
 
   it("keeps a fallback branch that was already published", async () => {

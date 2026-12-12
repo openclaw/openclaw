@@ -144,6 +144,13 @@ export function matchesCurrentGitHubPublicationIdentity(params: {
 }
 
 /** The selected publication metadata is invalidated by the session writer's receipts. */
+/** No PR, or one this session's publication opened; an adopted PR is part of the workspace. */
+function ownPublicationBinding(worktree: { githubPullRequest?: { origin?: string } } | undefined) {
+  return (
+    !worktree?.githubPullRequest || worktree.githubPullRequest.origin === "session-publication"
+  );
+}
+
 export async function prepareGitHubPublicationSession(
   sessionKey: string,
   options: {
@@ -234,8 +241,11 @@ export async function prepareGitHubPublicationSession(
       entry,
       matches: (before, after) =>
         fields.every((field) =>
-          // A first publication binds the PR it opened; the workspace itself is unchanged.
-          field === "worktree" && before?.worktree && !before.worktree.githubPullRequest
+          // A publication binds the PR it opened; the workspace itself is unchanged.
+          field === "worktree" &&
+          before?.worktree &&
+          ownPublicationBinding(before.worktree) &&
+          ownPublicationBinding(after?.worktree)
             ? isDeepStrictEqual(
                 { ...before.worktree, githubPullRequest: undefined },
                 after?.worktree && { ...after.worktree, githubPullRequest: undefined },

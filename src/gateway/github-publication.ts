@@ -312,6 +312,7 @@ export function createGitHubPublicationCoordinator(params: {
             const policy = requester;
             // Continuing a bound PR: the requester must own it and the publisher must be able
             // to push to it. One check, before any write; GitHub enforces the rest.
+            let continuing = pullRequest;
             if (pullRequest) {
               const inspected = await inspectOwnGitHubPullRequest({
                 pullRequestUrl: pullRequest.url,
@@ -338,12 +339,23 @@ export function createGitHubPublicationCoordinator(params: {
               ) {
                 throw new GitHubPublicationBranchChangedError();
               }
-              await assertExistingPullRequestWriteAccess({
-                pullRequest: inspected.result,
-                identity,
-                assertCurrent,
-                requirePublicRepositories: inspected.requirePublicRepositories,
-              });
+              // A closed or merged PR this session's own publication opened: the next change
+              // opens a new PR on the same branch, as it did before the PR was bound. An adopted
+              // PR keeps refusing.
+              if (
+                pullRequest.origin === "session-publication" &&
+                inspected.ownPublication &&
+                (inspected.result.state === "closed" || inspected.result.state === "merged")
+              ) {
+                continuing = undefined;
+              } else {
+                await assertExistingPullRequestWriteAccess({
+                  pullRequest: inspected.result,
+                  identity,
+                  assertCurrent,
+                  requirePublicRepositories: inspected.requirePublicRepositories,
+                });
+              }
             }
             const published = await publishGitHubWorktree({
               row,
@@ -351,7 +363,7 @@ export function createGitHubPublicationCoordinator(params: {
               storePath: owner.loaded.storePath,
               readCurrentEntry: () => owner.loaded.entry,
               identity,
-              target: { ...target, ...(pullRequest ? { pullRequestUrl: pullRequest.url } : {}) },
+              target: { ...target, ...(continuing ? { pullRequestUrl: continuing.url } : {}) },
               lastPublishedHead: row.head_commit ?? pullRequest?.head.commit,
               requesterProfileId: actor.kind === "operator" ? actor.profileId : undefined,
               participantDisplayName: publicationParticipantDisplayName(policy),
@@ -378,11 +390,11 @@ export function createGitHubPublicationCoordinator(params: {
               branch: target.branch,
               headCommit: published.headCommit,
             });
-            // A first publication to a readable branch binds its PR, like prepare_pr does for a
-            // session's own PR: later publications, the chat PR panel and replays follow the
+            // A first publication to a readable branch, or a new PR after the bound one closed,
+            // binds its PR like prepare_pr does for a session's own PR: later publications, the chat PR panel and replays follow the
             // bound head branch while the checkout keeps its fallback name. Best effort: the
             // PR exists; without the binding a later publication derives the name again.
-            if (!pullRequest && target.branch !== owner.worktree.branch) {
+            if (!continuing && (pullRequest || target.branch !== owner.worktree.branch)) {
               await inspectOwnGitHubPullRequest({
                 pullRequestUrl: published.url,
                 session: {
