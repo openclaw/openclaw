@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -31,6 +32,7 @@ import {
   runLegacyStateMigrations,
 } from "./state-migrations.doctor.js";
 import {
+  DOCTOR_CLAIM_SUFFIX,
   detectLegacyExecApprovals,
   migrateLegacyExecApprovals,
 } from "./state-migrations.exec-approvals.js";
@@ -392,13 +394,13 @@ it("preserves conflicting legacy bytes while canonical SQLite wins", async () =>
   expect(receipt()).toMatchObject({ removed_source: 0 });
 });
 
-it("continues explicit Doctor repair past retained conflicting exec approvals", async () => {
+function detectForDoctor() {
+  const detected = detectLegacyExecApprovals({ stateDir, doctorOnlyStateMigrations: true });
+  return { planned: detected.hasLegacy, reported: detected.retainedWarning };
+}
+
+async function runDoctorGraph() {
   const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
-  const nodeHostPath = path.join(stateDir, "node.json");
-  writeExecApprovalsConfigRow({ db: database(), file: denyPolicy });
-  await writeLegacy({ ...denyPolicy, defaults: { security: "full" } });
-  const legacy = await fsp.readFile(sourcePath, "utf8");
-  await fsp.writeFile(nodeHostPath, JSON.stringify({ version: 1, nodeId: "doctor-node" }));
   const detected = await detectLegacyStateMigrations({
     cfg: config,
     env,
@@ -412,14 +414,147 @@ it("continues explicit Doctor repair past retained conflicting exec approvals", 
     env,
     legacySessionSurfaces: EMPTY_LEGACY_SESSION_SURFACES,
   });
-  const approvals = result.stepReceipts.find((step) => step.id === "exec-approvals");
-  expect(approvals?.refusal).toBeUndefined();
-  expect(approvals?.warnings.join("\n")).toContain("Conflicting legacy exec approvals remain");
-  expect(result.stepReceipts.find((step) => step.id === "node-host")?.refusal).toBeUndefined();
-  expect(result.changes).toContain("Migrated node-host config to shared SQLite state.");
+  return { detected, result, step: (id: string) => result.stepReceipts.find((s) => s.id === id) };
+}
+
+async function retainConflict() {
+  writeExecApprovalsConfigRow({ db: database(), file: denyPolicy });
+  await writeLegacy({ ...denyPolicy, defaults: { security: "full" } });
+  expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
+  expect((await migrate()).warnings[0]).toContain("Conflicting legacy exec approvals remain");
+  return await fsp.readFile(sourcePath, "utf8");
+}
+
+it("continues explicit Doctor repair past retained conflicting exec approvals", async () => {
+  const nodeHostPath = path.join(stateDir, "node.json");
+  writeExecApprovalsConfigRow({ db: database(), file: denyPolicy });
+  await writeLegacy({ ...denyPolicy, defaults: { security: "full" } });
+  const legacy = await fsp.readFile(sourcePath, "utf8");
+  await fsp.writeFile(nodeHostPath, JSON.stringify({ version: 1, nodeId: "doctor-node" }));
+  const first = await runDoctorGraph();
+  expect(first.step("exec-approvals")?.refusal).toBeUndefined();
+  expect(first.step("exec-approvals")?.warnings.join("\n")).toContain(
+    "Conflicting legacy exec approvals remain",
+  );
+  expect(first.step("node-host")?.refusal).toBeUndefined();
+  expect(first.result.changes).toContain("Migrated node-host config to shared SQLite state.");
   expect(fs.existsSync(nodeHostPath)).toBe(false);
+  const recorded = receipt();
+
+  // The next explicit Doctor run reports the recorded conflict without replanning the step.
+  const second = await runDoctorGraph();
+  expect(second.detected.preview).toEqual([]);
+  expect(second.step("exec-approvals")).toMatchObject({
+    outcome: "warning",
+    warnings: [
+      expect.stringContaining(`Conflicting legacy exec approvals remain at ${sourcePath}`),
+    ],
+  });
+  expect(second.result.stepReceipts.filter((s) => s.outcome === "refused")).toEqual([]);
+  expect(receipt()).toEqual(recorded);
   expect(await fsp.readFile(sourcePath, "utf8")).toBe(legacy);
   expect(readExecApprovalsConfigRow(database())?.raw_json).toBe(serializeExecApprovals(denyPolicy));
+});
+
+it("replans a retained conflict when the legacy file changes or a claim is interrupted", async () => {
+  await retainConflict();
+  expect(detectForDoctor()).toEqual({
+    planned: false,
+    reported: expect.stringContaining(`Conflicting legacy exec approvals remain at ${sourcePath}`),
+  });
+  // An interrupted Doctor claim renamed the retained source; recovery must run again.
+  await fsp.rename(sourcePath, `${sourcePath}${DOCTOR_CLAIM_SUFFIX}`);
+  expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
+  expect((await migrate()).warnings[0]).toContain("Conflicting legacy exec approvals remain");
+  expectSourceRetained();
+  expect(detectForDoctor().planned).toBe(false);
+  await writeLegacy({ ...denyPolicy, defaults: { security: "allowlist" } });
+  expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
+  expect((await migrate()).warnings[0]).toContain("Conflicting legacy exec approvals remain");
+  expect(detectForDoctor().planned).toBe(false);
+});
+
+it("plans a retained conflict when its receipt cannot be read", async () => {
+  await retainConflict();
+  closeOpenClawStateDatabaseForTest();
+  const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+  await fsp.writeFile(databasePath, "not a sqlite database");
+  // An unreadable record is not proof of a settled outcome; detection plans and never throws.
+  expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
+});
+
+// Boot planning and Doctor's claim read the legacy file under one policy. Each source here holds
+// the retained bytes, so a planning reader that admitted it would skip the step Doctor refuses.
+it.each([
+  { name: "symlink", posixOnly: true },
+  { name: "hard link", posixOnly: false },
+  { name: "over-limit file", posixOnly: false },
+  { name: "directory", posixOnly: false },
+  { name: "FIFO", posixOnly: true },
+])("plans what Doctor's reader refuses: $name", async ({ name, posixOnly }) => {
+  if (posixOnly && process.platform === "win32") {
+    return;
+  }
+  const legacy = await retainConflict();
+  const copy = path.join(stateDir, "retained-copy.json");
+  await fsp.rename(sourcePath, copy);
+  if (name === "symlink") {
+    await fsp.symlink(copy, sourcePath);
+  } else if (name === "hard link") {
+    await fsp.link(copy, sourcePath);
+  } else if (name === "over-limit file") {
+    const oversized = legacy + " ".repeat(4 * 1024 * 1024);
+    await fsp.writeFile(sourcePath, oversized);
+    // Record these exact bytes as retained so only the size limit can make planning reject them.
+    const sha = createHash("sha256").update(oversized).digest("hex");
+    database().prepare("UPDATE migration_sources SET source_sha256 = ?").run(sha);
+  } else if (name === "directory") {
+    await fsp.mkdir(sourcePath);
+  } else {
+    execFileSync("mkfifo", [sourcePath]);
+  }
+  expect(detectForDoctor()).toEqual({ planned: true, reported: undefined });
+  const doctor = await migrate();
+  expect(doctor.changes).toEqual([]);
+  expect(doctor.warnings.join("\n")).not.toContain("Conflicting legacy exec approvals remain");
+  expect(await fsp.readFile(copy, "utf8")).toBe(legacy);
+});
+
+it.each([
+  { name: "matches the legacy bytes", canonical: "legacy", planned: true, security: "full" },
+  { name: "is deleted", canonical: "deleted", planned: true, security: "full" },
+  {
+    name: "becomes another conflicting policy",
+    canonical: "other",
+    planned: false,
+    security: "allowlist",
+  },
+])("decides a retained conflict again when canonical policy $name", async (scenario) => {
+  const legacy = await retainConflict();
+  const db = database();
+  if (scenario.canonical === "deleted") {
+    db.prepare("DELETE FROM exec_approvals_config").run();
+  } else {
+    const file =
+      scenario.canonical === "legacy"
+        ? JSON.parse(legacy)
+        : { ...denyPolicy, defaults: { security: "allowlist" } };
+    writeExecApprovalsConfigRow({
+      db,
+      file,
+      raw: scenario.canonical === "legacy" ? legacy : undefined,
+    });
+  }
+  expect(detectForDoctor().planned).toBe(scenario.planned);
+  const result = await migrate();
+  expect(result.warnings).toEqual(
+    scenario.planned ? [] : [expect.stringContaining("Conflicting legacy exec approvals remain")],
+  );
+  // A replanned conflict resolves and retires the file; an unchanged decision keeps both.
+  expect(fs.existsSync(sourcePath)).toBe(!scenario.planned);
+  expect(receipt()).toMatchObject({ removed_source: scenario.planned ? 1 : 0 });
+  const canonical = readExecApprovalsConfigRow(database())?.raw_json ?? "null";
+  expect(JSON.parse(canonical).defaults.security).toBe(scenario.security);
 });
 
 it("repairs an invalid canonical row from validated legacy policy", async () => {
@@ -475,6 +610,12 @@ it("requires exclusive state ownership and prints the stop-Gateway warning", asy
   expect(fs.existsSync(sourcePath)).toBe(true);
   expect(receipt()).toBeUndefined();
 });
+
+function expectSourceRetained() {
+  expect([sourcePath, `${sourcePath}.doctor-importing`].map((file) => fs.existsSync(file))).toEqual(
+    [true, false],
+  );
+}
 
 function expectSourcesRemoved() {
   expect([sourcePath, `${sourcePath}.doctor-importing`].map((file) => fs.existsSync(file))).toEqual(
