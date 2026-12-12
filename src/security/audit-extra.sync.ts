@@ -742,17 +742,24 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       rawSessionKey: resolveAgentMainSessionKey({ cfg, agentId: agent.id }),
       workspaceDir: resolveAgentWorkspaceDir(cfg, agent.id),
     });
-    for (const refusal of iterateSandboxBindRefusals({
-      ...sandbox.docker,
-      allowedSourceRoots: [layout.workspaceDir, layout.agentWorkspaceDir],
-    })) {
-      if (refusal.kind !== "outside_allowed_roots" && refusal.kind !== "reserved_target") {
+    for (const refusal of iterateSandboxBindRefusals(
+      {
+        ...sandbox.docker,
+        allowedSourceRoots: [layout.workspaceDir, layout.agentWorkspaceDir],
+      },
+      sandbox.backend,
+    )) {
+      if (
+        refusal.kind !== "outside_allowed_roots" &&
+        refusal.kind !== "reserved_target" &&
+        refusal.kind !== "podman_init_target"
+      ) {
         continue;
       }
       findings.push({
         checkId: "sandbox.refused_bind_mount",
         severity: "warn",
-        title: "Sandbox bind mount refused by configured workspace policy",
+        title: "Configured sandbox bind mount is refused",
         detail: `Agent "${agent.id}" (configured main-session layout, no session overrides): ${refusal.message}`,
         remediation: `Remove the bind or adjust its source or target. Run openclaw sandbox explain --agent ${agent.id} --session <key> to check a specific sandboxed session.`,
       });

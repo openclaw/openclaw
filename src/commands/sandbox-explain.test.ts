@@ -286,6 +286,27 @@ describe("sandbox explain command", () => {
     );
   });
 
+  it("lists a bind that would shadow Podman's init as refused instead of mounted", async () => {
+    const bind = `${workspace}/runtime:/run:ro`;
+    mockCfg = config(
+      {
+        mode: "all",
+        backend: "podman",
+        workspaceAccess: "rw",
+        docker: { binds: [bind], dangerouslyAllowReservedContainerTargets: true },
+      },
+      { builder: { workspace } },
+    );
+
+    const { sandbox } = await explain({ agent: "builder" });
+    expect(sandbox.refusedBinds).toEqual([
+      expect.objectContaining({ bind, message: expect.stringContaining("/run/podman-init") }),
+    ]);
+    expect(sandbox.workspaceMounts).not.toContainEqual(
+      expect.objectContaining({ containerRoot: "/run" }),
+    );
+  });
+
   it("reports guest-isolated workspaces and the effective writable-access cap", async () => {
     await withOpenClawTestState({ label: "sandbox-explain-guests" }, async (state) => {
       const storePath = path.join(state.sessionsDir("builder"), "sessions.json");

@@ -156,10 +156,13 @@ export async function sandboxExplainCommand(
   const refusedBinds =
     sessionIsSandboxed && usesLocalContainerMounts
       ? [
-          ...iterateSandboxBindRefusals({
-            ...sandboxCfg.docker,
-            allowedSourceRoots: [workspaceLayout.workspaceDir, workspaceLayout.agentWorkspaceDir],
-          }),
+          ...iterateSandboxBindRefusals(
+            {
+              ...sandboxCfg.docker,
+              allowedSourceRoots: [workspaceLayout.workspaceDir, workspaceLayout.agentWorkspaceDir],
+            },
+            sandboxCfg.backend,
+          ),
         ]
       : [];
   const refusedBindSpecs = new Set(refusedBinds.map(({ bind }) => bind));

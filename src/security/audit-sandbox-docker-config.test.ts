@@ -99,6 +99,23 @@ describe("security audit sandbox docker config", () => {
     ]);
   });
 
+  it("warns about the Podman init bind conflict only for the affected backend", () => {
+    const workspace = path.join(os.tmpdir(), "openclaw-audit-bind-workspace");
+    const bind = `${workspace}/runtime:/run:ro`;
+    const findings = collect({
+      agents: {
+        defaults: { sandbox: { mode: "all", workspaceAccess: "rw", docker: { binds: [bind] } } },
+        entries: { pod: { workspace, sandbox: { backend: "podman" } }, docker: { workspace } },
+      },
+    }).filter(({ checkId }) => checkId === "sandbox.refused_bind_mount");
+
+    expect(findings).toEqual([
+      finding("refused_bind_mount", {
+        detail: expect.stringMatching(/Agent "pod".*\/run\/podman-init/u),
+      }),
+    ]);
+  });
+
   it("reports canonical agent paths for docker sandbox findings", () => {
     const config: OpenClawConfig = {
       agents: {

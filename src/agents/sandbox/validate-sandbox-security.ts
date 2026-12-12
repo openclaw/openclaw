@@ -18,6 +18,7 @@ import {
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
 import { formatPodmanNetworkBlockedMessage, getBlockedNetworkModeReason } from "./network-mode.js";
+import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mount.js";
 import type { SandboxDockerConfig } from "./types.js";
 
 // Targeted denylist: host paths that should never be exposed inside sandbox containers.
@@ -80,6 +81,7 @@ type BlockedBindSourceReason =
 
 type BlockedBindReason =
   | BlockedBindSourceReason
+  | { kind: "podman_init_target" }
   | { kind: "outside_allowed_roots"; sourcePath: string; allowedRoots: string[] }
   | { kind: "reserved_target"; targetPath: string; reservedPath: string };
 
@@ -264,6 +266,9 @@ function formatBindRefusal(
       `Set ${dockerConfigPath}.dangerouslyAllowExternalBindSources to true only when you fully trust this runtime.`
     );
   }
+  if (reason.kind === "podman_init_target") {
+    return `${prefix} conflicts with Podman's init path at ${PODMAN_INIT_PATH}. Remove the bind or change its target.`;
+  }
   if (reason.kind === "reserved_target") {
     return (
       `${prefix} targets reserved container path "${reason.reservedPath}" ` +
@@ -279,7 +284,7 @@ function formatBindRefusal(
   );
 }
 
-export function* iterateSandboxBindRefusals(cfg: BindValidationConfig) {
+export function* iterateSandboxBindRefusals(cfg: BindValidationConfig, backend?: string) {
   if (!cfg.binds?.length) {
     return;
   }
@@ -290,7 +295,11 @@ export function* iterateSandboxBindRefusals(cfg: BindValidationConfig) {
       continue;
     }
 
-    let reason: BlockedBindReason | null = getBlockedBindReason(bind);
+    const target = backend === "podman" ? splitSandboxBindSpec(bind)?.container : undefined;
+    let reason: BlockedBindReason | null =
+      target && mountTargetCoversPodmanInit(target)
+        ? { kind: "podman_init_target" }
+        : getBlockedBindReason(bind);
     if (!reason && cfg.dangerouslyAllowReservedContainerTargets !== true) {
       reason = getReservedTargetReason(bind);
     }
