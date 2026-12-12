@@ -131,8 +131,11 @@ const rawRows = (db: DatabaseSync) =>
     )
     .all(sessionId);
 
-it("repairs historical leading projection loss without rewriting durable events or healthy sessions", () =>
-  withState({ label: "transcript-leading-gap" }, async ({ env }) => {
+it.each([
+  { gap: "leading", first: 0, last: 1 },
+  { gap: "interior", first: 2, last: 2 },
+])("repairs $gap projection loss without changing saved events", ({ gap, first, last }) =>
+  withState({ label: `transcript-${gap}-gap` }, async ({ env }) => {
     const { scope, db: open, indexState } = projectionFixture(env);
     const sibling = { ...scope, sessionId: "healthy", sessionKey: "agent:main:healthy" };
     runOpenClawAgentWriteTransaction((database) => {
@@ -148,8 +151,8 @@ it("repairs historical leading projection loss without rewriting durable events 
         .all();
     const healthy = healthyRows();
     db.prepare(
-      "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position < 2",
-    ).run(sessionId);
+      "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position BETWEEN ? AND ?",
+    ).run(sessionId, first, last);
     expect(indexState("needs_rebuild, indexed_seq")).toEqual({ needs_rebuild: 0, indexed_seq: 3 });
     const options = { offset: 0, maxMessages: 10, maxBytes: 64 * 1024 };
     expect(() => readSessionTranscriptBoundedMessageTailPage(scope, options)).toThrow(
@@ -157,7 +160,7 @@ it("repairs historical leading projection loss without rewriting durable events 
     );
     expect(needsReconcile(db, sessionId)).toBe(false);
 
-    // Startup maintenance must find the loss even though no writer marked the watermark dirty.
+    expect(listSessionsNeedingTranscriptIndexReconcile(db)).toEqual([sessionId]);
     await reconcileSessionTranscriptIndexes(scope);
 
     expect(projectionRows(db)).toEqual(expected);
@@ -165,7 +168,8 @@ it("repairs historical leading projection loss without rewriting durable events 
     expect(healthyRows()).toEqual(healthy);
     expect(listSessionsNeedingTranscriptIndexReconcile(db)).not.toContain(sessionId);
     expect(readSessionTranscriptBoundedMessageTailPage(scope, options).totalMessages).toBe(3);
-  }));
+  }),
+);
 
 it("saves the next message after repairing a position beyond the saved message count", () =>
   withState({ label: "transcript-message-position" }, async ({ env }) => {

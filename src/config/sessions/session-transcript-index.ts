@@ -176,7 +176,6 @@ function readSessionTranscriptProjectionState(
   };
 }
 
-/** Maintenance checks the saved position bounds with index seeks. */
 function hasInvalidProjectionPositions(
   db: EngineConnection,
   sessionId: string | Expression<string>,
@@ -190,11 +189,6 @@ function hasInvalidProjectionPositions(
     .select("session_id")
     .where("session_id", "=", sessionId);
   return eb.and([
-    eb.or([
-      eb.and([eb(eventCount, ">", 0), eb.not(eb.exists(active.where("active_position", "=", 0)))]),
-      eb.exists(active.where("active_position", ">=", eventCount)),
-      eb.exists(active.where("message_position", ">=", messageCount)),
-    ]),
     // Cold bodies cannot serve a hot rebuild. Restore owns making them available again.
     eb.not(
       eb.exists(
@@ -204,6 +198,11 @@ function hasInvalidProjectionPositions(
           .where("session_id", "=", sessionId),
       ),
     ),
+    eb.or([
+      eb.exists(active.where("active_position", ">=", eventCount)),
+      eb.exists(active.where("message_position", ">=", messageCount)),
+      eb(active.clearSelect().select(eb.fn.countAll<number>().as("row_count")), "<", eventCount),
+    ]),
   ]);
 }
 
