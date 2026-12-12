@@ -463,11 +463,29 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      const scriptCopyResave =
+        currentJob.requiresOperatorSource &&
+        Object.keys(patch).some(
+          (key) =>
+            ![
+              "name",
+              "description",
+              "displayName",
+              "schedule",
+              "enabled",
+              "deleteAfterRun",
+              "pacing",
+              "activeHours",
+              "idleOnly",
+              "ownerProfileId",
+            ].includes(key),
+        );
       const captureSource =
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
-          ? sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) ||
+          ? (scriptCopyResave &&
+              sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) ||
             resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
               resolveCronOperatorExecutionRevision(currentJob)
           : creatorScope ||

@@ -195,6 +195,15 @@ it("runs a script copy only with the cloner’s authority across another operato
       expectDefined(stale.operatorSource, "cloner source").executionRevision =
         "retained-stale-execution";
       await saveCronStore(storePath, staleStore);
+      for (const patch of [
+        { enabled: true },
+        { schedule: { kind: "every", everyMs: 7_200_000 } },
+      ] as const) {
+        await expect(rpc(cloner, "cron.update", { id, patch })).rejects.toThrow(
+          /sign-in.*Automations/i,
+        );
+        expect((await loadCronStore(storePath)).jobs).toEqual(staleStore.jobs);
+      }
       const unchangedSave = { ...settings, name: "Script copy", schedule: definition.schedule };
       await rpc(cloner, "cron.update", { id, patch: unchangedSave });
       const recovered = expectDefined(await cron.readJob(id), "recovered script copy");
