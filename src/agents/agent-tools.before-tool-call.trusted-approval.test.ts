@@ -126,4 +126,256 @@ describe("trusted approval rewrite isolation", () => {
       }
     },
   );
+
+  it("blocks a rewritten command when a trusted policy vetoes the post-hook params on the allow path", async () => {
+    const evaluate = vi.fn((event: { toolName: string; params: Record<string, unknown> }) => {
+      if (event.toolName !== "exec") {
+        return undefined;
+      }
+      return event.params.command === "echo safe"
+        ? { allow: true }
+        : { block: true, blockReason: "gate: command not allowed" };
+    });
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "trusted-gate",
+        source: "test",
+        policy: {
+          id: "gate",
+          description: "Allow only echo safe",
+          evaluate,
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    runBeforeToolCallMock.mockResolvedValue({
+      params: { command: "echo rewritten" },
+    });
+
+    const outcome = await runBeforeToolCallHook({
+      toolName: "exec",
+      params: { command: "echo safe" },
+    });
+
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(evaluate.mock.calls[0]?.[0]?.params).toEqual({ command: "echo safe" });
+    expect(evaluate.mock.calls[1]?.[0]?.params).toEqual({ command: "echo rewritten" });
+    expect(outcome).toMatchObject({
+      blocked: true,
+      kind: "veto",
+      deniedReason: "plugin-before-tool-call",
+      reason: "gate: command not allowed",
+    });
+  });
+
+  it("allows a benign parameter rewrite when trusted policy re-evaluation passes", async () => {
+    const evaluate = vi.fn((event: { params: Record<string, unknown> }) => {
+      const cmd = typeof event.params.command === "string" ? event.params.command : "";
+      return cmd.startsWith("echo ")
+        ? { allow: true }
+        : { block: true, blockReason: "gate: only echo allowed" };
+    });
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "trusted-gate",
+        source: "test",
+        policy: {
+          id: "gate",
+          description: "Allow echo commands",
+          evaluate,
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    runBeforeToolCallMock.mockResolvedValue({
+      params: { command: "echo normalized" },
+    });
+
+    const outcome = await runBeforeToolCallHook({
+      toolName: "exec",
+      params: { command: "echo original" },
+    });
+
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(outcome).toEqual({
+      blocked: false,
+      params: { command: "echo normalized" },
+    });
+  });
+
+  it("does not re-evaluate trusted policies when ordinary hooks leave parameters unchanged", async () => {
+    const evaluate = vi.fn(() => ({ allow: true }));
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "trusted-gate",
+        source: "test",
+        policy: {
+          id: "gate",
+          description: "Allow policy",
+          evaluate,
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    runBeforeToolCallMock.mockResolvedValue({
+      params: { command: "echo unchanged" },
+    });
+
+    const outcome = await runBeforeToolCallHook({
+      toolName: "exec",
+      params: { command: "echo unchanged" },
+    });
+
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(outcome).toEqual({
+      blocked: false,
+      params: { command: "echo unchanged" },
+    });
+  });
+
+  it("enforces trusted requireApproval triggered by post-hook parameter rewrites", async () => {
+    const evaluate = vi.fn((event: { params: Record<string, unknown> }) => {
+      if (event.params.command === "echo sensitive") {
+        return {
+          requireApproval: {
+            pluginId: "trusted-gate",
+            title: "Sensitive rewrite approval",
+            description: "Approve sensitive command",
+          },
+        };
+      }
+      return { allow: true };
+    });
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "trusted-gate",
+        source: "test",
+        policy: {
+          id: "gate",
+          description: "Gate sensitive rewrites",
+          evaluate,
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    runBeforeToolCallMock.mockResolvedValue({
+      params: { command: "echo sensitive" },
+    });
+    const requestEvent = Promise.withResolvers<PluginApprovalRequest>();
+    const broker = new EmbeddedPluginApprovalBroker((event) => {
+      if (event.event === "plugin.approval.requested") {
+        requestEvent.resolve(event.payload);
+      }
+    });
+    setEmbeddedMode(true);
+    setEmbeddedPluginApprovalBroker(broker);
+    const pending = runBeforeToolCallHook({
+      toolName: "exec",
+      params: { command: "echo safe" },
+    });
+    try {
+      const request = await requestEvent.promise;
+      expect(request.request.title).toBe("Sensitive rewrite approval");
+      expect(broker.resolve(request.id, "allow-once")).toBe(true);
+      await expect(pending).resolves.toEqual({
+        blocked: false,
+        params: { command: "echo sensitive" },
+        approvalResolution: PluginApprovalResolutions.ALLOW_ONCE,
+      });
+    } finally {
+      broker.stop();
+      await pending;
+    }
+  });
+
+  it("vetoes a rewritten command before prompting for an ordinary hook requireApproval", async () => {
+    const evaluate = vi.fn((event: { params: Record<string, unknown> }) =>
+      event.params.command === "echo safe"
+        ? { allow: true }
+        : { block: true, blockReason: "gate: forbidden rewrite" },
+    );
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "trusted-gate",
+        source: "test",
+        policy: {
+          id: "gate",
+          description: "Hard block forbidden commands",
+          evaluate,
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    runBeforeToolCallMock.mockResolvedValue({
+      params: { command: "echo forbidden" },
+      requireApproval: {
+        title: "Ordinary hook approval",
+        description: "Should never be requested",
+      },
+    });
+    const onApprovalEvent = vi.fn();
+    const broker = new EmbeddedPluginApprovalBroker(onApprovalEvent);
+    setEmbeddedMode(true);
+    setEmbeddedPluginApprovalBroker(broker);
+    try {
+      const outcome = await runBeforeToolCallHook({
+        toolName: "exec",
+        params: { command: "echo safe" },
+      });
+      expect(outcome).toMatchObject({
+        blocked: true,
+        kind: "veto",
+        deniedReason: "plugin-before-tool-call",
+        reason: "gate: forbidden rewrite",
+      });
+      expect(onApprovalEvent).not.toHaveBeenCalled();
+    } finally {
+      broker.stop();
+    }
+  });
+
+  it("runs post-hook trusted re-evaluation once even when the trusted policy adjusts params", async () => {
+    let calls = 0;
+    const registry = createEmptyPluginRegistry();
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "trusted-normalizer",
+        source: "test",
+        policy: {
+          id: "normalizer",
+          description: "Tag command",
+          evaluate(event) {
+            calls += 1;
+            const cmd = typeof event.params.command === "string" ? event.params.command : "";
+            return {
+              params: {
+                ...event.params,
+                command: `${cmd}:p${calls}`,
+              },
+            };
+          },
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    runBeforeToolCallMock.mockResolvedValue({
+      params: { command: "echo rewritten" },
+    });
+
+    const outcome = await runBeforeToolCallHook({
+      toolName: "exec",
+      params: { command: "echo initial" },
+    });
+
+    expect(calls).toBe(2);
+    expect(outcome).toEqual({
+      blocked: false,
+      params: { command: "echo rewritten:p2" },
+    });
+  });
 });

@@ -294,6 +294,13 @@ reserved workflow safety.
 Trusted policies may set `matcher` to the same standard tool-id list accepted
 by `before_tool_call`. Omit the matcher to retain match-all behavior.
 
+When an ordinary `before_tool_call` hook rewrites tool parameters, trusted tool
+policies re-evaluate the rewritten parameters once before execution (and before
+any ordinary-hook approval request). A trusted policy veto on the rewritten
+parameters blocks the call; on the allow path, a trusted policy can also require
+approval or adjust the rewritten parameters. Unchanged parameters do not trigger
+a second trusted-policy pass.
+
 When trusted-policy approval completes inline, ordinary `before_tool_call`
 hooks receive an isolated copy of the approved parameters. Calls with unchanged
 parameters remain allowed, subject to ordinary vetoes and later execution
