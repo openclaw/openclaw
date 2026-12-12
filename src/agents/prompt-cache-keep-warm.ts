@@ -66,6 +66,7 @@ import {
   prepareSessionFork,
   readSessionForkPin,
   readSessionForkTurn,
+  readTrailingToolBatch,
   resolveSessionForkModel,
   runSessionFork,
 } from "./session-fork-run.js";
@@ -75,7 +76,6 @@ import {
   scheduleSessionMaintenance,
 } from "./session-maintenance/run.js";
 import { resolveSessionSpeedModelRef } from "./session-model-ref.js";
-import { SESSIONS_YIELD_MARKER } from "./sessions-yield-context.js";
 import {
   collectCheckpointMessages,
   runCheckpointCompaction,
@@ -286,7 +286,7 @@ async function readPlan(
   }
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
-  const settled = readSettledReply(branch, lastMessageIndex, entry.status === "done");
+  const settled = readSettledReply(branch, entry.status === "done");
   if (
     !last ||
     !settled ||
@@ -481,14 +481,23 @@ async function readHandoffOrigin(
   if (runIds?.size !== 1) {
     return undefined;
   }
+  // The spawning run's first row it owns; its input is the turn input right before it. Another
+  // run's row in between means the spawning run recorded no input of its own.
+  const isRunRow = (item: (typeof branch)[number] | undefined) =>
+    item?.type === "message" &&
+    (item.message.role === "assistant" || item.message.role === "toolResult");
   const spawnedAt = branch.findIndex(
     (item, index) =>
       index < inputIndex &&
+      isRunRow(item) &&
       item.type === "message" &&
       runIds.has(readSessionTranscriptRunId(item.message) ?? ""),
   );
+  const spawnInputIndex = spawnedAt < 0 ? -1 : findTurnInputIndex(branch, spawnedAt);
   const inputAt =
-    spawnedAt < 0 ? undefined : readPersonInputAt(branch[findTurnInputIndex(branch, spawnedAt)]);
+    spawnInputIndex < 0 || branch.slice(spawnInputIndex + 1, spawnedAt).some(isRunRow)
+      ? undefined
+      : readPersonInputAt(branch[spawnInputIndex]);
   return inputAt === undefined ? undefined : { inputAt, continued: true };
 }
 
@@ -499,49 +508,32 @@ async function readHandoffOrigin(
  */
 function readSettledReply(
   branch: ReturnType<SessionManager["getBranch"]>,
-  lastMessageIndex: number,
   runDone: boolean,
 ): { reply: AssistantHistoryMessage; index: number; handoff: boolean } | undefined {
-  const results = new Set<string>();
-  let yielded = false;
-  // The runtime records this marker only after sessions_yield ended the turn.
-  const handedOff = branch
-    .slice(lastMessageIndex + 1)
-    .some((item) => item.type === "custom_message" && item.customType === SESSIONS_YIELD_MARKER);
-  for (let index = lastMessageIndex; index >= 0; index--) {
-    const item = branch[index];
-    if (item?.type !== "message") {
-      continue;
-    }
-    const { message } = item;
-    if (message.role === "toolResult") {
-      results.add(message.toolCallId);
-      // A yield that found an earlier wake already armed ends the turn without the marker; a
-      // run that went on to ask the model is not done, or has a later message.
-      yielded ||=
-        message.toolName === "sessions_yield" &&
-        !message.isError &&
-        (handedOff ||
-          (runDone &&
-            isResumingAlreadyPendingSessionsYieldResult(message.toolName, {
-              details: readToolResultPayload(message),
-            })));
-      continue;
-    }
-    if (message.role !== "assistant") {
-      return undefined;
-    }
-    if (index === lastMessageIndex) {
-      return message.stopReason === "stop" ? { reply: message, index, handoff: false } : undefined;
-    }
-    const calls = message.content.filter((block) => block.type === "toolCall");
-    return message.stopReason === "toolUse" &&
-      yielded &&
-      calls.every((call) => results.has(call.id))
-      ? { reply: message, index, handoff: true }
-      : undefined;
+  const batch = readTrailingToolBatch(branch);
+  if (!batch) {
+    return undefined;
   }
-  return undefined;
+  const { assistant: reply, index } = batch;
+  if (batch.results.length === 0 && !batch.withdrawnMail) {
+    return reply.stopReason === "stop" ? { reply, index, handoff: false } : undefined;
+  }
+  // The runtime records the marker only after sessions_yield ended the turn. A yield that found
+  // an earlier wake already armed ends it without one; a run that went on to ask the model is
+  // not done, or has a later message.
+  const yielded = batch.results.some(
+    (result) =>
+      result.toolName === "sessions_yield" &&
+      !result.isError &&
+      (batch.yieldMarker ||
+        (runDone &&
+          isResumingAlreadyPendingSessionsYieldResult(result.toolName, {
+            details: readToolResultPayload(result),
+          }))),
+  );
+  return reply.stopReason === "toolUse" && yielded && batch.outstanding.length === 0
+    ? { reply, index, handoff: true }
+    : undefined;
 }
 
 /** A JSON tool result's payload; the model's view of history keeps its text, not its details. */

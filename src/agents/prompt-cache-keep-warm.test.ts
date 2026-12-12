@@ -308,6 +308,17 @@ describe("keep-warm eligibility", () => {
      * records no spawning run, `reported` has delivered its completion.
      */
     children?: ReadonlyArray<{ delegation: number | null; reported?: true; retired?: true }>;
+    /**
+     * Peer mail around a yield: `withdrawn` was still queued when the turn yielded and sits
+     * between the results and the marker, as the runtime persists it; `after marker` arrived
+     * once the turn ended; `person` is a person's input in the withdrawn position.
+     */
+    peerMail?: "withdrawn" | "after marker" | "person";
+    /**
+     * How the delegations' inputs were recorded: `none` leaves the spawning run without an input
+     * row of its own; `run tagged` also stamps the run on the input row.
+     */
+    delegationInput?: "none" | "run tagged";
     /** The spawning turn yielded: its run moved from the children to their frozen batch wake. */
     batchYielded?: true;
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
@@ -386,12 +397,17 @@ describe("keep-warm eligibility", () => {
     }
     for (const [index, delegation] of delegations.entries()) {
       const at = delegatedAt(index);
-      await manager.appendMessageAsync({
-        role: "user",
-        content: `delegate ${index}`,
-        timestamp: at,
-        ...(delegation.provenance ? { provenance: delegation.provenance } : {}),
-      });
+      if (params.delegationInput !== "none") {
+        await manager.appendMessageAsync({
+          role: "user",
+          content: `delegate ${index}`,
+          timestamp: at,
+          ...(delegation.provenance ? { provenance: delegation.provenance } : {}),
+          ...(params.delegationInput === "run tagged"
+            ? { __openclaw: { runId: delegation.runId } }
+            : {}),
+        });
+      }
       const toolName = delegation.codeMode ? "exec" : "sessions_spawn";
       for (const message of [
         {
@@ -536,6 +552,17 @@ describe("keep-warm eligibility", () => {
           });
         }
       }
+      const mail = {
+        role: "user" as const,
+        content: "peer note",
+        timestamp: timestamp + 2,
+        ...(params.peerMail === "person"
+          ? {}
+          : { provenance: { kind: "inter_session", sourceTool: "sessions_send" } }),
+      };
+      if (params.peerMail === "withdrawn" || params.peerMail === "person") {
+        await manager.appendMessageAsync(mail);
+      }
       if (yieldStatus === "yielded" && answered.includes("call-yield")) {
         // The runtime's record that sessions_yield ended the turn.
         await manager.appendCustomMessageEntryAsync(
@@ -544,6 +571,9 @@ describe("keep-warm eligibility", () => {
           false,
           { source: "sessions_yield", message: "Turn yielded." },
         );
+      }
+      if (params.peerMail === "after marker") {
+        await manager.appendMessageAsync(mail);
       }
     };
     if (params.tail) {
@@ -715,6 +745,48 @@ describe("keep-warm eligibility", () => {
       runDone: true,
       batchYielded: true,
       delegations: [scheduledJob],
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+    },
+    // Peer mail still queued when the turn yielded is saved between its results and marker.
+    {
+      name: "a person's turn waiting on its children with withdrawn peer mail",
+      tail: "handoff",
+      peerMail: "withdrawn",
+      slot: "ping",
+    },
+    {
+      name: "a person's turn with peer mail that arrived after it yielded",
+      tail: "handoff",
+      peerMail: "after marker",
+    },
+    {
+      name: "a person's turn with a person's input where withdrawn mail goes",
+      tail: "handoff",
+      peerMail: "person",
+    },
+    {
+      name: "a turn with a tool call still running and withdrawn peer mail",
+      tail: "running",
+      peerMail: "withdrawn",
+    },
+    {
+      name: "a person's turn whose yield found nothing to wait on, with withdrawn peer mail",
+      tail: "declined",
+      peerMail: "withdrawn",
+    },
+    {
+      name: "a child's report for a delegation whose input row also carries its run",
+      ...report,
+      delegations: [person],
+      delegationInput: "run tagged",
+      children: [{ delegation: 0, reported: true }, { delegation: 0 }],
+      slot: "ping",
+    },
+    {
+      name: "a child's report for a delegating run that recorded no input of its own",
+      ...report,
+      delegations: [person],
+      delegationInput: "none",
       children: [{ delegation: 0, reported: true }, { delegation: 0 }],
     },
     {
