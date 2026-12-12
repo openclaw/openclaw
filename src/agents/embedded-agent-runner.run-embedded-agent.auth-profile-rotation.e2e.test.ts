@@ -378,7 +378,7 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     expect({ lastGood: after.lastGood, usageStats: after.usageStats }).toEqual(expectedBookkeeping);
   });
 
-  it("allows another auth refresh after a successful retry", async () => {
+  it("preserves the one-shot auth refresh across thinking repair", async () => {
     await writeCopilotAuthStore(agentDir);
     const now = Date.now();
 
@@ -422,14 +422,20 @@ describe("runEmbeddedAgent auth profile rotation", () => {
         makeSuccessfulAttempt({ provider: "github-copilot", model: copilotModelId }),
       );
 
-    await runTurn({
-      config: makeConfig({ copilot: true }),
-      provider: "github-copilot",
-      model: copilotModelId,
-      runId: "run:copilot-auth-repeat",
+    await expect(
+      runTurn({
+        config: makeConfig({ copilot: true }),
+        provider: "github-copilot",
+        model: copilotModelId,
+        runId: "run:copilot-auth-repeat",
+      }),
+    ).rejects.toMatchObject({
+      reason: "auth",
+      status: 401,
+      rawError: "token has expired",
     });
-    expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(4);
-    expect(resolveCopilotApiTokenMock).toHaveBeenCalledTimes(3);
+    expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(3);
+    expect(resolveCopilotApiTokenMock).toHaveBeenCalledTimes(2);
   });
 
   it("rotates for overloaded prompt failures across auto-pinned profiles", async () => {
