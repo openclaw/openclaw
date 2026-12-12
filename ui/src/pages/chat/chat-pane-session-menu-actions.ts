@@ -62,14 +62,10 @@ async function moveHeaderSessionToProject(
   owner: ReturnType<ChatHeaderSessionActionSource["readOwner"]>,
   row: GatewaySessionRow,
 ): Promise<void> {
-  const client = owner.context.gateway.snapshot.client;
-  if (!client) {
-    return;
-  }
   const outcomeOwner = owner.headerOutcomeOwner;
   try {
     await showMoveToProjectDialog({
-      client,
+      context: owner.context,
       key: row.key,
       ...(row.agentId ? { agentId: row.agentId } : {}),
       signal: owner.headerSessionDraftAbortController.signal,

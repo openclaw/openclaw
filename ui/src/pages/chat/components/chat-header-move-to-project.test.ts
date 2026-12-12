@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import type { GatewayRequestHandler } from "../../../test-helpers/gateway-client.ts";
 import {
@@ -105,8 +104,19 @@ it.each([
     expect(choices.map((choice) => choice.textContent?.trim())).toEqual(["Website", "Billing"]);
     return choices;
   });
+  const projectIcon = (element: Element) =>
+    expectDefined(element.querySelector("openclaw-workspace-icon"), "project icon");
+  await waitForSolid(() =>
+    expect(projectIcon(options[0]!).routeUrl).toMatch(/\/project-icon\/project-1$/),
+  );
+  expect(projectIcon(options[0]!).querySelector(".workspace-icon-fallback svg")).not.toBeNull();
+  await waitForSolid(() =>
+    expect(projectIcon(options[1]!).routeUrl).toMatch(/\/project-icon\/project-2$/),
+  );
   options[1]!.click();
-  flush();
+  await waitForSolid(() =>
+    expect(projectIcon(picker).routeUrl).toMatch(/\/project-icon\/project-2$/),
+  );
   expect(document.body.textContent).toContain("Changes to 2 files will be copied.");
   expect(document.body.textContent).not.toContain("eac9b90e94b1");
   expectDefined(

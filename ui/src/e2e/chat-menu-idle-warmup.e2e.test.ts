@@ -3,7 +3,10 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eContextOptions,
+  createControlUiE2eSuite,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI chat menu lazy loading" });
 const sessionKey = "agent:main:main";
@@ -39,6 +42,58 @@ async function countLoadingRows(page: Page) {
 }
 
 suite.define(() => {
+  it("loads project artwork only as destinations come into view", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const projects = Array.from({ length: 200 }, (_, index) => ({
+        id: String(index + 1),
+        name: `Project ${index + 1}`,
+        checkouts: [],
+      }));
+      await installMockGateway(page, {
+        sessionKey,
+        featureMethods: [
+          "chat.startup",
+          "projects.list",
+          "projects.moveSessionOptions",
+          "projects.moveSession",
+        ],
+        operatorScopes: ["operator.read", "operator.write"],
+        methodResponses: {
+          "sessions.list": chatSessionListResponse([
+            { key: sessionKey, kind: "direct", label: "Move test", updatedAt: Date.now() },
+          ]),
+          "projects.list": {
+            projects: projects.map(({ id, name }) => ({
+              id,
+              displayName: name,
+              source: "registered",
+            })),
+          },
+          "projects.moveSessionOptions": { available: true, projects },
+        },
+      });
+      const requested = new Set<string>();
+      await page.route("**/__openclaw__/project-icon/*", (route) => {
+        requested.add(new URL(route.request().url()).pathname);
+        return route.fulfill({ path: "ui/public/favicon-32.png" });
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.getByRole("button", { name: "Actions for Move test" }).click();
+      await page.locator('[data-value="quick:move-to-project"]').click();
+      const dialog = page.locator(".move-to-project-dialog");
+      const picker = dialog.locator('[aria-haspopup="listbox"]');
+      await picker.locator("img.workspace-icon").waitFor();
+      await picker.click();
+      const options = dialog.getByRole("option");
+      await options.nth(1).locator("img.workspace-icon").waitFor();
+      expect(requested.has("/__openclaw__/project-icon/2")).toBe(true);
+      expect(requested.has("/__openclaw__/project-icon/200")).toBe(false);
+      await options.last().scrollIntoViewIfNeeded();
+      await options.last().locator("img.workspace-icon").waitFor();
+      expect(requested.has("/__openclaw__/project-icon/200")).toBe(true);
+    });
+  });
+
   it("loads chat menus on first open and reuses their ready bodies", async () => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1440, height: 900 } },
