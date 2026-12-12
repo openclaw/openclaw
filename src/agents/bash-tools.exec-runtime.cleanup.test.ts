@@ -407,13 +407,13 @@ it("settles Stop uncertainty when cancellation races retained survivor registrat
   await withExecRequestTurn({ identity }, async () => {
     const owners = captureExecRequestOwners(identity)!;
     const run = await runTestExecProcess({ requestOwners: owners });
+    let joined: Promise<void> | undefined;
     try {
       await entered.promise;
       const stop = captureExecRequestCancellation(identity);
       expect(stop.cancel()).toBe(true);
-      const joined = expect(stop.settle()).rejects.toThrow(
-        "command cleanup could not be confirmed",
-      );
+      joined = stop.settle();
+      void joined.catch(() => {});
       survivors.resolve([]);
       await expect(
         withTestTimeout(
@@ -422,7 +422,7 @@ it("settles Stop uncertainty when cancellation races retained survivor registrat
           "Exec completion incorrectly waits for retained extinction",
         ),
       ).resolves.toMatchObject({ status: "failed", failureKind: "runtime-error" });
-      await joined;
+      await expect(joined).rejects.toThrow("command cleanup could not be confirmed");
       expect(run.session.requestCleanup?.active).toBe(true);
       expect(run.session.finalizationFailed).not.toBe(true);
       expect(owners.some((owner) => owner.cleanupUncertain)).toBe(true);
@@ -434,7 +434,7 @@ it("settles Stop uncertainty when cancellation races retained survivor registrat
     } finally {
       survivors.resolve([]);
       extinction.resolve();
-      await run.promise;
+      await Promise.allSettled([run.promise, joined]);
     }
   });
 }, 20_000);
