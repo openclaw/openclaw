@@ -1193,6 +1193,11 @@ describe("runPreparedReply media-only handling", () => {
       jsonContext("Conversation info:", { provider: "webchat", chat_id: "webchat:local" }),
     );
 
+    const { resolveCurrentTurnImages } = await vi.importActual<
+      typeof import("./current-turn-images.js")
+    >("./current-turn-images.js");
+    resolveCurrentTurnImagesMock.mockImplementationOnce(resolveCurrentTurnImages);
+    const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
     const result = await runPrepared({
       ...turn(
         "",
@@ -1204,14 +1209,13 @@ describe("runPreparedReply media-only handling", () => {
           ChatType: "direct",
         },
       ),
-      opts: {
-        images: [{ type: "input_image", image_url: "data:image/png;base64,AAAA" }] as never,
-      },
+      opts: { images: [image] },
     });
 
     expect(result).toEqual({ text: "ok" });
     expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
     const call = requireRunReplyAgentCall();
+    expect(call.followupRun.images).toEqual([image]);
     expect(call?.followupRun.currentInboundContext?.text).toContain("webchat:local");
     expect(call?.followupRun.prompt).toContain("[User sent media without caption]");
   });
