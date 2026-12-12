@@ -89,7 +89,7 @@ Use `--announce --channel telegram --to "-1001234567890"` for channel delivery. 
 
 When an announcement omits `delivery.accountId`, OpenClaw uses the remembered session account, then the agent's channel binding, then the channel's configured default account. Set an explicit account to override this selection.
 
-When you move an announcement from Telegram to Slack with `openclaw automations edit <id> --announce --channel slack --to channel:<id>`, the edit clears the old Telegram account. Use `--account` to select a specific Slack account. Edits that still resolve to the same channel keep the account. For a job that already has a stale account, set the correct account explicitly or use `--clear-account`.
+When you move an announcement from Telegram to Slack with `openclaw automations edit <id> --announce --channel slack --to channel:<id>`, the edit clears the old Telegram account. Use `--account` to select a specific Slack account. Edits that still resolve to the same channel keep the account. That includes turning a muted automation (`--no-deliver`) back on for the channel it already names; resuming delivery on a different channel clears the account the same way. For a job that already has a stale account, set the correct account explicitly or use `--clear-account`.
 
 In the Automations editor, choose **Its own session** under **Runs in** to start with fresh history. When no delivery destination is configured, choose a chat under **Report to** to send the result there. To continue the chat with its history, choose it under **Runs in**. The editor saves the conversation key, so renaming the chat keeps the job linked.
 

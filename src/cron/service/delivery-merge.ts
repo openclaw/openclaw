@@ -24,7 +24,7 @@ export function clearRetargetedCronDeliveryAccount(
     patch &&
     !("accountId" in patch) &&
     ("channel" in patch || "to" in patch) &&
-    before?.mode === "announce" &&
+    (before?.mode === "announce" || before?.mode === "none") &&
     after?.mode === "announce" &&
     before.channel !== "last" &&
     after.channel !== "last" &&
