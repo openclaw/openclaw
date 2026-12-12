@@ -885,6 +885,53 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "a stop retry clears only the adopted child whose exit was confirmed",
+  async () => {
+    const cwd = tempDirs.make("exec-stop-retry-");
+    const identity = { sessionKey: "agent:main:stop-retry" };
+    await withEnvAsync(testEnv(cwd, "stop-retry"), () =>
+      withExecRequestTurn({ identity }, async () => {
+        const launch = async (id: string) => {
+          const result = await hostExec(cwd, identity.sessionKey).execute(id, {
+            command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+          });
+          return firstPid(aggregated(result.details));
+        };
+        const first = await launch("first");
+        const second = await launch("second");
+        const blocked = new Set([first, second]);
+        const kill = process.kill.bind(process);
+        using _ = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+          if (blocked.has(pid) && signal !== 0) {
+            throw Object.assign(new Error("denied"), { code: "EPERM" });
+          }
+          return kill(pid, signal);
+        });
+        const stop = captureExecRequestCancellation(identity);
+        stop.cancel();
+        await expect(stop.settle()).rejects.toThrow(/cleanup could not be confirmed/);
+        const retry = () => {
+          const next = captureExecRequestCancellation(identity, undefined, {
+            includeIndependentServices: true,
+          });
+          next.cancel();
+          return next.settle();
+        };
+        blocked.delete(first);
+        await expect(retry()).rejects.toThrow(/cleanup could not be confirmed/);
+        expect(isPidAlive(first)).toBe(false);
+        expect(isPidAlive(second)).toBe(true);
+        await expect(stop.settle()).rejects.toThrow(/cleanup could not be confirmed/);
+        blocked.clear();
+        await retry();
+        expect(isPidAlive(second)).toBe(false);
+        await stop.settle();
+      }),
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "access loss stops only the named person's adopted survivor",
   async () => {
     const cwd = tempDirs.make("exec-access-loss-survivor-");

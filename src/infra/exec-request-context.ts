@@ -63,7 +63,7 @@ export type ExecRequestOwner = {
   readonly signal: AbortSignal;
   /** Physical settlement for Stop, with an optional earlier restart handoff. */
   readonly pendingProcesses: Map<Promise<void>, Promise<void>>;
-  cleanupUncertain: boolean;
+  unconfirmedProcessIds?: Set<string>;
 };
 
 type ExecRequestTurn = {
@@ -146,7 +146,6 @@ function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner
     controller,
     signal: controller.signal,
     pendingProcesses: new Map(),
-    cleanupUncertain: false,
   };
 }
 

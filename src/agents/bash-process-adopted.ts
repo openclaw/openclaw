@@ -111,6 +111,10 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
   };
   const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () => {
     signal?.removeEventListener("abort", cancel);
+    session.cleanupUncertain = false;
+    for (const owner of owners ?? []) {
+      owner.unconfirmedProcessIds?.delete(session.id);
+    }
     markExited(
       session,
       null,
@@ -127,11 +131,11 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     stop: () =>
       (stopping ??= (async () => {
         const outcome = await adopted.stop();
-        session.cleanupUncertain = outcome.status === "uncertain";
         if (outcome.status === "uncertain") {
+          session.cleanupUncertain = true;
           for (const owner of owners ?? []) {
             if (owner.signal.aborted) {
-              owner.cleanupUncertain = true;
+              (owner.unconfirmedProcessIds ??= new Set()).add(session.id);
             }
           }
           appendOutput(

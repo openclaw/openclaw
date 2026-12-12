@@ -296,7 +296,7 @@ export function captureExecRequestCancellation(
       }
       await Promise.all(pending);
       if (
-        [...stoppedOwners].some((owner) => owner.cleanupUncertain) ||
+        [...stoppedOwners].some((owner) => owner.unconfirmedProcessIds?.size) ||
         sessions.some((session) => session.finalizationFailed || session.cleanupUncertain)
       ) {
         throw new Error(

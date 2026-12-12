@@ -83,7 +83,7 @@ export async function settleExecProcessExit({
       if (session.finalizationFailed || session.cleanupUncertain) {
         // Publish before releasing waiters; output eviction must not erase the verdict.
         for (const owner of readExecRequestOwners(session) ?? []) {
-          owner.cleanupUncertain = true;
+          (owner.unconfirmedProcessIds ??= new Set()).add(session.id);
         }
       }
       settleExecSessionFinalization(session);
