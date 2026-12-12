@@ -1,10 +1,11 @@
-import { createMemo, lazy, Loading, Show } from "solid-js";
+import { createMemo, lazy, Loading, onSettled, Show } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
+import { cancelStaleChunkRecovery } from "../../app/stale-chunk-reload.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -70,6 +71,11 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
   function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
+    onSettled(() => () => {
+      if (stale()) {
+        cancelStaleChunkRecovery();
+      }
+    });
     const summary = createMemo(() => formatUiExternalText(props.error).split(/\r?\n/u, 1)[0]);
     const dismissal = {
       get onDismiss() {
