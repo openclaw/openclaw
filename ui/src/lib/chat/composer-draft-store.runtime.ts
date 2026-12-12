@@ -14,6 +14,7 @@ import {
   requestResult,
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
+import { restoreGoalDraft, storeGoalDraft } from "./goal-draft.ts";
 import { parseStoredChatOutboxScope, storedChatOutboxScopeKey } from "./outbox-store.ts";
 
 export type {
@@ -124,6 +125,7 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     text: "",
     mentions: undefined,
     goalMode: undefined,
+    previousInput: undefined,
     replyTarget: undefined,
     modelSelection: undefined,
     permissionMode: undefined,
@@ -335,7 +337,7 @@ export async function prepareDurableComposerRecovery(
           writeId: record.writeId,
           updatedAt: record.updatedAt,
           text: record.text,
-          ...(record.goalMode ? { goalMode: record.goalMode } : {}),
+          ...(record.goalMode ? { goalMode: restoreGoalDraft(record) } : {}),
           ...(record.replyTarget ? { replyTarget: record.replyTarget } : {}),
           attachmentNames: record.attachments.map((a) => a.fileName ?? a.mimeType),
         });
@@ -488,7 +490,7 @@ export async function readDurableComposerDraft(
         writeId: current.writeId,
         text: current.text,
         ...(current.mentions?.length ? { mentions: current.mentions } : {}),
-        ...(current.goalMode ? { goalMode: current.goalMode } : {}),
+        ...(current.goalMode ? { goalMode: restoreGoalDraft(current) } : {}),
         ...(current.replyTarget ? { replyTarget: current.replyTarget } : {}),
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
@@ -620,7 +622,7 @@ export async function writeDurableComposerDraft(
         : {}),
       text: draft.text,
       ...(draft.mentions?.length ? { mentions: draft.mentions } : {}),
-      ...(draft.goalMode ? { goalMode: draft.goalMode } : {}),
+      ...storeGoalDraft(draft.goalMode),
       ...(draft.replyTarget ? { replyTarget: draft.replyTarget } : {}),
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
