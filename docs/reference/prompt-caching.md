@@ -360,7 +360,8 @@ A session gets prewarms only when all of these hold:
   child's completion report starts the turn, the handoff takes the origin of the
   turn that spawned the children still awaited. Ambiguous, missing or retired
   attribution gets none, as does any handoff still awaiting a child that a
-  restart retired. A report never moves the 12-hour stop below past the person's delegation. A message
+  restart retired, or that no child or wake-armed background command can
+  resume any more. A report never moves the 12-hour stop below past the person's delegation. A message
   steered into a running turn does not change who started it. A tool call that is still running gets none.
 - A person used the session within one cache lifetime of its last request.
   Automation runs, subagents and ACP sessions get none. With

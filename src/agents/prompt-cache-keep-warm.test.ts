@@ -81,6 +81,17 @@ vi.mock(import("./embedded-agent-runner/model.js"), async (load) => {
   return load();
 });
 
+const execYieldWake = vi.hoisted(() => ({ armed: false }));
+
+// mock-isolation: Stand in for a wake-armed background command without starting a process.
+vi.mock(import("./bash-process-registry.js"), async (load) => {
+  const actual = await load();
+  return {
+    ...actual,
+    hasExecYieldWake: (chat) => execYieldWake.armed || actual.hasExecYieldWake(chat),
+  };
+});
+
 const route = { provider: "anthropic", model: "claude-opus-5-5" };
 let nextId = 0;
 
@@ -324,7 +335,14 @@ describe("keep-warm eligibility", () => {
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
     direct?: true;
+    /**
+     * What a yield with no delegations given still awaits: by default one running child of its
+     * own; `retired` that child once no live task owns it; `none` after its last child was
+     * cancelled; `command` a wake-armed background command.
+     */
+    awaiting?: "none" | "command" | "retired";
   }) {
+    execYieldWake.armed = params.awaiting === "command";
     const scope = {
       agentId: "main",
       sessionId: params.sessionId,
@@ -439,6 +457,24 @@ describe("keep-warm eligibility", () => {
         },
       ]) {
         await manager.appendMessageAsync(attachSessionTranscriptRunId(message, delegation.runId));
+      }
+    }
+    const ownChild =
+      params.tail && !params.delegations && !params.children
+        ? params.awaiting === undefined || params.awaiting === "retired"
+        : false;
+    if (ownChild) {
+      const record = createSubagentRunRecord({
+        runId: `child-${params.sessionId}-own`,
+        childSessionKey: `agent:main:subagent:child-${params.sessionId}-own`,
+        requesterSessionKey: params.sessionKey,
+        requesterAgentId: "main",
+        expectsCompletionMessage: true,
+        requesterTurnRunId: "run-tail",
+      });
+      subagentRuns.set(record.runId, record);
+      if (params.awaiting === "retired") {
+        subagentRuns.retireCompletionAuthority(record);
       }
     }
     for (const [index, child] of (params.children ?? []).entries()) {
@@ -616,19 +652,19 @@ describe("keep-warm eligibility", () => {
       promptTokens: 160_000,
       slot: "ping",
     },
+    // A child no live task owns, as a restart leaves it, can no longer complete the wait.
+    { name: "a person's turn waiting on a retired child", tail: "handoff", awaiting: "retired" },
+    // Its only child was cancelled: nothing resumes the session.
     {
-      name: "a person's turn waiting on a child that is still running",
+      name: "a person's turn whose awaited child was cancelled",
       tail: "handoff",
-      delegations: [person],
-      children: [{ delegation: 0 }],
-      slot: "ping",
+      awaiting: "none",
     },
-    // A restart retires a child without a live owner; it can no longer complete the wait.
     {
-      name: "a person's turn waiting on a child retired on restart",
+      name: "a person's turn waiting on a wake-armed background command",
       tail: "handoff",
-      delegations: [person],
-      children: [{ delegation: 0, retired: true }],
+      awaiting: "command",
+      slot: "ping",
     },
     { name: "a turn with a tool call still running", tail: "running", slot: "none" },
     { name: "a turn whose yield found nothing to wait on", tail: "declined", slot: "none" },
@@ -809,13 +845,12 @@ describe("keep-warm eligibility", () => {
       delegationInput: "none",
       children: [{ delegation: 0, reported: true }, { delegation: 0 }],
     },
+    // Restored children no live task owns can no longer complete or attribute a wait.
     {
       name: "a person's turn waiting on its children after a restart",
       tail: "handoff",
       restart: true,
-      slot: "ping",
     },
-    // Restored children no live task owns no longer attribute a wait.
     {
       name: "a child's report that waits on a person's delegation after a restart",
       ...report,

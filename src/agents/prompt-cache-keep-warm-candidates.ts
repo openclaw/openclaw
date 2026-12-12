@@ -163,9 +163,18 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     candidates: new Map<string, PromptCacheKeepWarmCandidate>(),
     providerBackoffUntil: new Map<string, number>(),
     held: new HeldIdleCompactions(),
+    /** The skip reason last logged per session, so each logs once per change. */
+    notedSkips: new Map<string, string>(),
     recovered: false,
   }),
 );
+
+/** Turning keep-warm off drops every series, held summary and logged skip. */
+export function clearPromptCacheKeepWarmState(): void {
+  promptCacheKeepWarmState.candidates.clear();
+  promptCacheKeepWarmState.held.clear();
+  promptCacheKeepWarmState.notedSkips.clear();
+}
 
 /** Ping k is due one lead before the lifetime its previous request started ends. */
 export function resolvePromptCacheKeepWarmLeadMs(ttlMs: number): number {

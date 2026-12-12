@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  clearPromptCacheKeepWarmState,
   nextPromptCacheKeepWarmDueAtMs,
   notePromptCacheKeepWarmChange,
-  promptCacheKeepWarmState,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { SessionTargetDiscoveryRevokedError } from "../config/sessions/session-transcript-worker-resources.js";
@@ -55,8 +55,7 @@ function startPromptCacheKeepWarm(signal: AbortSignal) {
   // Admit before importing the agent runtime. The pass rechecks after the asynchronous
   // import because config and available memory can change while it is loading.
   if (getRuntimeConfig().agents?.defaults?.promptCacheKeepWarm === false) {
-    promptCacheKeepWarmState.candidates.clear();
-    promptCacheKeepWarmState.held.clear();
+    clearPromptCacheKeepWarmState();
     return;
   }
   if (isMemoryPressureHigh()) {

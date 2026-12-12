@@ -51,6 +51,7 @@ import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retent
 import { resolveFastModeState } from "./fast-mode.js";
 import { matchesIdleCompactionHistory } from "./prompt-cache-idle-compaction.js";
 import {
+  clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
   nextPromptCacheKeepWarmDueAtMs as nextDueAtMs,
   promptCacheKeepWarmCandidateKey as candidateKey,
@@ -137,7 +138,6 @@ const NOTED_SKIPS = new Set([
   "not interactive",
 ]);
 const MAX_NOTED_SKIPS = 256;
-const notedSkips = new Map<string, string>();
 
 type Route = { provider: string; model: string };
 
@@ -457,7 +457,7 @@ function readPersonInputAt(item: ReturnType<SessionManager["getBranch"]>[number]
  * When a person started the delegation a handoff waits on. A turn a child's report started
  * continues the turn that spawned the children still awaited, which the registry records; a
  * scheduled, peer-session, mixed or no longer recorded origin gets none, and so does a handoff
- * still awaiting a child that can no longer complete.
+ * that nothing can resume: a child that can no longer complete, or no child or armed command.
  */
 async function readHandoffOrigin(
   branch: ReturnType<SessionManager["getBranch"]>,
@@ -472,6 +472,12 @@ async function readHandoffOrigin(
   });
   if (!runIds) {
     return undefined;
+  }
+  if (runIds.size === 0) {
+    const { hasExecYieldWake } = await import("./bash-process-registry.js");
+    if (!hasExecYieldWake({ agentId: candidate.agentId, sessionKey: candidate.sessionKey })) {
+      return undefined;
+    }
   }
   const inputIndex = findTurnInputIndex(branch, end);
   const input = branch[inputIndex];
@@ -818,6 +824,7 @@ async function processCandidate(
   if (held) {
     state.held.discard(key, held);
   }
+  const { notedSkips } = state;
   const noted = `${key}\0${entry.sessionId}`;
   if (typeof plan === "string") {
     if (!NOTED_SKIPS.has(plan)) {
@@ -1036,9 +1043,7 @@ async function processCandidate(
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
   const cfg = getRuntimeConfig();
   if (cfg.agents?.defaults?.promptCacheKeepWarm === false) {
-    state.candidates.clear();
-    state.held.clear();
-    notedSkips.clear();
+    clearPromptCacheKeepWarmState();
     return Infinity;
   }
   if (isMemoryPressureHigh()) {
