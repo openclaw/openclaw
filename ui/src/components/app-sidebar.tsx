@@ -185,7 +185,9 @@ function AppSidebarContent(
         const path = event.composedPath();
         if (
           path.some(
-            (node) => node instanceof Element && node.matches(':popover-open, [role="menu"]'),
+            (node) =>
+              node instanceof Element &&
+              node.matches(':popover-open, [role="menu"], .confirm-dialog'),
           )
         ) {
           return;

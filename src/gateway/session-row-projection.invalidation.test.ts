@@ -118,8 +118,8 @@ it("keeps session rows clean during lease-only worktree finalization", async () 
     expect(projection.materializedCount).toBe(warmCount);
 
     await updateRegistryWorktree(state.env, claim.worktreeId, { removedAt: 2 });
-    expect(projection.dirtyRowCount).toBe(1);
     expect(await worktreeStates()).toEqual({ first: "removed-fresh", second: "ready" });
+    expect(projection.materializedCount).toBe(warmCount + 1);
   });
 });
 

@@ -1252,6 +1252,39 @@ class GatewaySessionReconnectTest {
     }
 
   @Test
+  fun oversizedRequestFailsWithoutDroppingTheSocket() =
+    runBlocking {
+      val connected = CompletableDeferred<GatewaySession.RequestLease>()
+      val readyCount = AtomicInteger()
+      val server =
+        startGatewayServer(json = Json { ignoreUnknownKeys = true }) { webSocket, id, method ->
+          when (method) {
+            "connect" -> webSocket.send(connectResponseFrame(id))
+            "health" -> webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"connection":1}}""")
+          }
+        }
+      val harness = createReconnectHarness()
+      val onReady = {
+        readyCount.incrementAndGet()
+        connected.complete(requireNotNull(harness.session.captureRequestLease("manual|127.0.0.1|${server.port}")))
+        Unit
+      }
+
+      try {
+        connectSession(harness.session, server.port, onReady = onReady)
+        val lease = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.await() }
+        val content = "A".repeat(4 * ((13 * 1024 * 1024 + 2) / 3))
+        val error = runCatching { lease.request(method = "chat.send", paramsJson = """{"attachments":[{"content":"$content"}]}""") }.exceptionOrNull()
+
+        assertTrue(error is GatewayRequestTooLarge)
+        assertTrue(lease.request(method = "health", paramsJson = "{}").contains("\"connection\":1"))
+        assertEquals(1, readyCount.get())
+      } finally {
+        shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
   fun retiringConnectionRejectsQueuedRequestsBeforeSocketCancellation() =
     runBlocking {
       for (fireAndForget in listOf(false, true)) {

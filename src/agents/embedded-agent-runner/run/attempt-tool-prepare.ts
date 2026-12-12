@@ -246,6 +246,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const cronCreatorToolAllowlist: CronCreatorToolAllowlistEntry[] = [];
   const cronCreatorToolAllowlistCaptureRef: CronToolsAllowCaptureRef = {};
   const inheritedToolAllowlist: string[] = [];
+  const childToolPolicyCapture: NonNullable<OpenClawCodingToolsOptions["childToolPolicyCapture"]> =
+    {};
   const additionalInheritedToolNamesRef: string[] = [];
   const generationCleanups: Array<(reason: string) => Promise<void>> = [];
   const retiringGenerations = new Set<Promise<void>>();
@@ -393,6 +395,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   ) => {
     webSearchUnconfigured = false;
     messageToolAvailable = true;
+    childToolPolicyCapture.refresh = undefined;
     additionalInheritedToolNamesRef.length = 0;
     let constructedToolsRaw: Awaited<ReturnType<typeof createOpenClawCodingToolsInternalAsync>> =
       [];
@@ -491,6 +494,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         },
         forceMessageTool: attempt.forceMessageTool,
         inheritedToolAllowlistRef: inheritedToolAllowlist,
+        childToolPolicyCapture,
         additionalInheritedToolNamesRef,
         cronCreatorToolAllowlistRef: cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
@@ -635,6 +639,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       forceDirectMessageTool,
       requireExplicitMessageTarget,
       inheritedToolAllowlist,
+      childToolPolicyCapture,
       additionalInheritedToolNamesRef,
       localModelLeanEnabled,
       localModelLeanPreserveToolNames,

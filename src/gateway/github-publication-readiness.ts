@@ -14,7 +14,7 @@ import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
 /** Receipt text and account/confirmation fields are not readiness facts. */
 function observeReceipt(result: SessionGitHubPublicationResult) {
-  const base = { requestId: result.requestId, ...(result.effect ? { effect: result.effect } : {}) };
+  const base = { requestId: result.requestId };
   switch (result.status) {
     case "requested":
     case "publishing":

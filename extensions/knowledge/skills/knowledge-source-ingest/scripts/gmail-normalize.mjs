@@ -203,9 +203,6 @@ function bodyOf(message) {
       return supplied;
     }
     const html = partText(payload, "text/html");
-    if (supplied.trim()) {
-      return supplied;
-    }
     if (html.trim()) {
       return fromHtml(html);
     }

@@ -156,7 +156,9 @@ another update. Run `openclaw update status` to check the result.
 
 **Update never finishes, or rolls back after 20 minutes:** on affected builds,
 `OPENCLAW_NO_RESPAWN=1` can restart the old Gateway in the same process instead of
-starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
+starting the prepared release. Current builds refuse such an update before
+downloading it and record `restart-unavailable` in `openclaw update status`.
+An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
 The same symptom and recovery also apply when updating to an older release.
@@ -703,6 +705,12 @@ the shell's CLI version. Check `openclaw status`, `openclaw doctor`, or
 `openclaw gateway status` for both install roots and versions, then run
 `openclaw update` or use the CLI from the service's install root. Changing only
 the Node executable in a service definition does not update its OpenClaw package.
+
+Gateway startup warns when the `openclaw` command on the Gateway's own `PATH`
+reports a different version than the Gateway. The Gateway puts the directory of
+its own Node executable first on that `PATH`, so with Node in `/usr/bin` a
+root-installed copy there is found before the service's own npm prefix. The
+warning names the copy it found. A second copy of the same version does not warn.
 
 ```bash
 openclaw update

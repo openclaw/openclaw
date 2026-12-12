@@ -84,5 +84,30 @@ describe("invokeNodeClaudeCliRun", () => {
       expectedPairingGeneration: "generation-1",
       params: credentials,
     });
+    expect(mocks.invoke.mock.calls[0]?.[0].params.env).toMatchObject({
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+    });
+  });
+
+  it("requires a node upgrade when the old request validator rejects managed input", async () => {
+    mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
+    mocks.invoke.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message:
+          "INVALID_REQUEST: environment key is not allowed: CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+      },
+    });
+    await expect(invoke({ env: { CLAUDE_CODE_DISABLE_FILE_MENTIONS: "0" } })).resolves.toEqual({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Upgrade and restart this node host for managed Claude input.",
+      },
+    });
+    expect(mocks.invoke.mock.calls[0]?.[0].params.env).toEqual({
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+    });
   });
 });

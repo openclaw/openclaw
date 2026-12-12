@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
+import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
 import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
 import { deriveSessionGoalStartId } from "../../config/sessions/goals-operation-policy.js";
 import {
@@ -29,7 +29,10 @@ import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
-import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import {
+  captureMemoryImportStart,
+  captureQueuedOperatorRecoverySource,
+} from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { chatAbortPendingInputEndCause } from "../server-chat-state.js";
@@ -55,7 +58,10 @@ import {
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
 import { isChatSendTextCommand } from "./chat-send-request.js";
-import { readChatSendRetryComparison } from "./chat-send-retry-comparison.js";
+import {
+  readChatSendRetryComparison,
+  respondRecordedChatSend,
+} from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
@@ -201,7 +207,7 @@ export async function handleChatSendWithStorage(
   const { commitInitialInput } = admission;
   let commitFreshInput = admission.localInputAdmission || commitInitialInput;
   let inputAdmissionAttempted = false;
-  let committedInput: { sessionId: string; lifecycleRevision?: string } | undefined;
+  let committedInput: Parameters<typeof handleChatSendSetupError>[0]["committedInput"];
   let releaseBeforeDispatch: void | (() => void) = undefined;
   let dashboardAuthority: Awaited<ReturnType<typeof createChatSendDashboardAuthority>> | undefined;
   let setupFailure: unknown;
@@ -269,6 +275,7 @@ export async function handleChatSendWithStorage(
     const withUserTurnInputPublication = <T>(run: () => Promise<T>) =>
       admission.withInputCommitPublication(run, (source, committedEntry) => {
         committedInput = {
+          recorder: userTurnRecorder,
           sessionId: committedEntry.sessionId,
           lifecycleRevision: committedEntry.lifecycleRevision,
         };
@@ -420,16 +427,7 @@ export async function handleChatSendWithStorage(
         assertInputAdmissionCurrent();
         admission.cleanupAdmittedRun();
         clearAgentRunContext(clientRunId, lifecycleGeneration);
-        respond(
-          true,
-          {
-            runId: clientRunId,
-            status: "ok",
-            ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
-          },
-          undefined,
-          { cached: true, runId: clientRunId },
-        );
+        respondRecordedChatSend(respond, clientRunId, comparison);
         return;
       }
       if (!staged) {
@@ -460,6 +458,12 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
+              ...captureMemoryImportStart(
+                clientRunId,
+                request.toolBindings?.knowledge_scribe,
+                admission.operatorAuthority,
+                ctx.OriginatingChannel,
+              ),
               lastRunId: undefined,
               lastInteractionAt: admissionStartedAt,
             },

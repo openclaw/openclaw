@@ -156,7 +156,7 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
           throw new Error(`Scheduled Task ${taskName} may still be queued or running.`);
         }
         if (activated) {
-          const runtime = await resolveFallbackRuntime(env, undefined, "control");
+          const runtime = await resolveFallbackRuntime(env, undefined, "terminate");
           if (runtime.status === "running") {
             if (shouldManageGatewayListenerPort(env)) {
               await terminateScheduledTaskGatewayListeners(env);

@@ -947,30 +947,33 @@ ChatPRReaderTransport {
         timeoutMs: Int) async -> OpenClawChatRunObservation
     {
         let route = await gateway.currentRoute()
-        return await self.waitForRunCompletion(
+        return await self.waitForRunResult(
             runId: rawRunId,
             timeoutMs: timeoutMs,
-            ifCurrentRoute: route)
+            ifCurrentRoute: route)?.observation ?? .unavailable
     }
 
-    func waitForRunCompletion(
+    func waitForRunResult(
         runId rawRunId: String,
         timeoutMs: Int,
-        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async -> OpenClawChatRunObservation
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async
+        -> OpenClawChatGatewayPayloadCodec.AgentWaitResponse?
     {
         let runId = rawRunId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !runId.isEmpty, let expectedRoute else { return .unavailable }
+        guard !runId.isEmpty, let expectedRoute else { return nil }
 
         do {
             let request = OpenClawChatGatewayRequests.agentWait(runID: runId, timeoutMs: timeoutMs)
-            let res = try await gateway.request(
-                request,
-                ifCurrentRoute: expectedRoute)
-            return try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(res)
+            return try await self.gateway.request(
+                method: request.method,
+                params: request.params,
+                timeoutMs: request.timeoutMs,
+                ifCurrentRoute: expectedRoute,
+                as: OpenClawChatGatewayPayloadCodec.AgentWaitResponse.self)
         } catch {
             Self.logger.warning("agent.wait failed \(error.localizedDescription, privacy: .public)")
             GatewayDiagnostics.log("agent.wait failed runId=\(runId) error=\(error.localizedDescription)")
-            return .unavailable
+            return nil
         }
     }
 

@@ -7,22 +7,9 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 
 ## Proof policy
 
-- **PR CI = default broad proof.** Change builds + focused tests pass → open
-  ready PR. CI runs broad suites; never delay PR for pre-PR suite runs.
-- **Build unavailable before publication:** when publication is already authorized,
-  remote capacity is unavailable, and local execution is unqualified, push/open a
-  draft PR with the exact missing build and capacity gap recorded. Defer that build
-  to exact-head CI. Require its success before marking ready or merging. This
-  changes proof timing only, not publication authority, source trust, credentials,
-  owner approval, or merge gates.
-  Automatic CI skips drafts. For a trusted canonical PR targeting `main`, use
-  `scripts/pr ci-dispatch <PR>`. This maintainer-only route binds the pushed head
-  and selects PR-shaped CI through the existing workflow qualification.
-  Verify the selected checkout SHA and successful `build-artifacts` job cover the
-  required build. CI's `build:ci-artifacts` omits full declaration emission. Keep
-  uncovered proof pending. A skipped job or workflow-ref SHA is not build proof.
-  Link the run in the PR, then use normal ready-PR CI and landing gates.
-  Untrusted source keeps its secretless route.
+- **PR CI owns broad proof.** With publication authority, mark ready once required build and focused checks pass.
+- **Local host unqualified and remote capacity unavailable:** with publication authority, open a draft. Name the missing build and capacity gap. Require exact-head CI build success before ready or merge. No authority, credential, trust, owner or merge gate changes.
+- Drafts skip automatic CI. For trusted canonical PRs targeting `main`, maintainers can run `scripts/pr ci-dispatch <PR>`. Verify the pushed checkout SHA and successful `build-artifacts` coverage. Skips and workflow-ref SHAs prove nothing. `build:ci-artifacts` omits full declarations. Keep gaps pending, link the run and follow normal ready-PR gates. Keep untrusted builds secretless.
 - **Before PR, prove narrowly:** touched tests with
   `pnpm test <file> --maxWorkers=1`, targeted typecheck, lint, format.
   Prefer local proof for trusted, bounded work when dependencies and current
@@ -35,9 +22,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
   task-owned allocation; use PR CI or a safe local scope. Keep uncovered
   platform-specific proof pending. Never force heavy work onto a busy machine
   or chain providers. Use the smallest profile proven for the selected workload.
-- **Never rerun or re-push just for green.** Fix real failures; read available
-  CI failure classification before attributing red.
-
+- Never rerun or re-push just for green. Use [CI failures](#ci-failures) before attribution.
 - Reuse valid proof; complete required gates within user/host limits. Broaden
   or repeat for changed inputs, failures or named risks. Report gaps.
 - Follow scoped `AGENTS.md`; authoring/reviewing tests: use
@@ -47,6 +32,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 ## Select the proof
 
 - Runtime defect: reproduce real entry point; rerun it + relevant siblings.
+- Update, Doctor, config or state change: verify an upgrade from latest stable.
 - Trusted source: use `pnpm changed:lanes --json` to select lanes; `pnpm check:changed` is optional.
 - Public SDK/plugin contract: representative consumers, not all-plugin sweep.
 - Build output, lazy imports, package boundaries: include `pnpm build` or the
@@ -90,7 +76,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 ## CI failures
 
 - PR CI fails → `pnpm test:ci-failed <pr>`; read pre-existing/new/unknown classification.
-- Fix new failures; investigate unknown → `pnpm test:ci-failed <pr> --run` until selected tests pass locally → push once.
+- Investigate unknown failures. Fix new failures and rerun affected tests with `pnpm test:ci-failed <pr> --run` on a host allowed by [source and state boundaries](#source-and-state-boundaries). Push once when authorized and passing.
 - `--run` enables `OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE=1`: collect ordinary failures across selected configs, while infrastructure failures still stop; use the same opt-in for manual focused reruns.
 - Pre-existing failures: [failure-table landing rule](../openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures). Matching signatures ≠ job-name-only attribution.
 - Never `gh run rerun` to chase green; never local full suite for CI repair.
@@ -102,13 +88,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 
 ### Baseline and expected-failure exceptions
 
-Narrow baseline, snapshot, ignore, and expected-failure exceptions are implementer
-decisions only when each entry is verified against source and the PR records its
-reason (for example, tool-owned metadata in an upgrade snapshot while user data
-stays exact). Never mask a real regression or user-data change. Blanket or
-unverified exceptions need approval. Exact shrink-only ratchet updates are
-maintenance. For test runtime costs, see the
-[cost budget](../../../docs/help/testing/writing-tests.md#cost-budget).
+Implementers may approve narrow baseline, snapshot, ignore or expected-failure entries only after verifying each against source and recording its reason in the PR. Blanket or unverified exceptions require approval. Never mask regressions or user-data changes. Exact shrink-only updates are maintenance. See the [cost budget](../../../docs/help/testing/writing-tests.md#cost-budget).
 
 For module mocks, follow the
 [fixture contract](../../../docs/help/testing/fixtures.md#module-mocks-and-export-completeness).
@@ -122,9 +102,8 @@ Verify the updated baseline with a guard run without `--prune`.
   identify owner; fix product, fixture, shared-state, ordering bugs.
 - Proven repair: add regression; cite another owner's fix when applicable.
 - Safe fix cannot be established/completed: record original failure, attempts,
-  evidence, uncertainty in PR; continue under normal CI/review gates.
-- Unresolved failure alone neither blocks landing nor requires extra approval.
-  Passing replay ≠ proven fix.
+  evidence and uncertainty in the task or PR. Passing replay ≠ proven fix.
+- Optional gaps do not block landing. Required gates still apply: repair PR-caused failures and treat unknowns as PR-caused until [attributed](../openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
 - Never hide failures with retries, weaker assertions, broader mocks, altered
   baselines.
 - Flake fixes must hold on very slow and very fast machines: wait on the real

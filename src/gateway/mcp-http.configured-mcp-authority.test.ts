@@ -585,10 +585,11 @@ it.for([
         .toSorted();
     const before = await snapshot();
     const name = "workshop-" + agentId;
+    const toolsAllow = ["skill_workshop", "skill_library"];
     const humanDefinition = await workshopDefinition(
-      await prepareTurn(name, false, signal, { skillLibraryAuthoring: human, agentId }),
+      await prepareTurn(name, false, signal, { skillLibraryAuthoring: human, agentId, toolsAllow }),
     );
-    const completionTurn = await prepareTurn(name, true, signal, { agentId });
+    const completionTurn = await prepareTurn(name, true, signal, { agentId, toolsAllow });
     // The plugin withholds Workshop in sandboxed runs even when tool policy allows it.
     expect(await workshopDefinition(completionTurn)).toEqual(humanDefinition);
     expect(humanDefinition).toBeUndefined();

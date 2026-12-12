@@ -1,7 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { preparePersonalGitHubSessionReceiptDeletion } from "../state/github-personal-publication-lifecycle.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { encodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../state/openclaw-state-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import {
   createPersonalPublicationFixture,
@@ -11,6 +15,11 @@ import {
 import { GitHubPublicationRecoveryPendingError } from "./github-publication-failure.js";
 import { claimRepositoryGitHubPublicationAsync } from "./github-publication-store-async.js";
 import {
+  claimRepositoryGitHubPublicationFixture,
+  insertRepositoryGitHubPublicationFixture,
+} from "./github-publication-store.test-support.js";
+import {
+  NEW_HEAD,
   SESSION_ID,
   SESSION_KEY,
   createTestGitHubPublicationCoordinator,
@@ -18,13 +27,20 @@ import {
   installGitHubPublicationTestHarness,
 } from "./github-publication.test-support.js";
 import { listRepositoryGitHubPublicationsInDatabase } from "./github-repository-publication-read.worker.js";
-import { readRepositoryGitHubPublicationInDatabase } from "./github-repository-publication-store.worker.js";
+import {
+  readRepositoryGitHubPublicationInDatabase,
+  reopenRepositoryGitHubPublicationInDatabase,
+} from "./github-repository-publication-store.worker.js";
 import { captureCheckpoint } from "./github-repository-publication-workspace.js";
 import {
   createRepositoryPublicationFixture,
   observeRepositoryCommands,
   repositoryPublicationTestUrl as url,
 } from "./github-repository-publication.test-support.js";
+import {
+  repositoryReceipt,
+  sharedRepositoryWorkspace,
+} from "./github-shared-publication.test-support.js";
 import {
   REQUEST,
   seedActivePlacement,
@@ -518,7 +534,7 @@ it.each(["archive", "reset"] as const)(
       error_code: "session_changed",
       execution_id: null,
     });
-    await expect(retained.recordEffect("push", { headCommit: stale.baseCommit })).rejects.toThrow();
+    await expect(retained.recordPush(stale.baseCommit)).rejects.toThrow();
     expect(stale.runtime.effects).toEqual([]);
     const valid = await repositoryFixture(
       undefined,
@@ -768,7 +784,55 @@ it.each(["shared", "personal"] as const)(
       ],
     });
     await deleteReceipts();
-    await expect(execution.recordEffect("push")).rejects.toThrow();
-    await expect(execution.recordEffect("push", { headCommit: "e".repeat(40) })).rejects.toThrow();
+    await expect(execution.recordPush("e".repeat(40))).rejects.toThrow();
   },
 );
+
+it("reopens a failed request after a later request published the same checkpoint", async () => {
+  const workspace = await sharedRepositoryWorkspace();
+  const requester_authority_json = encodeGitHubPublicationRequester({
+    version: 1,
+    actor: { kind: "system" },
+    scopes: ["operator.write"],
+    grant: null,
+  });
+  // Written before the upgrade: it still carries the retired index tree.
+  const failed = insertRepositoryGitHubPublicationFixture(
+    repositoryReceipt(workspace, {
+      requester_authority_json,
+      status: "failed",
+      error_code: "push_rejected",
+      next_action: "Retry the publication.",
+    }),
+    () => {},
+  );
+  const later = insertRepositoryGitHubPublicationFixture(
+    repositoryReceipt(workspace, {
+      request_id: "later-request",
+      idempotency_key: "later-key",
+      requester_authority_json,
+      source_index_tree: null,
+      created_at_ms: failed.created_at_ms + 1,
+      updated_at_ms: failed.created_at_ms + 1,
+    }),
+    () => {},
+  );
+  const execution = claimRepositoryGitHubPublicationFixture(later, "instance", {
+    assertCustody() {},
+    assertCurrent() {},
+  });
+  execution.recordPush(NEW_HEAD);
+  execution.complete({
+    requestId: later.request_id,
+    status: "published",
+    url: "https://github.com/owner/repository/pull/3",
+    repository: "owner/repository",
+    branch: later.branch,
+    headCommit: NEW_HEAD,
+  });
+
+  const reopened = runOpenClawStateWriteTransaction((database) =>
+    reopenRepositoryGitHubPublicationInDatabase(database, failed, () => {}),
+  );
+  expect(reopened).toMatchObject({ status: "requested", error_code: null, next_action: null });
+});

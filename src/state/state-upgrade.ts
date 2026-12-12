@@ -46,6 +46,20 @@ export type StateUpgradeResult =
   | { status: "refused"; reason: string };
 
 const CONVERGED_BUILD_KEY = "state.upgrade.convergedBuild";
+let trialConvergence: { buildId: string; env: NodeJS.ProcessEnv } | undefined;
+
+/** The launcher committed the trial this process converged, so its receipt is now durable. */
+export async function recordCommittedTrialConvergence(): Promise<void> {
+  const converged = trialConvergence;
+  if (!converged) {
+    return;
+  }
+  trialConvergence = undefined;
+  const { writeConfigMachineStateAsync } = await import("./config-machine-state-async.js");
+  await writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, converged.buildId, {
+    env: converged.env,
+  });
+}
 
 export function measureStateUpgradeStep<T, Args extends unknown[]>(
   name: string,
@@ -267,6 +281,7 @@ export async function upgradeStateDirectory(params: {
     : undefined;
   let configWritePending =
     configRepair !== null && !isDeepStrictEqual(configRepair.config, snapshot.sourceConfig);
+  let workDeferred = false;
   if (snapshot.valid && (configWritePending || includeRepair)) {
     try {
       const readOnly = resolveIsConfigReadOnly(env);
@@ -283,6 +298,7 @@ export async function upgradeStateDirectory(params: {
         configRepair = null;
         includeRepair = undefined;
         configWritePending = false;
+        workDeferred = true;
       }
     } catch (error) {
       warnMigration("config migration", error);
@@ -757,6 +773,7 @@ export async function upgradeStateDirectory(params: {
                 }
                 migrationName = owner.id;
                 if (owner.pending === "undecidable") {
+                  workDeferred = true;
                   log.warn(`${owner.id}: migration needs your choice. Run openclaw doctor.`);
                   continue;
                 }
@@ -773,14 +790,17 @@ export async function upgradeStateDirectory(params: {
               await closeOpenClawStateDatabaseAsync();
             }
             completeRestore?.();
-            // A trial can restore config or another store without restoring this record.
             if (
               convergenceNeeded &&
               convergenceClean &&
-              !restore &&
               buildId &&
               inventory.targets.some((target) => target.kind === "state" && target.version > 0)
             ) {
+              // A trial can restore config or another store without restoring this record.
+              if (restore) {
+                trialConvergence = workDeferred ? undefined : { buildId, env };
+                return { status: upgraded ? "upgraded" : "current" };
+              }
               try {
                 await measureStateUpgradeStep("receipt-write", () =>
                   writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, buildId, { env }),

@@ -8,12 +8,11 @@ import {
   readAgentRuntimeRestrictionErrorDetails,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
+import { resolveSessionRuntimeExecutionMetadata } from "../../agents/cli-runtime-execution.js";
 import {
   prepareSessionCapabilityRead,
   withPreparedSessionCapabilityRead,
 } from "../../agents/subagents/spawn/subagent-session-store.js";
-import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { resolveTextCommand } from "../../auto-reply/commands-registry.js";
 import {
@@ -470,7 +469,7 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
   ) {
     return undefined;
   }
-  const runtime = resolveEffectiveAgentRuntime({
+  const harness = resolveSessionRuntimeExecutionMetadata({
     cfg,
     agentId,
     sessionKey,
@@ -478,11 +477,6 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
     provider: resolvedSessionModel.provider,
     modelId: resolvedSessionModel.model,
   });
-  if (runtime === "openclaw") {
-    return undefined;
-  }
-  // Availability and implicit-runtime fallback belong to the execution selector.
-  const harness = getRegisteredAgentHarness(runtime)?.harness;
   if (!harness || harness.executionEnvironment !== "host-only") {
     return undefined;
   }
@@ -599,13 +593,13 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
           currentModel.provider !== resolvedSessionModel.provider ||
           currentModel.model !== resolvedSessionModel.model ||
           currentRestriction?.reason !== details.reason ||
-          resolveEffectiveAgentRuntime({
+          resolveSessionRuntimeExecutionMetadata({
             cfg: currentConfig,
             agentId,
             sessionKey,
             provider: currentModel.provider,
             modelId: currentModel.model,
-          }) !== runtime
+          })?.id !== harness.id
         ) {
           throw new Error(
             creationError?.message ?? "Native session creation changed before commit.",

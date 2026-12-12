@@ -143,15 +143,20 @@ export async function readUpdatePhysicalDatabaseGenerationPair(
   paths: readonly string[],
   pluginOwners?: DatabasePortPluginOwners,
   inspectEngine = readBackupEngineImage,
+  digests?: Parameters<typeof readUpdateDatabaseGenerationPair>[2],
 ) {
   // A drained source's failed observation classifies again from its private copy.
   const postgres = new Set<string>();
   // Classify the captured image without reacquiring the live source family.
-  const result = readUpdateDatabaseGenerationPair(paths, (imagePath, sourcePath) => {
-    if (inspectEngine(imagePath, sourcePath).engine === "postgres") {
-      postgres.add(sourcePath);
-    }
-  });
+  const result = readUpdateDatabaseGenerationPair(
+    paths,
+    (imagePath, sourcePath) => {
+      if (inspectEngine(imagePath, sourcePath).engine === "postgres") {
+        postgres.add(sourcePath);
+      }
+    },
+    digests,
+  );
   const fingerprints = await readUpdatePostgresDatabaseGenerations([...postgres], pluginOwners);
   Object.assign(result.committed, fingerprints);
   Object.assign(result.physical, fingerprints);

@@ -266,6 +266,9 @@ convert that retained input back into an unowned queue.
 
 Production builds prepare a generic offline shell and the critical Chat and New
 Session interface files, plus the signed-out fallback, through the service worker.
+The prepared Chat files include the code that validates saved conversations. Once
+the document opens, a matching conversation can appear without downloading that
+code or waiting for live history, even with Save-Data enabled.
 Static asset preparation can use the browser’s existing same-origin proxy sign-in;
 only integrity-matched build bytes with cacheable responses are admitted. After preparation
 completes, a failed navigation to a built-in app route can use the cached shell,
