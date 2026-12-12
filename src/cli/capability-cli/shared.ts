@@ -127,20 +127,10 @@ export async function resolveLocalCapabilityRuntimeConfig(params: {
   allowedPaths?: Set<string>;
   forcedActivePaths?: Set<string>;
   optionalActivePaths?: Set<string>;
-  optionalTargetIds?: Set<string>;
   config?: OpenClawConfig;
 }): Promise<OpenClawConfig> {
   const cfg =
     params.config ?? (await (getRuntimeConfigSnapshot() ?? captureRuntimeConfigAsyncReader()()));
-  const optionalActivePaths = params.optionalActivePaths
-    ? new Set(params.optionalActivePaths)
-    : new Set<string>();
-  if (params.optionalTargetIds?.size) {
-    const { discoverConfigSecretTargetsByIds } = await import("../../secrets/target-registry.js");
-    for (const target of discoverConfigSecretTargetsByIds(cfg, params.optionalTargetIds)) {
-      optionalActivePaths.add(target.path);
-    }
-  }
   const { effectiveConfig } = await resolveCommandConfigWithSecrets({
     config: cfg,
     commandName: params.commandName,
@@ -148,7 +138,7 @@ export async function resolveLocalCapabilityRuntimeConfig(params: {
     ...(params.localGatewayAbsent ? { localGatewayAbsent: params.localGatewayAbsent } : {}),
     ...(params.allowedPaths ? { allowedPaths: params.allowedPaths } : {}),
     ...(params.forcedActivePaths ? { forcedActivePaths: params.forcedActivePaths } : {}),
-    ...(optionalActivePaths.size > 0 ? { optionalActivePaths } : {}),
+    ...(params.optionalActivePaths ? { optionalActivePaths: params.optionalActivePaths } : {}),
     runtime: defaultRuntime,
     autoEnable: true,
   });
@@ -159,7 +149,6 @@ export async function resolveLocalCapabilityRuntimeConfig(params: {
 export async function resolveLocalCapabilityAgent(params: {
   commandName: string;
   targetIds: Set<string>;
-  optionalTargetIds?: Set<string>;
   agent?: string;
   surface?: string;
 }) {

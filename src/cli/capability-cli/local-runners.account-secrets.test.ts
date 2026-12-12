@@ -460,54 +460,6 @@ it("resolves video section request bearer SecretRef for infer video describe", a
     expect(describe).toHaveBeenCalled();
   }));
 
-it("does not block a local CLI audio backend on an unused section request SecretRef", async () =>
-  withOpenClawTestState(
-    { env: { OPENCLAW_TEST_UNSET_SECTION_TOKEN: undefined } },
-    async (state) => {
-      vi.mocked(media.transcribeAudioFile).mockRestore();
-      const cfg: OpenClawConfig = {
-        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
-        tools: {
-          media: {
-            audio: {
-              request: {
-                auth: {
-                  mode: "authorization-bearer",
-                  token: {
-                    source: "env",
-                    provider: "default",
-                    id: "OPENCLAW_TEST_UNSET_SECTION_TOKEN",
-                  },
-                },
-              },
-            },
-            models: [
-              {
-                type: "cli",
-                command: process.execPath,
-                args: ["-e", "console.log('local cli transcript')", "{{AttachmentPath}}"],
-                capabilities: ["audio"],
-              },
-            ],
-          },
-        },
-      };
-      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
-      vi.spyOn(commandSecretRequest, "callGatewaySecretsResolve").mockRejectedValue(
-        new Error("Offline fixture"),
-      );
-      const file = path.join(state.workspaceDir, "input.wav");
-      await writeFile(file, Buffer.alloc(4096));
-      await runLocalCapability(["audio", "transcribe", "--file", file]);
-      expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
-        expect.objectContaining({
-          ok: true,
-          outputs: [{ path: file, text: "local cli transcript", kind: "audio.transcription" }],
-        }),
-      );
-    },
-  ));
-
 it.each([
   ["image", "generate", "--prompt", "a red square"],
   ["image", "describe", "--file", "input.png"],

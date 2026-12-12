@@ -640,45 +640,6 @@ export async function resolveCommandSecretRefsViaGateway(
     analyzed,
     resolvedState: "resolved_gateway",
   });
-  const optionalMissing = analyzed.inactive.filter((entry) =>
-    params.optionalActivePaths?.has(entry.path),
-  );
-  if (optionalMissing.length > 0) {
-    try {
-      const localFallback = await resolveLocally(
-        new Set(optionalMissing.map((entry) => entry.path)),
-        [],
-      );
-      const locallyResolvedPaths: string[] = [];
-      for (const entry of optionalMissing) {
-        if (localFallback.targetStatesByPath[entry.path] !== "resolved_local") {
-          continue;
-        }
-        setPathExistingStrict(
-          resolvedConfig,
-          entry.pathSegments,
-          getPath(localFallback.resolvedConfig, entry.pathSegments),
-        );
-        targetStatesByPath[entry.path] = "resolved_local";
-        locallyResolvedPaths.push(entry.path);
-      }
-      copyConfigResolutionFactsExcept(resolvedConfig, resolvedConfig, locallyResolvedPaths);
-      diagnostics = normalizeUniqueStringEntries([...diagnostics, ...localFallback.diagnostics]);
-      if (locallyResolvedPaths.length > 0) {
-        diagnostics = normalizeUniqueStringEntries([
-          ...diagnostics,
-          `${params.commandName}: resolved ${locallyResolvedPaths.length} optional secret ${
-            locallyResolvedPaths.length === 1 ? "path" : "paths"
-          } locally after the gateway snapshot omitted them.`,
-        ]);
-      }
-    } catch (error) {
-      diagnostics = normalizeUniqueStringEntries([
-        ...diagnostics,
-        `${params.commandName}: optional local resolution failed (${formatErrorMessage(error)}).`,
-      ]);
-    }
-  }
   if (analyzed.unresolved.length > 0) {
     try {
       const localFallback = await resolveLocally(

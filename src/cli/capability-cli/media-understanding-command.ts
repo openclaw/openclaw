@@ -46,32 +46,33 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
         const { describeVideoFile, runMediaFileWithModel, transcribeAudioFile } =
           await import("../../media-understanding/runtime.js");
         const commandName = audio ? "infer audio transcribe" : "infer video.describe";
-        const mediaSectionTargetIds = audio
-          ? ["tools.media.audio.request.headers.*", "tools.media.audio.request.auth.token"]
-          : ["tools.media.video.request.headers.*", "tools.media.video.request.auth.token"];
-        const targetIds = getModelsCommandSecretTargetIds();
-        const optionalTargetIds = new Set(mediaSectionTargetIds);
-        for (const id of mediaSectionTargetIds) {
-          targetIds.add(id);
-        }
         const { cfg, agentId, agentDir } = await resolveLocalCapabilityAgent({
           commandName,
-          targetIds,
-          optionalTargetIds,
+          targetIds: getModelsCommandSecretTargetIds(),
           agent,
           ...(audio ? {} : { surface: "infer video describe" }),
         });
-        const resolveModelRequest: ResolveImageModelRequest = async (entry, headerNames) => {
+        const resolveModelRequest: ResolveImageModelRequest = async (
+          entry,
+          headerNames,
+          useBearer,
+        ) => {
           const request = entry.request;
+          const isSection = request === cfg.tools?.media?.[kind]?.request;
           const index =
             cfg.tools?.media?.models?.findIndex((model) => model.request === request) ?? -1;
-          if (!request || index < 0) {
+          if (!request || (!isSection && index < 0)) {
             return request;
           }
-          const prefix = `tools.media.models[${index}].request`;
+          const prefix = isSection
+            ? `tools.media.${kind}.request`
+            : `tools.media.models[${index}].request`;
           const allowedPaths = new Set(
             headerNames.map((name) => appendConfigPathSegment(`${prefix}.headers`, name)),
           );
+          if (useBearer) {
+            allowedPaths.add(`${prefix}.auth.token`);
+          }
           if (allowedPaths.size === 0) {
             return request;
           }
@@ -80,10 +81,19 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           const { resolvedConfig } = await resolveCommandConfigWithSecrets({
             config: cfg,
             commandName,
-            targetIds: new Set(["tools.media.models[].request.headers.*"]),
+            targetIds: new Set([
+              `tools.media.${kind}.request.headers.*`,
+              `tools.media.${kind}.request.auth.token`,
+              "tools.media.models[].request.headers.*",
+            ]),
             allowedPaths,
           });
-          return resolvedConfig.tools?.media?.models?.[index]?.request ?? request;
+          return (
+            (isSection
+              ? resolvedConfig.tools?.media?.[kind]
+              : resolvedConfig.tools?.media?.models?.[index]
+            )?.request ?? request
+          );
         };
         const modelOverride = requireProviderModelOverride(opts.model);
         const filePath = resolveFilesystemPath(file);
@@ -113,9 +123,9 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
           agentDir,
           language: opts.language,
           prompt: opts.prompt,
+          resolveModelRequest,
           ...(audio
             ? {
-                resolveModelRequest,
                 resolveModelBearerToken: createAudioModelBearerResolver(
                   cfg,
                   agentId,

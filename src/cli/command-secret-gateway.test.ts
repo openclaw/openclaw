@@ -635,39 +635,6 @@ it.each([
   expect(result.diagnostics).toEqual(payload.diagnostics);
 });
 
-it("resolves an optional ref locally when a successful gateway reply omits it", async () => {
-  const envKey = "TALK_API_KEY_OPTIONAL_LOCAL";
-  vi.stubEnv(envKey, "local-optional");
-  callGateway.mockResolvedValueOnce({
-    assignments: [],
-    diagnostics: [],
-    inactiveRefPaths: [TALK_TEST_PROVIDER_API_KEY_PATH],
-  });
-  const result = await resolveTalkProviderApiKey({
-    envKey,
-    optionalActivePaths: new Set([TALK_TEST_PROVIDER_API_KEY_PATH]),
-  });
-  expect(readTalkProviderApiKey(result.resolvedConfig)).toBe("local-optional");
-  expect(result.targetStatesByPath[TALK_TEST_PROVIDER_API_KEY_PATH]).toBe("resolved_local");
-});
-
-it("keeps an optional ref inactive when neither gateway nor local sources supply it", async () => {
-  const envKey = "TALK_API_KEY_OPTIONAL_MISSING";
-  vi.stubEnv(envKey, undefined);
-  callGateway.mockResolvedValueOnce({
-    assignments: [],
-    diagnostics: [],
-    inactiveRefPaths: [TALK_TEST_PROVIDER_API_KEY_PATH],
-  });
-  const result = await resolveTalkProviderApiKey({
-    envKey,
-    optionalActivePaths: new Set([TALK_TEST_PROVIDER_API_KEY_PATH]),
-  });
-  expect(readTalkProviderApiKey(result.resolvedConfig)).toEqual(secretRef(envKey));
-  expect(result.targetStatesByPath[TALK_TEST_PROVIDER_API_KEY_PATH]).toBe("inactive_surface");
-  expect(result.hadUnresolvedTargets).toBe(false);
-});
-
 it.each([undefined, true] as const)(
   "degrades unresolved refs in read-only status with offline custody %s",
   async (localGatewayAbsent) => {
