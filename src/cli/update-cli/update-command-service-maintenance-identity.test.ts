@@ -577,7 +577,7 @@ describe("service fingerprint", () => {
           await expect(admission).rejects.toMatchObject({
             reason: "runtime-artifact-publication",
             message: expect.stringContaining(
-              'Gateway "OpenClaw Gateway" still uses this installation',
+              `Gateway "${profile ?? "OpenClaw Gateway"}" still uses this installation`,
             ),
           });
         }
