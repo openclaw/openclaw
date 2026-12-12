@@ -4,7 +4,6 @@ import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-pay
 import { withAcpSessionEntryRead } from "../../acp/runtime/session-meta-read.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { logVerbose } from "../../globals.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -248,7 +247,7 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       abortSignal: options?.abortSignal,
       mirror: options?.mirror,
       isGroup: state.isGroup,
-      groupId: resolveGroupSessionKey(ctx)?.id,
+      groupId,
       replyKind: options?.kind ?? "final",
       runId: state.params.replyOptions?.runId,
       responsePrefixContext: options?.responsePrefixContext,
