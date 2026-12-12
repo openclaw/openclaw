@@ -27,8 +27,7 @@ const enBrowser = {
     takeControl: "Take control",
     takeControlPrivacy:
       "You have control. The agent can still see this page. Wait for Private sign-in before entering a password.",
-    takeControlObservationHint:
-      "Pause the agent’s clicks and typing. The agent can still see the page.",
+    takeControlHint: "Pause the agent’s clicks and typing. The agent can still see the page.",
     releaseControl: "Release control",
     releaseControlHint: "Release control: let the agent use this browser again",
     controlReleased:

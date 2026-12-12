@@ -497,6 +497,38 @@ describe("Browser panel streaming", () => {
     },
   );
 
+  it("reopens the restored preview when review finishes while the panel is hidden", async () => {
+    const preview = {
+      available: true,
+      controlled: true,
+      byYou: true,
+      loginTargetId: "tab-a",
+      privateTargetId: "preview",
+      reviewingLogin: true,
+    };
+    const review = createDeferred<typeof preview>();
+    const { controller, host, calls } = setup(async (request) => {
+      if (request.path === "/control") {
+        return request.method === "GET" ? preview : review.promise;
+      }
+    });
+    host.sessionKey = "chat";
+    controller.setState("login", { sourceTargetId: "tab-a", privateTargetId: "form" });
+    controller.setState("activeTargetId", "form");
+    controller.setState("controlling", true);
+    const pending = controller.updateLogin("finishLogin");
+    host.open = false;
+    controller.suspendView();
+    review.resolve(preview);
+    await pending;
+    host.open = true;
+    await start(controller);
+    expect(calls("/screencast").map(([, request]) => request)).toMatchObject([
+      { body: { targetId: "preview" } },
+    ]);
+    expect(controller.login).toMatchObject({ privateTargetId: "preview", reviewingLogin: true });
+  });
+
   it("requests one preview and keeps the private form available after a recoverable failure", async () => {
     const attempt = createDeferred<never>();
     const { controller, calls } = setup(async (request) =>

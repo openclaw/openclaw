@@ -79,7 +79,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       native.presentation.hide();
       input.resetCaptureState();
       invalidateViewOperations();
-      if (panel.view?.dataUrl.startsWith("blob:")) {
+      if (panel.login || panel.view?.dataUrl.startsWith("blob:")) {
         panel.setState("view", null);
       }
       panel.setState("loading", false);
@@ -204,11 +204,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     async refreshAll(): Promise<void> {
-      if (panel.login) {
-        if (panel.login.privateTargetId) {
-          await panel.refreshView(panel.login.privateTargetId);
-        }
+      const login = panel.login;
+      if (login && !login.privateTargetId) {
         return;
+      }
+      if (login?.privateTargetId && panel.view) {
+        return panel.refreshView(login.privateTargetId);
       }
       native.presentation.update();
       const client = operations.captureClient();
@@ -223,6 +224,20 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("loading", true);
       }
       try {
+        if (login) {
+          const status = await requestBrowserOperatorControl(client, "read");
+          if (!invocation.isCurrent() || panel.login !== login) {
+            return;
+          }
+          if (!status.byYou || !status.loginTargetId || !status.privateTargetId) {
+            panel.endLoginView();
+          } else if (login.pendingAction && login.privateTargetId === status.privateTargetId) {
+            await panel.refreshView(status.privateTargetId);
+          } else {
+            await showLoginPage(status.loginTargetId, status);
+          }
+          return;
+        }
         const snapshot = await snapshots.listTabs(client);
         // Tool results carry raw targets; preserve that selection when the list supplies its alias.
         const selected = snapshot.tabs.find(
@@ -679,9 +694,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             return;
           }
           if (action === "finishLogin" || action === "resumeLogin") {
-            invalidateViewOperations();
-            panel.exitCaptureModes();
-            panel.setState("view", null);
             await showLoginPage(login.sourceTargetId, status);
             return;
           }
@@ -857,6 +869,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     const { privateTargetId, reviewingLogin } = status;
     if (!status.byYou || !privateTargetId) {
       throw new UserFacingError(t("browser.privateWindowUnavailable"));
+    }
+    if (panel.login?.privateTargetId) {
+      invalidateViewOperations();
+      panel.exitCaptureModes();
+      panel.setState("view", null);
     }
     panel.setState("controlling", true);
     panel.setState("login", { sourceTargetId, privateTargetId, reviewingLogin });
