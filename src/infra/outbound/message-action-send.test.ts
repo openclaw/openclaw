@@ -47,6 +47,31 @@ function registerGatewayChat(handleAction = vi.fn(async () => jsonResult({ ok: t
   setTestPlugin(plugin, "gatewaychat");
   return plugin;
 }
+function registerGatewayDeliver() {
+  setTestPlugin(
+    {
+      ...createActionPluginBase(
+        "gatewaydeliver",
+        "Gateway Deliver",
+        "Gateway delivery-mode send test plugin.",
+      ),
+      messaging: { targetResolver: { looksLikeId: () => true } },
+      outbound: { deliveryMode: "gateway" },
+    },
+    "gatewaydeliver",
+  );
+}
+function mockDirectRoute(channel: string, displayName?: string) {
+  vi.mocked(resolveOutboundSessionRoute).mockResolvedValueOnce({
+    ...(displayName ? { displayName } : {}),
+    sessionKey: `agent:main:${channel}:direct:user-123`,
+    baseSessionKey: `agent:main:${channel}:direct:user-123`,
+    peer: { kind: "direct", id: "user-123" },
+    chatType: "direct",
+    from: `${channel}:user-123`,
+    to: "user-123",
+  });
+}
 function gatewayMessageParams() {
   const call = readMockCallArg(mocks.callGatewayLeastPrivilege, "gateway least privilege call");
   return readRecordField(
@@ -173,6 +198,29 @@ describe("runMessageAction plugin dispatch", () => {
         const result = await gatewaySend({ message: "omitted" }, { agentId: "main" });
         expect(result.payload).toEqual(receipt);
         expect(ensureOutboundSessionEntry).not.toHaveBeenCalled();
+      },
+    );
+    it.each([
+      ["relayed through the Gateway", undefined, 0],
+      ["delivered by the Gateway itself", true, 1],
+      ["relayed with a directory label the Gateway never sees", undefined, 1, "Alice's agent"],
+    ])(
+      "commits the route for a core send %s once",
+      async (_name, gatewayOwnedDelivery, commits, displayName?: string) => {
+        mockDirectRoute("gatewaydeliver", displayName);
+        registerGatewayDeliver();
+        mocks.executeSendAction.mockResolvedValueOnce({
+          handledBy: "core",
+          payload: { ok: true },
+          sendResult: { channel: "gatewaydeliver", to: "user-123", via: "gateway", mediaUrl: null },
+        });
+        await sendTo(
+          "gatewaydeliver",
+          "user-123",
+          { message: "hello" },
+          { agentId: "main", gatewayOwnedDelivery },
+        );
+        expect(ensureOutboundSessionEntry).toHaveBeenCalledTimes(commits);
       },
     );
     it.each(["gatewaychat", "gatewaydeliver", "gatewaycanonical"])(
