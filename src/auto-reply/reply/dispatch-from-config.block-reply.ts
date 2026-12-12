@@ -119,7 +119,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         if (terminal) {
           setBlockReplyDelivery(Promise.resolve({ outcome: "cancelled" }), visiblePayload);
         }
-        if (deferThisBlock) {
+        if (deferFinalTtsText && contributesToFinalReply) {
           const hasNonTextContent = Boolean(
             visiblePayload.mediaUrl ||
             visiblePayload.mediaUrls?.length ||
@@ -127,13 +127,16 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             visiblePayload.interactive ||
             visiblePayload.channelData,
           );
-          if (!hasNonTextContent) {
+          if (hasNonTextContent) {
+            // Block media goes without its text in final-mode speech. Joined text moves to
+            // the final; held text must not become this block's caption either.
+            visiblePayload = copyReplyPayloadMetadata(visiblePayload, {
+              ...visiblePayload,
+              text: undefined,
+            });
+          } else if (deferThisBlock) {
             return;
           }
-          visiblePayload = copyReplyPayloadMetadata(visiblePayload, {
-            ...visiblePayload,
-            text: undefined,
-          });
         }
         if (!hasOutboundReplyContent(visiblePayload, { trimText: true })) {
           return;
