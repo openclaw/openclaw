@@ -239,7 +239,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             ? undefined
             : view.getTotalSize() + top - this.layout.rowShift,
         );
-        this.#position.syncVirtual();
+        if (offsetState.scrollCommand?.target !== "end") {
+          this.#position.syncVirtual();
+        }
         this.#position.queueReconcile();
         if (!view.isScrolling) {
           this.#position.settle();

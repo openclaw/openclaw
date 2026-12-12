@@ -59,7 +59,7 @@ export function SessionsPageContent(props: { page: SessionsPageOwner }) {
       <HubPageHeader<SessionHubTab>
         active="sessions"
         tabs={sessionHubTabs("sessions", (tab) => context.navigate(tab))}
-        docsUrl="https://docs.openclaw.ai/concepts/session"
+        subtitle=""
         class="sessions-hub-header"
         actions={
           <AgentScopeControl
