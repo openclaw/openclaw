@@ -77,6 +77,15 @@ describe("resolveRetryAfterMs", () => {
 });
 
 describe("classifyRateLimitWindow", () => {
+  it("keeps a structured exhausted allowance long despite a short retry instruction", () => {
+    expect(
+      classifyRateLimitWindow(
+        { message: "429 Retry-After: 1 seconds", errorType: "usage_limit_reached" },
+        NOW_MS,
+      ),
+    ).toEqual({ kind: "long" });
+  });
+
   it.each([
     ["请求过于频繁，请稍后重试", "short"],
     ["上下文长度上限为 128k tokens", "unknown"],

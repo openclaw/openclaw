@@ -22,6 +22,8 @@ import {
 import * as stateLease from "../../state/openclaw-state-lease.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { captureWorktreeMutationHeartbeat } from "./allocation.test-support.js";
+import * as capacityStore from "./capacity-store.js";
+import * as capacity from "./capacity.js";
 import {
   createWorktreeCapacityStatfs,
   useInProcessWorktreeCapacityTransport,
@@ -32,7 +34,6 @@ import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js"
 import type { WorktreeFilesystemBackend } from "./filesystem-backend.types.js";
 import { git } from "./git-fixture.test-support.js";
 import { readPendingWorktrees } from "./pending-slots.js";
-import * as preparationTiming from "./preparation-timing.js";
 import { updateRegistryWorktree } from "./registry.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
@@ -46,6 +47,7 @@ import {
   releaseTemplateReaderAsync,
   retainTemplateReaderAsync,
 } from "./template-registry-async.js";
+import type { WorktreeWarmPoolRequest } from "./template-registry.js";
 
 vi.mock("./filesystem-backend.js", () => ({
   detectWorktreeFilesystemBackend: vi.fn(),
@@ -374,6 +376,45 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     ).toBe("origin/racing");
   });
 
+  it.skipIf(process.platform === "win32")(
+    "reserves setup room from the commit estimate for a prepared checkout",
+    async () => {
+      await fs.mkdir(path.join(repo, ".openclaw"));
+      await fs.writeFile(
+        path.join(repo, ".openclaw", "worktree-setup.sh"),
+        "#!/bin/sh\nprintf ran > setup-ran\n",
+        { mode: 0o755 },
+      );
+      const stats = fsSync.statfsSync(path.dirname(repo));
+      vi.spyOn(fsSync, "statfsSync").mockImplementation(() =>
+        createWorktreeCapacityStatfs(stats, 100 * 1024 ** 3),
+      );
+      const requests: WorktreeWarmPoolRequest[] = [];
+      const unsubscribe = service.onWarmPoolNeeded((request) => requests.push(request));
+      try {
+        await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
+        await service.prewarm(requests.at(-1)!, {});
+        const estimate = capacity.estimateWorktreeGitBytes;
+        vi.spyOn(capacity, "estimateWorktreeGitBytes").mockImplementation(async (...args) =>
+          args[0] === repo ? 5 * 1024 ** 3 : await estimate(...args),
+        );
+        const admissions = vi.spyOn(capacityStore, "reserveWorktreeCapacity");
+        vi.mocked(backend.cloneTemplate).mockClear();
+
+        const warm = await service.create({ repoRoot: repo, name: "warm", baseRef: "HEAD" });
+
+        expect(backend.cloneTemplate).not.toHaveBeenCalled();
+        expect(await fs.readFile(path.join(warm.path, "setup-ran"), "utf8")).toBe("ran");
+        const setup = admissions.mock.calls
+          .map(([input]) => input.request.demands.find((demand) => demand.bytes > 0))
+          .findLast((demand) => demand !== undefined);
+        expect(setup?.bytes).toBe(5 * 1024 ** 3);
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
+
   it("reuses deep source while including current ignored files and running setup for each checkout", async () => {
     const root = path.dirname(repo);
     const deepRepo = path.join(root, "repository-".padEnd(190 - root.length - 1, "r"));
@@ -552,7 +593,6 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     await git(repo, "commit", "-m", "sparse target fixture");
     await git(repo, "config", "extensions.worktreeConfig", "true");
     const destination = path.join(path.dirname(repo), "sparse-target");
-    const diagnostics = vi.spyOn(preparationTiming, "setWorktreePreparationTemplate");
     const result = await addManagedWorktree({
       env,
       now: () => now,
@@ -574,7 +614,6 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     });
     expect(result.code).toBe(0);
     expect(backend.cloneTemplate).not.toHaveBeenCalled();
-    expect(diagnostics).toHaveBeenCalledWith("unavailable", { reason: "checkout-configuration" });
     await expect(fs.access(path.join(destination, "README.md"))).rejects.toMatchObject({
       code: "ENOENT",
     });

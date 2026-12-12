@@ -51,6 +51,9 @@ export function resolveClawRouterServiceTiers(
   ) {
     return undefined;
   }
+  if (Array.isArray(route.permittedServiceTiers)) {
+    return normalizeTrimmedStringList(route.permittedServiceTiers);
+  }
   const tiers = normalizeTrimmedStringList(route.serviceTiers);
   return tiers.length > 0 ? tiers : undefined;
 }

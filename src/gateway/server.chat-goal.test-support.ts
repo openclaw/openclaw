@@ -73,16 +73,16 @@ export function registerGoalChatRestartSettlementCase(fixture: {
   scope: () => GoalChatScope;
   createStorePath: () => string;
   send: (params: Record<string, unknown>) => Promise<Mock<RespondFn>>;
-  assertNoModelRun: () => void;
+  assertOneModelRun: () => void;
 }) {
-  it("records a first Goal's retryable failure in its new store when input publication throws after commit", async () => {
+  it("keeps a committed first Goal replayable when its identity notification fails", async () => {
     await releaseGatewaySessionStoreFixture(path.dirname(fixture.scope().storePath));
     const storePath = fixture.createStorePath();
     await prepareGatewayReplyRuntimeForTest({ force: true });
     expect(existsSync(storePath)).toBe(false);
     const { sessionId: _sessionId, ...request } = createGoalChatStartRequest(
       fixture.scope(),
-      "Keep the committed Goal after publication fails",
+      "Keep the committed Goal after its notification fails",
       "goal-publication-failure",
     );
     const publish = sessionIdentity.publishCommittedSessionIdentity;
@@ -99,14 +99,22 @@ export function registerGoalChatRestartSettlementCase(fixture: {
     try {
       const response = await fixture.send(request);
       expect(rejected, `Publication calls: ${notification.mock.calls.length}`).toBe(true);
-      expect(response.mock.calls[0]?.[0]).toBe(false);
-      fixture.assertNoModelRun();
+      expect(response.mock.calls[0]).toMatchObject({
+        0: true,
+        1: { status: "started", runId: request.idempotencyKey },
+      });
+      expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+      fixture.assertOneModelRun();
+      expect(loadSessionEntry(fixture.scope())?.lastRunId).toBeUndefined();
       expect(loadSessionEntry(fixture.scope())).toMatchObject({
-        status: "failed",
-        lastRunId: request.idempotencyKey,
         abortedLastRun: false,
         goal: { objective: request.message },
       });
+      expect(readGoalChatUserMessages(fixture.scope())).toHaveLength(1);
+      const replay = await fixture.send(request);
+      expect(replay.mock.calls[0]?.[0]).toBe(true);
+      expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+      fixture.assertOneModelRun();
       expect(readGoalChatUserMessages(fixture.scope())).toHaveLength(1);
     } finally {
       notification.mockRestore();
@@ -143,46 +151,35 @@ export function registerGoalChatOperationCollisionCases(fixture: {
   userMessages: () => ReturnType<typeof readGoalChatUserMessages>;
   waitForModelRun: () => Promise<void>;
 }) {
-  it.each(["objective", "issuedAtMs"] as const)(
-    "rejects a concurrent operation ID collision on %s",
-    async (collision) => {
-      const firstRequest = fixture.goalStart(
-        "Finish the release checklist",
-        `goal-collision-${collision}`,
+  it("rejects a concurrent goal send that reuses its ID for another objective", async () => {
+    const firstRequest = fixture.goalStart("Finish the release checklist", "goal-collision");
+    const secondRequest = { ...firstRequest, message: "Review the migration plan" };
+    await fixture.withHeldModel(async () => {
+      const responses = await Promise.all([
+        fixture.rpc("chat.send", firstRequest),
+        fixture.rpc("chat.send", secondRequest),
+      ]);
+      const accepted = responses.flatMap((response, index) =>
+        response.mock.calls[0]?.[0] ? [index] : [],
       );
-      const secondRequest = {
-        ...firstRequest,
-        ...(collision === "objective"
-          ? { message: "Review the migration plan" }
-          : { intent: { ...firstRequest.intent, issuedAtMs: firstRequest.intent.issuedAtMs + 1 } }),
-      };
-      await fixture.withHeldModel(async () => {
-        const responses = await Promise.all([
-          fixture.rpc("chat.send", firstRequest),
-          fixture.rpc("chat.send", secondRequest),
-        ]);
-        const accepted = responses.flatMap((response, index) =>
-          response.mock.calls[0]?.[0] ? [index] : [],
-        );
-        expect(accepted).toHaveLength(1);
-        const rejected = responses[accepted[0] === 0 ? 1 : 0];
-        expect(rejected?.mock.calls[0]).toEqual([
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "INVALID_REQUEST",
-            details: expect.objectContaining({ reason: "goal-operation-conflict" }),
-          }),
-        ]);
-        const acceptedRequest = [firstRequest, secondRequest][accepted[0]!];
-        expect(loadSessionEntry(fixture.scope())?.goal?.objective).toBe(acceptedRequest?.message);
-        expect(fixture.userMessages()).toEqual([
-          expect.objectContaining({ content: acceptedRequest?.message }),
-        ]);
-        await fixture.waitForModelRun();
-      });
-    },
-  );
+      expect(accepted).toHaveLength(1);
+      const rejected = responses[accepted[0] === 0 ? 1 : 0];
+      expect(rejected?.mock.calls[0]).toEqual([
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          details: expect.objectContaining({ reason: "chat-request-conflict" }),
+        }),
+      ]);
+      const acceptedRequest = [firstRequest, secondRequest][accepted[0]!];
+      expect(loadSessionEntry(fixture.scope())?.goal?.objective).toBe(acceptedRequest?.message);
+      expect(fixture.userMessages()).toEqual([
+        expect.objectContaining({ content: acceptedRequest?.message }),
+      ]);
+      await fixture.waitForModelRun();
+    });
+  });
 }
 
 export function goalAgentResult(sessionId: string, text: string) {
@@ -256,6 +253,7 @@ export function registerGoalChatSpawnCases(fixture: {
       issuedAtMs: Date.now(),
     };
     runEmbeddedAgent.mockImplementationOnce(async (params) => {
+      await params.userTurnTranscriptRecorder?.persistApproved();
       expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "active" });
       await patchSessionEntryCore(scope(), (entry) => ({
         goal: entry.goal && { ...entry.goal, status: "complete", completedAt: Date.now() },
@@ -274,8 +272,8 @@ export function registerGoalChatSpawnCases(fixture: {
       ...lineage,
       goal: { id: goal?.id, createdAt: goal?.createdAt, objective, status: "complete" },
     });
-    const replay = await rpc("sessions.goal.update", request);
-    expect(replay.mock.calls[0]?.[1]).toMatchObject({ replayed: true, runId: request.operationId });
+    await rpc("sessions.goal.update", request);
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({ id: goal?.id, status: "complete" });
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
     expect(userMessages()).toHaveLength(2);
   });

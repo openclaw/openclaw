@@ -198,6 +198,7 @@ describe("registered Codex finalizer host silence contract", () => {
         const setTerminalLifecycleMeta = vi.fn();
         const timeout = resolveEmbeddedRunTerminalTimeout({
           terminalPrepared: result.prepared,
+          runParams: input.terminalBase.runParams,
           attempt: result.attempt,
           terminalState: result.terminalState,
           resolveReplayInvalid: (incompleteTurnText) =>

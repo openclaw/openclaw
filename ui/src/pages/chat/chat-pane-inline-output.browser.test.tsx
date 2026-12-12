@@ -181,14 +181,17 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   setInline(true);
   // The first enable loads the inline renderer before requesting live tool output.
   await vi.dynamicImportSettled();
-  await expect.poll(() => state.chatSessionMessageSubscription?.includeLiveToolOutput).toBe(true);
-  await expect(chatHistoryRequests(state).subscriptionReady).resolves.toBe(true);
-  const recovery = chatHistoryRequests(state).historyLoad;
-  if (recovery.phase === "in-flight") {
-    await recovery.promise;
-  }
-  await expect.poll(() => chatHistoryRequests(state).historyLoad.phase).toBe("committed");
-  await pane.updateComplete;
+  const waitForOutputAdmission = async () => {
+    await expect.poll(() => state.chatSessionMessageSubscription?.includeLiveToolOutput).toBe(true);
+    await expect(chatHistoryRequests(state).subscriptionReady).resolves.toBe(true);
+    const recovery = chatHistoryRequests(state).historyLoad;
+    if (recovery.phase === "in-flight") {
+      await (recovery.refresh?.promise ?? recovery.promise);
+    }
+    await expect.poll(() => chatHistoryRequests(state).historyLoad.phase).toBe("committed");
+    await pane.updateComplete;
+  };
+  await waitForOutputAdmission();
   pane.transcript.scrollToEnd({ source: "manual", behavior: "auto" });
   await expect
     .poll(() => pane.querySelector(".chat-command-trail__preview pre")?.textContent)
@@ -207,10 +210,10 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   disclosureRow.click();
   await expect.poll(() => disclosureRow.getAttribute("aria-expanded")).toBe("true");
   // Finish the lazy expanded-body/catalog load before measuring independent stdout work.
+  await vi.dynamicImportSettled();
   await expect
     .poll(() => pane.querySelector(".chat-tool-term__out code")?.textContent)
     .toBe("First stdout line.");
-  await vi.dynamicImportSettled();
   await pane.updateComplete;
   disclosureRow.click();
   await expect.poll(() => disclosureRow.getAttribute("aria-expanded")).toBe("false");
@@ -336,6 +339,10 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   await expect
     .poll(() => pane.querySelector(".chat-tool-term__out code")?.textContent)
     .toBe("Fresh stdout line.");
+  await waitForOutputAdmission();
+  await settleViewport();
+  await expect.poll(() => publishedPositionSettled).toBe(true);
+  await pane.updateComplete;
   const detail = expectDefined(
     pane.querySelector(".chat-tool-term__out code"),
     "expanded grouped output",
@@ -371,15 +378,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     expandedRow.click();
   }
   setInline(true);
-  await expect.poll(() => state.chatSessionMessageSubscription?.includeLiveToolOutput).toBe(true);
-  // Admission precedes the history recovery started by the replacement lease.
-  await expect(chatHistoryRequests(state).subscriptionReady).resolves.toBe(true);
-  const revealRecovery = chatHistoryRequests(state).historyLoad;
-  if (revealRecovery.phase === "in-flight") {
-    await (revealRecovery.refresh?.promise ?? revealRecovery.promise);
-  }
-  await expect.poll(() => chatHistoryRequests(state).historyLoad.phase).toBe("committed");
-  await pane.updateComplete;
+  await waitForOutputAdmission();
   await expect
     .poll(() => pane.querySelector(".chat-command-trail__preview pre")?.textContent)
     .toBe("Parked stdout line.");
@@ -590,8 +589,8 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   });
   const progressCard = () =>
     pane.querySelector<HTMLDetailsElement>(".session-progress-card--composer");
-  await expect.poll(() => progressCard()?.open).toBe(true);
   await vi.dynamicImportSettled();
+  await expect.poll(() => progressCard()?.open).toBe(true);
   state.chatReadingHistory = false;
   await pane.updateComplete;
   renders.mockClear();

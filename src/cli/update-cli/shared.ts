@@ -27,6 +27,7 @@ import {
   resolveExpectedInstalledVersionFromSpec,
   type GlobalInstallManager,
 } from "../../infra/update-global.js";
+import { describeUnavailableMacosSystemGit } from "../../infra/update-macos-git.js";
 import { cleanupUpdateTemporaryDirectory } from "../../infra/update-maintenance.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
@@ -36,6 +37,7 @@ import type { UpdateRecoveryFence } from "../../infra/update-run-recovery.js";
 import { reportUpdateStepCompletion, runStep } from "../../infra/update-runner-command.js";
 import {
   describeUpdateInstallRoot,
+  looksLikeGitCheckout,
   resolveUnmanagedUpdateInstallReason,
 } from "../../infra/update-runner-install-surface.js";
 import type { UpdateRunResult, UpdateStepProgress } from "../../infra/update-runner-types.js";
@@ -51,7 +53,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { UPDATE_INSTALL_SKIP_GUIDANCE } from "../../shared/update-outcome.js";
 import { pathExists } from "../../utils.js";
 import { COMPLETION_SKIP_PLUGIN_COMMANDS_ENV } from "../completion-runtime.js";
-import { throwExpectedCliError } from "../expected-cli-error.js";
+import { CliArgumentError, throwExpectedCliError } from "../expected-cli-error.js";
 import { resolveNodeRunner } from "./node-runner.js";
 
 export { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
@@ -73,6 +75,11 @@ export type UpdateCommandOptions = Pick<UpdateRunResult, "sourceRuntimePrepared"
     runId: string;
     /** Immutable original bytes for this invocation; never restoration authority. */
     originalRecoveryCapture?: UpdateRecoveryBaselineRef;
+    /**
+     * In-process only: takes the original capture before this run's first state change.
+     * Runs at most once; a run that changes nothing never copies. Never serialized.
+     */
+    captureOriginal?: () => Promise<void>;
     defaultStepTimeoutMs?: number;
     /** Retain the admitted SQLite writer allowance through finalization. */
     busyTimeoutMs?: number;
@@ -150,7 +157,7 @@ export function parseUpdateTimeoutMs(
   }
   const milliseconds = positiveSecondsToSafeMilliseconds(timeout.trim());
   if (milliseconds === undefined) {
-    throw new Error(`${option} must be a positive integer (seconds)`);
+    throw new CliArgumentError(`${option} must be a positive integer (seconds)`);
   }
   return milliseconds;
 }
@@ -459,6 +466,7 @@ export async function ensureGitCheckout(params: {
   env?: NodeJS.ProcessEnv;
   assertCurrent?: () => void;
 }): Promise<GitCheckoutResult> {
+  await createSystemPackageOwnershipInspection(params.timeoutMs).assertUnowned(params.dir);
   const gitEnv = params.env ?? (await createGlobalInstallEnv());
   const dirExists = await pathExists(params.dir);
   if (!dirExists || !(await isGitCheckout(params.dir))) {
@@ -529,6 +537,29 @@ export async function assertGlobalUpdateOwner(
   }
 }
 
+export async function assertMacosGitForUnownedCheckout(
+  { root, timeoutMs }: { root: string; timeoutMs: number },
+  options: { hasPackageOwner?: boolean; missingGit?: string } = {},
+): Promise<void> {
+  if (process.platform !== "darwin" || !(await looksLikeGitCheckout(root))) {
+    return;
+  }
+  // Git discovery cannot establish checkout ownership when Apple's shim is unavailable.
+  // A confirmed package owner still takes precedence over the checkout marker.
+  const missing =
+    options.missingGit ??
+    (await describeUnavailableMacosSystemGit(runCommandWithTimeout, { cwd: root, timeoutMs }));
+  if (
+    missing &&
+    !(
+      options.hasPackageOwner ??
+      Boolean(await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, timeoutMs))
+    )
+  ) {
+    throw new UpdatePreMutationError("git-version-unsupported", missing);
+  }
+}
+
 export async function resolveGlobalManager(params: {
   root: string;
   installKind: "git" | "package" | "unknown";
@@ -546,6 +577,7 @@ export async function resolveGlobalManager(params: {
       diagnostics,
     );
     if (!detected) {
+      await assertMacosGitForUnownedCheckout(params, { hasPackageOwner: false });
       const reason = resolveUnmanagedUpdateInstallReason();
       const failure = createUpdatePreflightFailure(
         "installation-unclassified",
@@ -627,6 +659,7 @@ export async function requestUpdateDowngradeConfirmation(params: {
   currentVersion: string | null;
   targetVersion: string | null;
   tag: string;
+  signal?: AbortSignal;
 }): Promise<"confirmed" | "cancelled" | "confirmation-required"> {
   if (!process.stdin.isTTY || params.json) {
     return "confirmation-required";
@@ -636,7 +669,11 @@ export async function requestUpdateDowngradeConfirmation(params: {
     await import("../../../packages/terminal-core/src/prompt-style.js");
   const targetLabel = params.targetVersion ?? `${params.tag} (unknown)`;
   const message = `Downgrading from ${params.currentVersion} to ${targetLabel} can break configuration. Continue?`;
-  const ok = await confirm({ message: stylePromptMessage(message), initialValue: false });
+  const ok = await confirm({
+    message: stylePromptMessage(message),
+    initialValue: false,
+    signal: params.signal,
+  });
   return isCancel(ok) || !ok ? "cancelled" : "confirmed";
 }
 

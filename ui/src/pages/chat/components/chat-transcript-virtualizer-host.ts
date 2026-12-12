@@ -3,11 +3,11 @@
 import { Virtualizer } from "@tanstack/virtual-core";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { createMcpAppUnmountGate } from "../../../components/mcp-app-unmount.ts";
+import { cancelLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
-import type { ChatSessionScrollPosition, ChatScrollToEndOptions } from "../scroll.ts";
+import type { ChatScrollToEndOptions } from "../scroll.ts";
 import { SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
 import { ChatMessageEntryAnimations } from "./chat-message-entry.ts";
 import { ChatMessageReveal } from "./chat-message-reveal.ts";
@@ -23,7 +23,6 @@ import {
 } from "./chat-transcript-geometry.ts";
 import { commitTranscriptRows, reconcileTranscriptHeaderMargin } from "./chat-transcript-header.ts";
 import { TranscriptInitialRange } from "./chat-transcript-initial-range.ts";
-import { resolveChatTranscriptInteractionAnchor } from "./chat-transcript-interaction-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
 import type { TranscriptContent, TranscriptRow } from "./chat-transcript-layout.ts";
@@ -37,23 +36,25 @@ import {
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
 import { activeTranscriptMessageId } from "./chat-transcript-position.ts";
-import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 import { leavingTranscriptMcpAppRows, previewTranscriptRowKeys } from "./chat-transcript-range.ts";
-import { TranscriptReaderAnchor } from "./chat-transcript-reader-anchor.ts";
+import { TranscriptReadingPosition } from "./chat-transcript-reading-position.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import {
   applyPendingScrollOffset,
-  cancelPendingScrollRetry,
   type TranscriptScrollRestoreHost,
 } from "./chat-transcript-scroll-restore.ts";
+import { TranscriptSearchReturn } from "./chat-transcript-search-return.ts";
 import {
   CHAT_TRANSCRIPT_ESTIMATED_ROW_PX,
   CHAT_TRANSCRIPT_OVERSCAN,
   createTranscriptPresentation,
   type ChatTranscriptSession,
   type TranscriptCallbacks,
+  type TranscriptMessageTarget,
   type TranscriptHeader,
   type TranscriptRenderSnapshot,
+  type TranscriptProjectionSource,
 } from "./chat-transcript-session.ts";
 import { TranscriptViewportRect } from "./chat-transcript-viewport-rect.ts";
 
@@ -85,25 +86,15 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   readonly layout = new TranscriptLayoutOwner(this.#recordEndLayoutCorrection);
   readonly #followEnd = (behavior = this.offsetState.scrollCommand?.behavior ?? "auto") =>
     this.scrollToEnd({ source: "auto", behavior });
-  readonly #reconcileCommittedPosition = () => this.#reconcilePosition(true);
-  readonly #reconcilePosition = (committed = false) => {
-    if (this.connected && !this.offsetState.pendingInteractionAnchor) {
-      if (
-        !this.offsetState.touchActive &&
-        this.prependAnchor.update(this.virtualizer, this.#readerAnchor.rowsMeasured, committed)
-      ) {
-        this.offsetState.syncNativeOffset?.();
-        this.#presentation.commitChange(this.invalidate, true);
-      }
+  readonly #reconcilePosition = () => {
+    const { offsetState } = this;
+    if (this.connected) {
+      this.#position.reconcile();
       this.#commitComposerResize(true);
       // Initial layout owns positioning until the visible range is measured.
       if (!this.initialRange.pending) {
-        this.#endAnchor.reconcile(
-          this.scrollElement,
-          this.canFollowEnd,
-          this.offsetState.pendingScrollOffset !== null || this.offsetState.touchActive,
-          this.#followEnd,
-        );
+        const held = offsetState.pendingScrollOffset !== null || offsetState.touchActive;
+        this.#endAnchor.reconcile(this.scrollElement, this.canFollowEnd, held, this.#followEnd);
       }
     }
   };
@@ -143,32 +134,34 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     });
   };
   readonly #rowRefs: TranscriptRowRefs;
-  readonly #readerAnchor = new TranscriptReaderAnchor(this, this.#reconcileCommittedPosition);
+  readonly #position = new TranscriptReadingPosition(this);
   readonly #captureInteractionResize = (event: Event) => {
-    const anchor = resolveChatTranscriptInteractionAnchor(event, this.#readerAnchor.readerElement);
-    if (!anchor) {
+    const control =
+      event.target instanceof Element
+        ? event.target.closest("button[aria-expanded], button[aria-pressed], summary")
+        : null;
+    const row = control?.closest<HTMLElement>(".chat-virtual-row");
+    if (!control || !row) {
       return;
     }
-    this.layout.rowLayout?.invalidateRow(anchor.row.dataset.virtualRowKey);
+    this.layout.rowLayout?.invalidateRow(row.dataset.virtualRowKey);
     this.#endAnchor.clear();
-    this.prependAnchor.clear();
-    this.offsetState.pendingInteractionAnchor = anchor;
-    queueMicrotask(() => this.offsetState.pendingInteractionAnchor === anchor && this.invalidate());
+    this.searchReturn.clear();
+    this.#position.pin(control);
   };
   readonly #handleGeometryCommit = (ev: Event) => {
-    this.offsetState.reconcileInteractionResize(this.scrollElement, this.virtualizer, ev.target);
+    this.#position.reconcile();
     this.#viewportRect.commit(!(ev instanceof CustomEvent) || ev.detail?.widthChanged !== false);
   };
   #rowKeys: readonly string[] = [];
   #acceptedRows: readonly TranscriptRow[] | null = null;
-  #messageRowKeysById: ReadonlyMap<string, string> = new Map();
-  readonly prependAnchor = new TranscriptPrependAnchor(
+  readonly searchReturn = new TranscriptSearchReturn(
     this.messageElements.elements,
-    this.#recordEndLayoutCorrection,
-    () => this.#presentation.measureRows(),
+    ({ messageKey, rowKey, top }) => {
+      this.cancelScroll();
+      this.#position.pinMessage(messageKey, rowKey, top);
+    },
   );
-  #candidateMessageRowKeysById: ReadonlyMap<string, string> = new Map();
-  #candidateMessageRowsByKey: ReadonlyMap<string, string> = new Map();
   #renderPreviousRows: (() => HTMLDivElement) | null = null;
   readonly #announcement = new TranscriptAnnouncementState();
   readonly #mcpAppUnmountGate: ReturnType<typeof createMcpAppUnmountGate>;
@@ -183,14 +176,14 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.initialRange = new TranscriptInitialRange(
       initialOffset,
       () => this.virtualizer,
-      (...range) => this.prependAnchor.extractRange(...range, this.#readerAnchor.focusedRowKey),
+      (...range) => this.#position.extractRange(...range),
       invalidate,
       this.layout.rowMinimum,
       () => this.connected && this.renderer.isPresented(),
       (element, entry) => this.#presentation.measureElement(element, entry),
       (effect) => this.renderer.queueAfterCommit(effect),
       () => this.#presentation.measureRowsWithoutScrollAdjustment(),
-      this.#readerAnchor.rowsMeasured,
+      this.#position.rowsMeasured,
       (index, mode) => this.renderer.prewarmRow(index, mode),
       // Coalesce completion with measured geometry instead of mounting a second
       // range in the ResizeObserver delivery's microtask checkpoint.
@@ -218,17 +211,15 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     });
     this.virtualizer = new Virtualizer({
       onChange: (view, sync) => {
-        const flowMoved = this.#readerAnchor.flush();
         // Settled motion redraws locally; initial placement and held history need the caller.
-        const redraw = view.isScrolling && this.isPositionSettled && !this.prependAnchor.hasPrepend;
+        const redraw = view.isScrolling && this.isPositionSettled && !this.searchReturn.hasPrepend;
         // Read while measured layout is clean; a native clamp needs its rows now.
         const { contentElement: inner, headerHeight: top, offsetState } = this;
         const moved = redraw && inner && this.layout.commitRange(inner, view.getTotalSize() + top);
         // Native resize delivery can read a fast scroll before its scroll event.
         // Keep its position, but replace observed rows outside the delivery cycle.
         // A measured predecessor needs a geometry projection without another deferred turn.
-        const defer =
-          redraw && !(moved || flowMoved || this.canFollowEnd || offsetState.hasPendingAnchor);
+        const defer = redraw && !(moved || this.canFollowEnd || offsetState.hasPendingCommand);
         this.#presentation.commitChange(
           () => (redraw ? (this.#renderPreviousRows ?? invalidate) : invalidate)(),
           offsetState.measuringOffset || (defer && !sync),
@@ -236,6 +227,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         // A caller render can replace the queued redraw without replacing this geometry receipt.
         // Retiring a reader correction can grow the native extent without changing row totals.
         this.#scheduleEndReconcile(view.getTotalSize() + top - this.layout.rowShift);
+        if (offsetState.scrollCommand?.target !== "end") {
+          this.#position.syncVirtual();
+        }
+        this.#position.queueReconcile();
+        if (!view.isScrolling) {
+          this.#position.settle();
+        }
       },
       count: 0,
       getScrollElement: () => this.scrollElement,
@@ -244,17 +242,32 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       initialRect: initialTranscriptRect(),
       initialOffset: initialOffset ?? Number.MAX_SAFE_INTEGER,
       // Structural key changes opt into end anchoring in commitTranscriptRows.
-      // ReaderAnchor owns measurements; end-follow is explicitly managed below.
       anchorTo: "start",
-      scrollToFn: (...args) =>
-        scrollTranscriptOffset(this.offsetState, this, this.headerHeight, ...args),
+      scrollToFn: (offset, options, instance) =>
+        options.behavior === undefined &&
+        !this.initialRange.pending &&
+        !this.offsetState.hasPendingCommand
+          ? this.followsEnd
+            ? this.#scheduleEndReconcile()
+            : this.#position.queueReconcile()
+          : scrollTranscriptOffset(
+              this.offsetState,
+              this,
+              this.headerHeight,
+              offset,
+              options,
+              instance,
+            ),
       observeElementRect: this.#viewportRect.observe,
       observeElementOffset: (instance, callback) =>
         observeTranscriptOffset(
           {
             state: this.offsetState,
             getScrollElement: () => this.scrollElement,
-            prependAnchor: this.prependAnchor,
+            hasPrepend: () => this.searchReturn.hasPrepend,
+            readerMoved: () => this.searchReturn.readerMoved(),
+            releaseAnchor: () => this.#position.release(),
+            motionSettled: () => this.#position.settle(),
             endAnchor: this.#endAnchor,
             canFollowEnd: () => this.canFollowEnd,
             isProgrammaticScroll: () => this.isProgrammaticScroll,
@@ -262,7 +275,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             onLayoutCorrection: this.#recordEndLayoutCorrection,
             invalidate,
             // Nested or canceled input must not admit offscreen measurements.
-            onOffset: (delta) => void (delta && this.initialRange.recordReaderMovement(delta)),
+            onOffset: (delta) => delta && this.initialRange.recordReaderMovement(delta),
             onWheel: (delta) => this.initialRange.recordWheel(delta),
             onComposerLayout: (changed) => this.#commitComposerResize(changed),
             onReaderScroll: (towardEnd) => this.callbacks.onReaderScroll?.(towardEnd),
@@ -271,7 +284,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
               // Measurement may have consumed this offset before its native event.
               // Commit its queued rows now, ahead of this frame's paint.
               this.#presentation.flushChange();
-              this.#readerAnchor.captureReaderContent();
+              this.#position.onScroll();
               callbacks.onNativeScroll?.(event);
             },
           },
@@ -289,8 +302,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       scrollEndThreshold: -1,
       overscan: CHAT_TRANSCRIPT_OVERSCAN,
     });
-    // Initial placement owns compensation until it finishes; the reader anchor owns it after.
-    this.virtualizer.shouldAdjustScrollPositionOnItemSizeChange = this.#readerAnchor.landSize;
+    this.virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
     // A boot re-anchor can precede its native extent; only reader geometry may override it.
     const syncOffset = () => this.initialRange.reading && this.offsetState.syncNativeOffset?.(true);
     this.#presentation = createTranscriptPresentation(
@@ -305,7 +317,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         this.initialRange.rowIndexes.has(key) && this.contentElement?.contains(element) === true,
       beforeMeasure: syncOffset,
       onMount: () => this.#queueLayout(),
-      rows: this.#readerAnchor,
+      rows: this.#position,
     });
     this.#scrollRestoreHost = {
       offsetState: this.offsetState,
@@ -314,8 +326,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       isContentReady: () => this.layout.ready,
       getRowCount: () => this.#rowKeys.length,
       isConnected: () => this.connected,
-      pendingScrollFrame: null,
       onReaderScroll: () => {
+        // An applied offset supersedes end intent the composer recorded while it was pending.
+        this.#endAnchor.cancelComposerResize();
+        this.#endAnchor.recordViewport(this.scrollElement);
         if (this.initialRange.pending) {
           this.initialRange.finish();
           this.invalidate();
@@ -366,7 +380,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       changed,
       this.canFollowEnd,
       this.offsetState.pendingScrollOffset !== null ||
-        this.offsetState.pendingInteractionAnchor !== null ||
         (this.offsetState.scrollCommand?.target ?? "end") !== "end" ||
         this.offsetState.touchActive,
     );
@@ -394,11 +407,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     const { _willUpdate: updateVirtualizer } = this.virtualizer;
     updateVirtualizer();
     this.#rowRefs.observeConnected();
-    const interactionResizePending = this.offsetState.pendingInteractionAnchor !== null;
-    this.offsetState.reconcileInteractionResize(this.scrollElement, this.virtualizer);
-    if (!interactionResizePending && this.prependAnchor.messageKey !== null) {
-      this.renderer.queueAfterCommit(this.#reconcileCommittedPosition);
-    }
+    this.searchReturn.commitSearchReturn(this.callbacks.onRequestEnd ?? this.#followEnd);
+    this.#position.queueReconcile();
     if (!this.initialRange.pending || (this.layout.ready && this.#rowKeys.length === 0)) {
       applyPendingScrollOffset(this.#scrollRestoreHost);
       if (this.initialRange.pending) {
@@ -409,10 +419,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#queueLayout();
     this.initialRange.didCommit();
     this.layout.persistRows(this.virtualizer, this.initialRange.pending);
-    // Disclosure measurement owns this commit; its sizer lands on the next update.
-    if (interactionResizePending) {
-      this.#endAnchor.cancelReconcile();
-    }
   };
 
   disconnect(): void {
@@ -426,14 +432,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.expandedAssistantMessages.clear();
     this.expandedAssistantMessages = new Map();
     this.offsetState.scrollCommand = null;
-    this.prependAnchor.clear();
+    this.searchReturn.clear();
     this.offsetState.touching = false;
     this.offsetState.touchScrolling = false;
-    // A parked pane restores native offsets; it cannot keep a column shift.
-    this.#readerAnchor.reset();
+    this.#position.reset();
     this.#renderPreviousRows = null;
     this.#messageReveal.clear();
-    cancelPendingScrollRetry(this.#scrollRestoreHost);
+    cancelLayout(this.#scrollRestoreHost);
     this.#threadInnerElement = null;
     this.connected = false;
     this.#stopGeometry?.();
@@ -462,9 +467,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#acceptedRows = null;
     this.initialRange.releaseRows();
     this.initialRange.rowIndexes.clear();
-    this.#messageRowKeysById = new Map();
-    this.prependAnchor.reset();
-    this.#readerAnchor.focusedRowKey = null;
+    this.#messageReveal.resetRows();
+    this.searchReturn.reset();
+    this.#position.focusedRowKey = null;
     this.offsetState.pendingScrollOffset = null;
   }
 
@@ -473,7 +478,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     renderRow: (row: TranscriptRow<T>) => TranscriptContent,
     announcement: TranscriptAnnouncement | null,
     announce: boolean,
-    overlay: TranscriptRenderSnapshot<T>["overlay"] = null,
     header: TranscriptHeader | null = null,
     presented: PresentationValue = true,
     applicationContext?: ApplicationContext,
@@ -482,7 +486,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     // Keep old geometry during the gesture, while still virtualizing that old
     // row model as the reader moves. Only the history insertion is held back.
     if (
-      this.prependAnchor.hasPrepend &&
+      this.searchReturn.hasPrepend &&
       (this.offsetState.touchActive || this.virtualizer.isScrolling) &&
       !this.offsetState.hasPendingCommand &&
       this.#renderPreviousRows
@@ -495,10 +499,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         renderRow,
         announcement,
         announce,
-        overlay,
         header,
-        messageRows: this.#candidateMessageRowKeysById,
-        renderKeyRows: this.#candidateMessageRowsByKey,
+        messageRows: this.#messageReveal.candidate.byId,
+        renderKeyRows: this.#messageReveal.candidate.byKey,
         entryKeys: this.entryAnimations.projectedKeys,
         presented,
         applicationContext,
@@ -532,22 +535,19 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           snapshot.announce && !this.offsetState.pendingScrollOffset,
         );
         this.#acceptedRows = rows;
-        this.#messageRowKeysById = messageRows;
+        this.#messageReveal.committed = { byId: messageRows, byKey: renderKeyRows };
+        this.#position.remap(renderKeyRows, nextKeys);
         this.layout.rows = rows;
-        this.prependAnchor.committedMessageRows = renderKeyRows;
         this.#renderPreviousRows = () => this.#renderCommittedRows(snapshot, false);
-        // Capture only after the unmount gate permits the projection to commit.
         if (capturePrepend) {
-          // A peer append can add attribution above a bubble inside an
-          // existing run row. Row-height compensation alone cannot hold it.
-          this.preserveReaderPosition(rowModelChanged && !this.canFollowEnd);
+          this.searchReturn.commit(renderKeyRows);
         }
         // Structural changes can alter the end without a virtualizer notification.
         if (rowModelChanged || this.headerHeight !== (header?.height ?? 0)) {
           this.#scheduleEndReconcile();
         }
         this.headerHeight = header?.height ?? 0;
-        if (rowModelChanged) {
+        if (rowModelChanged || this.searchReturn.returningReader) {
           this.#rowKeys = nextKeys;
           this.initialRange.updateRows(rows);
           // The header margin must land in the same setOptions as the key change:
@@ -563,6 +563,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             this.virtualizer,
             this.headerHeight,
             this.#appliedHeaderHeight,
+            this.#position.ownsReader,
           );
         }
         this.#announcement.sync(snapshot.announcement, snapshot.announce);
@@ -578,7 +579,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           getContent: this.renderer.contentFor(rows, renderRow),
           ...this.initialRange.presentation(rows),
           virtualizer: this.virtualizer,
-          overlay: snapshot.overlay,
           header: header?.content ?? null,
           scrollElementRef: this.scrollElementRef,
           captureInteractionResize: this.#captureInteractionResize,
@@ -588,7 +588,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       () =>
         leavingTranscriptMcpAppRows(this.#threadInnerElement, () =>
           rowModelChanged
-            ? previewTranscriptRowKeys(this.virtualizer, rows, this.#readerAnchor.focusedRowKey)
+            ? previewTranscriptRowKeys(this.virtualizer, rows, this.#position.focusedRowKey)
             : new Set(nextRowKeys),
         ),
       {
@@ -611,16 +611,20 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     return isTranscriptProgrammaticScroll(this.offsetState, this.scrollElement);
   }
 
+  get hasMessageRows(): boolean {
+    return this.#acceptedRows?.some((row) => row.kind === "item") ?? false;
+  }
+
+  get observedScrollTop(): number | null {
+    return this.offsetState.readNativeOffset?.() ?? null;
+  }
+
   get isPositionSettled(): boolean {
     return this.layout.ready && !this.initialRange.pending && !this.offsetState.pendingScrollOffset;
   }
 
-  preserveReaderPosition(includeAppends = true): void {
-    this.prependAnchor.capture(
-      this.scrollElement,
-      this.offsetState.hasPendingAnchor || Boolean(this.callbacks.hasPendingScrollCommand?.()),
-      includeAppends,
-    );
+  get followsEnd(): boolean {
+    return this.canFollowEnd && this.#endAnchor.holdsEnd(this.scrollElement);
   }
 
   get canFollowEnd(): boolean {
@@ -632,6 +636,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     // Hydration/resize follow cannot replace a saved reader. A new latest
     // command intentionally supersedes restoration.
     if (source !== "auto") {
+      this.searchReturn.setSearchReturn();
       // End-follow must not let speculative history measurements move its target.
       this.initialRange.finish(true);
     } else if (this.offsetState.pendingScrollOffset || !this.canFollowEnd) {
@@ -661,17 +666,20 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.#endAnchor.clear();
       this.virtualizer.cancelScroll();
     }
-    this.prependAnchor.clear();
+    this.searchReturn.clear();
     if (!this.offsetState.hasPendingCommand) {
       return;
     }
     const measureSkippedRows = this.offsetState.scrollCommand?.behavior === "smooth";
     this.offsetState.scrollCommand = null;
     this.offsetState.pendingScrollOffset = null;
-    cancelPendingScrollRetry(this.#scrollRestoreHost);
+    cancelLayout(this.#scrollRestoreHost);
     // The smooth journey may already be automatic when its skipped sizes settle.
     if (measureSkippedRows) {
       this.#presentation.measureRowsWithoutScrollAdjustment();
+    }
+    if (preserveEnd && this.layout.rowShift !== 0) {
+      this.#position.syncVirtual(true);
     }
     const element = this.scrollElement;
     // The end anchor owns later measurements. A completed dynamic destination
@@ -684,11 +692,11 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   syncMessageRows(
     messageRowKeysById: ReadonlyMap<string, string>,
     messageRowsByKey: ReadonlyMap<string, string>,
+    source?: TranscriptProjectionSource,
   ): void {
     // The projection hands off finished indexes and never mutates them afterward.
-    this.#candidateMessageRowKeysById = messageRowKeysById;
-    this.#candidateMessageRowsByKey = messageRowsByKey;
-    this.prependAnchor.messageKeys = messageRowsByKey;
+    this.#messageReveal.candidate = { byId: messageRowKeysById, byKey: messageRowsByKey };
+    this.searchReturn.project(messageRowsByKey, source, this.scrollElement, this.canFollowEnd);
   }
 
   activeMessageId(messageIds: readonly string[]): string | null {
@@ -696,31 +704,31 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.scrollElement,
       this.virtualizer,
       messageIds,
-      this.#messageRowKeysById,
+      this.#messageReveal.committed.byId,
       this.initialRange.rowIndexes,
     );
   }
 
-  revealMessage(id: string): boolean {
-    const key = this.#messageRowKeysById.get(id) ?? this.#candidateMessageRowKeysById.get(id);
-    if (!key) {
-      return false;
+  revealMessage(target: TranscriptMessageTarget): boolean {
+    const started = this.#messageReveal.start(
+      target,
+      this.offsetState,
+      this.virtualizer,
+      this.initialRange.rowIndexes,
+      () => {
+        // Saved progress matches already closed search before revealing their render key.
+        if (typeof target === "string") {
+          this.searchReturn.setSearchReturn(target);
+        }
+        this.initialRange.finish();
+        this.cancelScroll();
+      },
+    );
+    if (started) {
+      this.invalidate();
+      this.#queueLayout();
     }
-    this.initialRange.finish();
-    this.cancelScroll();
-    // History can be projected while scrolling or MCP teardown still holds the old rows.
-    this.offsetState.scrollCommand = {
-      behavior: resolveScrollBehavior(),
-      target: "message",
-      messageId: id,
-    };
-    const rowIndex = this.initialRange.rowIndexes.get(key);
-    if (rowIndex !== undefined) {
-      this.virtualizer.scrollToIndex(rowIndex, { align: "center" });
-    }
-    this.invalidate();
-    this.#queueLayout();
-    return true;
+    return started;
   }
 
   restoreScrollOffset(
@@ -735,8 +743,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
   }
 
-  readonly handleFocusIn = this.#readerAnchor.handleFocusIn;
-  readonly handleFocusOut = this.#readerAnchor.handleFocusOut;
+  readonly handleFocusIn = this.#position.handleFocusIn;
+  readonly handleFocusOut = this.#position.handleFocusOut;
 
   #queueLayout(): void {
     const initial = this.initialRange.pending && this.#rowKeys.length > 0;
@@ -755,7 +763,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.#threadInnerElement,
       this.offsetState,
       this.virtualizer,
-      this.#messageRowKeysById,
       this.initialRange.rowIndexes,
     );
     if (!this.initialRange.pending || !this.#rowKeys.length || !this.scrollElement?.clientHeight) {
@@ -770,14 +777,18 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       applyPendingScrollOffset(this.#scrollRestoreHost);
       return;
     }
-    if (
-      this.canFollowEnd &&
-      !(this.offsetState.pendingInteractionAnchor || this.offsetState.touchActive)
-    ) {
+    if (this.canFollowEnd && !this.offsetState.touchActive) {
       this.#followEnd(this.offsetState.scrollCommand?.behavior ?? "instant");
       this.offsetState.syncNativeOffset?.();
     }
     if (isTranscriptRangeCommitted(this.#threadInnerElement, this.virtualizer)) {
+      if (
+        this.canFollowEnd &&
+        !this.offsetState.touchActive &&
+        this.callbacks.deferInitialReveal?.()
+      ) {
+        return;
+      }
       applyRail?.();
       this.initialRange.complete();
       this.renderer.syncInitialPosition();

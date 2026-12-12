@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   prepareProfile: vi.fn(),
   search: vi.fn(),
   assertSecret: vi.fn(),
-  assertProfile: vi.fn(),
 }));
 // mock-isolation: Control requester revocation without opening the live identity database.
 vi.mock("./users-profile-access.js", () => ({
@@ -24,7 +23,7 @@ vi.mock("../../flows/search-setup.js", () => ({
 vi.mock("../../web-search/runtime.js", () => ({
   runWebSearch: mocks.search,
   isWebSearchProviderConfigured: () => true,
-  listConfiguredWebSearchProviders: () => [exampleProvider],
+  listWebSearchProviders: () => [exampleProvider],
   resolveWebSearchProviderId: () => "example",
 }));
 vi.mock("../../secrets/runtime-degraded-state.js", () => ({
@@ -33,7 +32,6 @@ vi.mock("../../secrets/runtime-degraded-state.js", () => ({
 import { webSearchHandlers } from "./web-search.js";
 
 let config: OpenClawConfig;
-let profileId: string | undefined;
 const source = { title: "A source", url: "https://example.com/source" };
 const citation = { url: source.url, title: "Source" };
 const sourceResult = { results: [{ ...source, description: "A snippet" }] };
@@ -78,13 +76,8 @@ const expectFailure = (
 ) => invoke(options, [false, undefined, expect.objectContaining({ code })]);
 beforeEach(() => {
   vi.clearAllMocks();
-  profileId = undefined;
-  mocks.assertProfile.mockReset();
   config = { tools: { web: { search: { provider: "example", cacheTtlMinutes: 15 } } } };
-  mocks.prepareProfile.mockImplementation(async () => ({
-    profileId,
-    assertCurrent: mocks.assertProfile,
-  }));
+  mocks.prepareProfile.mockImplementation(async () => ({ profileId: undefined }));
   runtimeMocks.catalog.mockImplementation(async () => preparedCatalog());
   runtimeMocks.runtime.mockReturnValue({ id: "openclaw" });
   mocks.search.mockResolvedValue({ provider: "example", result: sourceResult });
@@ -136,7 +129,7 @@ it("probes only the configured service beside an external harness", async () => 
   await expectProbe({ provider: "example", status: "ok" }, { providerId: "example" });
 });
 
-it.each(["read", "profile", "admin"])("rechecks %s authority", async (authority) => {
+it.each(["read", "admin"])("rechecks %s authority", async (authority) => {
   if (authority === "admin") {
     const readOnly = probe();
     readOnly.client!.connect.scopes = ["operator.read"];
@@ -144,21 +137,12 @@ it.each(["read", "profile", "admin"])("rechecks %s authority", async (authority)
     expect(runtimeMocks.catalog).not.toHaveBeenCalled();
     expect(mocks.prepareProfile).not.toHaveBeenCalled();
   }
-  if (authority === "profile") {
-    profileId = "original";
-  }
   const revoked = request(
     authority === "read" ? "webSearch.status" : "webSearch.test",
     authority === "read" ? {} : { query: "query" },
   );
   runtimeMocks.catalog.mockImplementationOnce(async () => {
-    if (authority === "profile") {
-      mocks.assertProfile.mockImplementation(() => {
-        throw new Error("profile authority changed");
-      });
-    } else {
-      revoked.client!.invalidated = true;
-    }
+    revoked.client!.invalidated = true;
     return preparedCatalog();
   });
   await expectFailure(revoked, "UNAVAILABLE");

@@ -15,6 +15,7 @@ export type QueueSettings = {
 export type ResolveQueueSettingsParams = {
   cfg: OpenClawConfig;
   channel?: string;
+  chatType?: string;
   sessionEntry?: SessionEntry;
   inlineMode?: QueueMode;
   inlineOptions?: Partial<QueueSettings>;

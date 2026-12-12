@@ -96,8 +96,9 @@ suite.define(() => {
       await page.reload();
       await waitForControlUiGatewayReady(page);
       const retainedTurn = paneFor(page).locator(".chat-group.user", { hasText: message });
-      await retainedTurn.locator("time.chat-group-timestamp").waitFor();
-      expect(await retainedTurn.locator(".chat-send-status").count()).toBe(0);
+      const status = retainedTurn.getByRole("status");
+      await status.filter({ hasText: "Waiting to send" }).waitFor();
+      expect(await retainedTurn.locator("time, .chat-send-status button").count()).toBe(0);
       await expectRequestCountStable(gateway, "chat.send", 0);
       // Automatic replay waits for a private copy of the complete Blob payload.
       expect(await releasePreviewReads()).toBeGreaterThan(0);
@@ -113,6 +114,8 @@ suite.define(() => {
       await expectPayload(page, recovered.attachmentPayload.key);
       const retried = await gateway.waitForRequest("chat.send");
       expect(retried.params).toEqual(sent.params);
+      await status.filter({ hasText: "Sending…" }).waitFor();
+      expect(await retainedTurn.locator(".chat-send-status button").count()).toBe(0);
       await gateway.resolveDeferred("chat.send");
       await expect.poll(async () => (await readQueue(page)).length).toBe(0);
       await expect.poll(() => readPayloadBytes(page, recovered.attachmentPayload!.key)).toBeNull();
@@ -137,6 +140,10 @@ suite.define(() => {
       const isQueueAsset = (text: string) =>
         queueModule.test(text) || text.includes(`/assets/${queueStyles[0]}`);
       await page.addInitScript(() => {
+        Object.defineProperty(navigator, "connection", {
+          configurable: true,
+          value: Object.assign(new EventTarget(), { saveData: true, effectiveType: "4g" }),
+        });
         window.addEventListener("vite:preloadError", (event) => {
           console.debug(
             "outbox-preload-error: " + String((event as Event & { payload?: unknown }).payload),

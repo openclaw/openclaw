@@ -1,5 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { page as browserPage } from "vitest/browser";
+import "../../../styles.css";
+import "../../../styles/settings.css";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { createDreamingViewState } from "./dreaming.ts";
 import {
@@ -19,6 +22,21 @@ afterEach(() => {
 });
 
 describe.skipIf(!hasBrowserLayout)("dream diary browser layout", () => {
+  it("keeps both Knowledge action labels inside their buttons on a phone", async () => {
+    await browserPage.viewport(390, 844);
+    host = document.body.appendChild(document.createElement("div"));
+    host.className = "shell--settings";
+    const state = createDreamingViewState();
+    state.openReviewPanel = "wiki";
+    renderDreamingView(createDreamingViewProps(state, { onOpenKnowledge: () => {} }), host);
+
+    const buttons = host.querySelectorAll('form[role="search"] button');
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+    }
+  });
+
   it("keeps the page's width at phone size with many diary dates and a long entry", async () => {
     host = document.createElement("div");
     host.style.width = "358px";
