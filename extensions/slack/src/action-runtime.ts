@@ -19,7 +19,7 @@ import {
 import {
   formatChannelMediaLimitExceeded,
   resolveChannelMediaLimit,
-} from "openclaw/plugin-sdk/media-runtime";
+} from "openclaw/plugin-sdk/media-store";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedSlackAccount } from "./accounts.js";
 import { listSlackReadableConversations } from "./action-channel-list.js";

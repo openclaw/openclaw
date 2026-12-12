@@ -193,7 +193,7 @@ describe("resolveChannelMediaLimit", () => {
     },
     {
       cfg: { agents: { defaults: { mediaMaxMb: 0.01 } } },
-      text: "larger than the 10.24KB limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb",
+      text: "larger than the 10.24KB (10485 bytes) limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb",
     },
     {
       cfg: {},

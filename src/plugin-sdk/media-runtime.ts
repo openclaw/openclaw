@@ -52,11 +52,6 @@ export type { SavedMedia } from "../media/store.js";
 export { unlinkIfExists } from "../media/temp-files.js";
 export { resolveChannelMediaMaxBytes } from "../channels/plugins/media-limits.js";
 export {
-  formatChannelMediaLimitExceeded,
-  resolveChannelMediaLimit,
-  type ChannelMediaLimit,
-} from "../media/configured-max-bytes.js";
-export {
   createDirectTextMediaOutbound,
   createScopedChannelMediaMaxBytesResolver,
 } from "../channels/plugins/outbound/direct-text-media.js";

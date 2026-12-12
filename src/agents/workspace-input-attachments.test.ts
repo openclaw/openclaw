@@ -331,7 +331,11 @@ describe("workspace attachments over the remote staging limit", () => {
     const large = await writeMedia("remote-cache/large.bin", "");
     await fs.truncate(large, 60 * 1024 * 1024);
     await expect(prepareMedia([{ path: large, fileName: "report [final]\n.zip" }])).resolves.toBe(
-      "[media unavailable: report [final .zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]",
+      "[media unavailable: report final .zip (60MB) is larger than the 50MB limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]",
+    );
+    await fs.truncate(large, 50 * 1024 * 1024 + 1);
+    await expect(prepareMedia([{ path: large, fileName: "report.zip" }])).resolves.toBe(
+      "[media unavailable: report.zip (52428801 bytes) is larger than the 52428800 bytes limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]",
     );
     await expect(
       f.prepare({ ...turn([{ path: large }]), requirePreparation: true }, () => {}),
