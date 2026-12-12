@@ -1,5 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
+import {
+  reconcileSessionWorktreeAvailability,
+  sessionWorktreeAvailability,
+} from "../agents/worktrees/session-lifecycle.js";
+import { collectCanonicalSessionLookupKeys } from "../config/sessions/main-session-key.js";
+import {
+  isPreparedSessionSharingChange,
+  type readPreparedSessionEntryChange,
+} from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
+import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import {
   isSessionStoreTopologyChange,
@@ -20,7 +29,6 @@ import {
   createSessionRowProjectionArchive,
   isColdArchivedSessionRow as isCold,
 } from "./session-row-projection-archive.js";
-import { createSessionRowProjectionBackfill } from "./session-row-projection-backfill.js";
 import { createSessionRowProjectionCatalog } from "./session-row-projection-catalog.js";
 import { createSessionRowProjectionContext } from "./session-row-projection-context.js";
 import { createSessionRowGenerationMutations } from "./session-row-projection-generation.js";
@@ -32,6 +40,7 @@ import {
 } from "./session-row-projection-publication.js";
 import * as records from "./session-row-projection-record.js";
 import { createSessionRowRefresh } from "./session-row-projection-refresh.js";
+import { observeSessionRowProjectionRetention } from "./session-row-projection-retention.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import {
   createSessionRowTopology,
@@ -39,6 +48,8 @@ import {
 } from "./session-row-projection-topology.js";
 import { createSessionRowProjectionTranscriptUpdates } from "./session-row-projection-transcript.js";
 import * as rowScope from "./session-row-scope.js";
+import { presentSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
+import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
 /** Committed publications own invalidation; each admitted physical store is hydrated once. */
 export async function createSessionRowProjection(params: records.ProjectionOptions) {
@@ -68,6 +79,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
   const dirty = new Set<string>();
+  const pendingLinks = new Set<string>();
   const rowFacts = rowMembership.createSessionRowFactsReadiness(rows, () => projection);
   let topologyDirty = true,
     disposed = false;
@@ -86,9 +98,17 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     env,
   );
   let epoch = 0;
-  const revisions = createSessionRowProjectionRevisions(rows, byKey);
+  const revisions = createSessionRowProjectionRevisions(rows, byKey, (at) =>
+    inOwnerContext(subagents.snapshotIdentity)
+      ? metadata.current.subagentRuns.atTime(at)
+      : undefined,
+  );
+  let profileSharingRevision: object | undefined;
   // Fence committed and reconciled membership, not its later copy into a display row.
-  membership.onMembershipChange(() => revisions.invalidate());
+  membership.onMembershipChange(() => {
+    revisions.invalidate();
+    revisions.invalidateDisclosure();
+  });
   let materializedCount = 0;
   let scope: ReturnType<typeof rowScope.prepareSessionRowScopes>;
   const ensureMaterialized = createSessionProjectionDrain({
@@ -129,12 +149,48 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     prepareRegistry: () => registryRead.prepare(),
     invalidateChildren: childRows.invalidate,
   });
-  const backfill = createSessionRowProjectionBackfill({
-    ready: ensureMaterialized,
-    read: (id) => rows.get(id),
-    current: isCurrent,
-    publish: (row, fields) => revisions.publishTranscript(row, fields, cfg, metadata.current),
-  });
+  /** The page's exact facts read owns transcript fields; publish them with the row. */
+  function publishTranscriptFacts(
+    row: records.MaterializedRow,
+    facts: records.RetainedSessionRowDatabaseFacts | undefined,
+  ) {
+    if (facts?.transcriptPreview === undefined) {
+      return;
+    }
+    const { selectedModel, cfg: source } = row.materialized.source;
+    revisions.publishTranscript(
+      row,
+      {
+        ...presentSessionRowTranscriptFields(
+          {
+            ...row.storeTarget,
+            agentId: row.agentId,
+            storeAgentId: row.storeTarget.agentId,
+            sessionKey: row.key,
+            sessionId: row.entry.sessionId,
+            sessionEntry: row.entry,
+            model: selectedModel && {
+              selectedProvider: selectedModel.provider,
+              selectedModel: selectedModel.model,
+              config: source,
+            },
+          },
+          {
+            hasMessages: facts.transcriptHasMessages,
+            lastMessagePreview: facts.transcriptPreview,
+            lastAssistantMessage:
+              facts.transcriptAssistantMessage === "unknown"
+                ? (row.lastAssistantMessage ?? null)
+                : facts.transcriptAssistantMessage,
+            terminalModel: facts.transcriptTerminalModel ?? null,
+          },
+        ),
+        fallbackTitle: facts.fallbackTitle,
+      },
+      cfg,
+      metadata.current,
+    );
+  }
   const archive = createSessionRowProjectionArchive({
     rows,
     indexes,
@@ -144,10 +200,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     config: () => cfg,
     context: () => metadata.current,
     referenced,
-    invalidateTranscript: backfill.remove,
     release(id) {
       transcriptUpdates.remove(id);
-      backfill.remove(id);
       dirty.delete(id);
     },
     invalidateFacts(row) {
@@ -158,11 +212,14 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   function remove(id: string) {
     archive.forget(id);
     transcriptUpdates.remove(id);
+    pendingLinks.delete(id);
     const row = rows.get(id);
     if (row) {
       childRows.remove(row);
       rowFacts.track(row, undefined);
       revisions.invalidate(true);
+      // A removed session leaves every authorization check behind.
+      revisions.invalidateDisclosure();
       invalidateRowMembership(row);
       archive.markRelated(row);
       creators.update(row);
@@ -178,17 +235,28 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       }
     }
     dirty.delete(id);
-    backfill.remove(id);
   }
   function put(row: records.Row) {
-    const previous = rows.get(records.identity(row));
+    const rowId = records.identity(row);
+    const previous = rows.get(rowId);
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
     if (previous && previous.generation !== row.generation) {
-      transcriptUpdates.remove(records.identity(row));
+      transcriptUpdates.remove(rowId);
     }
-    rows.set(records.identity(row), row);
+    rows.set(rowId, row);
+    const sharing = row.sharingEntry;
+    if (
+      sharing &&
+      sharing !== row.storedEntry &&
+      (sharing.parentSessionKey !== row.storedEntry?.parentSessionKey ||
+        sharing.spawnedBy !== row.storedEntry?.spawnedBy)
+    ) {
+      pendingLinks.add(rowId);
+    } else if (pendingLinks.size) {
+      pendingLinks.delete(rowId);
+    }
     rowFacts.track(row, row.unresolvedDatabaseFacts);
     rowIdentities.indexSessionRow(row, indexes, false, previous);
     placementFacts.update(row, previous, (sessionId) =>
@@ -329,6 +397,29 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       // Complete entry publications let the accepted-row owner compare selection facts.
       const entryPublication = !broad && change.scope === "session-entry";
       revisions.invalidate(!catalogOnly && (!entryPublication || Boolean(change.factsInvalidated)));
+      // Recall re-authorizes against membership, visibility and selection facts. Transcript
+      // publications, writer-certified entry publications (decided by the row owner's access
+      // comparison in `replace()`) and turn progress on an existing lifecycle never change who
+      // may read a session. Membership has its own listener; entry writes stay certified. Every
+      // other publication can move authorization and keeps fencing recall.
+      const facts = broad ? undefined : change.facts;
+      const turnProgress =
+        facts?.kind === "replacement" && !facts.lifecycleChanged && !change.factsInvalidated;
+      // Omitting `facts` is a metadata/liveness notification: the producer publishes no stored
+      // row fact, and the durable owner publishes its own certified entry change. `unchanged`
+      // makes the same statement in bound publications. Neither moves who may read a session;
+      // an unreadable `facts` getter still reports `factsInvalidated` and stays conservative.
+      const livenessOnly =
+        !broad && !change.factsInvalidated && (!("facts" in change) || facts?.kind === "unchanged");
+      if (
+        !presentationOnly &&
+        change.scope !== "transcript" &&
+        !turnProgress &&
+        !livenessOnly &&
+        !(entryPublication && !change.factsInvalidated && isPreparedSessionSharingChange(change))
+      ) {
+        revisions.invalidateDisclosure();
+      }
     }
     placementFacts.invalidateChange(change);
     if (broad) {
@@ -366,9 +457,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         scope,
         stores,
         publish: (row) => {
-          if (change.scope === "transcript" || change.factsInvalidated === true) {
-            backfill.remove(records.identity(row));
-          }
           revisions.withChangeScope(change.scope, () => markStoredRow(row, change, prepared));
         },
       });
@@ -376,7 +464,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     // Dirty keys retain failed background work for the next reader.
     void ensureMaterialized().catch(() => {});
   }
-  const { readSourceEntry, readChildLinks, readPreparedSpawnedBy } =
+  const { readSourceEntry, readChildLinks, pendingLinkedRows, readPreparedSpawnedBy } =
     rowRelations.createSessionRowRelationReads({
       env,
       inOwnerContext,
@@ -388,6 +476,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rows,
       byParent,
       dirty,
+      pendingLinks,
       referenced,
       readEntry: readSessionRowEntry,
       acquireEntry,
@@ -435,7 +524,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       ...metadata.materializedRevisions,
     });
     if (!isIncognitoSessionKey(row.key) && records.ready(row)) {
-      backfill.prepare(row, databaseFacts);
+      publishTranscriptFacts(row, databaseFacts);
     }
     return true;
   }
@@ -464,6 +553,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     lookup,
     prepareRegistryFacts,
     topology,
+    byKey,
+    selectScope: (options) => scope.select(options),
     catalog,
     placementFacts,
     membership,
@@ -474,7 +565,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     acquireEntry,
     materialize,
-    forgetBackfill: backfill.remove,
     retainArchived: (row) => archive.describe(row),
   });
   const transcriptUpdates = createSessionRowProjectionTranscriptUpdates({
@@ -488,18 +578,26 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         return;
       }
       epoch++;
-      revisions.invalidate();
+      // Transcript-only refreshes publish presentation facts without fencing the sharing
+      // revision: disclosure, lifecycle, and owner changes invalidate through
+      // materialized/replace/remove/mark, and destructive transcript rewrites fence
+      // through the transcript owner's fence callback.
       records.invalidateDatabaseFacts(row, retained);
       // Certified transcript facts refresh summaries and previews without replacing the row.
       if (retained && records.ready(row) && !dirty.has(id) && row.facts) {
         row.facts.refreshActivitySummary(cfg, retained);
-        backfill.prepare(row, retained);
+        publishTranscriptFacts(row, retained);
         revisions.publishFacts(row);
         return;
       }
       dirty.add(id);
       revisions.publishFacts(row);
       void ensureMaterialized().catch(() => {});
+    },
+    // A transcript fence retires rows the worker already returned, so it must move disclosure too.
+    fence: () => {
+      revisions.invalidate();
+      revisions.invalidateDisclosure();
     },
   });
   const generationMutations = createSessionRowGenerationMutations({
@@ -558,11 +656,12 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     membership.dispose();
     placementFacts.dispose();
     transcriptUpdates.dispose();
-    backfill.dispose();
     for (const unsubscribe of stop) {
       unsubscribe();
     }
-    [rows, stores, byStore, byAgent, byParent, byKey, dirty].forEach((map) => map.clear());
+    [rows, stores, byStore, byAgent, byParent, byKey, dirty, pendingLinks].forEach((map) =>
+      map.clear(),
+    );
     rowFacts.clear();
     creators.dispose();
     archive.clear();
@@ -600,8 +699,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     throw error;
   });
   void ensureMaterialized().catch(() => {});
-  backfill.start();
-  const { needsExactMembershipPreparation, prepareMembershipFacts, ...membershipRead } =
+  const { prepareMembershipFacts, ...membershipRead } =
     rowMembership.createSessionRowMembershipReadAccess({
       membership,
       runInOwner: inOwnerContext,
@@ -647,10 +745,55 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       disposed ? undefined : inOwnerContext(() => metadata.readPrepared(epoch)),
     readPreparedSpawnedBy,
     describe,
+    async recoverMissingWorktree(selected: records.MaterializedRow, assertRequest: () => void) {
+      const { entry } = selected;
+      const binding = entry.worktree;
+      if (!binding || selected.privateSource) {
+        return;
+      }
+      const id = records.identity(selected);
+      const currentRow = () => {
+        assertRequest();
+        const current = rows.get(id);
+        const live = current?.storedEntry;
+        if (
+          !current ||
+          !live ||
+          !records.isCurrentGeneration(selected, current) ||
+          !hasSameSessionRowFactsOwner(entry, live) ||
+          live.worktree?.branch !== binding.branch ||
+          live.worktree.repoRoot !== binding.repoRoot
+        ) {
+          throw new Error("Session changed while recovering its workspace");
+        }
+        return current;
+      };
+      if (currentRow().retainedDatabaseFacts?.worktree !== null) {
+        return;
+      }
+      const observation = await reconcileSessionWorktreeAvailability(undefined, env, currentRow, {
+        sessionKey: selected.key,
+        binding,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+      });
+      const current = currentRow();
+      // Re-adopted checkouts publish through the registry. Retain observations with no record.
+      if (
+        !observation.record &&
+        current.retainedDatabaseFacts?.worktree === null &&
+        sessionWorktreeAvailability(observation, current.key)
+      ) {
+        current.missingWorktree = observation;
+        enqueue(current);
+        revisions.publishFacts(current);
+      }
+    },
     ...rowRelations.createSessionRowAncestorReads({
       state: () => ({ cfg, context: metadata.current }),
       referenced,
       lookup,
+      pendingLinkedRows: (queries) => pendingLinkedRows(queries, metadata.current, membership),
       prepareExactRows,
       prepareSelection,
       retainExactPreparation,
@@ -660,7 +803,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       placementFacts,
       membership: {
         prepare: prepareMembershipFacts,
-        needsPreparation: needsExactMembershipPreparation,
+        needsPreparation: (queries) =>
+          topologyDirty ||
+          membership.needsPreparationFor(queries, (query) =>
+            isIncognitoSessionKey(query.key) ? undefined : lookup(query),
+          ),
         get published() {
           return membership.published;
         },
@@ -671,6 +818,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     setArchivePageSize: archive.setPageSize,
     ...rowReads.createSessionRowModelFactsReader({
       rows: () => rows.values(),
+      rowsForKey: (key) => matching({ key }),
       onFactsChange: revisions.onFactsChange,
       lookup,
       dirty,
@@ -695,8 +843,44 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       return membership.published;
     },
     getPolicyConfig,
+    exactSharingTarget(config: typeof cfg, query: Omit<records.Lookup, "storePath">) {
+      if (!isReady() || config !== cfg || cfg.session?.store) {
+        return undefined;
+      }
+      const { agentId, key } = query;
+      const { canonicalKey } = resolveSessionStoreIdentity({ cfg, agentId, sessionKey: key });
+      if (
+        canonicalKey !== key ||
+        collectCanonicalSessionLookupKeys({
+          agentId,
+          canonicalKey,
+          mainKey: cfg.session?.mainKey,
+          requestedKey: key,
+        }).length !== 1
+      ) {
+        return undefined;
+      }
+      const storePath = scope.singleAgentStore(agentId);
+      const state = storePath && membershipRead.sharingTargetState({ ...query, storePath });
+      return state && state.status === "ready" && state.target.canonicalKey === query.key
+        ? state.target
+        : undefined;
+    },
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
+    },
+    /** Narrower than `sharingRevision`: moves only when who-may-read a session can change. */
+    get disclosureRevision() {
+      if (disposed || topologyDirty) {
+        return undefined;
+      }
+      // Display refreshes include renames; only the catalog's sharing facts fence Recall.
+      const current = profiles.readUserProfileSharingRevision(profileCatalogPath);
+      if (current !== profileSharingRevision) {
+        profileSharingRevision = current;
+        revisions.invalidateDisclosure();
+      }
+      return revisions.disclosure();
     },
     get state() {
       if (!disposed && !prepareRead()) {
@@ -715,12 +899,14 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     isCurrent,
     ...entrySelection,
+    residentAgentIds: () => byAgent.keys(),
     listCreatedActors: (): ReturnType<typeof creators.list> =>
       creators.list(() => projection.state.scope({}).paths, matching),
     snapshot: (query: records.Lookup, options: records.SnapshotOptions = {}) =>
       records.snapshot(describe(query), metadata.current, options),
     dispose,
   };
+  stop.push(observeSessionRowProjectionRetention(rows, projection));
   return projection;
 }
 

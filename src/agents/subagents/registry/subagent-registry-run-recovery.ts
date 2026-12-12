@@ -1,6 +1,4 @@
-import { adoptGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { matchesPersistedClientRunId } from "../../../config/sessions/terminal-status.js";
-import type { PreparedSessionRun } from "../../../gateway/in-process-session-run.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
@@ -19,6 +17,7 @@ import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.j
 import { adoptCliMcpStartup } from "../../cli-runner/completion-mcp-startup.js";
 import { removeInternalSessionEffectsSession } from "../../internal-session-effects.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
+import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import { replaceRequesterCronAuthorityEntry } from "../requester-cron-authority.js";
 import {
   matchesSubagentChildSessionOwner,
@@ -33,10 +32,6 @@ import {
   resetRequesterSettleWakeRetry,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
-import {
-  safeRemoveAttachmentsDir,
-  shouldRemoveSubagentAttachments,
-} from "./subagent-registry-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -220,6 +215,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
    */
   readonly adoptPausedSubagentRunForFollowUp = async (params: {
     childSessionKey: string;
+    startedByPluginId?: string;
     childAgentId?: string;
     runId: string;
     task: string;
@@ -265,6 +261,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       onPublished: params.onPublished,
       previousRunId: paused.runId,
       nextRunId: runId,
+      startedByPluginId: params.startedByPluginId,
       expected: paused,
       sessionEntry: params.sessionEntry,
       // A paused row is terminal by construction; adoption is exactly the case the
@@ -340,10 +337,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     }
   };
 
-  /** A direct review of the sole accepted child can finish its waiting private parent's task. */
   readonly adoptDescendantReview = async (
     child: SubagentRunRecord,
-    review: PreparedSessionRun,
+    review: CompletedRequesterReview,
     assertChildCurrent: () => void,
   ): Promise<void> => {
     const instance = subagentRuns.getRequesterRunInstance(child);
@@ -358,8 +354,8 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       !parent ||
       !instance ||
       (requester && !isSameSubagentRunOwner(this.options.runs.get(requester.runId), parent)) ||
-      parent.createdAt >= child.createdAt ||
-      parent.completionTarget !== "parent" ||
+      (parent.execution.startedAt ?? parent.createdAt) >= child.createdAt ||
+      (child.completionTarget === "parent" && parent.completionTarget !== "parent") ||
       review.sessionKey !== child.requesterSessionKey ||
       !matchesSubagentChildSessionOwner(parent, review.sessionKey, child.requesterAgentId) ||
       resolveSubagentChildAuthority(parent, admitted).status !== "verified" ||
@@ -395,6 +391,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     await this.replaceSubagentRunAfterSteer({
       previousRunId: parent.runId,
       nextRunId: review.runId,
+      reviewedFinal: !review.spawnedChildren,
       expected: parent,
       onPublished: (next) => adoptCliMcpStartup(parent, next, admitted),
       allowEndedSource: true,
@@ -405,7 +402,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         assertChildCurrent();
         if (!stillWaiting()) {
           throw new SubagentRegistryMutationRejectedError(
-            "Descendant review lost its private parent",
+            "Descendant review lost its waiting parent",
           );
         }
       },
@@ -413,6 +410,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   };
 
   readonly replaceSubagentRunAfterSteer = async (replaceParams: {
+    startedByPluginId?: string;
     previousRunId: string;
     nextRunId: string;
     expected?: SubagentRunRecord;
@@ -426,6 +424,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     /** Admitted identity for a new task or verification of a paused task's Goal return. */
     sessionEntry?: SubagentRunRecord["childSessionIdentity"];
     preserveFrozenResultFallback?: boolean;
+    reviewedFinal?: boolean;
     // A follow-up that continues a paused run inherits the original requester's
     // wake credential. An operator steer intentionally drops it: the operator is
     // already the live audience, so re-arming would wake a requester that is no
@@ -443,6 +442,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   }): Promise<boolean> => {
     const previousRunId = replaceParams.previousRunId.trim();
     const nextRunId = replaceParams.nextRunId.trim();
+    const { startedByPluginId } = replaceParams;
     if (!previousRunId || !nextRunId) {
       return false;
     }
@@ -615,6 +615,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             task: nextTask,
             generation,
             createdAt: now,
+            taskCreatedAt: preserveCompletedRun
+              ? undefined
+              : (source.taskCreatedAt ?? source.createdAt),
             ...(childSessionIdentity ? { childSessionIdentity } : {}),
             sessionStartedAt,
             accumulatedRuntimeMs,
@@ -631,6 +634,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             execution: {
               ...(absorbed?.execution ?? {
                 status: "running",
+                ...(startedByPluginId ? { startedByPluginId } : {}),
                 startedAt: now,
                 lifecycleGeneration,
                 transcriptTarget: replaceParams.transcriptTarget,
@@ -642,6 +646,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             swarmLaunchPending: false,
             completion: {
               required: source.expectsCompletionMessage === true,
+              reviewedFinal: replaceParams.reviewedFinal || undefined,
               fallbackResultText: preserveFrozenResultFallback
                 ? source.completion?.resultText
                 : undefined,
@@ -723,7 +728,6 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
                 const admitted =
                   replaceParams.sessionEntry ?? replaceParams.successor?.childSessionIdentity;
                 adoptCliMcpStartup(value.source, next, admitted);
-                adoptGoalContinuationReturn(value.source, next, admitted);
               }
             }
             if (refreshCompletionAuthority && authority) {
@@ -806,9 +810,6 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
     } else if (!preserveCompletedRun && previousRunId !== nextRunId) {
       this.options.clearPendingLifecycleError(previousRunId);
       this.options.resumedRuns.delete(getSubagentRunRuntimeKey(source));
-      if (shouldRemoveSubagentAttachments(source)) {
-        void safeRemoveAttachmentsDir(source);
-      }
       if (
         resolveSubagentChildAuthority(source).status === "verified" &&
         source.execution.transcriptTarget &&

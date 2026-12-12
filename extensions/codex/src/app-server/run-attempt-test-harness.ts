@@ -487,12 +487,19 @@ export function createAppServerHarness(
   }
   const { requests, record, waitForMethod } = createCodexRequestRecorder();
   const fixture = createFakeCodexAppServerClient(async (method, params, requestOptions) => {
-    record(method, params);
-    const result = await requestImpl(
-      method,
-      params,
-      requestOptions as { signal?: AbortSignal } | undefined,
-    );
+    const response = Promise.withResolvers<unknown>();
+    const write = () => {
+      requestOptions?.signal?.throwIfAborted();
+      requestOptions?.assertCurrent?.();
+      record(method, params);
+      response.resolve(requestImpl(method, params, requestOptions));
+    };
+    if (requestOptions?.withCurrent) {
+      await requestOptions.withCurrent(write);
+    } else {
+      write();
+    }
+    const result = await response.promise;
     if (method === "turn/interrupt") {
       const { threadId, turnId } = params as { threadId?: string; turnId?: string };
       if (threadId && turnId) {

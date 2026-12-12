@@ -355,7 +355,7 @@ it.each(["native full page", "resized viewport"] as const)(
       const page = native ? launcherPage : await getPageForTargetId({ ...target, cdpPolicy: {} });
       const before = await page.evaluate(readGeometry);
       const buffer = native
-        ? await captureScreenshot({ wsUrl, fullPage: true, headless: true })
+        ? (await captureScreenshot({ wsUrl, fullPage: true, headless: true })).buffer
         : (await takeScreenshotViaPlaywright({ ...target, cdpPolicy: {} })).buffer;
       await expectImage(page, buffer, native ? [before.width, 1200] : [1280, 720], [
         [native ? 20 : 1250, 20, [16, 42, 67]],

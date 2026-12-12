@@ -18,12 +18,12 @@ An older followup does not disable steering for later input. OpenClaw tries each
 
 ## Runtime boundary
 
-Ordinary steering does not interrupt a tool call that is already running. An assistant message's tool calls are a committed plan until one of them starts executing:
+Steering ends a running wait, not the work behind it: a steer that arrives while the agent waits on a background command (`exec` waiting for its result, a `process` poll, an `agents_wait` wait, or a computer `wait`) ends that wait at once. The tool result says `Interrupted by a new message.`, the command or child keeps running and still reports when it finishes, and the steer reaches the model in the same turn. Other running tool calls are not interrupted. An assistant message's tool calls are a committed plan until one of them starts executing:
 
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.
 3. A running call finishes. If a steer is waiting afterward, the unstarted sequential tail is skipped.
-4. In parallel mode, OpenClaw prepares and launches calls together without a steering checkpoint. Waiting steering never skips a parallel batch.
+4. In parallel mode, OpenClaw prepares and launches calls together without a steering checkpoint. If a steer is already waiting when the batch would launch, OpenClaw runs that batch sequentially instead: the first executable call still starts, and the unstarted tail can be skipped as in step 3. A steer the live model response already took does not count as waiting, and neither does a steer queued behind it while that taken steer is still being delivered; both reach the model after the batch. A steer that arrives after a parallel batch launched never skips it.
 5. Every skipped call receives paired tool start/end events and a synthetic result (`Skipped to process an incoming message.`), in assistant source order. The result tells the model that the tool did not run, and the Control UI labels it **Skipped**.
 6. After either kind of batch settles, OpenClaw checks steering before stop hooks or the next model call. It appends the exact drained steering messages after the tool results, before the next LLM call.
 
@@ -35,7 +35,7 @@ extra model response. One-at-a-time steering still delivers one queued input per
 request.
 
 In the Control UI, a waiting steer has a small **Send now** link below its normal
-user bubble. A session writer can use it to interrupt supported running tools
+user bubble. A session writer can use it to interrupt the other supported running tools
 without aborting the run. Each interrupted tool records that the user interrupted
 it; the steer then reaches the next model decision after those results. Repeated
 clicks do not reinject the message or interrupt later work. When a running tool
@@ -43,10 +43,10 @@ cannot safely stop, the runtime does not support tool-only interruption, or no
 tool is running because the model is still answering, the UI shows the steer as
 **Steering…** instead of offering the link, and its hover text explains the wait.
 
-Foreground local `exec` waits for process cleanup before delivery. Interrupting a
-`process` poll only stops that wait; its independently owned background command
-keeps running, and the tool result tells the model how to poll or stop it. Node
-and explicitly backgrounded execution do not offer this shortcut.
+Interrupting a local `exec` or a `process` poll only stops the wait: the command
+keeps running as a background process, its exit still wakes the session, and the
+tool result tells the model how to poll or stop it. Node execution and exec without
+the `process` tool keep their normal boundary.
 Code Mode aggregate tools and native or remote backends do not support tool-only
 interruption. A required Code Mode cell waiting solely on shell commands or
 `process` polls can yield its wait to a pending steer without stopping the commands.
@@ -81,9 +81,10 @@ place and is delivered once when the run can accept it or the next turn starts.
 The action never targets a later run. Unsupported tools keep the wait explanation.
 
 Queued follow-ups show **Queued behind the current turn** in the Control UI,
-including messages whose steering attempt fell back to the queue. Use **Stop**
-to stop the current turn, or the available **Steer** / **Send now** action to
-redirect it. Slow-send logs distinguish admission waits with
+including messages whose steering attempt fell back to the queue. **Steer** asks
+the active reply to use that message, even if a new turn has started. If the
+reply refuses it or returns it to the queue before using it, the row explains why. **Stop** ends the current turn. **Send now** keeps its original target.
+Slow-send logs distinguish admission waits with
 `detail.reply.admission.active_run_wait`, `mailbox_wait`, `inputs_wait`,
 `followup_barrier_wait`, and `successor_barrier_wait` timings under the same prefix.
 
@@ -108,8 +109,9 @@ OpenClaw tracks whether a tool has actually started across the whole assistant m
 
 - Before any tool in the assistant message has started, steering cannot skip a sequential call. Validation or policy rejection alone does not count as execution starting.
 - A sequential call that is already running completes. Waiting steering can skip the unstarted sequential tail and let the model reconsider with the steer visible.
-- Parallel batches never skip calls for steering. Prepared calls launch together, and steering is checked after the batch settles.
-- Streamed tool batches and any remaining calls at the end of the same assistant message share this started state. A later sequential batch can be skipped after an earlier call started; a later parallel batch still runs.
+- A parallel batch launches its prepared calls together, and steering is checked after the batch settles. A steer that arrives after launch never skips a parallel call.
+- When a steer is already waiting before a parallel batch launches, that batch runs sequentially: the first executable call starts, then the waiting steer skips the unstarted tail.
+- Streamed tool batches and any remaining calls at the end of the same assistant message share this started state. A later batch can be skipped after an earlier call started while a steer is waiting.
 - The transcript stays append-only and structurally paired: assistant tool calls, real or synthetic tool results, then the steering user message.
 
 A tool skipped for steering does not trigger a failure warning. A genuine tool
@@ -132,7 +134,7 @@ Messages with separate durable ingress admission, including Discord and Telegram
 
 If several messages arrive while the agent is executing a tool call:
 
-- With collaborative steering enabled, messages from another admitted human participant can join the active turn under its original requester and prepared permissions, except ordinary Discord guild messages, which keep separate turns. With an explicit `messages.queue.allowCollaborativeSteering: false`, another person’s input queues quietly for their own turn.
+- With collaborative steering enabled, messages from another admitted human participant can join the active turn under its original requester and prepared permissions, except ordinary Discord guild messages and subagent completion reports, which keep separate turns. With an explicit `messages.queue.allowCollaborativeSteering: false`, another person’s input queues quietly for their own turn.
 - For accepted steering, OpenClaw preserves the runtime's configured steering drain mode and FIFO order. One-at-a-time consumers keep later messages for later boundaries; `all` consumers inject the queued FIFO batch together. Codex receives messages collected during its quiet window as one batched `turn/steer`.
 - With `/queue collect`, OpenClaw does not steer. It waits until the active run ends, then creates followup turns after the debounce window, combining only compatible queued messages.
 - With `/queue interrupt`, OpenClaw aborts the active run and starts the newest message instead of steering.
@@ -168,8 +170,8 @@ must be answered without duplicating the announcement. Use `/followup <message>`
 for a separate turn instead.
 
 Visible optional completion turns, including subagent completion and command
-announcements, can accept compatible human input in a supporting embedded runtime.
-Only runtime acceptance promotes that turn to require a visible reply. Hidden
+announcements, can accept compatible human input in the embedded, CLI, and Codex
+runtimes. Only runtime acceptance promotes that turn to require a visible reply. Hidden
 turns, unsupported backends, and input requiring a different execution route leave
 new human messages queued for a followup turn that can provide the required answer.
 When steering is unavailable, the message runs automatically after the announcement
@@ -188,7 +190,7 @@ Authorized cross-transport continuation also retains the active execution's task
 
 This continuation rule applies to ordinary human guidance. It does not change questions, approvals, cancellation, or explicit cross-session `sessions_send` authorization. It does not bypass access revocation or authorize a new execution configuration. Explicit execution-setting changes, including a different workspace, execution policy, or selected model, can require a followup.
 
-This also applies when a subagent completion resumes the conversation: compatible guidance from the same person joins that completion without changing its capabilities, rather than waiting for a separate turn.
+This also applies when a subagent completion resumes the conversation: compatible guidance from the same person joins that completion without changing its capabilities, rather than waiting for a separate turn. The completion's own requester can guide a visible completion report from the channel that report answers on, including Telegram and Discord. Other participants, other channels, private completions, and completions with a restricted tool list still wait for a followup turn.
 
 An authenticated Gateway owner with `operator.admin` can steer an active automation,
 loop, or visible subagent turn in the same authorized session, even when collaborative

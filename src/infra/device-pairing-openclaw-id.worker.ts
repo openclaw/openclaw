@@ -176,6 +176,9 @@ export function setOpenClawIdMemberOperatorGrantInWorker(input: {
           ? createDeviceAuthToken({
               role: "operator",
               scopes: change.tokenScopes,
+              person: token.person
+                ? { ...token.person, deviceScopes: change.tokenScopes }
+                : undefined,
               existing: token,
               preserveExistingIssuer: true,
               now: input.nowMs,

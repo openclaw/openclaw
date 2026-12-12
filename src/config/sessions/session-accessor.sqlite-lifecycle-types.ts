@@ -68,6 +68,7 @@ export type SessionEntryDeletionPlanResult =
         current: SqliteLifecycleTargetSnapshot[number];
         entryPlans: SessionStateDeletePlan[];
         historicalGenerationIds: string[];
+        purgeOwnedGenerationIds?: readonly string[];
         admissionSessionIds: string[];
         targetSnapshot: SqliteLifecycleTargetSnapshot;
       };
@@ -289,6 +290,7 @@ export type SqliteSessionReclamationPlan =
       deleteParams: ReclamationDeleteParams;
       kind: "entry";
       preparedTargetSnapshot: SqliteLifecycleTargetSnapshot;
+      purgeOwnedGenerationIds?: readonly string[];
     })
   | (SessionReclamationPlanBase & {
       agentId: string;

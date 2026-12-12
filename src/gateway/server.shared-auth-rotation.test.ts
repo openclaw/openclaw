@@ -1,7 +1,9 @@
 // Shared auth rotation uses the real config writer and managed publication owner.
+import fs from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
-import { withTestTimeout } from "../../test/helpers/promise.js";
+import { withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -10,6 +12,7 @@ import {
   publicKeyRawBase64UrlFromPem,
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import {
   ensureDeviceToken,
   rotateDeviceToken,
@@ -19,9 +22,11 @@ import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.j
 import { resetLogger } from "../logging/logger.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { setTestEnvValue } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
+import { captureGatewayAuthPolicy, captureGatewayCredentialAuthPolicy } from "./auth-policy.js";
 import { GatewayClient, type GatewayClientOptions } from "./client.js";
 import { PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE } from "./operator-scopes.js";
 import { startGatewayServerCore } from "./server-start.js";
@@ -76,6 +81,7 @@ describe("gateway shared auth rotation", () => {
   async function startGateway(
     token: GatewayAuthConfig["token"] = OLD_TOKEN,
     readerEnabled = false,
+    overrides?: OpenClawConfig["gateway"],
   ) {
     await state.writeConfig({
       gateway: {
@@ -88,6 +94,7 @@ describe("gateway shared auth rotation", () => {
         auth: { mode: "token", token },
         controlUi: { enabled: false, allowedOrigins: [`http://127.0.0.1:${port}`] },
         reload: { mode: "hybrid" },
+        ...overrides,
       },
       logging: { level: "silent", consoleLevel: "silent" },
       agents: { defaults: { workspace: state.workspaceDir } },
@@ -185,7 +192,7 @@ describe("gateway shared auth rotation", () => {
       scopes,
       ...(params.browserClient ? { origin: `http://127.0.0.1:${port}` } : {}),
     });
-    return { ...connection, deviceId: identity.deviceId };
+    return { ...connection, deviceId: identity.deviceId, token: issued.token };
   }
 
   function requiredSharedGeneration() {
@@ -239,6 +246,36 @@ describe("gateway shared auth rotation", () => {
     expect(connection.hellos()).toBe(1);
   });
 
+  it("retires a saved media ticket when its shared-auth issuer rotates", async () => {
+    await startGateway();
+    const connection = await openDeviceTokenClient({
+      issuerGeneration: requiredSharedGeneration(),
+      browserClient: true,
+    });
+    const source = join(state.workspaceDir, "shared-issuer.txt");
+    const marker = "shared issuer protected bytes";
+    await fs.writeFile(source, marker);
+    const media = async (query: Record<string, string>, token?: string) => {
+      const response = await fetch(
+        `http://127.0.0.1:${port}/__openclaw__/assistant-media?` +
+          new URLSearchParams({ source, ...query }).toString(),
+        { headers: token ? { authorization: "Bearer " + token } : {} },
+      );
+      return { status: response.status, body: await response.text() };
+    };
+    const metadata = await media({ meta: "1" }, connection.token);
+    expect(metadata.status).toBe(200);
+    const ticket = JSON.parse(metadata.body).mediaTicket as string;
+    expect(await media({ mediaTicket: ticket })).toEqual({ status: 200, body: marker });
+    await rotateSharedToken(connection.client);
+    await expectAuthChangedClose(connection);
+    expect((await media({}, connection.token)).status).toBe(401);
+    const saved = await media({ mediaTicket: ticket });
+    expect.soft(saved.status).toBe(404);
+    expect.soft(saved.body).not.toContain(marker);
+    expect(await media({}, NEW_TOKEN)).toEqual({ status: 200, body: marker });
+  });
+
   it.each([
     { label: "browser", browserClient: true },
     { label: "non-browser", browserClient: false },
@@ -290,6 +327,95 @@ describe("gateway shared auth rotation", () => {
       await expect(
         reader.client.request("publication-proof.read", {}, { timeoutMs: 1_000 }),
       ).rejects.toThrow();
+    },
+  );
+
+  it.for(["sign-in", "replay"] as const)(
+    "retires a personal replay when its %s origin is removed",
+    async (removed, { signal }) => {
+      const originA = "https://first.example.test";
+      const originB = "https://second.example.test";
+      await startGateway(OLD_TOKEN, false, {
+        auth: { mode: "token", token: OLD_TOKEN, allowTailscale: true },
+        controlUi: { enabled: false, allowedOrigins: [originA, originB] },
+      });
+      const owner = await connect({ token: OLD_TOKEN });
+      const before = await owner.client.request<ConfigSnapshot>("config.get");
+      const user = "origin-reader@example.test";
+      const profile = await ensureCanonicalUserProfileForEmail(user);
+      const identity = loadOrCreateDeviceIdentity({
+        path: state.path("device-identity", "origin-reader", "client", "credentials.sqlite"),
+      });
+      const scopes = ["operator.read"];
+      const pending = await requestDevicePairing({
+        deviceId: identity.deviceId,
+        publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+        clientId: "openclaw-control-ui",
+        clientMode: "webchat",
+        role: "operator",
+        scopes,
+      });
+      await approveDevicePairing(pending.request.requestId, { callerScopes: ["operator.admin"] });
+      const credential = await ensureDeviceToken({
+        deviceId: identity.deviceId,
+        role: "operator",
+        scopes,
+        person: {
+          profileId: profile.id,
+          deviceScopes: scopes,
+          authPolicy: captureGatewayCredentialAuthPolicy(
+            captureGatewayAuthPolicy(before.config, {
+              role: "operator",
+              authMethod: "tailscale",
+              verifiedIdentity: user,
+              browserOrigin: {
+                origin: originA,
+                requestHost: "first.example.test",
+                isLocalClient: false,
+              },
+            }),
+          ),
+        },
+      });
+      expect(credential).not.toBeNull();
+      if (!credential) {
+        throw new Error("expected personal device credential");
+      }
+      const replay = await connect({
+        clientName: "openclaw-control-ui",
+        mode: "webchat",
+        deviceIdentity: identity,
+        deviceToken: deviceAuthTokenForWire(credential),
+        origin: originB,
+        scopes,
+      });
+      expect(replay.hello.auth?.deviceToken).toBe(deviceAuthTokenForWire(credential));
+      await owner.client.request<ConfigAck>("config.patch", {
+        baseHash: before.hash,
+        raw: JSON.stringify({
+          gateway: { controlUi: { allowedOrigins: [removed === "sign-in" ? originB : originA] } },
+        }),
+        replacePaths: ["gateway.controlUi.allowedOrigins"],
+        restartDelayMs: 1_000,
+      });
+      await expect(withinTest(replay.closed, signal)).resolves.toEqual(
+        removed === "sign-in"
+          ? { code: 4001, reason: "gateway policy changed" }
+          : { code: 1008, reason: "origin not allowed" },
+      );
+      await replay.client.stopAndWait();
+      if (removed === "replay") {
+        const remaining = await connect({
+          clientName: "openclaw-control-ui",
+          mode: "webchat",
+          deviceIdentity: identity,
+          deviceToken: deviceAuthTokenForWire(credential),
+          origin: originA,
+          scopes,
+        });
+        expect(remaining.hello.auth?.deviceToken).toBe(deviceAuthTokenForWire(credential));
+        await expect(remaining.client.request("status")).resolves.toBeDefined();
+      }
     },
   );
 

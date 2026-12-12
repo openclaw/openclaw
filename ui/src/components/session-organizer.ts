@@ -3,6 +3,7 @@ import {
   serializeSidebarEntry,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import {
   readSessionDragData,
   readSidebarSectionDragData,
@@ -47,6 +48,10 @@ function dropPosition(
 }
 
 export class SessionOrganizer {
+  declare restorePromotionFocus?: (
+    row: SidebarRecentSession,
+    controls: import("./app-sidebar-session-catalogs.ts").CatalogRowControls,
+  ) => void;
   readonly sectionHeaders = new Map<string, HTMLElement>();
   collapsedSessionSections = loadStoredCollapsedSessionSections();
   draggingSession: SidebarRecentSession | null = null;
@@ -73,7 +78,7 @@ export class SessionOrganizer {
     scope: SidebarSessionMutationScope,
   ): Promise<SessionOrganizerOperations | null> {
     try {
-      return await import("./session-organizer-operations.runtime.ts");
+      return await retryControlUiImport(() => import("./session-organizer-operations.runtime.ts"));
     } catch (error) {
       this.deps.sessionData.publishSessionMutationError(scope, error);
       return null;

@@ -57,6 +57,7 @@ import {
 } from "./node-worker-supervisor-ownership.js";
 import { createNodeWorkerTerminalReconciliation } from "./node-worker-supervisor-recovery.js";
 import { stopOwnedNodeWorkerTree } from "./node-worker-tree-control.js";
+import { nodeWorkerWorkspaceLaunchGenerationKey } from "./node-worker-workspace-identity.js";
 
 /** Owns physical children and their observed exit, turn settlement, and retained idle lifetime. */
 export class NodeWorkerChildLifecycle {
@@ -429,7 +430,16 @@ export class NodeWorkerChildLifecycle {
     secrets: string[],
   ): Promise<WorkerLaunchDescriptor> {
     const env = this.options.gatewayProxyEnv;
-    const proxy = env && (await openNodeWorkerGatewayProxy(descriptor.connectionEndpoint, env));
+    const proxy =
+      env &&
+      (await openNodeWorkerGatewayProxy(
+        descriptor.connectionEndpoint,
+        env,
+        this.options.gatewayUpstreams.take(
+          nodeWorkerWorkspaceLaunchGenerationKey(turn.claim),
+          descriptor.connectionEndpoint,
+        ),
+      ));
     if (!proxy) {
       return descriptor;
     }

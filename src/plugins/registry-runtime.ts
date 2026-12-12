@@ -412,6 +412,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               runWithCurrentPluginScope(() => gateway.openPluginPanel(params)),
             readSessionFacts: (params) =>
               runWithCurrentPluginScope(() => gateway.readSessionFacts(params)),
+            notifyPage: (params) => runWithCurrentPluginScope(() => gateway.notifyPage(params)),
             appendAgentMessage: (params) =>
               runWithCurrentPluginScope(() => gateway.appendAgentMessage(params)),
             withSessionFacts: (select, run) =>
@@ -678,6 +679,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           return getRuntimeProperty();
         }
         const subagent: PluginRuntime["subagent"] = getRuntimeProperty();
+        const getCurrentExecution = subagent.getCurrentExecution?.bind(subagent);
         const native = subagent.native;
         const list = native?.list;
         const runNative = <T>(run: () => T): T =>
@@ -717,6 +719,12 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               return await subagent.run(params);
             });
           },
+          ...(getCurrentExecution
+            ? {
+                getCurrentExecution: (params) =>
+                  runWithPluginScope(() => getCurrentExecution(params)),
+              }
+            : {}),
           waitForRun: (params) => runWithPluginScope(() => subagent.waitForRun(params)),
           getSessionMessages: (params) =>
             runWithPluginScope(() => subagent.getSessionMessages(params)),

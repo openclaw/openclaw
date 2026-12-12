@@ -67,6 +67,7 @@ function fixture(toolContext = context) {
       subscribeSessionChanges: unexpected,
       readSessionFacts: unexpected,
       withSessionFacts: unexpected,
+      notifyPage: unexpected,
       appendAgentMessage: unexpected,
       openPluginPanel: unexpected,
     },

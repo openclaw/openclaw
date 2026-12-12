@@ -4,6 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
 import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+} from "../../test/helpers/promise.js";
 import { readSessionEntryCount } from "../config/sessions/session-accessor.sqlite-entry-inventory.js";
 import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import { runSessionStartupMigration } from "../config/sessions/startup-migration-runtime.js";
@@ -18,6 +23,12 @@ import { createLegacyDatabaseFixture } from "../infra/state-migrations.media-per
 import { DoctorStateMigrationRefusalError } from "../infra/state-migrations.messages.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import {
+  hasOpenClawAgentDatabaseAsyncResources,
+  isAgentDatabaseClosing,
+  registerOpenClawAgentDatabaseAsyncResource,
+} from "../state/openclaw-agent-db-resources.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesForTest,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   openOpenClawAgentDatabase,
@@ -351,6 +362,52 @@ it("backs up and repairs retained ISO endedAt without losing session data or rep
   expect(await applyRepair()).toEqual({ found: 0, repaired: 0, scannedStores: 1 });
   expect(legacy.readRaw()).toBe(repaired);
   expect(notes).not.toHaveBeenCalled();
+});
+
+it("drains the repaired database close before the next repair reopens it", async () => {
+  vi.spyOn(terminalNote, "note").mockImplementation(() => {});
+  const legacy = seedEntry("close-before-next-repair", {
+    status: "done",
+    endedAt: "2026-06-11T17:50:58.538Z",
+  });
+  await closeOpenClawAgentDatabaseByPathAsync(legacy.databasePath);
+  const target = { agentId: "main", path: legacy.databasePath };
+  const closeEntered = createDeferred();
+  const closeHeld = createDeferred();
+  const rewriteEntries = entryRepairs.rewriteDoctorSessionEntries;
+  vi.spyOn(entryRepairs, "rewriteDoctorSessionEntries").mockImplementationOnce((params) => {
+    const repaired = rewriteEntries(params);
+    registerOpenClawAgentDatabaseAsyncResource({
+      ...target,
+      revoke() {},
+      close: () => {
+        closeEntered.resolve();
+        return closeHeld.promise;
+      },
+    });
+    return repaired;
+  });
+  let settled = false;
+  const repaired = applyRepair().finally(() => {
+    settled = true;
+  });
+  try {
+    await awaitGateBeforeSettlement(
+      closeEntered.promise,
+      repaired,
+      "Session entry repair settled before closing its database",
+    );
+    for (let turn = 0; turn < 100; turn += 1) {
+      await nextEventLoopTurn();
+    }
+    expect(settled).toBe(false);
+    expect(isAgentDatabaseClosing(target)).toBe(true);
+  } finally {
+    closeHeld.resolve();
+  }
+  await expect(repaired).resolves.toEqual({ found: 1, repaired: 1, scannedStores: 1 });
+  expect(hasOpenClawAgentDatabaseAsyncResources(target)).toBe(false);
+  expect(await applyRepair()).toEqual({ found: 0, repaired: 0, scannedStores: 1 });
 });
 
 it.each([

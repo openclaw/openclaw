@@ -109,8 +109,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   onQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
   /** Keep delivery bound to the source that owned admission, not later runner defaults. */
   queuedFollowupReplyDisposition?:
-    | { kind: "deliver"; deliver: QueuedFollowupReplyDelivery }
-    | { kind: "drop"; reason: "source-unavailable" };
+    | { kind: "deliver"; deliver: QueuedFollowupReplyDelivery; sendPolicy?: "allow" | "deny" }
+    | { kind: "drop"; reason: "source-unavailable" | "completion-retained" };
   /** Run-lifecycle observers bound to the source request; the drain's runner may belong to another turn. */
   runObservers?: Pick<
     GetReplyOptions,

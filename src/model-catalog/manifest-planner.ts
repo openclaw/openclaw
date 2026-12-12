@@ -105,6 +105,15 @@ function mergeRemoteModelWithTrustedTransport(
     ...(trustedModel?.baseUrl ? { baseUrl: trustedModel.baseUrl } : {}),
     ...(trustedModel?.headers ? { headers: trustedModel.headers } : {}),
     ...(trustedModel?.family ? { family: trustedModel.family } : {}),
+    ...(trustedModel?.contextWindows &&
+    remoteModel.contextWindows === undefined &&
+    remoteModel.contextTokens === undefined &&
+    remoteModel.contextWindow === trustedModel.contextWindow
+      ? {
+          contextWindows: trustedModel.contextWindows,
+          contextWindowDefault: trustedModel.contextWindowDefault,
+        }
+      : {}),
     ...(trustedModel?.thinkingLevelMap && (bundledOwnsThinking || !remoteModel.thinkingLevelMap)
       ? { thinkingLevelMap: trustedModel.thinkingLevelMap }
       : {}),

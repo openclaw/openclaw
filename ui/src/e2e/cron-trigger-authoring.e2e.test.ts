@@ -76,7 +76,9 @@ suite.define(() => {
 
       const intervalError = field(page, "error-everyAmount");
       await intervalError.waitFor({ state: "visible" });
-      expect(await intervalError.textContent()).toMatch(/30/);
+      expect(await intervalError.textContent()).toBe(
+        "Set at least 30 seconds between runs when the automation checks a condition first.",
+      );
       expect(await field(page, "every-amount").getAttribute("aria-invalid")).toBe("true");
       expect(await submit(page).isDisabled()).toBe(true);
       expect(await gateway.getRequests("cron.add")).toHaveLength(0);

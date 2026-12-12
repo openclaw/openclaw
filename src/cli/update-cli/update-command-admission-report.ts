@@ -185,6 +185,7 @@ export async function tryRunReleaseUpdateCommand(
     const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
+    let gitTag: string | undefined;
     if (
       !switching &&
       (prepared.installKind === "package" ||
@@ -194,8 +195,11 @@ export async function tryRunReleaseUpdateCommand(
       const requested = tagOverride ?? "";
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
       tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
+    } else if (!switching) {
+      const { resolveGitReleaseTag } = await import("../../update/target.js");
+      gitTag = resolveGitReleaseTag(opts);
     }
-    const legacy = await runReleaseUpdateCli({
+    await runReleaseUpdateCli({
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
@@ -211,22 +215,11 @@ export async function tryRunReleaseUpdateCommand(
       storedChannel: channelConfig.storedChannel ?? undefined,
       sha: opts.sha,
       tag,
+      gitTag,
       yes: Boolean(opts.yes),
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
     });
-    if (legacy) {
-      prepared.devTarget =
-        devTarget?.mode === "tracked"
-          ? { ...devTarget, upstreamSha: legacy.sha }
-          : {
-              mode: "detached",
-              ref: legacy.sha,
-              ...(legacy.cursor ? { cursor: legacy.cursor } : {}),
-            };
-      prepared.timeoutMs = legacy.timeoutMs;
-      return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
-    }
     return true;
   });
 }

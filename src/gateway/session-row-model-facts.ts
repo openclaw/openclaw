@@ -31,41 +31,98 @@ import { resolveSessionSelectedModelRef } from "./session-utils-model-selection.
 import {
   resolveGatewaySessionThinkingProjectionInternal,
   resolveGatewaySessionUnconfiguredThinkingProjection,
+  resolveGatewaySessionUnconfiguredRuntimeProjection,
   resolveSessionDisplayModelIdentityRefCached,
 } from "./session-utils-model.js";
+import { resolveGatewaySessionRuntimeProjection } from "./session-utils-projection.js";
 import type { SessionListModelCatalog } from "./session-utils.types.js";
+
+type ModelSearchRow = Pick<
+  Parameters<typeof readSessionRowModelFacts>[0],
+  "agentId" | "entry" | "preparedAcpMeta" | "preparedRuntimeOwnership"
+> & {
+  storedEntry?: SessionEntry;
+  materialized?: {
+    source: Pick<
+      ReturnType<typeof readSessionRowModelFacts>,
+      "selectedModel" | "rowModelIdentity"
+    > & {
+      thinkingProjection: Pick<
+        ReturnType<typeof readSessionRowModelFacts>["thinkingProjection"],
+        "agentRuntime"
+      >;
+    };
+  };
+};
+
+type ModelSearchFields = {
+  ref: (provider?: string, model?: string) => boolean;
+  runtime: (id?: string) => boolean;
+  label: (label: string) => boolean;
+};
+
+function visitModelSearchEntry(
+  value: SessionEntry | undefined,
+  fields: ModelSearchFields,
+): boolean {
+  if (!value) {
+    return true;
+  }
+  if (
+    !fields.ref(value.modelProvider, value.model) ||
+    !fields.ref(value.providerOverride, value.modelOverride) ||
+    !fields.runtime(value.agentRuntimeOverride) ||
+    !fields.runtime(value.agentHarnessId)
+  ) {
+    return false;
+  }
+  if (!value.providerOverride || !value.modelOverride) {
+    return true;
+  }
+  const override = normalizeStoredOverrideModel({
+    providerOverride: value.providerOverride,
+    modelOverride: value.modelOverride,
+    routeResolution: resolveSessionModelOverrideRouteResolution(value),
+  });
+  return fields.ref(override.providerOverride, override.modelOverride);
+}
+
+function visitModelSearchRow(row: ModelSearchRow, fields: ModelSearchFields): boolean {
+  const ownership = row.preparedRuntimeOwnership?.modelRef;
+  if (
+    !visitModelSearchEntry(row.storedEntry, fields) ||
+    (row.entry !== row.storedEntry && !visitModelSearchEntry(row.entry, fields)) ||
+    !fields.ref(ownership?.provider, ownership?.model) ||
+    !fields.runtime(row.preparedAcpMeta?.backend)
+  ) {
+    return false;
+  }
+  const source = row.materialized?.source;
+  if (!source) {
+    return true;
+  }
+  const runtime = source.thinkingProjection.agentRuntime;
+  return (
+    fields.ref(source.selectedModel?.provider, source.selectedModel?.model) &&
+    fields.ref(source.rowModelIdentity.provider, source.rowModelIdentity.model) &&
+    fields.runtime(runtime.id) &&
+    (!("fallback" in runtime) ||
+      typeof runtime.fallback !== "string" ||
+      fields.label(formatAgentRuntimeLabel({ id: runtime.id, fallback: runtime.fallback })))
+  );
+}
 
 /** A conservative vocabulary of admitted identities; never reconstruct thinking facts to reject a query. */
 export function prepareSessionRowModelSearch(
   params: Pick<
     Parameters<typeof readSessionRowModelFacts>[0],
     "cfg" | "modelCatalog" | "rowContext"
-  > & {
-    rows: Iterable<
-      Pick<
-        Parameters<typeof readSessionRowModelFacts>[0],
-        "agentId" | "entry" | "preparedAcpMeta" | "preparedRuntimeOwnership"
-      > & {
-        storedEntry?: SessionEntry;
-        materialized?: {
-          source: Pick<
-            ReturnType<typeof readSessionRowModelFacts>,
-            "selectedModel" | "rowModelIdentity"
-          > & {
-            thinkingProjection: Pick<
-              ReturnType<typeof readSessionRowModelFacts>["thinkingProjection"],
-              "agentRuntime"
-            >;
-          };
-        };
-      }
-    >;
-  },
-): (search: string) => boolean {
+  > & { rows: Iterable<ModelSearchRow> },
+) {
   const fields = new Set<string>(["openclaw", "codex", "auto", "acpx", "-"]);
   const providers = new Set<string>();
   const models = new Set<string>();
-  const refs = new Map<string, Set<string>>();
+  let refs = new Map<string, Set<string>>();
   const bare = new Set<string>();
   const runtimes = new Set<string>();
   const agents = new Set(Object.keys(params.cfg.agents?.entries ?? {}));
@@ -86,32 +143,35 @@ export function prepareSessionRowModelSearch(
     if (value) {
       fields.add(lower(value));
     }
+    return true;
   };
   const runtime = (value?: string) => {
     if (!value || runtimes.has(value)) {
-      return;
+      return true;
     }
     runtimes.add(value);
     add(value);
-    add(normalizeOptionalAgentRuntimeId(value));
+    return add(normalizeOptionalAgentRuntimeId(value));
   };
   const ref = (provider?: string, model?: string) => {
-    if (provider) {
-      providers.add(lower(provider));
-    }
-    if (!model) {
-      return;
-    }
-    models.add(lower(model));
-    if (provider) {
+    if (provider && model) {
       let providerModels = refs.get(provider);
       if (!providerModels) {
         refs.set(provider, (providerModels = new Set()));
+      } else if (providerModels.has(model)) {
+        return true;
       }
       providerModels.add(model);
-    } else {
+    } else if (model) {
       bare.add(model);
     }
+    if (provider) {
+      providers.add(lower(provider));
+    }
+    if (model) {
+      models.add(lower(model));
+    }
+    return true;
   };
   function* identities() {
     for (const [provider, providerModels] of refs) {
@@ -120,43 +180,15 @@ export function prepareSessionRowModelSearch(
       }
     }
   }
-  const entry = (value: SessionEntry | undefined) => {
-    ref(value?.modelProvider, value?.model);
-    ref(value?.providerOverride, value?.modelOverride);
-    if (value?.providerOverride && value.modelOverride) {
-      const override = normalizeStoredOverrideModel({
-        providerOverride: value.providerOverride,
-        modelOverride: value.modelOverride,
-        routeResolution: resolveSessionModelOverrideRouteResolution(value),
-      });
-      ref(override.providerOverride, override.modelOverride);
-    }
-    runtime(value?.agentRuntimeOverride);
-    runtime(value?.agentHarnessId);
-  };
   const catalogModel = (model: ModelCatalogEntry) => {
     ref(model.provider, model.id);
     add(model.alias);
     runtime(model.nativeRuntime);
   };
+  const collect: ModelSearchFields = { ref, runtime, label: add };
   for (const row of params.rows) {
     agents.add(row.agentId);
-    entry(row.storedEntry);
-    if (row.entry !== row.storedEntry) {
-      entry(row.entry);
-    }
-    ref(
-      row.preparedRuntimeOwnership?.modelRef?.provider,
-      row.preparedRuntimeOwnership?.modelRef?.model,
-    );
-    runtime(row.preparedAcpMeta?.backend);
-    const source = row.materialized?.source;
-    ref(source?.selectedModel?.provider, source?.selectedModel?.model);
-    ref(source?.rowModelIdentity.provider, source?.rowModelIdentity.model);
-    if (source) {
-      runtime(source.thinkingProjection.agentRuntime.id);
-      add(formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime));
-    }
+    visitModelSearchRow(row, collect);
   }
   for (const agentId of agents) {
     const catalog =
@@ -208,6 +240,8 @@ export function prepareSessionRowModelSearch(
       ref(undefined, run.model);
     }
   }
+  const inputRefs = refs;
+  refs = new Map(Array.from(inputRefs, ([provider, ids]) => [provider, new Set(ids)]));
   for (const snapshot of metadata) {
     for (const plugin of snapshot?.plugins ?? []) {
       for (const id of [...plugin.cliBackends, ...(plugin.setup?.cliBackends ?? [])]) {
@@ -255,7 +289,7 @@ export function prepareSessionRowModelSearch(
   for (const field of modelFields) {
     add(field);
   }
-  return (search) => {
+  const match = (search: string) => {
     for (const field of fields) {
       if (field.includes(search)) {
         return true;
@@ -283,12 +317,25 @@ export function prepareSessionRowModelSearch(
     }
     return false;
   };
+  const covered: ModelSearchFields = {
+    ref(provider, model) {
+      if (model) {
+        return provider ? inputRefs.get(provider)?.has(model) === true : bare.has(model);
+      }
+      return !provider || fields.has(normalizeSessionSearchLiteral(provider));
+    },
+    runtime: (id) => !id || runtimes.has(id),
+    label: (label) => fields.has(normalizeSessionSearchLiteral(label)),
+  };
+  return Object.assign(match, {
+    coversRow: (row: ModelSearchRow) =>
+      agents.has(row.agentId) && visitModelSearchRow(row, covered),
+  });
 }
 
 const NO_ROW_MODEL_IDENTITY: { provider?: string; model?: string } = {};
 
-/** Search and row presentation share model policy without preparing unrelated row fields. */
-export function readSessionRowModelFacts(params: {
+type SessionRowModelInputs = {
   cfg: OpenClawConfig;
   key: string;
   agentId: string;
@@ -302,7 +349,32 @@ export function readSessionRowModelFacts(params: {
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
   lightweightListRow?: boolean;
   runtimeResolution?: SessionRuntimeResolution;
-}) {
+};
+
+type SessionRowModelFacts = {
+  selectedModel: ReturnType<typeof resolveSessionSelectedModelRef>;
+  rowModelIdentity: typeof NO_ROW_MODEL_IDENTITY;
+  thinkingProjection: ReturnType<typeof resolveGatewaySessionThinkingProjectionInternal>;
+  catalogEntry: ModelCatalogEntry | undefined;
+};
+
+export type SessionRowSearchModelFacts = Pick<
+  SessionRowModelFacts,
+  "selectedModel" | "rowModelIdentity"
+> & {
+  thinkingProjection: Pick<SessionRowModelFacts["thinkingProjection"], "acpMeta" | "agentRuntime">;
+};
+
+/** Search needs selected/display model identities and the runtime, without thinking or capacity. */
+export function readSessionRowModelFacts(
+  params: SessionRowModelInputs,
+  purpose: "search",
+): SessionRowSearchModelFacts;
+export function readSessionRowModelFacts(params: SessionRowModelInputs): SessionRowModelFacts;
+export function readSessionRowModelFacts(
+  params: SessionRowModelInputs,
+  purpose?: "search",
+): SessionRowModelFacts | SessionRowSearchModelFacts {
   const { cfg, key, agentId, source, rowContext } = params;
   const lightweight = params.lightweightListRow === true;
   const preparedCatalog =
@@ -320,17 +392,21 @@ export function readSessionRowModelFacts(params: {
     allowPluginNormalization: !lightweight,
     manifestPlugins: metadataSnapshot === null ? [] : metadataSnapshot,
   });
+  const runtimeInput = {
+    cfg,
+    agentId,
+    sessionKey: key,
+    entry: params.entry,
+    preparedAcpMeta: params.preparedAcpMeta,
+  };
   if (!selectedModel) {
     return {
-      selectedModel: undefined,
+      selectedModel,
       rowModelIdentity: NO_ROW_MODEL_IDENTITY,
-      thinkingProjection: resolveGatewaySessionUnconfiguredThinkingProjection({
-        cfg,
-        agentId,
-        sessionKey: key,
-        entry: params.entry,
-        preparedAcpMeta: params.preparedAcpMeta,
-      }),
+      thinkingProjection:
+        purpose === "search"
+          ? resolveGatewaySessionUnconfiguredRuntimeProjection(runtimeInput)
+          : resolveGatewaySessionUnconfiguredThinkingProjection(runtimeInput),
       catalogEntry: undefined,
     };
   }
@@ -342,24 +418,30 @@ export function readSessionRowModelFacts(params: {
     metadataSnapshot,
     rowContext,
   });
+  const projection = {
+    ...runtimeInput,
+    provider,
+    model,
+    runtimeResolution: params.runtimeResolution,
+    metadataSnapshot,
+    rowContext,
+  };
+  if (purpose === "search") {
+    return {
+      selectedModel,
+      rowModelIdentity,
+      thinkingProjection: resolveGatewaySessionRuntimeProjection(projection),
+    };
+  }
   // Entries and provider policy stay bound to the same prepared agent owner.
   const rowModelCatalog =
     params.modelCatalog instanceof Map ? preparedCatalog?.entries : params.modelCatalog;
   // Prepared and lightweight projections never discover missing provider policy.
   const thinkingProjection = resolveGatewaySessionThinkingProjectionInternal({
-    cfg,
-    agentId,
-    provider,
-    model,
-    sessionKey: key,
-    entry: params.entry,
-    preparedAcpMeta: params.preparedAcpMeta,
-    runtimeResolution: params.runtimeResolution,
+    ...projection,
     modelCatalog:
       rowModelCatalog ?? (lightweight || metadataSnapshot !== undefined ? [] : undefined),
     modelCatalogRouteVariants: preparedCatalog?.routeVariants,
-    metadataSnapshot,
-    rowContext,
     providerPolicySource:
       preparedCatalog?.pluginRegistry ??
       (lightweight || metadataSnapshot !== undefined ? "active" : undefined),

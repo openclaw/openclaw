@@ -76,6 +76,7 @@ export const SessionSchema = z
           .strictObject({
             enabled: z.boolean().optional(),
             afterDays: z.number().int().positive().optional(),
+            detachArchivedAfterDays: z.number().int().positive().optional(),
           })
           .optional(),
         pruneAfter: PositiveDurationSchema.optional(),
@@ -87,15 +88,24 @@ export const SessionSchema = z
         resetArchiveRetention: z.union([PositiveDurationSchema, z.literal(false)]).optional(),
         maxDiskBytes: z.union([z.string(), z.number(), z.literal(false)]).optional(),
         highWaterBytes: z.union([z.string(), z.number()]).optional(),
+        trajectoryMaxBytes: z.union([z.string(), z.number()]).optional(),
+        trajectoryArchiveGuard: z.boolean().optional(),
       })
       .superRefine((val, ctx) => {
-        for (const key of ["maxDiskBytes", "highWaterBytes"] as const) {
+        for (const key of ["maxDiskBytes", "highWaterBytes", "trajectoryMaxBytes"] as const) {
           const value = val[key];
           if (value === undefined || value === false) {
             continue;
           }
           try {
-            parseByteSize(normalizeStringifiedOptionalString(value) ?? "");
+            const bytes = parseByteSize(normalizeStringifiedOptionalString(value) ?? "");
+            if (key === "trajectoryMaxBytes" && bytes === 0) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: [key],
+                message: "size must resolve to at least one byte",
+              });
+            }
           } catch {
             ctx.addIssue({
               code: z.ZodIssueCode.custom,

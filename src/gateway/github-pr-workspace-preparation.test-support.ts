@@ -25,7 +25,6 @@ import type { SandboxContext } from "../agents/sandbox/types.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createGitHubPublishTool } from "../agents/tools/github-publish-tool.js";
 import type { InProcessGatewayCaller } from "../agents/tools/in-process-gateway.js";
-import { withWorktreeAllocationLease } from "../agents/worktrees/allocation.js";
 import { ensureEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
 import { deleteRegistryWorktree, insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import {
@@ -310,13 +309,9 @@ export async function fixture(
   if (!owner) {
     throw new Error("Fixture managed workspace unavailable");
   }
-  const projection = options.sandboxLayout
-    ? await withWorktreeAllocationLease({ env: process.env }, (allocation) =>
-        withLocalWorkspaceProjection(owner, (state) =>
-          state.prepare({ sandbox: resolveSandboxConfigForAgent(f.config, "main"), allocation }),
-        ),
-      )
-    : await withLocalWorkspaceProjection(owner, (state) => state.prepare());
+  const projection = await withLocalWorkspaceProjection(owner, (state) =>
+    state.prepare(options.sandboxLayout ? {} : undefined),
+  );
   const sandbox = createSandboxTestContext({
     overrides: {
       sessionKey: f.session.sessionKey,

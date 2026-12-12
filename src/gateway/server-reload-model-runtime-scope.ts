@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
@@ -16,6 +17,52 @@ import {
   shouldRefreshContextWindowCache,
 } from "./config-reload-recovery.js";
 
+function modelAliasInputs(config: OpenClawConfig) {
+  const { defaults, ...agents } = config.agents ?? {};
+  const { models = {}, ...otherDefaults } = defaults ?? {};
+  return { models, agents: { ...agents, defaults: otherDefaults } };
+}
+
+function isModelAliasOnlyReload(
+  paths: readonly string[],
+  before: OpenClawConfig,
+  after: OpenClawConfig,
+): boolean {
+  if (
+    !paths.every(
+      (path) =>
+        path === "meta" ||
+        path.startsWith("meta.") ||
+        path === "agents" ||
+        path === "agents.defaults" ||
+        path === "agents.defaults.models" ||
+        path.startsWith("agents.defaults.models."),
+    )
+  ) {
+    return false;
+  }
+  const previous = modelAliasInputs(before);
+  const next = modelAliasInputs(after);
+  if (!isDeepStrictEqual(previous.agents, next.agents)) {
+    return false;
+  }
+  let changed = false;
+  for (const ref of new Set([...Object.keys(previous.models), ...Object.keys(next.models)])) {
+    const left = previous.models[ref];
+    const right = next.models[ref];
+    if (isDeepStrictEqual(left, right)) {
+      continue;
+    }
+    const { alias: previousAlias, ...previousOptions } = left ?? {};
+    const { alias, ...options } = right ?? {};
+    if (alias === previousAlias || !isDeepStrictEqual(previousOptions, options)) {
+      return false;
+    }
+    changed = true;
+  }
+  return changed;
+}
+
 /** Retains unfinished model preparation across superseding config publications. */
 export function createGatewayModelRuntimeReload() {
   let pending: { config: OpenClawConfig; sourceConfig: OpenClawConfig } | undefined;
@@ -32,12 +79,18 @@ export function createGatewayModelRuntimeReload() {
         nextConfig,
       );
       const changedPaths = [...plan.changedPaths, ...diffConfigPaths(baseline.config, nextConfig)];
-      const preservePluginGenerations =
+      const retainNativeInventory =
         !pluginCapabilitiesChanged &&
-        changedPaths.every(
-          (path) =>
-            !isProviderAuthRelevantReloadPath(path) || path === "auth" || path.startsWith("auth."),
-        );
+        isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);
+      const preservePluginGenerations =
+        retainNativeInventory ||
+        (!pluginCapabilitiesChanged &&
+          changedPaths.every(
+            (path) =>
+              !isProviderAuthRelevantReloadPath(path) ||
+              path === "auth" ||
+              path.startsWith("auth."),
+          ));
       const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
       return {
         required:
@@ -46,6 +99,7 @@ export function createGatewayModelRuntimeReload() {
         agentIds,
         scope: {
           ...(agentIds ? { agentIds } : {}),
+          ...(retainNativeInventory ? { retainNativeInventory: true } : {}),
           ...(preservePluginGenerations ? { preservePluginGenerations: true } : {}),
         },
         sourceConfig: baseline.sourceConfig,
@@ -99,22 +153,21 @@ export async function pruneRemovedProviderModelCatalogs(
   }
 }
 
-export function refreshModelRuntimeAfterHotReload(params: {
+export function refreshModelRuntimeAfterHotReload({
+  config,
+  ...options
+}: {
   config: OpenClawConfig;
-  agentIds: ReadonlySet<string> | undefined;
+  agentIds?: ReadonlySet<string>;
+  retainNativeInventory?: boolean;
   preservePluginGenerations?: boolean;
   pluginMetadataSnapshot: PluginMetadataSnapshot | undefined;
   isPublicationCurrent?: () => boolean;
 }): Promise<void> {
-  return refreshPreparedModelRuntimeSnapshots(params.config, {
+  return refreshPreparedModelRuntimeSnapshots(config, {
+    ...options,
     catalogMode: "static",
     joinSupersedingPublication: true,
-    ...(params.preservePluginGenerations ? { preservePluginGenerations: true } : {}),
-    ...(params.isPublicationCurrent ? { isPublicationCurrent: params.isPublicationCurrent } : {}),
     allowGatewaySubagentBinding: true,
-    ...(params.agentIds ? { agentIds: params.agentIds } : {}),
-    ...(params.pluginMetadataSnapshot
-      ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
-      : {}),
   });
 }

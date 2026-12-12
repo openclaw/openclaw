@@ -4,6 +4,7 @@ import { resolveGatewayWebSocketUrl } from "../../lib/gateway-websocket-url.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 import type { DesktopAudioState } from "./desktop-audio-view.tsx";
+import { openDesktopSocket } from "./desktop-socket.ts";
 
 const SAMPLE_RATE = 48_000;
 const FRAME_BYTES = 4;
@@ -170,7 +171,7 @@ export function createDesktopAudio(
     const connection = generation;
     pendingStops = 0;
     try {
-      const socket = new WebSocket(resolveGatewayWebSocketUrl(stream.wsPath, gatewayUrl));
+      const socket = openDesktopSocket(resolveGatewayWebSocketUrl(stream.wsPath, gatewayUrl));
       activeSocket = socket;
       socket.binaryType = "arraybuffer";
       const current = () => connection === generation && activeSocket === socket;

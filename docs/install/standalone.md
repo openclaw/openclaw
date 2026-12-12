@@ -96,7 +96,16 @@ module-resolution context.
 ```
 
 The production-pinned Bun supports JIT and bytecode. It does not provide the
-experimental AOT compiler. Selecting `--compile-aot` with a Bun that lacks that
+experimental AOT compiler, which ships in the current
+[Bun canary](https://github.com/oven-sh/bun/releases/tag/canary). Download the
+canary for the build host and run the builder with it:
+
+```bash
+./bun-darwin-aarch64/bun scripts/build-bun-standalone.mjs ./standalone-aot --compile-aot
+```
+
+Canary builds change daily and can rename or remove compiler options; the builder
+follows the current canary and keeps no support for older ones. Selecting `--compile-aot` with a Bun that lacks that
 capability stops with a diagnostic; it does not silently fall back to JIT or
 bytecode. An AOT artifact needs its own runtime and signing qualification.
 
@@ -116,8 +125,8 @@ does not silently switch executors.
 The sidecar retains the canonical worker deployment archive for transfer to paired
 nodes. It does not retain loose host worker modules. A standalone node uses the
 same executable's generic Bun runner to prewarm and execute a transferred worker
-bundle, preserving its normal bundle and protocol checks. In a run-only AOT build,
-that portable worker graph runs interpreted; embedded host worker threads still
+bundle, preserving its normal bundle and protocol checks. In an AOT build, that
+portable worker graph runs interpreted; embedded host worker threads still
 execute their compiled entries. Worker repository synchronization and project-setup
 Git commands are generated from configuration data without requiring retained
 function bodies. Qualify this child path on the exact signed artifact without
@@ -163,29 +172,22 @@ do not match their declared types. Type errors still stop compilation.
 
 AOT-only options apply to either input mode:
 
-- `--trim` removes unused compiler/runtime features. Trimmed AOT builds retain
-  the interpreter and the password, TOML, YAML, JSON5, and JSONC APIs for fetched
-  plugins and same-executable children. The builder supplies these
-  `compile.trim.allow` entries because code loaded after compilation cannot
-  retain the features it needs. No API is called eagerly to keep it alive.
-  `--trim-locales <locale,...>` requires `--trim` or `--trim-allow` and retains
-  the selected locales.
-- `--trim-allow run[,jit]` enables trimming while retaining Bun's subprocess runner
-  and, optionally, its JIT. Both AOT modes pass these retention options through
-  the compiler's build API. The JIT support companion does not inherit AOT options.
+- Every AOT build keeps Bun's script runner, its interpreter, and the password,
+  TOML, YAML, JSON5, and JSONC APIs. OpenClaw re-runs its own executable for the
+  SQLite check, npm, and transferred workers, and Bun leaves that runner out of AOT
+  executables unless it is named in `compile.trim.allow`. Code loaded after
+  compilation, such as fetched plugins, cannot keep these features itself. Bun
+  still removes developer commands such as `bun install` and `bun test`.
+- `--trim-allow jit` also keeps the JIT compilers. The manifest still declares no
+  JIT entitlement for AOT, so qualify macOS signing separately. The JIT support
+  companion does not inherit AOT options.
+- `--trim-locales <locale,...>` keeps only the selected locales.
 - `--no-compile-function-source` omits function source text. Source serialization
   consumers need their own qualification with this option.
 - `--disallow-code-generation-from-strings` denies ordinary string evaluation;
   `=strict` also denies VM string execution. The strict option breaks host NodeVM
   execution. These settings do not prohibit every guest interpreter.
 - `--explain[=<report>]` writes compiler diagnostics. It can be repeated.
-- Compiler analysis uses Bun's defaults. `--aot-disable <name,...>` is an explicit
-  diagnostic opt-out and can be repeated. Bun defines and validates the names;
-  a name supported by one compiler revision may not exist in another. Use an
-  opt-out only for a measured build limitation, then qualify the resulting
-  artifact and record the option in build comparisons.
-- `--aot-log-type-mismatches` inventories mismatches and changes generated code;
-  rebuild without it for performance measurements.
 
 A hardened compiler can additionally omit ShadowRealm. Keep WebAssembly and FFI
 when qualifying the compatible hardened variant; disabling either is a different

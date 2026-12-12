@@ -5,6 +5,7 @@ import {
   labelRuntimeContextContent,
   setRuntimeContextDataRanges,
 } from "@openclaw/llm-core/types";
+import type { AiTransportHost } from "./host.js";
 import { isImageWithMediaPayload } from "./media-payload.js";
 import { prepareModelBoundThinkingReplay } from "./providers/anthropic-model-contract.js";
 import { withoutAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
@@ -27,11 +28,19 @@ import type {
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+const legacyRuntimeContextProjections = new WeakMap<UserMessage, UserMessage>();
 
 /** Project saved runtime system updates with the common runtime-context framing. */
-export function projectLegacyRuntimeContextMessage(message: UserMessage): UserMessage {
+export function projectLegacyRuntimeContextMessage(
+  message: UserMessage,
+  immutable?: AiTransportHost["immutableData"],
+): UserMessage {
   if (!message.operatorMessage || !isRuntimeContextMessage(message)) {
     return message;
+  }
+  const cached = immutable && legacyRuntimeContextProjections.get(message);
+  if (cached) {
+    return cached;
   }
   const text =
     typeof message.content === "string"
@@ -46,6 +55,10 @@ export function projectLegacyRuntimeContextMessage(message: UserMessage): UserMe
   delete projected.operatorMessage;
   // The shipped fallback discarded unlabelled offsets before framing its user content.
   setRuntimeContextDataRanges(projected, []);
+  // Replay uses the same immutable framing across requests without retaining transcript rows.
+  if (immutable?.isDeeplyFrozenPlainData(message)) {
+    legacyRuntimeContextProjections.set(message, immutable.freezeJsonSnapshot(projected));
+  }
   return projected;
 }
 
@@ -118,10 +131,11 @@ function transformAssistant<TApi extends Api>(
       return sameModel ? block : { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
-      if (!sameModel) {
-        return { type: "text" as const, text: block.text };
-      }
-      return replayMode === "drop" ? withoutAnthropicProgressUpdateSignature(block) : block;
+      return !sameModel
+        ? { type: "text" as const, text: block.text }
+        : replayMode === "drop"
+          ? withoutAnthropicProgressUpdateSignature(block)
+          : block;
     }
     // Pairing uses these IDs as shared keys, before model-specific normalization runs.
     const trimmedId = block.id.trim();
@@ -135,6 +149,19 @@ function transformAssistant<TApi extends Api>(
     }
     return id === block.id ? unsigned : Object.assign({}, unsigned, { id });
   });
+  let hasFollowingText = false;
+  for (let i = content.length - 1; i >= 0; i--) {
+    const block = content[i];
+    if (block?.type !== "text") {
+      hasFollowingText = false;
+    } else if (!hasFollowingText) {
+      const text = block.text.trimEnd();
+      hasFollowingText = text.length > 0;
+      if (hasFollowingText && !block.textSignature && text !== block.text) {
+        content[i] = Object.assign({}, block, { text });
+      }
+    }
+  }
   return Array.isArray(message.content) &&
     Object.isFrozen(message) &&
     Object.isFrozen(message.content) &&
@@ -150,6 +177,7 @@ export function transformMessages<TApi extends Api>(
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
   toolResultOrder: "adjacent" | "recorded" = "adjacent",
   toolArgumentReplay: "normalized" | "raw" = "normalized",
+  immutable?: AiTransportHost["immutableData"],
 ): Message[] {
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
@@ -226,7 +254,7 @@ export function transformMessages<TApi extends Api>(
       message = { ...message, content: [] };
     }
     if (message.role === "user") {
-      message = projectLegacyRuntimeContextMessage(message);
+      message = projectLegacyRuntimeContextMessage(message, immutable);
     }
     if (message.role === "assistant") {
       const failedReplay = resolveFailedAssistantReplay(message, { pairingAware: false });

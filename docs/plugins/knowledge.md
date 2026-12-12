@@ -245,7 +245,7 @@ Knowledge keeps all state under the Gateway state directory
   registry.sqlite       # store identities, agent bindings, maintenance schedule
   registry.id           # registry sentinel
   stores/<vaultId>/
-    state.sqlite        # journal, history, search index, Git queue
+    state.sqlite        # journal, history, search index, Git queue, scribe progress
     vault/              # Markdown records, retained evidence, local .git
 ```
 
@@ -295,7 +295,7 @@ scoped to the caller's store and partition.
 | Automatic recall      | `knowledge_recall`                                                                                                                                                               |
 | History and recovery  | `knowledge_history`, `knowledge_mutation`, `knowledge_resume`                                                                                                                    |
 
-[Scribes](/plugins/knowledge/scribes) add only their own tools: `knowledge_plan_conversations` and `knowledge_finish_conversation` for chat history, or `knowledge_memory_import_progress` for Memory imports. See [Tools](/plugins/knowledge/tools) for inputs and limits.
+[Scribes](/plugins/knowledge/scribes) add only their own tools: `knowledge_plan_conversations` and `knowledge_finish_conversation` for chat history, or `knowledge_memory_import_progress` for Memory imports. `knowledge_scribe_checkpoint` keeps the other scribes' progress in the store's database, outside its pages. See [Tools](/plugins/knowledge/tools) for inputs and limits.
 
 ## Bundled skills
 
@@ -353,18 +353,17 @@ Use includes a tool call, a provider/readiness request, or a prompt hook that
 needs store facts; it is not limited to explicit human tool calls. Provisioning
 and access rules are unchanged.
 
-Watched storage stays resident so external edits keep notifying viewers across
-idle periods. Unwatched storage retires after 60 seconds with its whole operation
-lane settled, not between chunks of an upload. The registry retires after 60
-seconds with no pending RPCs. Later demand waits for retirement to finish and
-reopens the worker; the first call is slower than a warm call.
+Each opened store keeps its storage worker and verified catalog in memory during
+idle periods. Knowledge still checks for external edits when it reads the catalog.
+The registry worker retires after 60 seconds with no pending requests and reopens
+on demand.
 
 Stop/restart joins maintenance initialization, active passes and schedule
 persistence. On the next first use, maintenance loads its saved schedule and
 catches up a missed pass. After activation, maintenance may visit every ready
 configured store, including stores not otherwise used during that lifetime.
 An unused lean service therefore does not run maintenance until first use.
-`standard` retains eager maintenance initialization and resident worker lifetimes.
+`standard` initializes maintenance at startup and keeps the registry worker resident.
 Knowledge does not share the core worker host.
 
 ## Scribes

@@ -7,7 +7,12 @@ import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
-import type { CronJob, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
+import type {
+  CronFailureNotificationDelivery,
+  CronJob,
+  CronStoredJob,
+  CronTriggerEvalOutcome,
+} from "../types.js";
 import {
   finalizeCronFailureNotifications,
   resolveFailureIncident,
@@ -57,15 +62,13 @@ function resolveCronRunScheduleOwnership(params: {
     : "current";
 }
 
-/** Keeps trigger state owned by the exact script/once definition that evaluated it. */
 function resolveCronRunTriggerOwnership(params: {
   admittedJob: CronJob;
   currentJob: CronJob;
   activeJobMarker?: Pick<CronActiveJobMarker, "triggerMutated">;
 }): CronTriggerOwnership {
   return params.activeJobMarker?.triggerMutated === true ||
-    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script ||
-    params.admittedJob.trigger?.once !== params.currentJob.trigger?.once
+    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script
     ? "stale"
     : "current";
 }
@@ -84,6 +87,7 @@ export function applyJobResult(
   job: CronStoredJob,
   result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason">,
   opts: {
+    primaryDelivery?: CronFailureNotificationDelivery;
     // Manual force runs update outcome state but are out-of-band for cadence.
     scheduleMode?: "advance" | "preserve";
     // An in-flight edit owns all future schedule and one-shot policy.
@@ -164,10 +168,13 @@ export function applyJobResult(
       error: result.deliveryError ?? result.error,
       deliverySuppressionReason: result.deliverySuppressionReason,
     });
-  job.state.lastDelivered = deliveryState.delivered;
-  job.state.lastDeliveryStatus = deliveryState.status;
+  const primaryDelivery = opts.primaryDelivery ?? deliveryState;
+  job.state.lastDelivered = primaryDelivery.delivered;
+  job.state.lastDeliveryStatus = primaryDelivery.status;
   job.state.deliverySuppressionReason = deliveryState.deliverySuppressionReason;
-  job.state.lastDeliveryError = deliveryState.error;
+  job.state.lastDeliveryError = primaryDelivery.error;
+  const previousAlertNotDelivered =
+    job.state.lastFailureNotificationDeliveryStatus === "not-delivered";
   job.state.lastFailureNotificationDelivered = undefined;
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
@@ -246,6 +253,9 @@ export function applyJobResult(
   const shouldDelete =
     ownsSchedule &&
     isOneShotSchedule &&
+    (job.schedule.kind !== "on-exit" ||
+      opts.scheduleMode !== "preserve" ||
+      opts.onExitWatcherCompletion === true) &&
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
     job.deleteAfterRun === true &&
@@ -282,6 +292,7 @@ export function applyJobResult(
         completionStatus,
         terminalOneShot,
         pendingTransientRetry,
+        previousAlertNotDelivered,
         replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
       });
@@ -335,13 +346,15 @@ export function applyJobResult(
     job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
     job.state.forcePreservedNextRunAtMs = previousScheduleState.forcePreservedNextRunAtMs;
   } else if (!shouldDelete) {
-    if (
-      result.status === "error" &&
-      result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) ||
-        (job.operatorSource &&
-          !(job.schedule.kind === "at" && result.errorClassification.retryOnEnable)))
-    ) {
+    const permanentFailure =
+      result.status === "error" && result.errorClassification?.kind === "permanent"
+        ? result.errorClassification
+        : undefined;
+    const canRecover =
+      job.schedule.kind === "at"
+        ? permanentFailure?.recovery !== undefined
+        : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
+    if (permanentFailure && (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))) {
       // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
@@ -725,6 +738,7 @@ export function applyOutcomeToAuthoritativeJob(
   result: CronRunFinalizationOutcome,
   opts: {
     deferredNotifications: DeferredCronNotifications;
+    primaryDelivery?: CronFailureNotificationDelivery;
     triggerStateRetired?: boolean;
     // A requested run retains startup bookkeeping even when it advances ordinary cadence.
     request?: {
@@ -785,6 +799,7 @@ export function applyOutcomeToAuthoritativeJob(
     (result.onceIntervalChangeId !== undefined &&
       result.onceIntervalChangeId === job.state.runningScheduleChangeId);
   const shouldDelete = applyJobResult(state, job, result, {
+    primaryDelivery: opts.primaryDelivery,
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
     scheduleOwnership,

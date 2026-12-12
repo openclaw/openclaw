@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { expect, type Mock } from "vitest";
+import { pathToFileURL } from "node:url";
+import { expect, vi, type Mock } from "vitest";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
+import { GitHubPublicationRecoveryPendingError } from "./github-publication-failure.js";
 import {
   SESSION_ID,
   SESSION_KEY,
@@ -16,10 +18,12 @@ import {
   persistPublicationTestSession,
   root,
 } from "./github-publication.test-support.js";
-import { readGitHubRepositoryPublicationMetadata } from "./github-repository-publication-snapshot.js";
-import type { PrepareRepositoryPublicationIntegration } from "./repository-publication-integration.js";
+import { REMOTE_GITHUB_PUBLICATION_SNAPSHOT_JS } from "./github-repository-publication-snapshot.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
+import { stageSessionRepositoryCheckpoint } from "./worker-environments/session-repository-checkpoints.js";
 import type { SessionRepositoryCheckpointPayload } from "./worker-environments/session-repository-checkpoints.js";
+import { captureWorkspaceManifest } from "./worker-environments/workspace-manifest-worker.js";
+import { serializeWorkerWorkspaceManifest } from "./worker-environments/workspace-manifest.js";
 
 const mocks = githubPublicationTestMocks();
 export const repositoryPublicationTestUrl = "https://github.com/owner/repository/pull/1";
@@ -42,6 +46,13 @@ export type RepositoryPublicationSourceHistory = (
   git: (args: string[], input?: string | Buffer) => string,
 ) => string;
 
+const { runCommandBuffered: realRunCommand } =
+  await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
+
+/**
+ * A repository-workspace session whose GitHub repository is a local bare remote. Publication runs
+ * real Git against it; only the GitHub REST API is simulated.
+ */
 export async function createRepositoryPublicationFixture(
   checkpoint: Mock,
   requestedRef?: string | { kind: "commit" },
@@ -49,29 +60,34 @@ export async function createRepositoryPublicationFixture(
   baseFiles: Record<string, string> = {},
   initialCheckpoint = true,
   sourceHistory?: RepositoryPublicationSourceHistory,
+  /** Stage checkpoints the way a worker hands them off, from a real cloud checkout. */
+  workerHandoff = false,
 ) {
-  // Only the mock GitHub service accesses this object store. The broker still
-  // rejects every Git command and receives only the normalized checkpoint.
+  // The fixture's own object store builds history and checkpoints; the remote receives only the
+  // base branch, so every published object must come from the publication itself.
+  const objects = await fs.mkdtemp(path.join(root, "fixture-objects-"));
   const remote = await fs.mkdtemp(path.join(root, "fixture-github-"));
-  const git = (args: string[], input?: string | Buffer) =>
-    execFileSync("git", args, {
-      cwd: remote,
-      input,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: os.devNull,
-        GIT_CONFIG_SYSTEM: os.devNull,
-        GIT_CONFIG_COUNT: "0",
-        GIT_AUTHOR_NAME: "Publication Fixture",
-        GIT_AUTHOR_EMAIL: "publication@example.test",
-        GIT_COMMITTER_NAME: "Publication Fixture",
-        GIT_COMMITTER_EMAIL: "publication@example.test",
-        GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z",
-        GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
-      },
-    }).trim();
+  const env = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_CONFIG_SYSTEM: os.devNull,
+    GIT_CONFIG_COUNT: "0",
+    GIT_AUTHOR_NAME: "Publication Fixture",
+    GIT_AUTHOR_EMAIL: "publication@example.test",
+    GIT_COMMITTER_NAME: "Publication Fixture",
+    GIT_COMMITTER_EMAIL: "publication@example.test",
+    GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z",
+    GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
+  };
+  const gitIn = (cwd: string) => (args: string[], input?: string | Buffer) =>
+    execFileSync("git", args, { cwd, input, encoding: "utf8", env }).trim();
+  const git = gitIn(objects);
+  const remoteGit = gitIn(remote);
   git(["init", "--bare", "--quiet", "--initial-branch=main", "--object-format=sha1"]);
+  remoteGit(["init", "--bare", "--quiet", "--initial-branch=main", "--object-format=sha1"]);
+  // GitHub serves blob-less clones and fetches by object id.
+  remoteGit(["config", "uploadpack.allowFilter", "true"]);
+  remoteGit(["config", "uploadpack.allowAnySHA1InWant", "true"]);
   const writeTree = (
     base: string,
     entries: Array<{ path: string; mode: string; sha: string | null }>,
@@ -106,6 +122,7 @@ export async function createRepositoryPublicationFixture(
   );
   const baseCommit = sourceHistory?.(initialCommit, initialTree, git) ?? initialCommit;
   const baseTree = git(["rev-parse", baseCommit + "^{tree}"]);
+  git(["push", "-q", remote, `${baseCommit}:refs/heads/main`, `${baseCommit}:refs/heads/topic`]);
   const sourceRef = typeof requestedRef === "string" ? requestedRef : requestedRef && baseCommit;
   const store = getSessionRepositoryWorkspaceStore();
   let workspace = await store.create({
@@ -115,13 +132,50 @@ export async function createRepositoryPublicationFixture(
     requestedRef: sourceRef,
     assertCurrent: () => {},
   });
+  const cloud = await fs.mkdtemp(path.join(root, "fixture-cloud-"));
+  const baseManifest = workerHandoff
+    ? await (async () => {
+        gitIn(root)(["clone", "-q", remote, cloud]);
+        gitIn(cloud)(["checkout", "-q", "--detach", baseCommit]);
+        return await captureWorkspaceManifest({ root: cloud, baseCommit });
+      })()
+    : undefined;
   workspace = await store.bindBase({
     workspaceId: workspace.workspaceId,
     expectedRevision: workspace.revision,
     baseCommit,
-    baseManifestHash: "sha256:" + "1".repeat(64),
+    baseManifestHash: baseManifest?.manifestRef ?? "sha256:" + "1".repeat(64),
     assertCurrent: () => {},
   });
+  /** Edits the cloud checkout and stages it with the worker's own snapshot program. */
+  const stageWorkerCheckpoint = async (files: Record<string, string>) => {
+    for (const [file, content] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(cloud, file)), { recursive: true });
+      await fs.writeFile(path.join(cloud, file), content);
+    }
+    const publication = await fs.mkdtemp(path.join(root, "fixture-handoff-"));
+    const digest = execFileSync(
+      process.execPath,
+      ["-e", REMOTE_GITHUB_PUBLICATION_SNAPSHOT_JS, cloud, baseCommit, publication],
+      { env, encoding: "utf8" },
+    ).trim();
+    const current = await captureWorkspaceManifest({ root: cloud, baseCommit });
+    const latest = (await store.get(workspace.workspaceId))!;
+    const staged = await stageSessionRepositoryCheckpoint({
+      workspaceId: workspace.workspaceId,
+      expectedRevision: latest.revision,
+      stagingRoot: cloud,
+      baseManifestRaw: serializeWorkerWorkspaceManifest(baseManifest!.manifest),
+      currentManifestRaw: serializeWorkerWorkspaceManifest(current.manifest),
+      baseManifestRef: baseManifest!.manifestRef,
+      currentManifestRef: current.manifestRef,
+      publicationStagingRoot: publication,
+      publicationDigest: digest,
+      assertCurrent: () => {},
+    });
+    workspace = await staged.publish();
+    return staged.checkpointRef;
+  };
   const original = mocks.loadSession.getMockImplementation()!;
   mocks.loadSession.mockImplementation((key: string) => {
     const loaded = original(key);
@@ -141,7 +195,7 @@ export async function createRepositoryPublicationFixture(
     accept = true,
   ) => {
     const bytes = Buffer.from(content ?? "");
-    const sha = git(["hash-object", "-w", "--stdin"], bytes);
+    const sha = git(["hash-object", "--stdin"], bytes);
     const publicationStagingRoot = path.join(root, workspace.workspaceId, "checkpoint-" + suffix);
     await fs.mkdir(path.join(publicationStagingRoot, "blobs"), { recursive: true });
     const entries = await Promise.all(
@@ -173,7 +227,7 @@ export async function createRepositoryPublicationFixture(
     }
     return { ref, sha, workspaceTree };
   };
-  const first = await capture("accepted first\n", "first", {}, initialCheckpoint);
+  const first = await capture("accepted first\n", "first", {}, initialCheckpoint && !workerHandoff);
   checkpoint.mockReset();
   checkpoint.mockImplementation(
     async (
@@ -188,227 +242,136 @@ export async function createRepositoryPublicationFixture(
       return await use(payload);
     },
   );
+  const branchRef = () => "refs/heads/" + workspace.branch;
   const runtime = {
-    head: null as string | null,
+    /** The session branch on the remote, or null when it does not exist. */
+    get head(): string | null {
+      try {
+        return remoteGit(["rev-parse", "--verify", "-q", branchRef()]) || null;
+      } catch {
+        return null;
+      }
+    },
+    set head(value: string | null) {
+      if (value) {
+        git(["push", "-q", "-f", remote, `${value}:${branchRef()}`]);
+      } else {
+        remoteGit(["update-ref", "-d", branchRef()]);
+      }
+    },
     pr: null as PullRequest | null,
     accountId: 42,
     interruptPush: false,
+    /** The push lands but its response is lost. */
+    losePushResponse: false,
     closePullRequest: false,
-    changeHeadDuringPush: false,
-    commonHistory: true,
-    baseHead: baseCommit,
-    baseHeadTree: baseTree,
-    mergeBase: baseCommit,
-    mergeBaseTree: baseTree,
     afterPush: () => {},
-    afterHeadObservation: () => {},
-    uploaded: new Map<string, Buffer>(),
     effects: [] as string[],
   };
-  const commits = new Map<
-    string,
-    { sha: string; tree: { sha: string }; parents: Array<{ sha: string }>; message: string }
-  >();
-  const casRequests: Array<{ beforeOid: string; afterOid: string; force: boolean }> = [];
-  // These receipt/permission tests supply a worker result; native merge semantics have their own transport proof.
-  mocks.prepareRepositoryIntegration.mockImplementation(
-    async (
-      _identity: Parameters<PrepareRepositoryPublicationIntegration>[0],
-      input: Parameters<PrepareRepositoryPublicationIntegration>[1],
-    ) => {
-      const { snapshot } = await readGitHubRepositoryPublicationMetadata(
-        input.snapshotRoot,
-        input.snapshotDigest,
-      );
-      input.assertCurrent();
-      return {
-        snapshot: { ...snapshot, baseCommit: input.targetCommit },
-        snapshotRoot: input.snapshotRoot,
-        release: async () => {},
-      };
+  const upstream = "https://github.com/owner/repository.git";
+  mocks.runCommand.mockImplementation(
+    async (args: string[], options: { input?: string | Buffer; env?: NodeJS.ProcessEnv } = {}) => {
+      if (args[0] === "git") {
+        const mapped = args.map((arg) => (arg === upstream ? pathToFileURL(remote).href : arg));
+        const result = await realRunCommand(mapped, options as never);
+        if (mapped.includes("push") && result.code === 0) {
+          runtime.effects.push("push");
+          if (runtime.pr) {
+            runtime.pr.headSha = runtime.head!;
+          }
+          runtime.afterPush();
+          if (runtime.interruptPush) {
+            // The Gateway stops after the push lands; the receipt stays pending for restart.
+            runtime.interruptPush = false;
+            throw new GitHubPublicationRecoveryPendingError("Synthetic Gateway stop after push");
+          }
+          if (runtime.losePushResponse) {
+            runtime.losePushResponse = false;
+            return {
+              ...commandResult("", 128),
+              stderr: Buffer.from("fatal: the remote end hung up unexpectedly\n"),
+            };
+          }
+        }
+        return result;
+      }
+      if (args[0] === "gh" && args[1] === "auth" && args[2] === "token") {
+        return commandResult("synthetic-publication-token");
+      }
+      if (args[0] !== "gh") {
+        throw new Error("Unexpected publication command " + args[0]);
+      }
+      const endpoint = args.find((arg) => arg.startsWith("repos/")) ?? "";
+      const body = options.input ? JSON.parse(String(options.input)) : undefined;
+      if (endpoint === "repos/owner/repository") {
+        return jsonResult({
+          full_name: "owner/repository",
+          fork: false,
+          default_branch: "main",
+          node_id: "repository-node",
+        });
+      }
+      if (endpoint.startsWith("repos/owner/repository/git/ref/heads/")) {
+        const branch = decodeURIComponent(endpoint.split("/git/ref/heads/")[1]!);
+        return jsonResult({
+          ref: "refs/heads/" + branch,
+          sha: remoteGit(["rev-parse", "refs/heads/" + branch]),
+        });
+      }
+      if (endpoint.startsWith("repos/owner/repository/pulls?head=")) {
+        const head = decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!);
+        const open =
+          runtime.pr?.state === "open" && head === "owner:" + runtime.pr.headRef
+            ? runtime.pr
+            : null;
+        return jsonResult(open ? [{ html_url: open.url }] : []);
+      }
+      if (endpoint === "repos/owner/repository/pulls/1" && runtime.pr) {
+        return jsonResult({
+          html_url: runtime.pr.url,
+          number: 1,
+          user: { id: runtime.pr.userId },
+          state: runtime.pr.state,
+          body: runtime.pr.body,
+          head: {
+            sha: runtime.pr.headSha,
+            ref: runtime.pr.headRef,
+            repo: { full_name: "owner/repository" },
+          },
+          base: { ref: runtime.pr.baseRef, repo: { full_name: "owner/repository" } },
+        });
+      }
+      if (endpoint === "repos/owner/repository/pulls" && args.includes("POST")) {
+        runtime.effects.push("pull_request");
+        runtime.pr = {
+          url: repositoryPublicationTestUrl,
+          userId: runtime.accountId,
+          state: runtime.closePullRequest ? "closed" : "open",
+          body: body.body,
+          headSha: runtime.head!,
+          headRef: workspace.branch,
+          baseRef: body.base,
+        };
+        return jsonResult(
+          { html_url: repositoryPublicationTestUrl },
+          runtime.closePullRequest ? 1 : 0,
+        );
+      }
+      throw new Error("Unexpected GitHub endpoint " + endpoint);
     },
   );
-  mocks.runCommand.mockImplementation(async (args: string[], options: { input?: string } = {}) => {
-    if (args[0] === "gh" && args[1] === "auth" && args[2] === "token") {
-      return commandResult("synthetic-publication-token");
-    }
-    // The whole broker path must work with no Git repository on the Gateway.
-    if (args[0] !== "gh") {
-      throw new Error("Publication attempted a Gateway Git command");
-    }
-    const endpoint =
-      args.find((arg) => arg.startsWith("repos/")) ?? (args.includes("graphql") ? "graphql" : "");
-    const body = options.input ? JSON.parse(options.input) : undefined;
-    if (endpoint === "repos/owner/repository") {
-      return jsonResult({ fork: false, default_branch: "main", node_id: "repository-node" });
-    }
-    if (endpoint.includes("/git/commits/")) {
-      const sha = endpoint.split("/").at(-1)!;
-      const known = [
-        [baseCommit, baseTree],
-        [runtime.baseHead, runtime.baseHeadTree],
-        [runtime.mergeBase, runtime.mergeBaseTree],
-      ].find(([commit]) => sha === commit);
-      return jsonResult(known ? { sha, tree: { sha: known[1] } } : commits.get(sha));
-    }
-    if (endpoint.includes("/git/matching-refs/")) {
-      const managed =
-        decodeURIComponent(endpoint.split("/git/matching-refs/heads/")[1]!) === workspace.branch;
-      const head = managed ? runtime.head : requestedRef === "topic" ? baseCommit : null;
-      const branch = managed ? workspace.branch : "topic";
-      const result = jsonResult(
-        head ? [{ ref: "refs/heads/" + branch, object: { sha: head } }] : [],
-      );
-      if (managed) {
-        runtime.afterHeadObservation();
-      }
-      return result;
-    }
-    if (endpoint.includes("/git/ref/heads/")) {
-      return jsonResult({
-        ref: "refs/heads/" + decodeURIComponent(endpoint.split("/git/ref/heads/")[1]!),
-        object: { sha: runtime.baseHead },
-      });
-    }
-    if (endpoint.includes("/compare/")) {
-      if (endpoint.includes("per_page=100")) {
-        const [source, head] = endpoint.split("/compare/")[1]!.split("?")[0]!.split("...");
-        const sourceCommits = git([
-          "rev-list",
-          "--parents",
-          "--reverse",
-          "--topo-order",
-          source + ".." + head,
-        ])
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => {
-            const [sha, ...parents] = line.split(" ");
-            return { sha, parents: parents.map((parent) => ({ sha: parent })) };
-          });
-        const page = Number(new URLSearchParams(endpoint.split("?")[1]).get("page"));
-        return jsonResult({
-          total_commits: sourceCommits.length,
-          commits: sourceCommits.slice((page - 1) * 100, page * 100),
-        });
-      }
-      const source = endpoint.split("/compare/")[1]!.split("...")[0]!;
-      expect(endpoint).toContain("..." + runtime.baseHead);
-      if (source !== baseCommit) {
-        return jsonResult({ sha: git(["merge-base", source, runtime.baseHead]) });
-      }
-      return jsonResult({ sha: runtime.commonHistory ? runtime.mergeBase : null });
-    }
-    if (endpoint.endsWith("/git/blobs")) {
-      expect(body.encoding).toBe("base64");
-      const bytes = Buffer.from(body.content, "base64");
-      const sha = git(["hash-object", "-w", "--stdin"], bytes);
-      runtime.uploaded.set(sha, bytes);
-      return jsonResult({ sha });
-    }
-    if (endpoint.includes("/git/trees/")) {
-      const sha = endpoint.split("/").at(-1)!;
-      const tree = git(["ls-tree", "-z", sha])
-        .split("\0")
-        .filter(Boolean)
-        .map((record) => {
-          const separator = record.indexOf("\t");
-          const [mode, type, object] = record.slice(0, separator).split(" ");
-          return { path: record.slice(separator + 1), mode, type, sha: object };
-        });
-      return jsonResult({ sha, tree, truncated: false });
-    }
-    if (endpoint.endsWith("/git/trees")) {
-      const sha = writeTree(body.base_tree, body.tree);
-      return jsonResult({ sha });
-    }
-    if (endpoint.endsWith("/git/commits")) {
-      const sha = git(
-        ["commit-tree", body.tree, ...body.parents.flatMap((parent: string) => ["-p", parent])],
-        body.message,
-      );
-      const commit = {
-        sha,
-        tree: { sha: body.tree },
-        parents: body.parents.map((parentSha: string) => ({ sha: parentSha })),
-        message: body.message,
-      };
-      commits.set(sha, commit);
-      return jsonResult(commit);
-    }
-    if (endpoint === "graphql") {
-      const update = body.variables.input.refUpdates[0];
-      casRequests.push(update);
-      expect(update.force).toBe(false);
-      expect(body.variables.input.repositoryId).toBe("repository-node");
-      expect(update.name).toBe("refs/heads/" + workspace.branch);
-      if (runtime.changeHeadDuringPush) {
-        runtime.head = "f".repeat(40);
-      }
-      if (update.beforeOid !== (runtime.head ?? "0".repeat(40))) {
-        return jsonResult({ errors: [{ message: "Ref lease failed" }] }, 1);
-      }
-      runtime.head = update.afterOid;
-      if (runtime.pr) {
-        runtime.pr.headSha = runtime.head!;
-      }
-      runtime.effects.push("push");
-      runtime.afterPush();
-      if (runtime.interruptPush) {
-        runtime.interruptPush = false;
-        throw new Error("Synthetic lost ref response");
-      }
-      return jsonResult({
-        data: { updateRefs: { clientMutationId: body.variables.input.clientMutationId } },
-      });
-    }
-    if (endpoint === "repos/owner/repository/pulls/1" && runtime.pr) {
-      return jsonResult({
-        html_url: runtime.pr.url,
-        number: 1,
-        user: { id: runtime.pr.userId },
-        state: runtime.pr.state,
-        body: runtime.pr.body,
-        head: {
-          sha: runtime.pr.headSha,
-          ref: runtime.pr.headRef,
-          repo: { full_name: "owner/repository" },
-        },
-        base: { ref: runtime.pr.baseRef, repo: { full_name: "owner/repository" } },
-      });
-    }
-    if (endpoint.endsWith("/pulls") && args.includes("state=all")) {
-      return jsonResult(runtime.pr ? [runtime.pr] : []);
-    }
-    if (endpoint.endsWith("/pulls") && args.includes("POST")) {
-      runtime.effects.push("pull_request");
-      runtime.pr = {
-        url: repositoryPublicationTestUrl,
-        userId: runtime.accountId,
-        state: runtime.closePullRequest ? "closed" : "open",
-        body: body.body,
-        headSha: runtime.head!,
-        headRef: workspace.branch,
-        baseRef: body.base,
-      };
-      return jsonResult(
-        { html_url: repositoryPublicationTestUrl },
-        runtime.closePullRequest ? 1 : 0,
-      );
-    }
-    throw new Error("Unexpected GitHub endpoint " + endpoint);
-  });
   const placements = createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() });
   const coordinator = createTestGitHubPublicationCoordinator({ placements });
   return {
     remote,
     git,
+    remoteGit,
+    stageWorkerCheckpoint,
     baseCommit,
     baseTree,
     runtime,
     capture,
     first,
-    casRequests,
     workspace,
     placements,
     closeSession: async (kind: "archive" | "reset" | "move") => {

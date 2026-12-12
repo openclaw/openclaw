@@ -21,7 +21,6 @@ import type { SessionRepositoryWorkspaceRecord } from "../state/session-reposito
 import { projectSessionDeliveryFields } from "../utils/delivery-context.shared.js";
 import { readSessionRowFacts } from "./server-methods/session-placement-read-projection.js";
 import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
-import { activitySummaryModelRef } from "./session-activity-summary-state.js";
 import { materializeSessionRowIfChanged } from "./session-row-materialization.js";
 import {
   prepareSessionRowModelSearch,
@@ -38,6 +37,7 @@ import {
   type SessionRuntimeResolution,
 } from "./session-runtime-resolution.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
+import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { deriveSessionTitle, type SessionChildLink } from "./session-utils-core.js";
 import {
@@ -52,7 +52,8 @@ export function createSessionRowModelFactsReader(params: {
   rows: () => Iterable<records.Row>;
   lookup: (query: records.Lookup) => records.Row | undefined;
   dirty: ReadonlySet<string>;
-  onFactsChange: (listener: () => void) => void;
+  rowsForKey: (key: string) => readonly records.Row[];
+  onFactsChange: (listener: (change: records.FactsChange) => void) => void;
   readSourceEntry: (row: records.Row, key: string, prepared: boolean) => records.Row["storedEntry"];
   state: () => Pick<
     Parameters<typeof readSessionRowModelFacts>[0],
@@ -62,8 +63,16 @@ export function createSessionRowModelFactsReader(params: {
   let searchVocabulary:
     | { dependencies: unknown[]; matches: ReturnType<typeof prepareSessionRowModelSearch> }
     | undefined;
-  params.onFactsChange(() => {
-    searchVocabulary = undefined;
+  params.onFactsChange((change) => {
+    if (!searchVocabulary) {
+      return;
+    }
+    if (
+      change.kind === "reset" ||
+      !params.rowsForKey(change.key).every(searchVocabulary.matches.coversRow)
+    ) {
+      searchVocabulary = undefined;
+    }
   });
   const read = (
     query: records.Lookup,
@@ -77,20 +86,28 @@ export function createSessionRowModelFactsReader(params: {
     if (records.ready(row) && !params.dirty.has(records.identity(row))) {
       return row.materialized.source;
     }
-    if (row.preparedRuntimeOwnership === undefined) {
+    const { entry, key, agentId, preparedRuntimeOwnership, preparedAcpMeta } = row;
+    if (preparedRuntimeOwnership === undefined) {
       throw new Error("Native session ownership must be prepared before reading search facts");
     }
     const state = params.state();
-    return readSessionRowModelFacts({
-      ...state,
-      ...row,
-      preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
-      runtimeResolution,
-      source: {
-        entry: row.storedEntry,
-        readSourceEntry: (key) => params.readSourceEntry(row, key, metadataPrepared),
+    return readSessionRowModelFacts(
+      {
+        ...state,
+        entry,
+        key,
+        agentId,
+        preparedRuntimeOwnership,
+        preparedAcpMeta,
+        preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
+        runtimeResolution,
+        source: {
+          entry: row.storedEntry,
+          readSourceEntry: (sourceKey) => params.readSourceEntry(row, sourceKey, metadataPrepared),
+        },
       },
-    });
+      "search",
+    );
   };
   return {
     modelFacts: read,
@@ -101,7 +118,7 @@ export function createSessionRowModelFactsReader(params: {
       const dependencies = [
         state.cfg,
         state.modelCatalog,
-        state.rowContext,
+        state.rowContext.subagentRuns.revision,
         readPreparedGatewayModelMetadata(state.cfg),
         registry,
         registry && getProviderRegistryIndex(registry.providers),
@@ -193,7 +210,6 @@ export function createSessionRowMaterializer(owner: {
     read: typeof readResidentSessionRow,
     facts?: records.PreparedSessionRowDatabaseFacts,
   ) => boolean;
-  forgetBackfill: (id: string) => void;
   retainArchived: (row: records.MaterializedRow) => void;
 }) {
   function refresh(ids: readonly string[], accepted = false) {
@@ -228,7 +244,6 @@ export function createSessionRowMaterializer(owner: {
           current && (accepted ? current : owner.acquireEntry(current, databaseFacts.entry));
         if (row && isColdArchivedSessionRow(row) && !accepted) {
           owner.dirty.delete(id);
-          owner.forgetBackfill(id);
           continue;
         }
         if (row && owner.materialize(row, readRow, databaseFacts)) {
@@ -295,7 +310,6 @@ export function createSessionRowMaterializer(owner: {
               row.retainedDatabaseFacts = databaseFacts;
             }
             owner.dirty.delete(id);
-            owner.forgetBackfill(id);
           } else if (row) {
             row.pendingDatabaseFacts = databaseFacts;
             row.retainedDatabaseFacts = databaseFacts;
@@ -353,7 +367,7 @@ export function readResidentSessionRow(
       runtimeResolution,
       preparedModelMetadata: readPreparedGatewayModelMetadata(cfg),
       preparedRepositoryWorkspace: databaseFacts.repositoryWorkspace,
-      preparedWorktree: databaseFacts.worktree,
+      preparedWorktree: databaseFacts.worktree ?? row.missingWorktree,
       configuredAgentIds: params.configuredAgentIds,
       store: prepared?.entries ?? {},
       storePath: row.storeTarget.storePath,
@@ -409,7 +423,7 @@ export function readResidentSessionRow(
         : undefined;
     activitySummaryEnabled = defaults?.get(row.agentId);
     if (activitySummaryEnabled === undefined) {
-      activitySummaryEnabled = Boolean(activitySummaryModelRef(cfg, row.agentId, row.entry));
+      activitySummaryEnabled = Boolean(prepareSessionUtilityRoute(cfg, row.agentId, row.entry).ref);
       defaults?.set(row.agentId, activitySummaryEnabled);
     }
   }

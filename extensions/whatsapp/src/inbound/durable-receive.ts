@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { WAMessage } from "baileys";
 import {
   createChannelIngressMonitor,
@@ -6,6 +5,7 @@ import {
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getWhatsAppRuntime } from "../runtime.js";
 import {
   deserializeWhatsAppDurableInboundMessage,
@@ -44,15 +44,11 @@ type WhatsAppIngressFacts = {
   laneKey: string;
 };
 
-function hashNamespacePart(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 24);
-}
-
 export function createWhatsAppDurableInboundMessageId(params: {
   remoteJid: string;
   id: string;
 }): string {
-  return createHash("sha256").update(`${params.remoteJid}\n${params.id}`).digest("hex");
+  return sha256Hex(`${params.remoteJid}\n${params.id}`);
 }
 
 function inspectWhatsAppIngressMessage(message: WAMessage): WhatsAppIngressFacts {
@@ -75,7 +71,7 @@ export type WhatsAppDurableInboundQueue = ChannelIngressQueue<WhatsAppDurableInb
 /** Account-scoped queue shared with the pre-drain WhatsApp receive journal. */
 export function createWhatsAppDurableInboundQueue(accountId: string): WhatsAppDurableInboundQueue {
   return getWhatsAppRuntime().state.openChannelIngressQueue<WhatsAppDurableInboundPayload>({
-    accountId: hashNamespacePart(accountId),
+    accountId: sha256Hex(accountId).slice(0, 24),
     stateDir: getWhatsAppRuntime().state.resolveStateDir(),
   });
 }

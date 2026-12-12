@@ -573,4 +573,14 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
     );
     await session.dispose();
   });
+
+  it("settles an upload aborted while the remote side is not reading", async () => {
+    const upload = await uploadFixture("remote-shell-abort-", Buffer.alloc(1024 * 1024, 0x61));
+    const session = sessionFor(upload.root, () => ["/bin/sh", "-c", "exec sleep 30"]);
+    const controller = new AbortController();
+    const uploaded = session.uploadDirectory({ ...upload, signal: controller.signal });
+    setTimeout(() => controller.abort(), 300);
+    await expect(uploaded).rejects.toThrow();
+    await session.dispose();
+  }, 5000);
 });

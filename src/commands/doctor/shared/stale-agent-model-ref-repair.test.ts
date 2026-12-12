@@ -83,6 +83,45 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
     },
   );
 
+  it.each(["enabled", "disabled", "not allowed"] as const)(
+    "keeps an agent runtime's own models pinned to it only while its plugin can load (%s)",
+    (scenario) => {
+      const enabled = scenario === "enabled";
+      const pinned = { agentRuntime: { id: "acp-antigravity" } };
+      const result = repairStaleAgentModelRefs(
+        {
+          plugins: {
+            ...(scenario === "not allowed" ? { allow: ["openai"] } : {}),
+            entries: { acpx: { enabled: scenario !== "disabled" } },
+          },
+          agents: {
+            defaults: {
+              model: {
+                primary: "openai/gpt-5.5",
+                fallbacks: ["acp-antigravity/gemini-pro", "deleted/model"],
+              },
+              models: {
+                "openai/gpt-5.5": {},
+                "acp-antigravity/gemini-pro": pinned,
+                "deleted/model": { agentRuntime: { id: "agentsapi" } },
+              },
+            },
+          },
+        },
+        { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-doctor-harness-pins-") } },
+      );
+
+      expect(result.config.agents?.defaults?.model).toEqual({
+        primary: "openai/gpt-5.5",
+        fallbacks: enabled ? ["acp-antigravity/gemini-pro"] : [],
+      });
+      expect(result.config.agents?.defaults?.models).toEqual({
+        "openai/gpt-5.5": {},
+        ...(enabled ? { "acp-antigravity/gemini-pro": pinned } : {}),
+      });
+    },
+  );
+
   it("repairs stale refs while preserving providers and comments in the agent catalog", () => {
     const stateDir = tempDirs.make("openclaw-doctor-model-catalog-");
     const agentDir = path.join(stateDir, "agents", "main", "agent");

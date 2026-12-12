@@ -408,6 +408,7 @@ export type CronServiceState = {
   readSnapshot?: {
     storeRevision: number;
     source: CronJob[] | undefined;
+    rows?: CronServiceState["listSnapshotRows"];
     status: CronStatusSummary;
     lists: {
       filteredJobs: CronJob[];
@@ -705,6 +706,7 @@ export type CronUpdateOptions = Pick<
   CronAddOptions,
   | "operatorSource"
   | "operatorSourceExecutionRevision"
+  | "sourceConversation"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
   | "commitGuard"

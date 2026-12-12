@@ -6,6 +6,49 @@ import XCTest
 
 @MainActor
 final class TalkRealtimeConsultCancellationTests: XCTestCase {
+    func testConsultKeepsTerminalEventEmittedBeforeAcknowledgementDuringUnrelatedTraffic() async throws {
+        let completed = XCTestExpectation(description: "consult returned to listening")
+        let fixture = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        defer { fixture.stop() }
+        fixture.acceptedOperatorScopes = ["operator.read", "operator.write"]
+        fixture.eventsBeforeResponse = { method in
+            guard method == "talk.client.toolCall" else { return [] }
+            // The run id and canonical target are unknown to the client until this request returns.
+            let terminals: [[String: Any]] = [
+                ("foreign-run", "voice", "error"),
+                ("owned-run", "foreign-agent", "error"),
+                ("owned-run", "voice", "final"),
+            ].map { runID, agentID, state in
+                ["type": "event", "event": "chat", "payload": [
+                    "runId": runID, "agentId": agentID, "sessionKey": "main", "state": state,
+                ]]
+            }
+            let delta: [String: Any] = [
+                "type": "event", "event": "chat", "payload": ["runId": "foreign-run", "state": "delta"],
+            ]
+            let noise: [String: Any] = ["type": "event", "event": "noise"]
+            return terminals + (0...200).map { $0.isMultiple(of: 2) ? delta : noise }
+        }
+        fixture.requestHandler = { _, method, _ in
+            switch method {
+            case "talk.client.toolCall":
+                ["runId": "owned-run", "agentId": "voice", "agentSessionKey": "main"]
+            case "agent.wait":
+                // The terminal stream is the only way for this consult to succeed.
+                ["status": "timeout"]
+            case "chat.abort": [:]
+            default: nil
+            }
+        }
+        let delegate = ConsultCancellationDelegate()
+        delegate.onListening = { completed.fulfill() }
+        try await Self.withSubmittedConsult(url: fixture.url(), delegate: delegate) { _ in
+            let finished = await XCTWaiter.fulfillment(of: [completed], timeout: 5)
+            XCTAssertEqual(finished, .completed)
+            XCTAssertFalse(delegate.statuses.contains("OpenClaw unavailable"))
+        }
+    }
+
     func testHistoryFallbackWaitsForTheAcknowledgedRunInsteadOfANewerForeignReply() async throws {
         let completed = XCTestExpectation(description: "consult returned to listening")
         let requests = ConsultRequestCapture()
@@ -426,7 +469,8 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
     }
 
     private static func withSubmittedConsult(
-        socket: GatewayTestWebSocketTask,
+        socket: GatewayTestWebSocketTask? = nil,
+        url: URL? = nil,
         delegate: ConsultCancellationDelegate,
         body: (TalkRealtimeWebRTCSession) async throws -> Void) async throws
     {
@@ -448,10 +492,12 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
         }
         do {
             try await gateway.connect(
-                url: XCTUnwrap(URL(string: "ws://talk-test.invalid")),
+                url: url ?? XCTUnwrap(URL(string: "ws://talk-test.invalid")),
                 credentials: .init(),
                 connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
-                sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+                sessionBox: socket.map { task in
+                    WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { task }))
+                },
                 onConnected: {},
                 onDisconnected: { _ in },
                 onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })

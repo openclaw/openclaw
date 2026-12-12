@@ -26,6 +26,8 @@ The `runtime.node_security_patch` warning reports when the **Node running the au
 
 Plain `security audit` stays on the cold config/filesystem/read-only path: it does not discover plugin runtime security collectors, so routine audits do not load every installed plugin runtime. `--deep` adds best-effort live Gateway checks and plugin-owned security audit collectors (explicit internal callers may also opt into those collectors when they already have an appropriate runtime scope).
 
+For `gateway.bind: "custom"`, the audit uses `gateway.customBindHost` to distinguish loopback (such as `127.0.0.1`) from a network bind (such as `0.0.0.0`). It does not probe whether the address is bindable on the machine running the audit. The audit still treats Tailscale Serve or Funnel as remote exposure, even for a loopback listener.
+
 If Gateway password auth is supplied only at startup, pass the same value with `--auth password --password <password>` so the audit can check it against `hooks.token`.
 
 ## What it checks
@@ -47,10 +49,16 @@ Startup logs a non-fatal security warning, and audit flags `hooks.token` reuse o
 
 - `hooks.token` is short
 - `hooks.path="/"`
-- `hooks.defaultSessionKey` is unset
 - `hooks.allowedAgentIds` is unrestricted
 - request `sessionKey` overrides are enabled
 - overrides are enabled without `hooks.allowedSessionKeyPrefixes`
+
+Isolated hook runs get fresh run sessions without `hooks.defaultSessionKey`, so
+leaving it unset is not an audit finding. A fixed default key serializes requests
+sharing that key, even in isolated mode, and can cause admission timeouts while an
+earlier run is active. Set it only when that ordering is intended. Persistent
+mappings still require a stable key and reject requests without one. See
+[Hook session and agent policy](/gateway/config-hooks#hook-session-and-agent-policy).
 
 Run `openclaw doctor --fix` to rotate a persisted reused `hooks.token`, then update external hook senders to use the new token.
 

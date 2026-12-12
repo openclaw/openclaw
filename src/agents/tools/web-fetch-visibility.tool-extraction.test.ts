@@ -109,8 +109,8 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
   it.each(RESPONSES)(
     "preserves source literals from $path",
     async ({ path, body, extractor, patterns, extractMode, excludes }) => {
-      const { envelope, text } = await extract(path, extractMode, 1_200);
-      expect(envelope).toMatchObject({
+      const { details, text } = await extract(path, extractMode, 1_200);
+      expect(details).toMatchObject({
         status: 200,
         extractor,
         truncated: path === "/oversized",
@@ -130,7 +130,7 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
         expect(text).not.toContain(hidden);
       }
       if (path === "/ordinary" || path === "/oversized") {
-        expect(envelope.rawLength).toBe(JSON.stringify(JSON.parse(body), null, 2).length);
+        expect(details.rawLength).toBe(JSON.stringify(JSON.parse(body), null, 2).length);
       }
     },
   );
@@ -159,6 +159,8 @@ describe("web_fetch content fidelity through the real tool execute path", () => 
     if (isRecord(envelope.spill) && typeof envelope.spill.path === "string") {
       spillPaths.add(envelope.spill.path);
     }
-    return { envelope, text: envelope.text };
+    assert(isRecord(result.details), "structured details");
+    expect(envelope).not.toHaveProperty("rawLength");
+    return { details: result.details, text: envelope.text };
   }
 });

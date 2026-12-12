@@ -140,6 +140,7 @@ describe("embedded native provider authority", () => {
             getProviderRuntimeHandle: () => providerRuntimeHandle,
             sandboxSessionKey: key,
             codeModeControlsEnabled: false,
+            preparedRequesterPolicy: undefined,
             providerPromptState: { state: {}, effectiveContextTokenBudget: 32_768 },
           });
           const payloadEntered = createDeferred();

@@ -18,6 +18,8 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "./provider-http.js";
 
+export { formatUnsupportedVideoReferenceInputError } from "../video-generation/capabilities.js";
+
 export {
   normalizeVideoGenerationDuration,
   selectSupportedVideoDuration,

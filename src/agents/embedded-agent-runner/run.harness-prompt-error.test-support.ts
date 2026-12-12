@@ -74,6 +74,7 @@ describe("harness prompt failure presentation", () => {
 
       expect(runAttempt).toHaveBeenCalledOnce();
       expect(result.meta.error).toMatchObject({ message: error.message, fallbackSafe: false });
+      expect(result.meta.error?.notice).toBe(preflight ? userMessage : undefined);
       if (!known && !preflight) {
         expect(result.payloads).toBeUndefined();
       } else {

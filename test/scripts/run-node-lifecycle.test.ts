@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -116,6 +117,64 @@ function writePrebuiltRuntime(root: string) {
   writeBuildStamp({ cwd: root });
   writeRuntimePostBuildStamp({ cwd: root });
 }
+
+it.for([false, true])(
+  "explains unwritable source artifacts without repairing an immutable release (immutable: %s)",
+  async (immutable, { skip }) => {
+    if (!immutable && (process.platform === "win32" || process.getuid?.() === 0)) {
+      skip("requires a non-root POSIX mode-bit denial");
+    }
+    await withShimFixture("scripts/run-node.mjs", async ({ checkoutRoot, runNode }) => {
+      const artifacts = path.join(checkoutRoot, ".artifacts");
+      const dist = path.join(checkoutRoot, "dist");
+      expect(existsSync(dist)).toBe(false);
+      if (immutable) {
+        expect(existsSync(artifacts)).toBe(false);
+        writeFileSync(
+          path.join(checkoutRoot, "deployment.json"),
+          JSON.stringify({ kind: "git", sourceHead: "a".repeat(40) }),
+        );
+      } else {
+        mkdirSync(artifacts, { mode: 0o555 });
+      }
+      try {
+        const result = await runNode(
+          [path.resolve("scripts/run-node.mjs"), "users", "list", "--json"],
+          prepareRunnerEnv({
+            ...process.env,
+            OPENCLAW_RUNNER_LOG: "0",
+            OPENCLAW_RUN_NODE_OUTPUT_LOG: "",
+            OPENCLAW_BUILD_PRIVATE_QA: "0",
+            OPENCLAW_FORCE_BUILD: "0",
+          }),
+          checkoutRoot,
+        );
+        expect(result.error, formatShimResult(result)).toBeUndefined();
+        expect(result.status, formatShimResult(result)).toBe(1);
+        expect(result.stdout).toBe("");
+        if (immutable) {
+          expect(result.stderr).toContain(
+            "Cannot regenerate build artifacts in an immutable deployment (build stamp missing)",
+          );
+          expect(result.stderr).not.toContain("Cannot prepare source-runner artifacts");
+          expect(existsSync(artifacts)).toBe(false);
+        } else {
+          expect(result.stderr).toContain("Cannot prepare source-runner artifacts (EACCES)");
+          expect(result.stderr).toContain("The CLI command has not run.");
+          expect(result.stderr).toContain("writable checkout");
+        }
+        expect(result.stderr).toContain("installed `openclaw` command");
+        expect(result.stderr).toContain("node openclaw.mjs");
+        expect(existsSync(path.join(artifacts, "run-node-build.lock"))).toBe(false);
+        expect(existsSync(dist)).toBe(false);
+      } finally {
+        if (!immutable) {
+          chmodSync(artifacts, 0o755);
+        }
+      }
+    });
+  },
+);
 
 it.runIf(process.platform !== "win32").for(["runner", "shim"] as const)(
   "preserves %s interruption while waiting for cleanup custody release",

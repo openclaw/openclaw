@@ -222,7 +222,9 @@ suite.define(() => {
       expect(await summary.getByRole("meter").getAttribute("aria-valuenow")).toBe("50000");
       await summary.getByRole("button", { name: "View context", exact: true }).click();
       const panel = page.locator("openclaw-chat-context-panel");
-      await panel.getByText(/Ask an admin to grant read access\./).waitFor();
+      await panel
+        .getByText(/This connection doesn’t have read access to the context breakdown\./)
+        .waitFor();
       expect(await panel.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
       for (const method of [...forbidden, "sessions.create"]) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
@@ -232,7 +234,7 @@ suite.define(() => {
       );
       await captureUiProof(suite, page, "scoped-reader-context.png");
       await page.goto(`${suite.server.baseUrl}usage`);
-      await page.getByText(/Ask an admin to grant read access\./).waitFor();
+      await page.getByText(/This connection doesn’t have read access to usage\./).waitFor();
       for (const method of ["sessions.usage", "usage.status"]) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
       }
@@ -252,7 +254,7 @@ suite.define(() => {
       }
       expect.soft(await gateway.getRequests("users.background.get")).toHaveLength(0);
       await page.goto(`${suite.server.baseUrl}automations`);
-      await page.getByText(/Ask an admin to grant read access\./).waitFor();
+      await page.getByText(/This connection doesn’t have read access to automations\./).waitFor();
       for (const method of forbidden) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
       }
@@ -283,7 +285,7 @@ suite.define(() => {
               const incognito = page.getByRole("switch", { name: "Incognito" });
               await pollDisabled(incognito).toBe(true);
               expect(await incognito.getAttribute("title")).toBe(
-                "You don’t have permission to start an Incognito session.",
+                "You need admin access to start an Incognito session.",
               );
             }
             await submit.click({ force: true });
@@ -410,19 +412,22 @@ suite.define(() => {
 
   it("explains why a retained Incognito draft cannot start after losing admin scope", async () => {
     await withDraft(adminScopes, async ({ gateway, page }) => {
-      await page.getByRole("switch", { name: "Incognito" }).click();
+      const incognito = page.getByRole("switch", { name: "Incognito" });
+      await incognito.click();
       await gateway.setOperatorScopes(writeScopes);
       await gateway.closeLatest(1001, "permission scope downgraded");
       await expect.poll(async () => (await gateway.getRequests("connect")).length).toBe(2);
       const submit = page.getByRole("button", { name: "Start session" });
       await pollDisabled(submit).toBe(true);
+      await pollDisabled(incognito).toBe(true);
+      await pollAttribute(incognito, "aria-checked").toBe("true");
       await expect
         .poll(() => tooltipTitleText(submit))
-        .toBe("You don’t have permission to start an Incognito session.");
+        .toBe("You need admin access to start an Incognito session.");
       await page.locator(".new-session-page__message").press("Enter");
       await pollLocatorText(
         page.locator('.new-session-page__blocked-submit[role="status"]'),
-      ).toContain("You don’t have permission to start an Incognito session.");
+      ).toContain("You need admin access to start an Incognito session.");
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     });
   });

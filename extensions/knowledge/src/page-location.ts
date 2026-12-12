@@ -112,4 +112,9 @@ export function locationParams(state: KnowledgeLocation): Record<string, string>
   );
 }
 
+export const recordPageTarget = (agent: string, vault: string, record: string) => ({
+  id: "overview",
+  params: { agent, vault, record },
+});
+
 export const locationKey = (state: KnowledgeLocation) => JSON.stringify(locationParams(state));

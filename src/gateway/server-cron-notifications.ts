@@ -13,7 +13,10 @@ import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
-import { CRON_QUEUED_JOB_REMOVED } from "../cron/execution-error-constants.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../cron/execution-error-constants.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -456,9 +459,9 @@ type FailureAlertTransportResult =
 async function sendGatewayCronFailureAlertUnderAdmission(
   params: CronFailureAlertParams,
 ): Promise<FailureAlertTransportResult> {
-  let mayHaveReachedRecipient = false;
-  const onDeliveryAttempt = (reachedRecipient: boolean) => {
-    mayHaveReachedRecipient ||= reachedRecipient;
+  const delivery: CronWebhookDeliveryOutcome = { status: "not-delivered" };
+  const onDeliveryState = (status: CronWebhookDeliveryOutcome["status"]) => {
+    delivery.status = status;
   };
   try {
     const requestedAgentId = resolveCronJobEffectiveAgentId(
@@ -478,9 +481,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         webhookUrl,
         webhookToken: normalizeOptionalString(params.webhookToken),
         ssrfPolicy: params.ssrfPolicy,
-        onDeliveryState: (outcome) => {
-          mayHaveReachedRecipient = outcome.status !== "not-delivered";
-        },
+        onDeliveryState: (outcome) => onDeliveryState(outcome.status),
         payload: {
           jobId: params.job.id,
           jobName: params.job.name,
@@ -559,6 +560,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           cfg: runtimeConfig,
           agentId,
           jobId: params.job.id,
+          jobName: params.job.name,
           target: resolved,
           transcriptRoute: resolved.sessionRoute,
           payload,
@@ -570,7 +572,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
                 : createCronExecutionId(params.job.id, params.runAtMs),
           }),
           abortSignal: abortController.signal,
-          onDeliveryAttempt,
+          onDeliveryState,
         });
       })(),
       CRON_WEBHOOK_TIMEOUT_MS,
@@ -595,12 +597,15 @@ async function sendGatewayCronFailureAlertUnderAdmission(
     };
   } catch (err) {
     const error = formatErrorMessage(err);
+    if (delivery.status === "delivered") {
+      return { kind: "settled", outcome: { delivered: true, status: "delivered" } };
+    }
     return {
       kind: "failed",
       error: err,
       outcome: {
-        delivered: mayHaveReachedRecipient ? undefined : false,
-        status: mayHaveReachedRecipient ? "unknown" : "not-delivered",
+        delivered: delivery.status === "unknown" ? undefined : false,
+        status: delivery.status,
         error,
       },
     };
@@ -627,7 +632,11 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     // In a job's own session the notice would also feed the next run's context.
     !params.admissionDeferredReason &&
     ((params.evt.status === "skipped" &&
-      !(params.runNotStarted && params.evt.error === CRON_QUEUED_JOB_REMOVED)) ||
+      !(
+        params.runNotStarted &&
+        (params.evt.error === CRON_QUEUED_JOB_REMOVED ||
+          params.evt.error === CRON_QUEUED_JOB_RESCHEDULED)
+      )) ||
       (params.evt.status === "error" && params.runNotStarted))
   ) {
     const job = params.job;

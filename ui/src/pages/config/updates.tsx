@@ -189,6 +189,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     props.connected ? { version: props.gatewayVersion, buildId: props.gatewayBuildId } : undefined;
   const schedule = () => props.update.updateSchedule;
   const run = () => props.update.updateRun;
+  const restartScheduled = () => props.update.updateRunRestartScheduled;
   // A saved failure the serving Gateway has moved past is context, not the current state.
   const historical = () => {
     const current = run();
@@ -265,7 +266,10 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       const banner = props.update.updateStatusBanner;
       if (current?.status === "running") {
         return {
-          kind: current.phase === "restarting" || !props.connected ? "restarting" : "running",
+          kind:
+            (current.phase === "restarting" && !restartScheduled()) || !props.connected
+              ? "restarting"
+              : "running",
           run: current,
         } as const;
       }
@@ -392,20 +396,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       : { ...status, checkFailed: false };
   };
 
-  const typicalText = () => {
-    const value = typical();
-    if (!value) {
-      return null;
-    }
-    const total = formatUpdateRunDuration(value.totalMs);
-    return value.downtimeMs === undefined
-      ? t("updates.history.now.takes", { total })
-      : t("updates.history.now.takesOffline", {
-          total,
-          downtime: formatUpdateRunDuration(value.downtimeMs),
-        });
-  };
-
   const UpdateButton = (buttonProps: { label: string; primary?: boolean }) => (
     <button
       type="button"
@@ -433,15 +423,17 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           const target = () => updateTarget(state.run);
           return (
             <UpdateEvent
-              tone={state.kind === "restarting" ? "warn" : "accent"}
+              tone={props.connected ? "accent" : "warn"}
               busy={state.kind === "running"}
               icon="pause"
               title={
                 state.kind === "restarting"
                   ? t("updates.history.now.restarting")
-                  : target()
-                    ? t("updates.history.now.updatingTo", { target: target()! })
-                    : t("updates.history.now.updating")
+                  : restartScheduled()
+                    ? t("updates.run.restartScheduled")
+                    : target()
+                      ? t("updates.history.now.updatingTo", { target: target()! })
+                      : t("updates.history.now.updating")
               }
               when={t("updates.history.now.started", {
                 time: formatTimeAgo(
@@ -451,7 +443,13 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               runId={state.run.runId}
             >
               <div class="settings-group updates-card" role="status" aria-live="polite">
-                <UpdateSteps run={state.run} nowMs={props.nowMs} />
+                <UpdateSteps
+                  run={state.run}
+                  nowMs={props.nowMs}
+                  connected={props.connected}
+                  live={props.update.updateRunLive}
+                  restartScheduled={restartScheduled()}
+                />
                 <p class="updates-card__note">
                   {state.kind === "restarting"
                     ? t("updates.dialog.restarting")
@@ -498,7 +496,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             >
               <p class="updates-event__body">{failure().summary}</p>
               <div class="settings-group updates-card" role="alert">
-                <p>{failure().next}</p>
+                <Show when={failure().next}>{(next) => <p>{next()}</p>}</Show>
                 <div class="updates-actions">
                   <Show when={askFirst()}>
                     <DiagnoseButton primary />
@@ -548,7 +546,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   <summary>{t("updates.history.showDetails")}</summary>
                   <div class="updates-disclosure__body">
                     <UpdateSteps run={state.run} />
-                    <UpdateFailureDetails run={state.run} />
+                    <UpdateFailureDetails run={state.run} shownNextAction={failure().next} />
                     <Show when={props.historyClient}>
                       {(client) => <DebugReport client={client()} runId={state.run.runId} />}
                     </Show>
@@ -751,11 +749,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                     </button>
                   </Show>
                 </div>
-                <Errored fallback={null}>
-                  <Show when={typicalText()}>
-                    <p class="muted">{typicalText()}</p>
-                  </Show>
-                </Errored>
               </div>
             </Show>
           </UpdateEvent>
@@ -767,7 +760,8 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const CheckButton = (buttonProps: { label: string }) => (
     <button
       type="button"
-      class="btn"
+      class="btn updates-check"
+      aria-busy={checking() ? "true" : undefined}
       title={
         checking()
           ? t("updates.page.checking")
@@ -779,6 +773,11 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       onClick={() => void props.onCheckStatus()}
     >
       {buttonProps.label}
+      <span
+        class="btn__spinner"
+        aria-hidden="true"
+        style={checking() ? undefined : { visibility: "hidden", animation: "none" }}
+      />
     </button>
   );
 
@@ -894,6 +893,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           <div class="settings-group updates-facts">
             <SettingsRow
               info
+              stacked
               title={t("updates.history.facts.running")}
               control={
                 <span class="updates-facts__version">
@@ -991,27 +991,19 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 {(value) => (
                   <SettingsRow
                     info
+                    stacked
                     title={t("updates.history.facts.typical")}
-                    description={t("updates.history.facts.typicalHint", {
-                      count: String(value().count),
-                    })}
-                    control={
-                      <span>
-                        {t("updates.history.facts.typicalValue", {
-                          total: formatUpdateRunDuration(value().totalMs),
-                        })}
-                        <Show when={value().downtimeMs}>
-                          {(ms) => (
-                            <span class="muted">
-                              {" · "}
-                              {t("updates.history.facts.typicalOffline", {
-                                downtime: formatUpdateRunDuration(ms()),
-                              })}
-                            </span>
-                          )}
-                        </Show>
-                      </span>
-                    }
+                    control={[
+                      t("updates.history.facts.typicalValue", {
+                        total: formatUpdateRunDuration(value().totalMs),
+                      }),
+                      value().downtimeMs !== undefined &&
+                        t("updates.history.facts.typicalOffline", {
+                          downtime: formatUpdateRunDuration(value().downtimeMs!),
+                        }),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   />
                 )}
               </Show>

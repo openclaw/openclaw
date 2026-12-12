@@ -14,7 +14,7 @@ import {
   filterNativeModelCatalogScopes,
   selectPreparedModelCatalogInventory,
 } from "./prepared-model-runtime.catalog-publication.js";
-import { preparedModelInventoryKey } from "./prepared-model-runtime.facts.js";
+import { preparedModelInventoryKeys } from "./prepared-model-runtime.facts.js";
 import { fingerprintPreparedRuntimeFacts } from "./prepared-model-runtime.fingerprint.js";
 import type {
   PreparedModelCatalogInventory,
@@ -105,7 +105,7 @@ export function prepareRetainedProviderCatalog(
   seed?: PreparedModelCatalogInventory,
 ) {
   const facts = params.agentFacts;
-  const inventoryKey = preparedModelInventoryKey(facts.input);
+  const { inventoryKey, attemptKey } = preparedModelInventoryKeys(facts.input);
   const nativeSource = fingerprintPreparedRuntimeFacts({
     runtimePluginSelections: facts.input.runtimePluginSelections,
     config: params.nativeConfigFingerprint,
@@ -144,8 +144,15 @@ export function prepareRetainedProviderCatalog(
   );
   const provenProviders =
     inventory?.pluginFingerprint === pluginFingerprint ? keptProviders : new Set<string>();
-  const retainedInventory: PreparedModelCatalogInventory | undefined =
-    inventory && keptProviders.size
+  const sameInventory =
+    params.retainNativeInventory &&
+    inventory?.key === inventoryKey &&
+    inventory.pluginFingerprint === pluginFingerprint &&
+    provenProviders.size === inventory.providers.size &&
+    hasSamePreparedModelCatalogAuth(previousAuth, facts);
+  const retainedInventory: PreparedModelCatalogInventory | undefined = sameInventory
+    ? { ...inventory, nativeSource, catalog: { ...inventory.catalog } }
+    : inventory && keptProviders.size
       ? {
           ...selectPreparedModelCatalogInventory(inventory, (provider) =>
             keptProviders.has(normalizeProvider(provider)),
@@ -160,6 +167,8 @@ export function prepareRetainedProviderCatalog(
         provenProviders.has(provider) ? providerFacts : { ...providerFacts, provisional: true },
       ]),
     );
+  }
+  if (retainedInventory && !sameInventory) {
     // A harness may list models from any agent or plugin setting, so native rows survive only an
     // unchanged native source. Native presence markers and empty credentials do not identify
     // an account.
@@ -200,6 +209,7 @@ export function prepareRetainedProviderCatalog(
     providerSources,
     unretainedProviders,
     inventoryKey,
+    attemptKey,
     nativeSource,
     pluginFingerprint,
   };

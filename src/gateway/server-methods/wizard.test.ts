@@ -581,6 +581,7 @@ describe("channel setup operator profile", () => {
               wizardHandlers["wizard.start"],
               "wizard.start",
             )({
+              req: { type: "req", id: "wizard-operator-profile", method: "wizard.start" },
               params: { flow: "channels" },
               respond: vi.fn(),
               context,

@@ -9,7 +9,7 @@ import { mountSolid } from "./session-activity-view.test-harness.ts";
 function renderWork(
   container: HTMLElement,
   sessions: NonNullable<Parameters<typeof renderCurrentWork>[0]["result"]>["sessions"],
-  loading = false,
+  { connected = true, loading = false }: { connected?: boolean; loading?: boolean } = {},
 ) {
   mountSolid(renderCurrentWork)(
     {
@@ -18,7 +18,7 @@ function renderWork(
       mainKey: "main",
       globalScope: false,
       navigate: vi.fn(),
-      connected: true,
+      connected,
       loading,
       incomplete: false,
       onRetry: vi.fn(),
@@ -59,7 +59,16 @@ it("keeps raw global status visible without linking to another session outside g
 });
 
 it("shows a normal empty snapshot during refresh", () => {
-  renderWork(container, [], true);
+  renderWork(container, [], { loading: true });
   expect(container.querySelector('[role="status"]')?.textContent).toContain("No active sessions.");
   expect(container.querySelector("section")?.getAttribute("aria-busy")).toBe("true");
+});
+
+it("explains the Gateway prerequisite without offering a connection button", () => {
+  renderWork(container, [], { connected: false });
+  const feedback = container.querySelector('[role="status"]');
+  expect(feedback?.textContent).toBe(
+    "OpenClaw needs a Gateway connection to check for active sessions.",
+  );
+  expect(feedback?.querySelector("button")).toBeNull();
 });

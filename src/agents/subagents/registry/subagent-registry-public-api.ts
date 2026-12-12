@@ -325,6 +325,13 @@ export function createSubagentRegistryPublicApi(config: {
       await restoreOnce(stateContext);
       return await claimSubagentYieldInRuns({
         ...params,
+        hasArmedEarlierChildren: () =>
+          listUnsettledRequesterChildrenInRuns({
+            requesterSessionKey: params.sessionKey,
+            requesterAgentId: params.agentId,
+            excludeRequesterTurnRunId: params.runId,
+            runs,
+          }).some((child) => child.wakeArmed && child.state !== "paused"),
         runs,
         context: stateContext,
         assertCurrent,

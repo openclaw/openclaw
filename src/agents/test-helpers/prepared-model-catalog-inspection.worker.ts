@@ -4,6 +4,11 @@ import { mockNativeModuleExports } from "../../../test/helpers/native-module-moc
 import { forceFullGc } from "../../test-utils/retention.js";
 import type * as Catalog from "./prepared-model-catalog-inspection.js";
 
+type InspectionWorkerMessage = {
+  input?: Catalog.CatalogInspectionTask | "retire";
+  nativeSections?: SharedArrayBuffer;
+};
+
 const port = parentPort!;
 let task: Catalog.CatalogInspectionTask;
 let sqliteCopies = 0;
@@ -64,9 +69,14 @@ const on = port.on.bind(port);
 port.on = (event, listener) => {
   if (event === "message") {
     port.on = on;
-    return on(event, (message: { input: Catalog.CatalogInspectionTask }) => {
+    return on(event, (message: InspectionWorkerMessage) => {
+      const { input } = message;
+      if (!message.nativeSections || !input || input === "retire") {
+        Reflect.apply(listener, port, [message]);
+        return;
+      }
       void (async () => {
-        task = message.input;
+        task = input;
         sqliteCopies = 0;
         plans = [];
         copyHookObserved = undefined;

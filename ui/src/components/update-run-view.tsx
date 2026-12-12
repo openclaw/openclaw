@@ -1,4 +1,4 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
@@ -23,8 +23,12 @@ const STEP_LABELS: Record<string, string> = {
   "git fetch target tag": "fetch",
   "global update": "update",
   "global update (omit optional)": "update",
+  fetch: "fetch",
+  worktree: "checkout",
+  pack: "download",
   install: "install",
   build: "build",
+  "build:iroh": "buildIroh",
   "ui:build": "buildUi",
   doctor: "doctor",
 };
@@ -34,11 +38,18 @@ function formatUpdateRunStepLabel(step: string): string {
   if (UPDATE_RUN_PHASES.some((phase) => phase === owner)) {
     return t(`updates.run.phase.${owner}`);
   }
-  const key = STEP_LABELS[owner];
+  // Release updates record their preparation work as `prepare:<step>`.
+  const key = STEP_LABELS[owner.replace(/^prepare:/u, "")];
   const label = key
     ? t(`updates.run.stepLabel.${key}`)
     : owner.replace(/[-_:]+/gu, " ").replace(/^./u, (letter) => letter.toUpperCase());
   return step.startsWith("warning:") ? t("updates.run.stepWarning", { step: label }) : label;
+}
+
+function formatSilentStep(startedAtMs: number | undefined, nowMs: number): string {
+  return startedAtMs !== undefined && nowMs >= startedAtMs
+    ? t("updates.run.runningNoOutputFor", { time: formatUpdateRunDuration(nowMs - startedAtMs) })
+    : t("updates.run.runningNoOutput");
 }
 
 const STEP_MARKS = {
@@ -102,10 +113,21 @@ function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number })
 export function UpdateRunView(props: {
   run: UpdateRunRecord | null;
   connected: boolean;
+  /** The run owner's decision that the restart is scheduled but has not begun. */
+  restartScheduled?: boolean;
+  /** The current connection has read this run; retained progress shows no live timing. */
+  live?: boolean;
   serving?: UpdateRunServingIdentity;
-  /** A ticking clock shows elapsed time on running steps. */
-  nowMs?: number;
 }) {
+  const [clock, setClock] = createSignal(Date.now());
+  onSettled(() => {
+    const timer = setInterval(() => props.run?.status === "running" && setClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  // A retained run may have ended unseen; only a run read on this connection keeps time.
+  const live = () => props.connected && props.live === true;
+  const nowMs = () => (live() ? clock() : undefined);
+  const waitingToRestart = () => props.restartScheduled === true;
   let details: HTMLPreElement | undefined;
   let steps: HTMLOListElement | undefined;
   const identity = () => props.run?.runId;
@@ -137,7 +159,12 @@ export function UpdateRunView(props: {
           >
             <header class="update-run-view__heading">
               <h3 role="status" aria-live="polite">
-                <Show when={current().terminal} fallback={current().headline}>
+                <Show
+                  when={current().terminal}
+                  fallback={
+                    waitingToRestart() ? t("updates.run.restartScheduled") : current().headline
+                  }
+                >
                   <ReportHeadline headline={current().headline} />
                 </Show>
               </h3>
@@ -151,7 +178,17 @@ export function UpdateRunView(props: {
             <Show when={current().phases.length}>
               <ol class="update-run-view__phases" aria-label={t("updates.run.phases")}>
                 <For each={current().phases} keyed={false}>
-                  {(phase) => <RunStep step={phase()} label={phase().label} nowMs={props.nowMs} />}
+                  {(phase) => (
+                    <RunStep
+                      step={phase()}
+                      label={
+                        phase().step === "restarting" && waitingToRestart()
+                          ? t("updates.run.waitingToRestart")
+                          : phase().label
+                      }
+                      nowMs={nowMs()}
+                    />
+                  )}
                 </For>
               </ol>
             </Show>
@@ -169,7 +206,7 @@ export function UpdateRunView(props: {
                   onScroll={stepsFollow.handleScroll}
                 >
                   <For each={current().steps} keyed={false}>
-                    {(step) => <RunStep step={step()} nowMs={props.nowMs} />}
+                    {(step) => <RunStep step={step()} nowMs={nowMs()} />}
                   </For>
                 </ol>
               </details>
@@ -193,11 +230,11 @@ export function UpdateRunView(props: {
                 onScroll={logFollow.handleScroll}
               >
                 {current().details ||
-                  t(
-                    current().detailStep === "updater-runtime-retention"
-                      ? "updates.run.prepareUpdaterDetails"
-                      : "updates.run.noDetails",
-                  )}
+                  (current().detailStep === "updater-runtime-retention"
+                    ? t("updates.run.prepareUpdaterDetails")
+                    : current().detailRunning && live()
+                      ? formatSilentStep(current().detailRunning?.startedAtMs, clock())
+                      : t("updates.run.noDetails"))}
               </pre>
             </details>
             <Show when={current().oracles.length}>

@@ -12,7 +12,7 @@ import { DialogHeader } from "../../../components/solid/dialog-header.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
-import type { ChatGoalActionHandler, ChatGoalRecovery } from "../../../lib/chat/chat-types.ts";
+import type { ChatGoalActionHandler } from "../../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 
@@ -38,7 +38,7 @@ type ChatGoalProps = {
   expanded: boolean;
   canAct: boolean;
   resumeBusy?: boolean;
-  resumeRecovery?: ChatGoalRecovery;
+  resuming?: boolean;
   connected?: boolean;
   onGoalAction?: ChatGoalActionHandler;
   onGoalEdit?: (goal: SessionGoal) => void;
@@ -55,19 +55,13 @@ const goalActionIcons = {
 
 type GoalPresentationProps = Pick<
   ChatGoalProps,
-  | "sessionId"
-  | "canAct"
-  | "resumeBusy"
-  | "resumeRecovery"
-  | "connected"
-  | "onGoalAction"
-  | "onGoalEdit"
+  "sessionId" | "canAct" | "resumeBusy" | "resuming" | "connected" | "onGoalAction" | "onGoalEdit"
 > & { goal: SessionGoal };
 
 /** Shared eligibility and callbacks; the parent supplies native write availability. */
 export function ChatGoalActions(props: GoalPresentationProps) {
   const visibleAction = (action: (typeof goalActions)[number]) =>
-    !props.resumeRecovery &&
+    !props.resuming &&
     props.canAct &&
     Boolean(props.onGoalAction) &&
     (action === "edit"
@@ -88,17 +82,6 @@ export function ChatGoalActions(props: GoalPresentationProps) {
   });
   const actionButtons = (
     <span class="agent-chat__goal-command-actions">
-      <Show when={props.resumeRecovery && !props.resumeRecovery.pending}>
-        <button
-          class="agent-chat__goal-action agent-chat__goal-resume"
-          type="button"
-          disabled={!props.connected}
-          onClick={() => void props.resumeRecovery?.onCheck()}
-        >
-          <Icon name="playRounded" />
-          <span class="agent-chat__goal-action-label">{t("chat.goals.retryResume")}</span>
-        </button>
-      </Show>
       <For each={goalActions}>
         {(action) => (
           <>
@@ -220,7 +203,7 @@ function BlockedGoalResumeDialog(props: {
 
 export function ChatGoalBody(props: {
   goal: SessionGoal;
-  resumeRecovery?: ChatGoalRecovery;
+  resuming?: boolean;
   objectiveRef?: (element: HTMLDivElement) => void;
 }) {
   return (
@@ -230,7 +213,7 @@ export function ChatGoalBody(props: {
         ref={props.objectiveRef}
         textContent={props.goal.objective}
       />
-      {props.goal.lastStatusNote && !props.resumeRecovery ? (
+      {props.goal.lastStatusNote && !props.resuming ? (
         <div class="agent-chat__goal-detail-note">{props.goal.lastStatusNote}</div>
       ) : null}
     </>
@@ -260,29 +243,25 @@ export function ChatGoalMetrics(props: { goal: SessionGoal; live?: boolean }) {
 function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
   const canResume = () => props.goal.status !== "active";
   const pauseReason = () =>
-    canResume() && !props.expanded && !props.resumeRecovery ? props.goal.lastStatusNote : undefined;
+    canResume() && !props.expanded && !props.resuming ? props.goal.lastStatusNote : undefined;
   const statusLabel = () =>
-    props.resumeRecovery
-      ? t(props.resumeRecovery.pending ? "chat.goals.resuming" : "chat.goals.resumeUnconfirmed")
-      : formatGoalStatusLabel(props.goal.status);
+    props.resuming ? t("chat.goals.resuming") : formatGoalStatusLabel(props.goal.status);
   return (
     <div
       class={[
         "agent-chat__goal",
-        `agent-chat__goal--${props.resumeRecovery ? "resuming" : props.goal.status}`,
+        `agent-chat__goal--${props.resuming ? "resuming" : props.goal.status}`,
       ]}
       data-expanded={String(props.expanded)}
       role="group"
       aria-label={
-        props.resumeRecovery
-          ? `${statusLabel()}: ${props.goal.objective}`
-          : formatGoalDetail(props.goal)
+        props.resuming ? `${statusLabel()}: ${props.goal.objective}` : formatGoalDetail(props.goal)
       }
-      aria-busy={props.resumeRecovery?.pending ? "true" : "false"}
+      aria-busy={props.resuming ? "true" : "false"}
     >
       <div class="agent-chat__goal-row">
         <span class="agent-chat__goal-icon" aria-hidden="true">
-          {props.resumeRecovery?.pending ? (
+          {props.resuming ? (
             <span class="session-run-spinner" />
           ) : props.goal.status === "active" ? (
             <Icon name="target" />
@@ -309,7 +288,7 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
             sessionId={props.sessionId}
             canAct={props.canAct}
             resumeBusy={props.resumeBusy}
-            resumeRecovery={props.resumeRecovery}
+            resuming={props.resuming}
             connected={props.connected}
             onGoalAction={props.onGoalAction}
             onGoalEdit={props.onGoalEdit}
@@ -334,7 +313,7 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
         <div class="agent-chat__goal-detail-content">
           <ChatGoalBody
             goal={props.goal}
-            resumeRecovery={props.resumeRecovery}
+            resuming={props.resuming}
             objectiveRef={useScrollState(false, true, { revision: () => props.goal.objective })}
           />
           <ChatGoalMetrics goal={props.goal} />
@@ -353,58 +332,12 @@ export function ChatGoal(props: ChatGoalProps) {
         expanded={props.expanded}
         canAct={props.canAct}
         resumeBusy={props.resumeBusy}
-        resumeRecovery={props.resumeRecovery}
+        resuming={props.resuming}
         connected={props.connected}
         onGoalAction={props.onGoalAction}
         onGoalEdit={props.onGoalEdit}
         onExpandedChange={props.onExpandedChange}
       />
     </Show>
-  );
-}
-
-export function ChatGoalRecoveryNotice(props: { recovery: ChatGoalRecovery; connected: boolean }) {
-  return (
-    <div class="chat-composer-neighbor-card chat-composer-neighbor-card--warn" role="status">
-      <span class="chat-composer-neighbor-card__icon" aria-hidden="true">
-        <Icon name="alertTriangle" />
-      </span>
-      <div class="chat-composer-neighbor-card__copy">
-        <ChatGoalRecoveryMessage recovery={props.recovery} />
-      </div>
-      <ChatGoalRecoveryAction recovery={props.recovery} connected={props.connected} />
-    </div>
-  );
-}
-
-export function ChatGoalRecoveryMessage(props: { recovery: ChatGoalRecovery }) {
-  return (
-    <>
-      <strong>
-        {t(props.recovery.pending ? "chat.goals.checking" : "chat.goals.recoveryTitle")}
-      </strong>
-      <span>
-        {t(
-          props.recovery.retired === "expired"
-            ? "chat.goals.recoveryExpired"
-            : props.recovery.retired === "invalid"
-              ? "chat.goals.recoveryInvalid"
-              : "chat.goals.recoveryHint",
-        )}
-      </span>
-    </>
-  );
-}
-
-export function ChatGoalRecoveryAction(props: { recovery: ChatGoalRecovery; connected: boolean }) {
-  return (
-    <button
-      class="btn btn--sm"
-      type="button"
-      disabled={!props.connected || props.recovery.pending}
-      onClick={() => void props.recovery.onCheck()}
-    >
-      {t(props.recovery.retired ? "chat.goals.refreshCurrent" : "chat.goals.checkOutcome")}
-    </button>
   );
 }
