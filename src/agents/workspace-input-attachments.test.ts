@@ -173,6 +173,9 @@ describe.runIf(process.platform === "linux")("workspace attachments over remote 
       "[media unavailable: large.zip is larger than the 50 MB limit for files copied to a remote workspace; raise agents.defaults.mediaMaxMb to copy it]",
     ]);
     await expect(fs.stat(f.destination(large))).rejects.toThrow();
+    await expect(
+      f.prepare({ ...turn([{ path: large }]), requirePreparation: true }, () => {}),
+    ).rejects.toThrow("file exceeds limit");
   });
 
   it("hydrates a managed video for a sandboxed remote turn without rewriting its recorded reference", async () => {

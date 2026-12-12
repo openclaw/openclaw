@@ -76,7 +76,10 @@ export async function prepareWorkspaceAttachments(
     try {
       data = await readLocalMediaFile(source, [getMediaDir()], { maxBytes });
     } catch (error) {
-      if (!(error instanceof FsSafeError && error.code === "too-large")) {
+      if (
+        turn.requirePreparation ||
+        !(error instanceof FsSafeError && error.code === "too-large")
+      ) {
         throw error;
       }
       paths.set(source, "");
