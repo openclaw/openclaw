@@ -52,8 +52,9 @@ import {
   uninstallLaunchAgent,
 } from "./launchd.js";
 
-const ENV_FILE = "/Users/test/.openclaw/service-env/ai.openclaw.gateway.env";
-const WRAPPER = "/Users/test/.openclaw/service-env/ai.openclaw.gateway-env-wrapper.sh";
+const STARTUP_DIR = "/Users/test/Library/Application Support/OpenClaw/service-env";
+const ENV_FILE = `${STARTUP_DIR}/ai.openclaw.gateway.env`;
+const WRAPPER = `${STARTUP_DIR}/ai.openclaw.gateway-env-wrapper.sh`;
 const PLIST = resolveLaunchAgentPlistPath(ENV);
 const PREVIOUS_ARGS = ["/previous/node", "/previous/openclaw.mjs", "gateway"];
 const WRAPPED_ARGS = [
@@ -517,7 +518,7 @@ describe("launchd install", () => {
     expect(envFile).not.toContain("UNUSED");
     expect(state.fileModes.get(ENV_FILE)).toBe(0o600);
     expect(state.fileModes.get(WRAPPER)).toBe(0o700);
-    expect(state.dirModes.get("/Users/test/.openclaw/service-env")).toBe(0o700);
+    expect(state.dirModes.get(STARTUP_DIR)).toBe(0o700);
 
     const command = await readLaunchAgentProgramArguments(ENV);
     expect(command).toMatchObject({
@@ -557,13 +558,17 @@ describe("launchd install", () => {
       };
       const serviceEnv = mangled ? { ...callerEnv, OPENCLAW_STATE_DIR: stateDir } : callerEnv;
       await installLaunchAgent(defaultLaunchAgentFixture(serviceEnv, { environment }));
-      const artifactDir = mangled ? `${stateDir}/service-env` : "/Users/test/.openclaw/service-env";
+      const artifactDir = mangled ? `${stateDir}/service-env` : STARTUP_DIR;
       const envFilePath = `${artifactDir}/ai.openclaw.gateway.env`;
       const wrapperPath = `${artifactDir}/ai.openclaw.gateway-env-wrapper.sh`;
+      state.files.set(envFilePath, expectDefined(state.files.get(ENV_FILE), "published env"));
+      state.files.set(wrapperPath, expectDefined(state.files.get(WRAPPER), "published wrapper"));
       const mangle = (name: string) => `${artifactDir}/[${name}](http:/${name})`;
       const badEnvFile = mangle("ai.openclaw.gateway.env");
       const badWrapper = mangle("ai.openclaw.gateway-env-wrapper.sh");
-      const original = state.files.get(PLIST) ?? "";
+      const original = (state.files.get(PLIST) ?? "")
+        .replace(WRAPPER, wrapperPath)
+        .replace(ENV_FILE, envFilePath);
       const broken = mangled
         ? original.replace(wrapperPath, badWrapper).replace(envFilePath, badEnvFile)
         : original.replace(`<string>${LAUNCH_AGENT_ENV_WRAPPER_SHELL}</string>\n      `, "");

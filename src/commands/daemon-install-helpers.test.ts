@@ -928,8 +928,22 @@ describe("buildGatewayInstallPlan — dotenv merge", () => {
       environment: plan.environment,
       environmentValueSources: plan.environmentValueSources,
     });
-    const envFilePath = path.join(stateDir, "service-env", `${label}.env`);
-    const wrapperPath = path.join(stateDir, "service-env", `${label}-env-wrapper.sh`);
+    const envFilePath = path.join(
+      home,
+      "Library",
+      "Application Support",
+      "OpenClaw",
+      "service-env",
+      `${label}.env`,
+    );
+    const wrapperPath = path.join(
+      home,
+      "Library",
+      "Application Support",
+      "OpenClaw",
+      "service-env",
+      `${label}-env-wrapper.sh`,
+    );
     const plistPath = path.join(home, "Library", "LaunchAgents", `${label}.plist`);
     const [envFile, plist, envStat, wrapperStat, plistStat] = await Promise.all([
       fs.promises.readFile(envFilePath, "utf8"),

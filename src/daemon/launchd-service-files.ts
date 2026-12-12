@@ -29,7 +29,7 @@ import {
 } from "./launchd-plist.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
-import { resolveDaemonHomeDir } from "./paths.js";
+import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
 import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { hasEnvironmentFileSource, hasInlineEnvironmentSource } from "./service-managed-env.js";
@@ -109,9 +109,48 @@ export function resolveLaunchAgentEnvWrapperPath(env: GatewayServiceEnv, label: 
   return path.join(resolveLaunchAgentEnvDir(env), `${label}-env-wrapper.sh`);
 }
 
+// Only exact generated pairs are eligible for repair. A similarly named custom
+// launcher must not be interpreted as a generated wrapper.
+function resolveInstalledStartupPair(
+  env: GatewayServiceEnv,
+  label: string,
+  plist: Record<string, unknown> | undefined,
+) {
+  if (plist?.Label !== label) {
+    return undefined;
+  }
+  const { args } = readLaunchAgentCommandFields(plist);
+  const index = args[0] === LAUNCH_AGENT_ENV_WRAPPER_SHELL ? 1 : 0;
+  if (plist.Program !== undefined && plist.Program !== args[0]) {
+    return undefined;
+  }
+  const legacyDir = path.join(resolveGatewayStateDir(env), LAUNCH_AGENT_ENV_DIR_NAME);
+  for (const dir of [resolveLaunchAgentEnvDir(env), legacyDir]) {
+    const wrapper = path.join(dir, `${label}-env-wrapper.sh`);
+    const file = path.join(dir, `${label}.env`);
+    if (args[index] === wrapper && args[index + 1] === file) {
+      return { wrapper, file };
+    }
+  }
+  return undefined;
+}
+
+async function readInstalledStartupPair(env: GatewayServiceEnv, label: string, plistPath: string) {
+  const saved = await readExistingLaunchAgentPlist(plistPath);
+  return saved
+    ? resolveInstalledStartupPair(env, label, await decodeLaunchdPlistMetadata(saved.contents))
+    : undefined;
+}
+
 /** Doctor owns quote-shape recovery; runtime reads must preserve literal quotes. */
 export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv) {
-  const filePath = resolveLaunchAgentEnvFilePath(env, resolveLaunchAgentLabel(env));
+  const label = resolveLaunchAgentLabel(env);
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  const pair = await readInstalledStartupPair(env, label, plistPath);
+  if (!pair) {
+    return null;
+  }
+  const filePath = pair.file;
   const original = await fs.readFile(filePath, "utf8").catch((error: unknown) => {
     return ignoreMissingPath(error) ?? null;
   });
@@ -140,7 +179,10 @@ export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv
     // Caller holds this service's operation lock across inspection and consent.
     repair: async (assertCurrent: () => void) => {
       const verify = async () => {
-        if ((await fs.readFile(filePath, "utf8")) !== original) {
+        if (
+          (await readInstalledStartupPair(env, label, plistPath))?.file !== filePath ||
+          (await fs.readFile(filePath, "utf8")) !== original
+        ) {
           throw new Error("Service env file changed after inspection; rerun doctor.");
         }
         assertCurrent();
@@ -258,6 +300,14 @@ async function prepareLaunchAgentPlist(
       mode: LAUNCH_AGENT_ENV_FILE_MODE,
       definitionTransaction: params.definitionTransaction,
     });
+    const installedPair = await readInstalledStartupPair(
+      params.env,
+      params.label,
+      params.plistPath,
+    );
+    if (installedPair && installedPair.wrapper !== wrapperPath) {
+      await warnAboutLaunchAgentWrapperOverwrite(installedPair.wrapper, params.stdout, params.warn);
+    }
     await warnAboutLaunchAgentWrapperOverwrite(wrapperPath, params.stdout, params.warn);
     await publishServiceFile({
       filePath: wrapperPath,
@@ -344,12 +394,16 @@ type LaunchAgentFileState = NonNullable<Awaited<ReturnType<typeof readServiceFil
 type LaunchAgentFilePublication = Awaited<ReturnType<typeof captureLaunchAgentInstallFiles>>;
 
 /** Captured file identities bound rollback to this install's actual publications. */
-export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
+export async function captureLaunchAgentInstallFiles(
+  env: GatewayServiceEnv,
+  additionalPaths: readonly string[] = [],
+) {
   const label = resolveLaunchAgentLabel(env);
   const paths = [
     resolveLaunchAgentPlistPath(env),
     resolveLaunchAgentEnvFilePath(env, label),
     resolveLaunchAgentEnvWrapperPath(env, label),
+    ...additionalPaths,
   ];
   const originals = new Map<
     string,
@@ -581,8 +635,7 @@ export async function stageLaunchAgentBunRuntime({
 }) {
   const label = resolveLaunchAgentLabel(env);
   const plistPath = resolveLaunchAgentPlistPath(env);
-  const publication = await captureLaunchAgentInstallFiles(env);
-  const saved = publication.originals.get(plistPath)?.snapshot;
+  const saved = await readExistingLaunchAgentPlist(plistPath);
   if (!saved) {
     throw new Error("No saved Gateway LaunchAgent was found.");
   }
@@ -590,10 +643,17 @@ export async function stageLaunchAgentBunRuntime({
   if (plist?.Label !== label || plist.Program !== undefined) {
     return false;
   }
-  const wrapper = resolveLaunchAgentEnvWrapperPath(env, label);
+  const pair = resolveInstalledStartupPair(env, label, plist);
+  const publication = await captureLaunchAgentInstallFiles(
+    env,
+    pair ? [pair.wrapper, pair.file] : [],
+  );
+  if (!isDeepStrictEqual(publication.originals.get(plistPath)?.snapshot, saved)) {
+    throw new Error("LaunchAgent definition changed during Bun staging.");
+  }
   const command = await resolveLaunchAgentProgramArguments(plist, plistPath, {
-    expectedEnvironmentWrapperPath: wrapper,
-    expectedEnvironmentFilePath: resolveLaunchAgentEnvFilePath(env, label),
+    expectedEnvironmentWrapperPath: pair?.wrapper,
+    expectedEnvironmentFilePath: pair?.file,
     requireEffective: true,
   });
   const argv = command.programArguments;
@@ -632,7 +692,8 @@ export async function stageLaunchAgentBunRuntime({
     !isDeepStrictEqual(flags, heap) ||
     (prefix.length &&
       !isGeneratedLaunchAgentEnvironmentWrapper(
-        publication.originals.get(wrapper)?.snapshot?.contents.toString("utf8") ?? "",
+        (pair && publication.originals.get(pair.wrapper)?.snapshot?.contents.toString("utf8")) ??
+          "",
       )) ||
     command.environment?.OPENCLAW_WRAPPER ||
     !isGatewayServiceEnv(command.environment ?? {})
@@ -694,13 +755,13 @@ export async function stageLaunchAgentBunRuntime({
   );
   await withGatewayServiceInstallationRecovery(
     async () => {
-      if (sqliteLibrary && hasEnvironmentFileSource(librarySource)) {
+      if (sqliteLibrary && pair && hasEnvironmentFileSource(librarySource)) {
         const fileEntries = Object.entries({
           ...command.environment,
           OPENCLAW_SQLITE_LIBRARY: sqliteLibrary,
         }).filter(([key]) => hasEnvironmentFileSource(sources?.[key]));
         await publishServiceFile({
-          filePath: resolveLaunchAgentEnvFilePath(env, label),
+          filePath: pair.file,
           contents: buildLaunchAgentEnvironmentFile(fileEntries),
           mode: LAUNCH_AGENT_ENV_FILE_MODE,
           definitionTransaction: publication.hooks,

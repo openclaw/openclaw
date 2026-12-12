@@ -64,6 +64,19 @@ import {
   noteStartupOptimizationHints,
 } from "./doctor-platform-notes.js";
 
+function seedInstalledLegacyPair(home: string, label: string, file: string) {
+  const dir = path.join(home, "Library", "LaunchAgents");
+  fs.mkdirSync(dir, { recursive: true });
+  const wrapper = path.join(path.dirname(file), `${label}-env-wrapper.sh`);
+  fs.writeFileSync(
+    path.join(dir, `${label}.plist`),
+    `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+    <key>Label</key><string>${label}</string><key>ProgramArguments</key>
+    <array><string>/bin/sh</string><string>${wrapper}</string><string>${file}</string><string>/usr/bin/node</string></array>
+    </dict></plist>`,
+  );
+}
+
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -88,6 +101,7 @@ it.each(["gateway", "node"])(
     const label = kind === "node" ? "ai.openclaw.node.quoteproof" : "ai.openclaw.quoteproof";
     const directory = path.join(home, ".openclaw-quoteproof", "service-env");
     const file = path.join(directory, `${label}.env`);
+    seedInstalledLegacyPair(home, label, file);
     fs.mkdirSync(directory, { recursive: true });
     const before = `${LAUNCH_AGENT_ENV_FILE_HEADER}\nexport AWS_REGION='"us-east-1"'\nexport API_KEY='"synthetic-private-key"'\nexport UNRELATED='has "inner" quotes'\nexport MULTILINE='prefix\nexport INSIDE='\\''"keep"'\\''\nsuffix'\n`;
     fs.writeFileSync(file, before, { mode: 0o600 });
@@ -159,6 +173,7 @@ it.each([
 ])("reports ambiguous quote shapes without auto-approving them: %j", async (options) => {
   const home = tempDirs.make("doctor-env-quotes-");
   const file = path.join(home, ".openclaw", "service-env", "ai.openclaw.gateway.env");
+  seedInstalledLegacyPair(home, "ai.openclaw.gateway", file);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const before = `${LAUNCH_AGENT_ENV_FILE_HEADER}\nexport API_KEY='"synthetic-private-key"'\n`;
   fs.writeFileSync(file, before, { mode: 0o600 });
@@ -177,6 +192,7 @@ it("does not overwrite service env changed while the operator considers the repa
   const home = tempDirs.make("doctor-env-quotes-");
   const directory = path.join(home, ".openclaw", "service-env");
   const file = path.join(directory, "ai.openclaw.gateway.env");
+  seedInstalledLegacyPair(home, "ai.openclaw.gateway", file);
   fs.mkdirSync(directory, { recursive: true });
   fs.writeFileSync(file, `${LAUNCH_AGENT_ENV_FILE_HEADER}\nexport AWS_REGION='"us-east-1"'\n`);
   const replacement = `${LAUNCH_AGENT_ENV_FILE_HEADER}\nexport AWS_REGION='eu-west-1'\n`;
@@ -199,7 +215,13 @@ beforeEach(() => {
   vi.stubEnv("HOME", "/tmp/openclaw-doctor-host");
   vi.stubEnv("OPENCLAW_STATE_DIR", "/tmp/openclaw-doctor-host-state");
   vi.spyOn(fs, "existsSync").mockReturnValue(false);
-  mocks.runExec.mockResolvedValue({ stdout: "", stderr: "" });
+  mocks.runExec.mockImplementation(async (file, args, options) => ({
+    stdout:
+      file === "/usr/bin/plutil"
+        ? execFileSync(file, args, { input: options.input, encoding: "utf8" })
+        : "",
+    stderr: "",
+  }));
   mocks.readCommand.mockResolvedValue(null);
   mocks.execLaunchctl.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
 });
