@@ -225,7 +225,7 @@ it("accepts a second assessment when the model echoes the previous digest", asyn
   const firstAssessment = {
     headline: "Checking the fix",
     assessment: "Tests are passing.",
-    health: "on-track",
+    health: "on-track" as const,
   };
   const completeModel = vi.fn(async ({ prompt }: { prompt: string }) => {
     const { previousDigest } = JSON.parse(prompt) as {
