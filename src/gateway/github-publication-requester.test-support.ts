@@ -535,6 +535,7 @@ async function prepareVisitorPublicationFixture(f: {
     openPluginPanel: unexpected,
     readSessionFacts: unexpected,
     withSessionFacts: unexpected,
+    notifyPage: unexpected,
     appendAgentMessage: unexpected,
     subscribeSessionChanges: unexpected,
     request: async () => unexpected(),
