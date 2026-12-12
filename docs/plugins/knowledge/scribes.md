@@ -517,8 +517,9 @@ See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
 
 Choose **Stop** on the **Learn from Memory** card to cancel an active import,
 even if the session history can’t load. If the assistant takes too long to
-reply, **Stop** appears in the **Waiting for a reply** notice. Once the card
-shows **Stopped**, choose **Start again…** and select the same sources to retry.
+reply, **Stop** appears in the **Waiting for a reply** notice. If the import
+already reported a result, the card keeps that result. Otherwise, it shows
+**Stopped**. Choose **Start again…** and select the same sources to retry.
 If you queued a question in the session, stopping the import leaves the question
 alone. When the answer arrives, the card shows **Available** and you can still
 choose **Start again…**.

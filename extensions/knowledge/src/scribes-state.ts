@@ -33,6 +33,7 @@ type ScribeSession = {
   sessionId?: string;
   activeRunIds?: string[];
   lastRunId?: string;
+  startedAt?: number;
   displayName?: string;
   agentId?: string;
   archived?: boolean;
@@ -230,7 +231,7 @@ type ScribeHistory = {
 function memoryImportState(
   session: ScribeSession,
   history: ScribeHistory | undefined,
-  current: ScribeResult | undefined,
+  hasCurrentResult: boolean,
 ): Pick<ScribeSnapshot, "status" | "importRunId"> | undefined {
   const key = setupIdempotencyKey("memory", session.key, "");
   const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
@@ -254,15 +255,13 @@ function memoryImportState(
   if (runs?.length) {
     return { status: "importing" };
   }
+  if (hasCurrentResult) {
+    return undefined;
+  }
   if (session.status === "killed" && session.lastRunId?.startsWith(key)) {
     return { status: "stopped" };
   }
-  if (
-    !current &&
-    session.status === "done" &&
-    session.lastRunId &&
-    !session.lastRunId.startsWith(key)
-  ) {
+  if (session.status === "done" && session.lastRunId && !session.lastRunId.startsWith(key)) {
     return { status: "available" };
   }
   return undefined;
@@ -517,10 +516,19 @@ export async function loadScribes(
           current = run.result;
         }
       }
-      const memory =
-        scribe.id === "memory" && session && !session.archived && !job
-          ? memoryImportState(session, chat, current)
-          : undefined;
+      let memory;
+      if (scribe.id === "memory" && session && !session.archived && !job) {
+        const at = messageTime(messages[resultIndex]);
+        const fromThisTurn =
+          at !== undefined && session.startedAt !== undefined
+            ? at >= session.startedAt
+            : sentIndex >= 0;
+        memory = memoryImportState(
+          session,
+          chat,
+          Boolean(current) && (session.status !== "killed" || fromThisTurn),
+        );
+      }
       const snapshot: ScribeSnapshot = {
         scribe,
         ...(memory ?? {
