@@ -40,6 +40,14 @@ Dreaming preserves existing workspace directory permissions without attempting
 to change their modes. Missing output directories are created with mode `0700`;
 existing output files retain their permissions.
 
+Malformed UTF-8 daily notes are skipped without changing their bytes. Healthy
+notes still reach the remaining phases and durable promotion. The sweep reports
+the affected paths and UTF-8 repair guidance in its warnings, phase reports, and
+error reply. If today's inline report destination is malformed, that phase writes
+a separate report under `memory/dreaming/` instead. Preserve the original and
+convert a copy to UTF-8; the corrected note is retried on the next sweep. This
+does not allow rewriting malformed `MEMORY.md` or `DREAMS.md`.
+
 The built-in SQLite store reads only the selected workspace's state for lookups
 and cleanup. Corrupt JSON in another workspace does not block these operations;
 corrupt JSON in a live record in the selected workspace still reports a storage error.

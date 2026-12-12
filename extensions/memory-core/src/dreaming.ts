@@ -69,7 +69,9 @@ async function runShortTermDreamingPromotion(params: {
   subagent?: OpenClawPluginApi["runtime"]["subagent"];
   narrativeTimeoutMs: number;
   consolidationTimeoutMs?: number;
-}): Promise<{ handled: true; reason: string } | undefined> {
+}): Promise<
+  { handled: true; reason: string; reply?: { isError: true; text: string } } | undefined
+> {
   const recencyHalfLifeDays = params.config.recencyHalfLifeDays;
   const fallbackWorkspaceDir = normalizeOptionalString(params.workspaceDir);
   // Each completion uses its workspace owner's model and credentials. The triggering
@@ -118,6 +120,7 @@ async function runShortTermDreamingPromotion(params: {
   let failedWorkspaces = 0;
   let degradedNarratives = 0;
   let pendingNarratives = 0;
+  const skippedFileErrors = new Set<string>();
   const pluginConfig = params.cfg ? resolveMemoryDreamingPluginConfig(params.cfg) : undefined;
   const [
     { writeDeepDreamingReport },
@@ -160,9 +163,15 @@ async function runShortTermDreamingPromotion(params: {
     }
 
     const { narratives, failed } = phaseResult;
-    if (failed) {
-      failedWorkspaces += 1;
-    } else {
+    const workspaceErrors = new Set(phaseResult.errors);
+    let workspaceFailed = failed;
+    const recordInvalidUtf8 = (error: string) => {
+      if (!workspaceErrors.has(error)) {
+        workspaceErrors.add(error);
+        params.logger.warn(`memory-core: dreaming skipped a memory file: ${error}`);
+      }
+    };
+    if (!failed) {
       try {
         const reportLines: string[] = [];
         const repair = await repairShortTermPromotionArtifacts({ workspaceDir });
@@ -205,6 +214,7 @@ async function runShortTermDreamingPromotion(params: {
           workspaceFileMode,
           candidates,
           limit: params.config.limit,
+          onInvalidUtf8: recordInvalidUtf8,
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
           minUniqueQueries: params.config.minUniqueQueries,
@@ -274,7 +284,18 @@ async function runShortTermDreamingPromotion(params: {
         const hasReportableRejections = applied.rejectedCandidates.some(
           ({ category }) => category !== "memory budget",
         );
-        const deepHasContent = repair.changed || applied.applied > 0 || hasReportableRejections;
+        if (workspaceErrors.size > 0) {
+          reportLines.push(
+            "",
+            "### Skipped memory files",
+            ...[...workspaceErrors].map((error) => `- ${error}`),
+          );
+        }
+        const deepHasContent =
+          repair.changed ||
+          applied.applied > 0 ||
+          hasReportableRejections ||
+          workspaceErrors.size > 0;
         await writeDeepDreamingReport({
           workspaceDir,
           workspaceFileMode,
@@ -285,7 +306,7 @@ async function runShortTermDreamingPromotion(params: {
           storage: params.config.storage ?? { mode: "separate", separateReports: false },
         });
       } catch (err) {
-        failedWorkspaces += 1;
+        workspaceFailed = true;
         const error = formatErrorMessage(err);
         params.logger.error(
           `memory-core: dreaming promotion failed for workspace ${workspaceDir}: ${error}`,
@@ -299,6 +320,23 @@ async function runShortTermDreamingPromotion(params: {
           logger: params.logger,
         });
       }
+    }
+    if (workspaceErrors.size > 0) {
+      workspaceFailed = true;
+      for (const error of workspaceErrors) {
+        skippedFileErrors.add(error);
+      }
+      await appendFailedDreamingEvent({
+        workspaceDir,
+        phase: "deep",
+        error: [...workspaceErrors].join("\n"),
+        storageMode: params.config.storage?.mode ?? "separate",
+        nowMs: sweepNowMs,
+        logger: params.logger,
+      });
+    }
+    if (workspaceFailed) {
+      failedWorkspaces += 1;
     }
     // The sweep owns diary publication, not the individual phases. Preserve prepared
     // Light/REM material even when promotion/reporting failed, and publish only once.
@@ -353,7 +391,11 @@ async function runShortTermDreamingPromotion(params: {
   // A summary that reads identically whether the sweep worked or failed everywhere is how
   // a broken pipeline stays unnoticed; escalate when no workspace produced anything.
   const summary = `memory-core: dreaming promotion complete (workspaces=${workspaces.length}, candidates=${totalCandidates}, applied=${totalApplied}, failed=${failedWorkspaces}, degraded=${degradedNarratives}, narrativesPending=${pendingNarratives}).`;
-  if (failedWorkspaces === workspaces.length || degradedNarratives > 0) {
+  if (
+    failedWorkspaces === workspaces.length ||
+    skippedFileErrors.size > 0 ||
+    degradedNarratives > 0
+  ) {
     params.logger.warn(summary);
   } else {
     params.logger.info(summary);
@@ -361,8 +403,16 @@ async function runShortTermDreamingPromotion(params: {
 
   return {
     handled: true,
+    ...(skippedFileErrors.size > 0
+      ? {
+          reply: {
+            isError: true,
+            text: `Dreaming skipped unreadable memory files:\n${[...skippedFileErrors].join("\n")}`,
+          },
+        }
+      : {}),
     reason:
-      degradedNarratives > 0
+      skippedFileErrors.size > 0 || degradedNarratives > 0
         ? "memory-core: short-term dreaming degraded"
         : "memory-core: short-term dreaming processed",
   };

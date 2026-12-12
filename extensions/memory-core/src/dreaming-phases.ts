@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -609,6 +609,7 @@ type DailyIngestionCollectionResult = {
   batches: DailyIngestionBatch[];
   nextState: DailyIngestionState;
   changed: boolean;
+  errors: string[];
 };
 
 const DEFAULT_DAILY_INGESTION_LOOKBACK_DAYS = 14;
@@ -646,6 +647,7 @@ async function collectDailyIngestionBatches(params: {
     .toSorted(compareDailyMemoryFilesByNewestDay);
 
   const batches: DailyIngestionBatch[] = [];
+  const errors: string[] = [];
   const currentPaths = new Set(files.map((file) => `memory/${file.fileName}`));
   // A bounded sweep must retain checkpoints for current files it never reaches.
   // Files absent from the current lookback remain pruned from the next state.
@@ -690,6 +692,10 @@ async function collectDailyIngestionBatches(params: {
       if (extractErrorCode(err) === "ENOENT") {
         return "";
       }
+      if (extractErrorCode(err) === "ERR_INVALID_UTF8") {
+        errors.push(formatErrorMessage(err));
+        return "";
+      }
       throw err;
     });
     if (!raw) {
@@ -730,6 +736,7 @@ async function collectDailyIngestionBatches(params: {
 
   return {
     batches,
+    errors,
     nextState: {
       version: 1,
       files: nextFiles,
@@ -976,7 +983,7 @@ export function previewRemDreaming(params: {
 
 export async function ingestDreamingPhaseSignals(
   params: DreamingPhaseRunParams<LightDreamingConfig | RemDreamingConfig>,
-): Promise<void> {
+): Promise<string[]> {
   const { workspaceDir, nowMs } = params;
   const ingestionParams = {
     workspaceDir,
@@ -1001,7 +1008,7 @@ export async function ingestDreamingPhaseSignals(
       });
     }
   };
-  await withMemoryWorkspaceLock(workspaceDir, async () => {
+  const errors = await withMemoryWorkspaceLock(workspaceDir, async () => {
     const state = await readDailyIngestionState(workspaceDir);
     const ingestionDreamingDay = formatMemoryDreamingDay(nowMs, ingestionParams.timezone);
     const collected = await collectDailyIngestionBatches({
@@ -1015,6 +1022,7 @@ export async function ingestDreamingPhaseSignals(
     if (collected.changed) {
       await writeDailyIngestionState(workspaceDir, collected.nextState);
     }
+    return collected.errors;
   });
   await withMemoryWorkspaceLock(workspaceDir, async () => {
     const state = await readSessionIngestionState(workspaceDir);
@@ -1031,6 +1039,7 @@ export async function ingestDreamingPhaseSignals(
       await writeSessionIngestionState(workspaceDir, collected.nextState);
     }
   });
+  return errors;
 }
 
 async function readDreamingPhaseEntries(

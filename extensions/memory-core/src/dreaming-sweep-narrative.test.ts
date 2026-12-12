@@ -26,9 +26,11 @@ import type { DreamingCompletion } from "./dreaming-narrative.js";
 import { registerShortTermPromotionDreaming } from "./dreaming.js";
 import { recordMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
+import { recordShortTermRecalls } from "./short-term-promotion.js";
 import {
   configureMemoryCoreDreamingStateForTests,
   createMemoryCoreTestHarness,
+  dreamingTestState,
   shortTermTestState,
 } from "./test-helpers.js";
 
@@ -75,6 +77,7 @@ async function createSweep(
     timeoutSeconds?: number | null;
     managedBackground?: boolean;
     remLookbackDays?: number;
+    storageMode?: "inline" | "separate";
   } = {},
 ) {
   const workspaceDir = await createTempWorkspace("sweep-narrative-");
@@ -113,7 +116,10 @@ async function createSweep(
             dreaming: {
               enabled: true,
               timezone: "UTC",
-              storage: { mode: "separate", separateReports: true },
+              storage: {
+                mode: options.storageMode ?? "separate",
+                separateReports: options.storageMode !== "inline",
+              },
               phases: {
                 light: {
                   ...execution("anthropic/claude-haiku-4-5"),
@@ -342,6 +348,83 @@ describe("dreaming sweep diary publication", () => {
     expect(dreams).toContain("A memory trace surfaced, but details were unavailable in this run.");
     expect(dreams).not.toContain(FRAGMENT);
     expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1, narrativesPending=0");
+  });
+
+  it("promotes readable notes and warns without rewriting a non-UTF-8 daily note", async () => {
+    const sweep = await createSweep({ promote: true });
+    const file = path.join(sweep.workspaceDir, "memory", "2026-04-04.md");
+    const original = Buffer.from("- Book the café for Thursday.\n", "latin1");
+    await fs.writeFile(file, original);
+
+    await sweep.run();
+
+    expect(await fs.readFile(file)).toEqual(original);
+    expect(await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8")).toContain(
+      FRAGMENT,
+    );
+    const warnings = logText(sweep.logger.warn);
+    expect(warnings).toContain(path.basename(file));
+    expect(warnings).toMatch(/UTF-8/i);
+  });
+
+  it("isolates malformed inline and recalled sources, then retries corrected files", async () => {
+    const sweep = await createSweep({ promote: true, storageMode: "inline" });
+    const today = path.join(sweep.workspaceDir, "memory", `${DAY}.md`);
+    const recalledPath = "memory/2026-04-04.md";
+    const recalledFile = path.join(sweep.workspaceDir, recalledPath);
+    const repaired = "Keep the museum reservation under the project account.";
+    await recordShortTermRecalls({
+      workspaceDir: sweep.workspaceDir,
+      query: "museum reservation",
+      nowMs: NOW_MS,
+      results: [
+        {
+          path: recalledPath,
+          startLine: 1,
+          endLine: 1,
+          score: 0.9,
+          snippet: repaired,
+          source: "memory",
+        },
+      ],
+    });
+    const malformed = Buffer.from([0x93, 0x0a]);
+    await fs.writeFile(today, malformed);
+    await fs.writeFile(recalledFile, malformed);
+    await fs.writeFile(path.join(sweep.workspaceDir, "memory", "2026-04-03.md"), `- ${FRAGMENT}\n`);
+
+    const outcome = await sweep.run("cron");
+    expect(outcome).toMatchObject({
+      handled: true,
+      reason: "memory-core: short-term dreaming degraded",
+      reply: { isError: true, text: expect.stringContaining(recalledPath) },
+    });
+    expect(outcome).toMatchObject({
+      reply: { text: expect.stringContaining("convert a copy to UTF-8") },
+    });
+    for (const file of [today, recalledFile]) {
+      expect(await fs.readFile(file)).toEqual(malformed);
+    }
+    const memoryPath = path.join(sweep.workspaceDir, "MEMORY.md");
+    const memory = await fs.readFile(memoryPath, "utf8");
+    expect(memory).toContain(FRAGMENT);
+    expect(memory).not.toContain(repaired);
+    for (const phase of ["light", "rem"]) {
+      expect(await sweep.readReport(phase)).toContain("Skipped memory files");
+    }
+    expect(await sweep.readDreams()).toContain(recalledPath);
+    expect(logText(sweep.logger.warn)).toContain("failed=1, degraded=0");
+    const ingestion = await dreamingTestState.readDailyIngestionState(sweep.workspaceDir);
+    expect(ingestion.files[recalledPath]?.lastDreamingDayIngested).toBeUndefined();
+
+    await fs.writeFile(today, "# Repaired daily note\n");
+    await fs.writeFile(recalledFile, `${repaired}\n`);
+    expectHandled(await sweep.run("cron"));
+    expect(await fs.readFile(memoryPath, "utf8")).toContain(repaired);
+    expect(
+      (await dreamingTestState.readDailyIngestionState(sweep.workspaceDir)).files[recalledPath]
+        ?.lastDreamingDayIngested,
+    ).toBe(DAY);
   });
 
   it("still publishes the prepared Light/REM entry when the deep report fails", async () => {

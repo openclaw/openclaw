@@ -1,5 +1,5 @@
 import path from "node:path";
-import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   formatMemoryDreamingDay,
   type MemoryDreamingPhaseName,
@@ -77,13 +77,14 @@ type DreamingReportParams = {
   nowMs?: number;
   timezone?: string;
   storage: MemoryDreamingStorageConfig;
+  onInvalidUtf8?: (error: string) => void;
 };
 
 async function writeDreamingReport(
   params: DreamingReportParams & { phase: MemoryDreamingPhaseName },
 ): Promise<{ inlinePath?: string; reportPath?: string }> {
   const nowMs = resolveMemoryCoreNowMs(params.nowMs);
-  const body =
+  let body =
     params.bodyLines.length > 0
       ? params.bodyLines.join("\n")
       : params.phase === "deep"
@@ -91,6 +92,7 @@ async function writeDreamingReport(
         : "- No notable updates.";
   let inlinePath: string | undefined;
   let reportPath: string | undefined;
+  let inlineError: string | undefined;
 
   if (params.phase === "deep") {
     if (params.hasContent) {
@@ -103,11 +105,16 @@ async function writeDreamingReport(
         if (extractErrorCode(err) === "ENOENT") {
           return undefined;
         }
+        if (extractErrorCode(err) === "ERR_INVALID_UTF8" && params.onInvalidUtf8) {
+          inlineError = formatErrorMessage(err);
+          params.onInvalidUtf8(inlineError);
+          return undefined;
+        }
         throw err;
       },
     );
     // An existing empty file still owns its managed block; absence does not.
-    if (params.hasContent || original !== undefined) {
+    if (!inlineError && (params.hasContent || original !== undefined)) {
       inlinePath = candidatePath;
       const updated = replaceManagedMarkdownBlock({
         original: original ?? "",
@@ -124,7 +131,10 @@ async function writeDreamingReport(
     }
   }
 
-  if (params.hasContent && shouldWriteSeparate(params.storage)) {
+  if (inlineError) {
+    body += `\n\n### Skipped memory files\n- ${inlineError}`;
+  }
+  if (inlineError || (params.hasContent && shouldWriteSeparate(params.storage))) {
     reportPath = resolveSeparateReportPath(
       params.workspaceDir,
       params.phase,

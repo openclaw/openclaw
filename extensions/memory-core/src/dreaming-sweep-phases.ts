@@ -27,13 +27,20 @@ import {
 
 export async function runDreamingSweepPhases(
   params: DreamingSweepParams,
-): Promise<{ narratives: PreparedDreamNarrative[]; failed: boolean }> {
+): Promise<{ narratives: PreparedDreamNarrative[]; failed: boolean; errors?: string[] }> {
   // All phases in one sweep share the same observation and report timestamp.
   const sweepNowMs =
     typeof params.nowMs === "number" && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
   const admissionPolicy = resolveAdmissionPolicy(params.pluginConfig);
   const narratives: PreparedDreamNarrative[] = [];
+  const errors = new Set<string>();
   let failed = false;
+  const recordError = (error: string) => {
+    if (!errors.has(error)) {
+      errors.add(error);
+      params.logger.warn(`memory-core: dreaming skipped a memory file: ${error}`);
+    }
+  };
   async function runPhase<TConfig extends LightDreamingConfig | RemDreamingConfig>(
     phase: "light" | "rem",
     config: TConfig,
@@ -46,7 +53,9 @@ export async function runDreamingSweepPhases(
     try {
       const phaseParams = { ...params, config, nowMs: sweepNowMs, admissionPolicy };
       if (!prepare) {
-        await ingestDreamingPhaseSignals(phaseParams);
+        for (const error of await ingestDreamingPhaseSignals(phaseParams)) {
+          recordError(error);
+        }
         return true;
       }
       // Keep source selection and report publication inside the forget boundary;
@@ -59,10 +68,16 @@ export async function runDreamingSweepPhases(
         await writeDailyDreamingPhaseBlock({
           ...publication,
           workspaceFileMode: params.workspaceFileMode,
-          bodyLines: prepared.bodyLines,
-          hasContent: prepared.data !== undefined,
+          bodyLines: [
+            ...prepared.bodyLines,
+            ...(errors.size > 0
+              ? ["", "### Skipped memory files", ...[...errors].map((error) => `- ${error}`)]
+              : []),
+          ],
+          hasContent: prepared.data !== undefined || errors.size > 0,
           timezone: config.timezone,
           storage: config.storage,
+          onInvalidUtf8: recordError,
         });
         operation = "recording phase signals";
         if (prepared.consideredKeys?.length) {
@@ -103,5 +118,5 @@ export async function runDreamingSweepPhases(
   if (lightIngested && (await runPhase("light", light, prepareLightDreaming)) && remIngested) {
     await runPhase("rem", rem, prepareRemDreaming);
   }
-  return { narratives, failed };
+  return { narratives, failed, ...(errors.size > 0 ? { errors: [...errors] } : {}) };
 }
