@@ -215,7 +215,11 @@ async function runColdMutationWorker(
         );
       } else {
         const batch =
-          data.plan.kind === "cold-batch" ? prepareColdBatchCommit(data.plan) : undefined;
+          data.plan.kind === "cold-batch"
+            ? prepareColdBatchCommit(data.plan, () =>
+                assertSqliteReclamationAuthority(commitGate, () => undefined),
+              )
+            : undefined;
         const preparedDetach =
           data.plan.kind === "cold-detach"
             ? (

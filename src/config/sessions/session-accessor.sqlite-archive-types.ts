@@ -181,7 +181,11 @@ export type TranscriptArchivePageResult = {
 };
 
 export type SqliteArchiveOperation =
-  | { operation: "cold-prepare"; input: SessionColdBatchInput & { source: SessionColdSource } }
+  | {
+      operation: "cold-prepare";
+      input: SessionColdBatchInput & { source: SessionColdSource };
+      commitGate: SharedArrayBuffer;
+    }
   | { operation: "materialize"; plans: readonly TranscriptArchiveWorkerPlan[] }
   | { operation: "publish"; plans: readonly TranscriptArchivePublishPlan[] }
   | { operation: "read-page"; plans: readonly TranscriptArchivePagePlan[] }
