@@ -1,4 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { getRuntimeConfig } from "../../config/config.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
@@ -9,6 +11,7 @@ import {
   type SessionTranscriptTargetBinding,
 } from "../../config/sessions/transcript-target-binding.js";
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
+import type { PreparedOutgoingMedia } from "../../gateway/managed-image-attachments.prepare.js";
 import type { AgentRunRequest } from "../../gateway/server-methods/agent-request-types.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
@@ -26,9 +29,12 @@ import type {
   SessionDeliveryCandidateMedia,
   SessionDeliveryRequesterBinding,
 } from "../../infra/session-delivery-queue.records.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { getMediaDir } from "../../media/store-path.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
@@ -141,24 +147,99 @@ export async function retainBlockedMediaCompletion(params: {
     }
   };
   assertCurrent();
-  const result = await appendAssistantMessageToSessionTranscript({
-    agentId: target.agentId,
-    sessionKey: target.sessionKey,
-    storePath: target.storePath,
-    expectedSessionId: target.sessionId,
-    expectedLifecycleRevision: target.lifecycleRevision,
-    idempotencyKey: `media-completion-retained:${handle.runId}`,
-    assertCurrent,
-    text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
-    mediaUrls: Array.from(
-      new Set([
-        ...(params.mediaUrls ?? []),
-        ...mediaUrlsFromGeneratedAttachments(params.attachments),
-      ]),
-    ),
+  const retainedText =
+    "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.";
+  const byUrl = new Map<string, AgentGeneratedAttachment>();
+  for (const a of params.attachments ?? []) {
+    const url = normalizeOptionalString(a.path ?? a.url ?? a.mediaUrl ?? a.filePath);
+    if (url && !byUrl.has(url)) {
+      byUrl.set(url, a);
+    }
+  }
+  const mediaUrls = normalizeUniqueTrimmedStringList([
+    ...(params.mediaUrls ?? []),
+    ...mediaUrlsFromGeneratedAttachments(params.attachments),
+  ]);
+  const stateDir = target.env?.OPENCLAW_STATE_DIR;
+  const [managedMedia, contentRuntime] = mediaUrls.length
+    ? await Promise.all([
+        import("../../gateway/managed-image-attachments.js"),
+        import("../../gateway/server-methods/chat-assistant-content.js"),
+      ])
+    : [undefined, undefined];
+  let preparedBlocks: Record<string, unknown>[] = [];
+  let committed = false;
+  const items: PreparedOutgoingMedia[] = mediaUrls.map((url) => {
+    const { name: filename, mimeType, durationMs, width, height } = byUrl.get(url) ?? {};
+    return { url, filename, mimeType, trustedLocal: true, durationMs, width, height };
   });
-  if (!result.ok) {
-    throw new Error(`Could not retain generated media in the original session: ${result.reason}`);
+  try {
+    const result = await appendAssistantMessageToSessionTranscript({
+      agentId: target.agentId,
+      sessionKey: target.sessionKey,
+      storePath: target.storePath,
+      expectedSessionId: target.sessionId,
+      expectedLifecycleRevision: target.lifecycleRevision,
+      idempotencyKey: `media-completion-retained:${handle.runId}`,
+      assertCurrent,
+      text: retainedText,
+      mediaUrls,
+      prepareDisplayContent:
+        managedMedia && contentRuntime
+          ? async () => {
+              preparedBlocks = await managedMedia.createManagedOutgoingMediaBlocks({
+                sessionKey: target.sessionKey,
+                agentId: target.agentId,
+                items,
+                stateDir,
+                localRoots: [getMediaDir()],
+                continueOnPrepareError: true,
+                onPrepareError: (error) =>
+                  log.warn("Retained generated media staging skipped", {
+                    runId: handle.runId,
+                    error,
+                  }),
+                assertCurrent,
+              });
+              return contentRuntime.hasManagedOutgoingAssistantContent(preparedBlocks)
+                ? [{ type: "text", text: retainedText }, ...preparedBlocks]
+                : undefined;
+            }
+          : undefined,
+      onMessageCommitted:
+        managedMedia && contentRuntime
+          ? (message, acceptCompletion) => {
+              committed = message.appended;
+              const blocks = readAssistantDisplayContent(message.message);
+              if (contentRuntime.hasManagedOutgoingAssistantContent(blocks)) {
+                acceptCompletion(async () => {
+                  const ok = await managedMedia.attachManagedOutgoingMediaToMessage({
+                    messageId: message.messageId,
+                    blocks,
+                    stateDir,
+                  });
+                  if (!ok) {
+                    throw new Error("Retained generated media ownership could not be persisted");
+                  }
+                });
+              }
+            }
+          : undefined,
+    });
+    if (!result.ok) {
+      throw new Error(`Could not retain generated media in the original session: ${result.reason}`);
+    }
+  } catch (error) {
+    committed ||= hasSqliteWorkerOutcomeUnknown(error);
+    throw error;
+  } finally {
+    if (!committed && preparedBlocks.length && managedMedia) {
+      await managedMedia
+        .removeManagedOutgoingMediaBlocks({ blocks: preparedBlocks, messageId: null, stateDir })
+        .catch((error: unknown) =>
+          log.warn("Retained media cleanup pending", { runId: handle.runId, error }),
+        );
+    }
   }
 }
 
