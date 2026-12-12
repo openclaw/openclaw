@@ -1,4 +1,6 @@
+import dns, { type LookupAddress, type LookupOptions } from "node:dns";
 import { readFileSync } from "node:fs";
+import type { LookupFunction } from "node:net";
 import nodePath from "node:path";
 import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { collectErrorGraphCandidates, readErrorName } from "openclaw/plugin-sdk/error-runtime";
@@ -105,6 +107,69 @@ function readOtelEnvFile(params: {
   );
 }
 
+// libuv runs at most two getaddrinfo calls at once by default, for the whole process, and a
+// running one cannot be cancelled. A collector name that hangs in DNS must never hold both, or
+// every other lookup in the Gateway queues behind it. So the exporters share one lookup per
+// collector hostname, callers stop waiting after a short bound, and each outcome is reused briefly.
+const COLLECTOR_LOOKUP_TIMEOUT_MS = 5_000;
+const COLLECTOR_LOOKUP_FAILURE_TTL_MS = 5_000;
+const COLLECTOR_LOOKUP_SUCCESS_TTL_MS = 30_000;
+
+type CollectorLookupOutcome = { error: NodeJS.ErrnoException } | { addresses: LookupAddress[] };
+type CollectorLookup = {
+  inFlight?: Promise<CollectorLookupOutcome>;
+  cached?: { outcome: CollectorLookupOutcome; expiresAt: number };
+};
+
+const collectorLookups = new Map<string, CollectorLookup>();
+
+function lookupCollector(
+  hostname: string,
+  options: LookupOptions,
+): Promise<CollectorLookupOutcome> {
+  const entry = collectorLookups.get(hostname) ?? {};
+  collectorLookups.set(hostname, entry);
+  if (entry.cached && Date.now() < entry.cached.expiresAt) {
+    return Promise.resolve(entry.cached.outcome);
+  }
+  const remember = (outcome: CollectorLookupOutcome) => {
+    const ttlMs =
+      "error" in outcome ? COLLECTOR_LOOKUP_FAILURE_TTL_MS : COLLECTOR_LOOKUP_SUCCESS_TTL_MS;
+    entry.cached = { outcome, expiresAt: Date.now() + ttlMs };
+    return outcome;
+  };
+  // Only collector agents call this, all with net's default options for the same host.
+  const inFlight = (entry.inFlight ??= new Promise<CollectorLookupOutcome>((resolve) => {
+    dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
+      entry.inFlight = undefined;
+      resolve(remember(error ? { error } : { addresses }));
+    });
+  }));
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<CollectorLookupOutcome>((resolve) => {
+    timer = setTimeout(() => {
+      const message = `getaddrinfo EAI_AGAIN ${hostname} (no answer after ${COLLECTOR_LOOKUP_TIMEOUT_MS}ms)`;
+      resolve(
+        remember({ error: Object.assign(new Error(message), { code: "EAI_AGAIN", hostname }) }),
+      );
+    }, COLLECTOR_LOOKUP_TIMEOUT_MS);
+    timer.unref();
+  });
+  return Promise.race([inFlight, timedOut]).finally(() => clearTimeout(timer));
+}
+
+const lookupOtelCollector: LookupFunction = (hostname, options, callback) => {
+  void lookupCollector(hostname, options).then((outcome) => {
+    if ("error" in outcome) {
+      callback(outcome.error, "");
+    } else if (options.all) {
+      callback(null, outcome.addresses);
+    } else {
+      callback(null, outcome.addresses[0]?.address ?? "", outcome.addresses[0]?.family);
+    }
+  });
+};
+
 export function resolveOtelHttpAgentOptions(params: {
   url: string | undefined;
   signalIdentifier: OtelSignalIdentifier;
@@ -150,7 +215,8 @@ export function resolveOtelHttpAgentOptions(params: {
   } catch {
     throw new Error("Configured telemetry proxy is invalid or unsupported; refusing direct export");
   }
-  return (ca || cert || key) && new URL(url).protocol === "https:" ? agentOptions : undefined;
+  // The exporter builds its own http(s).Agent from these options and drops TLS material for http:.
+  return { ...agentOptions, lookup: lookupOtelCollector };
 }
 
 export function formatError(err: unknown): string {
