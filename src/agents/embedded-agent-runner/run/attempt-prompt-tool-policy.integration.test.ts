@@ -32,7 +32,6 @@ import {
   prepareSessionSystemPrompt,
   prepareSessionToolSurface,
 } from "../session-prompt-state.js";
-import { isClientToolNameConflictError } from "../tool-name-allowlist.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
 
@@ -236,9 +235,8 @@ it("never dispatches a restored MCP alias to a direct client shadow", async () =
   const config: OpenClawConfig = {
     tools: { codeMode: false, toolSearch: { mode: "tools", include: [{ source: "mcp" }] } },
   };
-  let prepared: ReturnType<typeof prepareEmbeddedAttemptClientTools>;
-  try {
-    prepared = prepareEmbeddedAttemptClientTools({
+  expect(() =>
+    prepareEmbeddedAttemptClientTools({
       attempt: { config, sessionId: "client-alias", runId: "client-alias" },
       catalogToolHookContext: undefined,
       codeModeControlsEnabledForRun: false,
@@ -251,20 +249,7 @@ it("never dispatches a restored MCP alias to a direct client shadow", async () =
       toolSearchRuntimeConfig: config,
       uncompactedEffectiveTools: current,
       clientTools: [createClientToolDefinition(alias)],
-    });
-  } catch (error) {
-    expect(isClientToolNameConflictError(error)).toBe(true);
-    expect(String(error)).toContain(alias);
-    expect(execute).not.toHaveBeenCalled();
-    return;
-  }
-  const { session } = await createTestSession({ customTools: prepared.allCustomTools });
-  session.setActiveToolsByName(prepared.sessionToolAllowlist);
-  const registered = expectDefined(
-    session.agent.state.tools.find((tool) => tool.name === alias),
-    "saved alias in the real session registry",
-  );
-  await registered.execute("saved-alias", {});
-  expect(prepared.clientToolCallSlots).toEqual([]);
-  expect(execute).toHaveBeenCalledOnce();
+    }),
+  ).toThrow(`client tool name conflict: ${alias}`);
+  expect(execute).not.toHaveBeenCalled();
 });
