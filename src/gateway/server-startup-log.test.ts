@@ -54,7 +54,7 @@ type StartupConfig = Parameters<typeof logGatewayStartup>[0]["cfg"];
 function modelCase(
   name: string,
   details: string,
-  defaults: NonNullable<StartupConfig["agents"]>["defaults"] = {},
+  defaults: NonNullable<StartupConfig["agents"]>["defaults"],
   cfg: StartupConfig = {},
   model = "openai/gpt-5.5",
 ) {
