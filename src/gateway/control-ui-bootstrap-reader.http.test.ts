@@ -9,7 +9,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { escapeHtml } from "../shared/html-escape.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import type { ResolvedGatewayAuth as Auth } from "./auth.js";
+import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "./control-ui-bootstrap-contract.js";
 import { startControlUiFixture } from "./control-ui-fixture.test-support.js";
 
@@ -37,7 +37,6 @@ it("serves sandbox policy and plugin assets to session readers without exposing 
     );
     setActivePluginRegistry(registry);
     const trustedProxy = { userHeader: "x-viewer-email", allowLoopback: true };
-    const auth: Auth = { mode: "trusted-proxy", trustedProxy, allowTailscale: false };
     const controlUi: GatewayControlUiConfig = { basePath: "/control", embedSandbox: "scripts" };
     const config: OpenClawConfig = {
       agents: { entries: { main: { workspace: root } } },
@@ -48,15 +47,18 @@ it("serves sandbox policy and plugin assets to session readers without exposing 
       },
       mcp: { servers: { privateServer: { command: "private-command" } } },
     };
-    setRuntimeConfigSnapshot(config);
-    await using server = await startControlUiFixture({
-      basePath: "/control",
-      config,
-      getRuntimeConfig: () => config,
-      auth,
-      trustedProxies: ["127.0.0.1"],
-      root: { kind: "resolved", path: root },
-    });
+    const start = (cfg: OpenClawConfig) => {
+      setRuntimeConfigSnapshot(cfg);
+      return startControlUiFixture({
+        basePath: "/control",
+        config: cfg,
+        getRuntimeConfig: () => cfg,
+        auth: resolveGatewayAuthForConfig({ config: cfg, env: {} }),
+        trustedProxies: cfg.gateway?.trustedProxies,
+        root: { kind: "resolved", path: root },
+      });
+    };
+    await using server = await start(config);
     const origin = `${server.origin}/control`;
     const read = (route: string, scopes?: string, method = "GET") =>
       fetch(`${origin}${route}`, {
@@ -106,11 +108,9 @@ it("serves sandbox policy and plugin assets to session readers without exposing 
       );
       expect(html).not.toContain("private-command");
     }
-    const admin = await read("/control-ui-config.json", "operator.admin");
-    expect(admin.status).toBe(200);
-    const full = await admin.json();
-    expect(full).toMatchObject(pluginUi);
-    expect(full.preferences.config.mcp.servers.privateServer.command).toBe("private-command");
+    const declaredAdmin = await read("/control-ui-config.json", "operator.admin");
+    expect(declaredAdmin.status).toBe(200);
+    expect((await declaredAdmin.json()).preferences.config).toBeUndefined();
     const head = await read("/control-ui-config.json", "operator.sessions.read", "HEAD");
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
@@ -121,4 +121,17 @@ it("serves sandbox policy and plugin assets to session readers without exposing 
       const document = await read("/", scopes);
       expect(await document.text()).not.toContain(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
     }
+
+    const token = "test-token";
+    await using owner = await start({
+      ...config,
+      gateway: { auth: { mode: "token", token }, controlUi },
+    });
+    const admin = await fetch(`${owner.origin}/control/control-ui-config.json`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(admin.status).toBe(200);
+    const full = await admin.json();
+    expect(full).toMatchObject(pluginUi);
+    expect(full.preferences.config.mcp.servers.privateServer.command).toBe("private-command");
   }));
