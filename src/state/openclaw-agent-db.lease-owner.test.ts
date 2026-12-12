@@ -25,6 +25,7 @@ import {
   readActiveOpenClawAgentDatabaseLeasesReadOnly,
   readActiveOpenClawAgentDatabaseLeasesInDatabase,
 } from "./openclaw-agent-db-lease-inspection.js";
+import * as agentLeases from "./openclaw-agent-db-lease.js";
 import { recordOpenClawAgentDatabaseOpenFailure } from "./openclaw-agent-db-lifecycle.js";
 import { retainOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-readonly.js";
 import { getOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
@@ -309,6 +310,32 @@ describe("agent database lease acquisition owner", () => {
       vi.stubEnv("OPENCLAW_STATE_DIR", owner.stateDir);
     }
   });
+
+  it.each(["database handle close", "lease release"] as const)(
+    "identifies a pending %s before worker cleanup can settle",
+    async (stage) => {
+      const owner = createOwner();
+      const database = openOpenClawAgentDatabase({ agentId: "main", env: owner.env });
+      const failure =
+        stage === "database handle close"
+          ? vi.spyOn(database.db, "close")
+          : vi.spyOn(agentLeases, "releaseOpenClawAgentDatabaseLease");
+      failure.mockImplementation(() => {
+        throw new Error("synthetic cleanup failure");
+      });
+      try {
+        const outcome = await settleOpenClawAgentDatabaseWorkerClose(database.path);
+        expect(database.db.isOpen).toBe(stage === "database handle close");
+        expect(owner.leases()).toHaveLength(1);
+        expect(outcome).toMatchObject({ settled: false, pending: stage });
+      } finally {
+        failure.mockRestore();
+        await settleOpenClawAgentDatabaseWorkerClose(database.path);
+      }
+      expect(database.db.isOpen).toBe(false);
+      expect(owner.leases()).toHaveLength(0);
+    },
+  );
 
   it("releases a retained failed-open handle in its original store", () => {
     const owner = createOwner();
