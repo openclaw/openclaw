@@ -293,6 +293,14 @@ function stableJsonHash(value: JsonValue): string {
   return sha256Text(JSON.stringify(stabilizeJsonValue(value)) ?? "null");
 }
 
+function hasInstructionSource(sources: readonly string[], filePath: string): boolean {
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(filePath)) {
+    return sources.includes(filePath);
+  }
+  const target = normalizeCodexContextFilePath(filePath);
+  return sources.some((source) => normalizeCodexContextFilePath(source) === target);
+}
+
 function buildCodexBootstrapInjectionStats(
   params: Parameters<typeof buildCodexSystemPromptReport>[0],
 ): CodexSystemPromptReport["injectedWorkspaceFiles"] {
@@ -328,15 +336,15 @@ function buildCodexBootstrapInjectionStats(
       CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)
     ) {
       const sources = params.instructionSources;
-      const listed = sources?.includes(pathValue);
+      const listed = !sources || hasInstructionSource(sources, pathValue);
       const overridden =
-        listed === false &&
-        sources?.includes(pathValue.replace(/AGENTS\.md$/iu, "AGENTS.override.md"));
+        !listed &&
+        hasInstructionSource(sources, pathValue.replace(/AGENTS\.md$/iu, "AGENTS.override.md"));
       const nativeText = params.nativeModelContext?.agentsMd?.text;
       if (
         overridden ||
         nativeText === null ||
-        (listed !== false && nativeText && content && nativeText.includes(content))
+        (listed && nativeText && content && nativeText.includes(content))
       ) {
         const entry: CodexSystemPromptReport["injectedWorkspaceFiles"][number] = {
           name: displayName,

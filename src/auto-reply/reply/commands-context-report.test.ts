@@ -398,7 +398,16 @@ describe("buildContextReply", () => {
   });
 
   it("shows bootstrap truncation warning in list output when context exceeds configured limits", async () => {
-    const result = await buildContextReply(makeParams("/context list", true));
+    const params = makeParams("/context list", true, { layeredAgents: true });
+    const skipped = expectDefined(
+      params.sessionEntry?.systemPromptReport?.injectedWorkspaceFiles[1],
+      "second workspace file",
+    );
+    skipped.injectionStatus = "overridden";
+    skipped.injectedChars = 0;
+    const result = await buildContextReply(params);
+    expect(result.text).toContain("Codex used AGENTS.override.md instead");
+    expect(result.text).toContain("200,000 raw chars -> 12,000 injected chars");
     expect(result.text).toContain("Bootstrap max/total: 60,000 chars");
     expect(result.text).toContain("⚠ Bootstrap context is over configured limits");
     expect(result.text).toContain("Causes: 1 file(s) exceeded max/file.");

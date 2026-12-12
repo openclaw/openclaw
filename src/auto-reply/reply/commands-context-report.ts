@@ -558,8 +558,10 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
   const bootstrapMaxLabel = `${formatInt(bootstrapMaxChars)} chars`;
   const bootstrapTotalLabel = `${formatInt(bootstrapTotalMaxChars)} chars`;
   const bootstrapAnalysis = analyzeBootstrapBudget({
-    files: report.injectedWorkspaceFiles.filter(
-      (file) => file.injectionStatus !== "native_unverified",
+    files: report.injectedWorkspaceFiles.flatMap((file) =>
+      file.injectionStatus === "native_unverified" || file.injectionStatus === "overridden"
+        ? []
+        : file,
     ),
     bootstrapMaxChars,
     bootstrapTotalMaxChars,

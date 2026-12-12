@@ -196,16 +196,26 @@ describe("Codex app-server attempt context", () => {
     ]);
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
 
-    const override = buildCodexSystemPromptReport({
-      ...reportParams,
-      instructionSources: ["/workspace/AGENTS.override.md"],
-      nativeModelContext: { agentsMd: { directory: "/workspace", text: nativeText } },
-    });
-    expect(override.injectedWorkspaceFiles[0]).toMatchObject({
-      injectionStatus: "overridden",
-      injectedChars: 0,
-    });
-    expect(override.systemPrompt.projectContextChars).toBe(fragment.length);
+    for (const [file, source, expected] of [
+      ["/workspace/AGENTS.md", "/workspace/AGENTS.override.md", 0],
+      ["/workspace/AGENTS.md", "/Workspace/AGENTS.override.md", null],
+      ["c:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["c:\\work\\AGENTS.md", "C:/work/AGENTS.md", agentsChars],
+    ] as const) {
+      const selected = buildCodexSystemPromptReport({
+        ...reportParams,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, path: file },
+          ],
+          contextFiles: [],
+        },
+        instructionSources: [source],
+        nativeModelContext: { agentsMd: { directory: "/workspace", text: nativeText } },
+      });
+      expect(selected.injectedWorkspaceFiles[0]?.injectedChars, source).toBe(expected);
+      expect(selected.systemPrompt.projectContextChars).toBe(fragment.length);
+    }
 
     // Base text taken from configuration rather than the loaded thread is marked estimated.
     const estimated = buildCodexSystemPromptReport({
