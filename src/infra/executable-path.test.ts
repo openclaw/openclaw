@@ -433,6 +433,20 @@ describe("resolveExecutable", () => {
     },
   );
 
+  it("prefers the first Windows PATH directory over a later command wrapper", async () => {
+    const first = tempDirs.make("openclaw-exec-first-");
+    const later = tempDirs.make("openclaw-exec-later-");
+    const executable = path.join(first, "gcloud.exe");
+    await fs.writeFile(executable, "");
+    await fs.writeFile(path.join(later, "gcloud.cmd"), "");
+
+    withMockedPlatform("win32", () => {
+      withEnv({ PATH: `${first};${later}`, PATHEXT: ".EXE;.CMD" }, () => {
+        expect(resolveExecutable("gcloud")).toBe(executable);
+      });
+    });
+  });
+
   it("returns original cmd when no PATH match exists on Windows", () => {
     withMockedPlatform("win32", () => {
       expect(resolveExecutable("gog")).toBe("gog");
