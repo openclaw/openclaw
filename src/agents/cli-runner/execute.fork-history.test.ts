@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
@@ -33,6 +34,106 @@ import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./se
 
 const directive = "Report the final row.";
 const openingRequest = "Inspect the table. ".padEnd(3_000 - directive.length, "x") + directive;
+
+it.for([
+  { split: 2, missing: false },
+  { split: 1, missing: false },
+  { split: 2, missing: true },
+])(
+  "maps surviving fork images to their original messages: %j",
+  async ({ split, missing }, { onTestFinished }) => {
+    const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-images-").make();
+    vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(closePluginTestAdmissions);
+    const { context } = await createExecution({ config: {}, timeoutMs: 60_000 });
+    const run = context.params.admittedRunContext.operationalRunInstance;
+    const parent = {
+      agentId: "main",
+      sessionKey: "agent:main:parent",
+      sessionId: "parent",
+      storePath: path.join(dir, "openclaw-agent.sqlite"),
+    };
+    const parentEntry = { sessionId: parent.sessionId, updatedAt: 1 };
+    await upsertSessionEntryCore(parent, parentEntry);
+    const images = await Promise.all(
+      [
+        { r: 255, g: 0, b: 0 },
+        { r: 0, g: 255, b: 0 },
+        { r: 0, g: 0, b: 255 },
+      ].map(async (color) => {
+        const png = createSolidPngBuffer(1, 1, color);
+        return { ...(await saveMediaBuffer(png, "image/png")), data: png.toString("base64") };
+      }),
+    );
+    const append = (text: string, selected: typeof images, steer = false) =>
+      SessionManager.appendMessageToTranscriptAsync(parent, {
+        ...makeUserMessage(text, Date.now()),
+        __openclaw: {
+          ...(steer ? { steerTargetRunId: run.runId } : {}),
+          media: selected.map(({ id }) => ({
+            kind: "image" as const,
+            url: `media://inbound/${id}`,
+          })),
+          mediaImageLayout: {
+            slots: selected.map((_, factIndex) => ({ kind: "inline" as const, factIndex })),
+          },
+        },
+      });
+    const opener = await append("Original screenshots", images.slice(0, split));
+    await append("Use these instead", images.slice(split), true);
+    const sessionKey = "agent:main:fork";
+    const fork = await forkSessionFromParentTranscript({
+      ...parent,
+      parentEntry,
+      parentSessionKey: parent.sessionKey,
+      sessionKey,
+    });
+    assert(fork.status === "created");
+    const target = { ...parent, sessionKey, sessionId: fork.transcript.sessionId };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    if (missing) {
+      await fs.unlink(images[1]!.path);
+    }
+    const history = await loadCliSessionPromptContext({
+      ...context.params,
+      ...target,
+      sessionTarget: target,
+      rawTranscriptReseedReason: "message-policy",
+      allowRawTranscriptReseed: true,
+      forkRequesterUserEntryId: opener,
+      liveForkRequester: { runId: run.runId },
+      forkImageInput: { workspaceDir: dir },
+      userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+        target: { ...target, sessionEntry: undefined },
+        input: { text: "Review the correction" },
+      }),
+    });
+    const execute = vi.fn(async function* (_request: CliBackendExecuteContext) {
+      yield SUCCESS_RESULT;
+    });
+    context.executionTarget = { kind: "plugin", execute };
+    context.backendResolved.bundleMcp = false;
+    context.reusableCliSession = { mode: "none" };
+    Object.assign(context, history);
+    await executePreparedCliRun(context, undefined, { forkImages: history.forkImages });
+    const request = execute.mock.lastCall?.[0];
+    assert(request);
+    const captions: unknown = JSON.parse(
+      request.promptContext?.prependContext?.split("```json\n")[1]?.split("\n```")[0] ?? "null",
+    );
+    expect(captions).toMatchObject([
+      { content: "Original screenshots", images: split === 2 ? [1, 2] : [1] },
+      { content: "Use these instead", images: split === 2 ? [3] : [2, 3] },
+    ]);
+    expect(request.promptContext?.appendContext).toContain(
+      `Attached screenshots in order: ${missing ? "1, 3" : "1, 2, 3"}.`,
+    );
+    expect(request.images?.map(({ data }) => data)).toEqual(
+      images.filter((_, index) => !missing || index !== 1).map(({ data }) => data),
+    );
+  },
+);
 
 function expectOpeningRequest(request: CliBackendExecuteContext | undefined) {
   assert(request);
