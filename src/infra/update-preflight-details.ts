@@ -13,7 +13,10 @@ export const UPDATE_CANDIDATE_STARTUP_FAILURES = [
     /\bplugin load failed: ([^:\r\n]+):|\[plugins\] (.+) failed during (?:validation|load|register) from /u,
     "plugin load failed",
   ],
-  [/\bEADDRINUSE\b|\banother gateway instance is already listening on /u, "port in use"],
+  [
+    /\bEADDRINUSE\b|\banother gateway instance is already listening on |\bthe port is already in use, or /u,
+    "port in use",
+  ],
   [
     /\bwas compiled against a different Node\.js version using\b|\bModule did not self-register\b|\bGLIBC_\d+(?:\.\d+)+['"] not found\b/u,
     "native module ABI mismatch",
