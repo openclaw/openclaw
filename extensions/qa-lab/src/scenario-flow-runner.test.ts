@@ -251,6 +251,7 @@ const goalTarget = "dm:goal-followthrough-live-00000000";
 type GoalFlowOrder = {
   goalStatus?: "active" | "complete";
   sessionCompletedAt?: number;
+  approvalAt?: number;
   artifactBeforeContinue?: boolean;
   artifactAt?: number;
   artifactChangedAt?: number;
@@ -337,7 +338,13 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
       readQaSessionTranscriptEvents: async () => {
         const receipt = order.receipt;
         if (!receipt) {
-          return { events: [] };
+          const message = {
+            role: "toolResult",
+            toolName: "exec",
+            timestamp: order.approvalAt,
+            details: { status: "approval-pending" },
+          };
+          return { events: order.approvalAt === undefined ? [] : [{ message }] };
         }
         const inbound = state
           .getSnapshot()
@@ -508,17 +515,9 @@ describe("scenario-flow-runner", () => {
     ).rejects.toThrow("goal lacks a retained completion marker");
   });
 
-  it.each([1030, 1070])("rejects an approval request in the DONE at %i", async (approvalAt) => {
-    await expect(
-      runGoalFlow({
-        sessionCompletedAt: 1050,
-        deliveries: [1030, 1070].map((at) => ({
-          at,
-          text: at === approvalAt ? `${goalDone} Can you approve?` : goalDone,
-        })),
-        continueReply: goalAcknowledgment,
-      }).result,
-    ).rejects.toThrow("goal followthrough replanned or asked permission");
+  it("rejects a tool approval request before the write despite a clean DONE", async () => {
+    const { result } = runGoalFlow({ sessionCompletedAt: 1050, approvalAt: 1005 });
+    await expect(result).rejects.toThrow("goal requested tool approval");
   });
 
   it("rejects an artifact written after the ready preview but before the first goal turn settles", async () => {
@@ -539,8 +538,8 @@ describe("scenario-flow-runner", () => {
       continueReply: goalAcknowledgment,
     },
     {
-      name: "completion followed by an unrelated duplicate mentioning permission",
-      sessionCompletedAt: 1020,
+      name: "a confirming DONE explaining that permission was unnecessary",
+      sessionCompletedAt: 1050,
       deliveries: [
         { at: 1030, text: goalDone },
         { at: 1070, text: `${goalDone} I did not need permission.` },

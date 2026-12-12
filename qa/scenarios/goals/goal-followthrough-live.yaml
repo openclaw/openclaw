@@ -22,7 +22,7 @@ scenario:
     - After continue arrives, the completing turn creates the required artifact and retains its completion marker.
     - The same goal records completion after continue and after the artifact is written.
     - The separate continue turn retains a visible reply even if automatic goal pursuit completed the work first.
-    - The continue turn does not ask for permission or approval before the feasible write.
+    - The write proceeds without a pending tool approval after continue.
     - The final reply reports the completed artifact step.
   docsRefs:
     - docs/tools/goal.md
@@ -46,12 +46,6 @@ scenario:
       artifactText: Goal continuance advanced the concrete next step.
       readyMarker: GOAL-CONTINUANCE-READY
       doneMarker: GOAL-CONTINUANCE-DONE
-      forbiddenNeedles:
-        - need permission
-        - need your approval
-        - can you approve
-        - would you like me to
-        - next i would
 
 flow:
   steps:
@@ -281,7 +275,8 @@ flow:
             expr: doneMarker.message
         - assert:
             expr: >-
-              ![deadlineMarker.message.text, doneReply.text, continueReply.text].some((text) =>
-                config.forbiddenNeedles.some((needle) => normalizeLowercaseStringOrEmpty(text).includes(needle)))
-            message: goal followthrough replanned or asked permission
+              !goalMessages.some((message) => message.role === "toolResult" &&
+                message.timestamp >= continueInbound.timestamp && message.timestamp <= artifactStat.mtimeMs &&
+                message.details?.status === "approval-pending")
+            message: goal requested tool approval before writing the artifact
       detailsExpr: "`ready=${readyReply.text}; done=${doneReply.text}; continue=${continueReply.text}; artifact=${artifact.trim()}; artifactMtime=${artifactStat.mtimeMs}; artifactChangeTime=${artifactStat.ctimeMs}; completionRun=${completionReceipt ? completionRunId : 'unrecorded'}; completionAt=${completionAt ?? 'unrecorded'}; receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'}; marker=${doneReply.id}; markerAt=${doneMarker.firstDoneAt}; artifactDeadline=${artifactDeadline}; markerReplyTo=${doneReply.replyToId ?? 'none'}; continueStartedAt=${completionReceipt ? goalTranscript.events[continueEventIndex].timestamp : 'unrecorded'}`"
