@@ -473,8 +473,11 @@ async function readHandoffOrigin(
     return inputAt === undefined ? undefined : { inputAt, continued: false };
   }
   const { listAwaitedSubagentSpawningRunIds } =
-    await import("./subagents/registry/subagent-registry-read.js");
-  const runIds = listAwaitedSubagentSpawningRunIds(candidate.sessionKey, candidate.agentId);
+    await import("./subagents/registry/subagent-registry-requester-yield.js");
+  const runIds = listAwaitedSubagentSpawningRunIds({
+    requesterSessionKey: candidate.sessionKey,
+    requesterAgentId: candidate.agentId,
+  });
   if (runIds?.size !== 1) {
     return undefined;
   }
@@ -519,7 +522,10 @@ function readSettledReply(
         message.toolName === "sessions_yield" &&
         !message.isError &&
         (handedOff ||
-          (runDone && isResumingAlreadyPendingSessionsYieldResult(message.toolName, message)));
+          (runDone &&
+            isResumingAlreadyPendingSessionsYieldResult(message.toolName, {
+              details: readToolResultPayload(message),
+            })));
       continue;
     }
     if (message.role !== "assistant") {
@@ -536,6 +542,18 @@ function readSettledReply(
       : undefined;
   }
   return undefined;
+}
+
+/** A JSON tool result's payload; the model's view of history keeps its text, not its details. */
+function readToolResultPayload(message: {
+  content: ReadonlyArray<{ type: string; text?: string }>;
+}): unknown {
+  const text = message.content.find((block) => block.type === "text")?.text;
+  try {
+    return text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 function readWarmPrefix(usage: NormalizedUsage | undefined, promptTokens: number): boolean {

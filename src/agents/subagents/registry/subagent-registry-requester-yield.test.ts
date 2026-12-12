@@ -15,9 +15,9 @@ import {
 } from "../requester-final-attachment.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
-import { listAwaitedSubagentSpawningRunIds } from "./subagent-registry-read.js";
 import {
   adoptSubagentRunForRequesterTurnInRuns,
+  listAwaitedSubagentSpawningRunIds,
   listUnsettledRequesterChildrenInRuns,
   markRequesterTurnYieldedInRuns,
   settleRequesterTurnAfterSessionSpawns,
@@ -791,20 +791,31 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       for (const entry of [reported, running]) {
         subagentRuns.set(entry.runId, entry);
       }
-      expect(listAwaitedSubagentSpawningRunIds(REQUESTER, "main")).toEqual(
-        new Set([REQUESTER_TURN]),
-      );
+      expect(
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        }),
+      ).toEqual(new Set([REQUESTER_TURN]));
       expect(await settleRuns([reported, running], { runs: subagentRuns })).toBe(true);
       expect(subagentRuns.get(running.runId)?.requesterTurnRunId).toBeUndefined();
-      expect(listAwaitedSubagentSpawningRunIds(REQUESTER, "main")).toEqual(
-        new Set([REQUESTER_TURN]),
-      );
+      expect(
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        }),
+      ).toEqual(new Set([REQUESTER_TURN]));
       // A frozen wake that does not list the child attributes nothing.
       subagentRuns.set(running.runId, {
         ...subagentRuns.get(running.runId)!,
         requesterSettleWake: { status: "pending", attemptCount: 0 },
       });
-      expect(listAwaitedSubagentSpawningRunIds(REQUESTER, "main")).toBeUndefined();
+      expect(
+        listAwaitedSubagentSpawningRunIds({
+          requesterSessionKey: REQUESTER,
+          requesterAgentId: "main",
+        }),
+      ).toBeUndefined();
     } finally {
       subagentRuns.clear();
     }

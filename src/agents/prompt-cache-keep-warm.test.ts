@@ -486,6 +486,20 @@ describe("keep-warm eligibility", () => {
       totalTokens: params.promptTokens + 2,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     };
+    const payloadFor = (status: string) =>
+      status === "already_pending"
+        ? {
+            status,
+            pendingChildren: [
+              {
+                runId: "pending-child",
+                childSessionKey: "agent:main:subagent:pending",
+                state: params.pendingChild ?? "running",
+                wakeArmed: true,
+              },
+            ],
+          }
+        : { status };
     const yieldTurn = async (
       timestamp: number,
       answered: readonly string[],
@@ -513,21 +527,10 @@ describe("keep-warm eligibility", () => {
             role: "toolResult",
             toolCallId: id,
             toolName,
-            content: [{ type: "text", text: JSON.stringify({ status }) }],
-            ...(status === "already_pending"
-              ? {
-                  details: {
-                    status,
-                    pendingChildren: [
-                      {
-                        childSessionKey: "agent:main:subagent:pending",
-                        state: params.pendingChild ?? "running",
-                        wakeArmed: true,
-                      },
-                    ],
-                  },
-                }
-              : {}),
+            // Like jsonResult: the payload is both the text and the details, which the
+            // model's view of history drops.
+            content: [{ type: "text", text: JSON.stringify(payloadFor(status)) }],
+            details: payloadFor(status),
             isError: false,
             timestamp: timestamp + 1,
           });
