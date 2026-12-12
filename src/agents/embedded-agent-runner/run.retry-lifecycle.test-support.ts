@@ -295,6 +295,7 @@ describe("direct embedded retry lifecycle", () => {
     { progress: true, budget: 8, retryNumbers: [1, 1] },
     { progress: false, budget: 8, retryNumbers: [1, 2] },
     { progress: true, budget: 1, retryNumbers: [1, 1] },
+    { progress: false, budget: 1, retryNumbers: [1] },
   ])(
     "recovers a later outage after model progress=$progress with retry budget=$budget",
     async ({ progress, budget, retryNumbers }) => {
@@ -338,9 +339,15 @@ describe("direct embedded retry lifecycle", () => {
           .map(([event]) => event)
           .filter((event) => event.stream === "run_status" && event.data.phase === "retrying");
         expect(retries.map((event) => event.data.retryAttempt)).toEqual(retryNumbers);
-        expect(result.payloads).toEqual(
-          expect.arrayContaining([expect.objectContaining({ text: "Recovered reply" })]),
-        );
+        if (retryNumbers.length === 2) {
+          expect(result.payloads).toEqual(
+            expect.arrayContaining([expect.objectContaining({ text: "Recovered reply" })]),
+          );
+        } else {
+          expect(result.payloads).toEqual(
+            expect.arrayContaining([expect.objectContaining({ isError: true })]),
+          );
+        }
         for (const [attempt] of mockedRunEmbeddedAttempt.mock.calls.slice(1)) {
           expect(attempt.skipPreparedUserTurnMessage).toBe(true);
           expect(attempt.prompt).not.toBe(session.runParams.prompt);
