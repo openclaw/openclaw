@@ -4,6 +4,7 @@ import {
   assertSessionWriterDeliveryAuthorized,
   prepareSessionWriterDeliveryAuthority,
 } from "../../auto-reply/reply/session-writer-delivery-authority.js";
+import type { CronRunDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
 import type { DeliveryQueueStateContext } from "../../infra/delivery-queue-state-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -275,6 +276,7 @@ async function withMessageSendContext<T>(
           conversationDeliveryTarget,
           onDeliveryBatch: undefined,
           sessionGeneration: undefined,
+          cronRunReceipt: undefined,
           payloads: rendered.payloads,
           renderedBatchPlan: rendered.plan,
           queuePolicy,
@@ -371,12 +373,13 @@ export async function sendDurableMessageBatchCore(
   sessionGeneration?: ChatRef,
   admittedReasoning?: true,
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void,
+  cronRunReceipt?: CronRunDeliveryReceipt,
 ): Promise<DurableMessageBatchSendResult> {
   return await sendMessageBatch(
     params,
     (delivery) =>
       deliverOutboundPayloadsInternal(
-        { ...delivery, sessionGeneration, onDeliveryBatch },
+        { ...delivery, sessionGeneration, cronRunReceipt, onDeliveryBatch },
         queueContext,
         admittedReasoning,
       ),
