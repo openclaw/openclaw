@@ -545,7 +545,13 @@ describe("parseMessageWithAttachments validation errors", () => {
     probeMediaFilesWithinBudgetMock.mockClear();
 
     const text = Buffer.from("plain notes").toString("base64");
+    const offloadSized = pngAttachment({
+      content: Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(2_100_000)]).toString(
+        "base64",
+      ),
+    });
     for (const [attachments, options] of [
+      [[offloadSized, pdfAttachment()], {}],
       [[pngAttachment({ content: text, mimeType: "application/octet-stream" })], {}],
       [[pngAttachment(), pdfAttachment()], {}],
       [[pngAttachment()], { supportsImages: false }],
