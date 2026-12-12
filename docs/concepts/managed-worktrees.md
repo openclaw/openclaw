@@ -168,23 +168,26 @@ sandbox policies include creator-role-required sandboxes when the agent's sandbo
 mode is `off`. After each completed pass, the Gateway checks again after one idle
 minute. Background preparation does not renew the 24-hour eligibility window;
 template generations keep the existing cleanup policy. Background dependency installs
-use `ionice -c 3` inside the Linux guest. Images without `ionice` skip background
-dependency installation. Background passes
-run serially and defer for foreground work or host I/O pressure; each build keeps
-the existing disk admission and generation retention. Each pass selects the newest
-default base rather than queuing intervening commits. A sandbox dependency build
-can finish after the default branch advances. The next idle pass selects the
-latest tip.
+use `ionice -c 3` when available inside the Linux guest and normal I/O priority
+otherwise. Background passes run serially and defer for foreground work or host
+I/O pressure. Each build keeps the existing disk admission and generation
+retention. Each pass selects the newest default base. A sandbox dependency build
+can finish after the default branch advances. The next idle pass selects the latest tip.
 
 Chat startup uses an exact ready template when one exists. Otherwise, it can clone
 the newest compatible ready ancestor template and advance that private clone to
 the session's selected commit. Compatibility requires the same sandbox image and
 build settings, identical pnpm lockfile contents, and unchanged package manifests
 and pnpm configuration. Local file dependencies, patches, pnpm hooks, and project
-install scripts also require unchanged source. A cold or incompatible start uses a source-only checkout
-while eligible default commits prepare in the background. The first chat in a
-source-only checkout can install dependencies explicitly if it needs them. Existing
-projections continue through their normal reconciliation path.
+install scripts also require unchanged source. A cold or incompatible start uses a
+source-only checkout and requests a template for the selected commit, including a
+non-default branch or pinned commit. The existing idle preparation pass builds it
+when host pressure allows and keeps preparing eligible default commits.
+
+When the private checkout has a pnpm lockfile and no `node_modules`, the current
+turn tells the agent which `pnpm install` command to run from the repository root.
+Later chats can clone the completed template. An existing checkout keeps its own
+dependencies, including any the agent installs during the session.
 
 When Git attributes are unchanged, OpenClaw clones a prepared template into a separate generation,
 imports only the new Git objects, and checks out the source delta before reinstalling
@@ -505,6 +508,8 @@ Sandboxed source-only sessions also reuse templates. Template creation, validati
 The Gateway keeps one prepared checkout per active repository, destination root, and checkout mode. After a successful accelerated creation, the existing maintenance owner refills that slot asynchronously and serially, subject to normal disk admission. A matching ready slot is consumed once by moving its files and transferring its prepared index into the request's normal Git registration. The request validates only the independent slot it will consume; unused source-template validation stays with refill or a pool miss. It does not clone the template again. Empty, unfinished, modified, or stale slots use the normal checkout path; a changed commit, template generation, or checkout policy cannot reuse the old slot. Setup scripts and included files still run through normal per-request preparation. Hourly cleanup releases slots idle for an hour, and interrupted preparation uses the existing template recovery path. No additional configuration is needed.
 
 Preparation logs include `templateDetails` with the backend, selection or failure reason, clone-byte estimate, and an error code when available. Reasons distinguish disabled acceleration, empty or profiled checkouts, native probing, ACL rejection, checkout policy, missing or stale templates, template creation, and disk admission.
+
+On Btrfs, a compatible source-only template can advance by updating only the changed files when the commit adds or modifies a small set of regular files. Larger changes, removals, and file type changes use Git's full checkout path.
 
 Git remote URLs and fetch or push refspecs do not affect template reuse.
 
