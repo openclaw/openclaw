@@ -29,11 +29,12 @@ it.each([true, false])(
         "cron.runs": (params) => {
           const request = asOptionalRecord(params);
           const runId = typeof request?.runId === "string" ? request.runId : undefined;
+          const jobId = typeof request?.id === "string" ? request.id : undefined;
           return runPage(
-            runId
+            runId && jobId
               ? [
                   {
-                    jobId: String(request?.id),
+                    jobId,
                     runId,
                     ts: 10,
                     action: "finished",
