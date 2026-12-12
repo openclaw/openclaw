@@ -884,7 +884,6 @@ extension OpenClawChatView {
         .background(ChatReadingRowMarker(
             key: key,
             owner: self.scroll.readingPosition,
-            isLiveAnswer: cell.id == .live,
             listID: cell.id))
         .environment(\.openClawReadingAnswerRun, key.answerRun)
     }

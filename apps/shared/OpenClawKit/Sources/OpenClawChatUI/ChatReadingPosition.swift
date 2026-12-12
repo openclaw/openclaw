@@ -741,6 +741,7 @@ final class ChatReadingPosition {
     private var sentinel: Sentinel?
     private var observations: [NSKeyValueObservation] = []
     private var rows: [ChatReadingRowKey: WeakMarker] = [:]
+    private var liveParts: [ObjectIdentifier: WeakMarker] = [:]
     private var blocks: [ObjectIdentifier: WeakMarker] = [:]
     private var reconciling = false
     private var lastLayoutInput: LayoutInput?
@@ -814,7 +815,7 @@ final class ChatReadingPosition {
               let collection = self.scroller, !self.readerOwnsScroll(collection),
               let geometry = self.geometry(collection), !geometry.isAtBottom else { return }
         let visible = self.rows.compactMap { key, entry -> ChatReadingRow? in
-            guard let marker = entry.marker, let row = Self.row(of: marker, key: key, in: collection),
+            guard let row = self.mountedRow(key, entry: entry, in: collection),
                   row.frame.minY >= geometry.visibleMinY, row.frame.maxY <= geometry.visibleMaxY else { return nil }
             return row
         }.min { $0.frame.minY < $1.frame.minY }
@@ -1218,7 +1219,9 @@ final class ChatReadingPosition {
     /// marker's place inside that cell, so a cell mid-reconfigure still reads from its layout.
     private func withContentTop(_ row: ChatReadingRow, in collection: UICollectionView) -> ChatReadingRow {
         if case .answerBlock = row.key { return row }
-        guard let marker = self.rows[row.key]?.marker else { return row }
+        let marker = self.liveParts.count > 1 && row.key == .cell(.live) ?
+            self.firstLivePart(in: collection)?.marker : self.rows[row.key]?.marker
+        guard let marker else { return row }
         var view: UIView? = marker
         while let current = view, current !== collection, !(current is UICollectionViewCell) {
             view = current.superview
@@ -1291,7 +1294,9 @@ final class ChatReadingPosition {
 
     // MARK: Rows
 
-    func register(_ marker: Marker, key: ChatReadingRowKey) {
+    func register(_ marker: Marker, key: ChatReadingRowKey, listID: ChatAssistantListCell.ID? = nil) {
+        if let old = marker.key, old != key { self.unregister(marker) }
+        marker.listID = listID
         if case .answerBlock = key {
             let changed = marker.key != key || self.blocks[ObjectIdentifier(marker)] == nil
             marker.key = key
@@ -1299,11 +1304,10 @@ final class ChatReadingPosition {
             if changed, self.policy.anchor?.key == key { self.sentinel?.setNeedsLayout() }
             return
         }
-        if let old = marker.key, old != key, self.rows[old]?.marker === marker {
-            self.rows[old] = nil
-        }
         marker.key = key
-        self.rows[key] = WeakMarker(marker: marker)
+        let entry = WeakMarker(marker: marker)
+        if key == .cell(.live) { self.liveParts[ObjectIdentifier(marker)] = entry }
+        self.rows[key] = entry
         // A sent turn's row registers after the layout pass that added it; that pass found no
         // row to place, so place it now instead of leaving it under the composer.
         var awaited = key == self.policy.sentTurn?.key
@@ -1318,7 +1322,10 @@ final class ChatReadingPosition {
 
     func unregister(_ marker: Marker) {
         self.blocks.removeValue(forKey: ObjectIdentifier(marker))
-        if let key = marker.key, self.rows[key]?.marker === marker {
+        if marker.key == .cell(.live) {
+            self.liveParts.removeValue(forKey: ObjectIdentifier(marker))
+            self.rows[.cell(.live)] = self.liveParts.values.first
+        } else if let key = marker.key, self.rows[key]?.marker === marker {
             self.rows[key] = nil
         }
         marker.key = nil
@@ -1342,8 +1349,30 @@ final class ChatReadingPosition {
             }
             return extended.count == 1 ? extended.first : nil
         }
-        guard let marker = self.rows[key]?.marker else { return nil }
+        return self.mountedRow(key, entry: self.rows[key], in: collection)
+    }
+
+    private func mountedRow(
+        _ key: ChatReadingRowKey,
+        entry: WeakMarker?,
+        in collection: UICollectionView) -> ChatReadingRow?
+    {
+        if self.liveParts.count > 1, key == .cell(.live) {
+            return self.firstLivePart(in: collection)?.row
+        }
+        guard let marker = entry?.marker else { return nil }
         return Self.row(of: marker, key: key, in: collection)
+    }
+
+    private func firstLivePart(in collection: UICollectionView) -> (marker: Marker, row: ChatReadingRow)? {
+        var first: (marker: Marker, row: ChatReadingRow)?
+        for entry in self.liveParts.values {
+            guard let marker = entry.marker,
+                  let row = Self.row(of: marker, key: .cell(.live), in: collection),
+                  row.frame.minY < (first?.row.frame.minY ?? .infinity) else { continue }
+            first = (marker, row)
+        }
+        return first
     }
 
     /// Only the collection's current cell for an item and its committed layout frame count: a
@@ -1363,6 +1392,7 @@ final class ChatReadingPosition {
               !frame.isEmpty else { return nil }
         var row = ChatReadingRow(key: key, frame: frame)
         if case .answer = key, case let .row(id)? = marker.listID { row.answerMessageID = id }
+        if marker.listID == .live, marker.owner?.workingRowOnly == false { row.liveAnswerWidth = frame.width }
         return row
     }
 
@@ -1371,7 +1401,7 @@ final class ChatReadingPosition {
     private func topRow(in collection: UICollectionView, _ geometry: ChatReadingGeometry) -> ChatReadingRow? {
         var best: ChatReadingRow?
         for (key, entry) in self.rows {
-            guard let marker = entry.marker, let row = Self.row(of: marker, key: key, in: collection),
+            guard let row = self.mountedRow(key, entry: entry, in: collection),
                   row.frame.maxY > geometry.visibleMinY + 0.5, row.frame.minY < geometry.visibleMaxY
             else { continue }
             if best.map({ row.frame.minY < $0.frame.minY }) ?? true { best = row }
@@ -1404,7 +1434,7 @@ final class ChatReadingPosition {
                 frame: frame,
                 answerMessageID: answer.answerMessageID,
                 answerTop: answer.frame.minY,
-                liveAnswerWidth: marker.isLiveAnswer ? answer.frame.width : nil)
+                liveAnswerWidth: answer.liveAnswerWidth)
         }
     }
 
@@ -1571,11 +1601,13 @@ final class ChatReadingPosition {
         self.renameReidentifiedAnchors()
         // Read before the call: layout holds mutable access to policy through its row closure.
         let landing = self.policy.prepend != nil
+        let statusReplacedText = !landing && self.workingRowOnly && self.policy.anchor?.liveAnswerWidth != nil
         let write = self.policy.layout(
             geometry,
             interacting: interacting,
             observedFrame: observedPrependFrame,
             row: { key in
+                if statusReplacedText, self.rows[key]?.marker?.listID == .live { return nil }
                 let found = self.row(key, in: collection)
                 // A landing holds the row's content, not its cell chrome; measure it only then.
                 guard landing else { return found }
@@ -1667,7 +1699,6 @@ final class ChatReadingPosition {
     final class Marker: UIView {
         weak var owner: ChatReadingPosition?
         fileprivate(set) var key: ChatReadingRowKey?
-        fileprivate var isLiveAnswer = false
         /// The List row's ForEach identity. List resolves `scrollTo` for rows it has not laid out
         /// only by this identity, not by a reading key or an `.id` inside the row.
         fileprivate var listID: ChatAssistantListCell.ID?
@@ -1742,7 +1773,6 @@ struct ChatReadingBubbleMarker: UIViewRepresentable {
 struct ChatReadingRowMarker: UIViewRepresentable {
     let key: ChatReadingRowKey
     let owner: ChatReadingPosition
-    var isLiveAnswer = false
     var listID: ChatAssistantListCell.ID?
 
     func makeUIView(context: Context) -> ChatReadingPosition.Marker {
@@ -1755,9 +1785,7 @@ struct ChatReadingRowMarker: UIViewRepresentable {
 
     func updateUIView(_ marker: ChatReadingPosition.Marker, context: Context) {
         marker.owner = self.owner
-        marker.isLiveAnswer = self.isLiveAnswer
-        marker.listID = self.listID
-        self.owner.register(marker, key: self.key)
+        self.owner.register(marker, key: self.key, listID: self.listID)
     }
 
     static func dismantleUIView(_ marker: ChatReadingPosition.Marker, coordinator: ()) {
