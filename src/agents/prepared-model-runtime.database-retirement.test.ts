@@ -1,9 +1,10 @@
 // Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
-import assert from "node:assert/strict";
+import { sleepWithAbort } from "@openclaw/retry";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createAbortError } from "../infra/abort-signal.js";
 import * as agentDatabase from "../state/openclaw-agent-execution.js";
 import {
   getPreparedModelRuntimeSnapshot,
@@ -13,25 +14,49 @@ import {
 
 const fixture = usePreparedModelRuntimeHarness({ label: "model-database-retirement" });
 
-it.each(["retirement", "unrelated"] as const)(
+const abort = (message: string, cause?: unknown) => createAbortError(message, { cause });
+const cleanupFailure = (signal: AbortSignal) =>
+  new AggregateError([signal.reason, new Error("cleanup failed")], "build failed", {
+    cause: signal.reason,
+  });
+
+it.each([
+  ["retirement", (signal: AbortSignal) => signal.reason, true, ["default"]],
+  ["unrelated", () => new DOMException("unrelated cancellation", "AbortError"), false, ["default"]],
+  ["wrapped", (signal: AbortSignal) => abort("aborted", signal.reason), true, ["default"]],
+  [
+    "independent-cause",
+    () => abort("provider cancelled", new Error("independent")),
+    false,
+    ["default"],
+  ],
+  ["mixed-cleanup", cleanupFailure, false, ["default"]],
+  ["two-agent-join", null, true, ["default", "second"]],
+] as const)(
   "handles %s database cancellation during startup replacement",
-  async (failureSource) => {
-    fixture.mocks.configuredAgentIds = ["default"];
+  async (failureSource, makeFailure, recovers, configuredAgentIds) => {
+    fixture.mocks.configuredAgentIds = [...configuredAgentIds];
     const cfg = {};
     const entered = createDeferred<AbortSignal>();
-    const unrelated = new DOMException("unrelated database cancellation", "AbortError");
+    let failure!: Error;
     using preparation = vi
       .spyOn(agentDatabase, "prepareOpenClawAgentDatabaseExecution")
-      .mockImplementationOnce(async (_options, _assertCurrent, signal) => {
-        expect(signal).toBeDefined();
-        entered.resolve(signal!);
+      .mockImplementationOnce(async (options, _assertCurrent, signal) => {
+        if (!signal) {
+          throw new Error("Startup database preparation needs an abort signal");
+        }
+        expect(options.agentId).toBe("default");
+        entered.resolve(signal);
+        if (makeFailure === null) {
+          await sleepWithAbort(60_000, signal, { ref: false });
+          throw new Error("Startup database preparation completed without supersession");
+        }
         await new Promise<never>((_resolve, reject) => {
-          signal!.addEventListener(
+          signal.addEventListener(
             "abort",
             () => {
-              const reason = failureSource === "retirement" ? signal!.reason : unrelated;
-              assert(reason instanceof Error);
-              reject(reason);
+              failure = makeFailure(signal);
+              reject(failure);
             },
             { once: true },
           );
@@ -52,24 +77,22 @@ it.each(["retirement", "unrelated"] as const)(
         "Startup settled before database preparation",
       );
       replacement = refreshPreparedModelRuntimeSnapshots(cfg, {
-        agentIds: new Set(["default"]),
+        agentIds: new Set([failureSource === "two-agent-join" ? "second" : "default"]),
         catalogMode: "static",
       });
       expect(retired.aborted).toBe(true);
       await replacement;
-      if (failureSource === "retirement") {
-        expect(await outcome).toBeUndefined();
-      } else {
-        expect(await outcome).toBe(unrelated);
+      expect(await outcome).toBe(recovers ? undefined : failure);
+      expect(preparation).toHaveBeenCalledTimes(configuredAgentIds.length + 1);
+      for (const agentId of configuredAgentIds) {
+        expect(
+          getPreparedModelRuntimeSnapshot({
+            config: cfg,
+            agentId,
+            agentDir: fixture.state.agentDir(agentId),
+          })?.isCurrent(),
+        ).toBe(true);
       }
-      expect(preparation).toHaveBeenCalledTimes(2);
-      expect(
-        getPreparedModelRuntimeSnapshot({
-          config: cfg,
-          agentId: "default",
-          agentDir: fixture.state.agentDir("default"),
-        })?.isCurrent(),
-      ).toBe(true);
     } finally {
       await Promise.allSettled([startup, replacement]);
     }
