@@ -117,8 +117,7 @@ export function registerGroupHistoryCheckpoint(
   checkpoints.set(scope, active);
   active.add(checkpoint);
   const unregister = () => {
-    active.delete(checkpoint);
-    if (!active.size) {
+    if (active.delete(checkpoint) && !active.size) {
       checkpoints.delete(scope);
     }
   };
@@ -132,6 +131,7 @@ export function groupHistoryScope(
   authDir: string | undefined,
   entries: HistoryEntry[],
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
+  onRetained: () => void,
 ) {
   const scope = JSON.stringify([key, authDir]);
   const { id, sources, windows } = ensureGroupHistoryOwner(histories);
@@ -149,6 +149,7 @@ export function groupHistoryScope(
       get: (entry: HistoryEntry) => (senders.has(entry) ? sources.get(entry) : undefined),
     },
     retainQueuedRows(pending: PendingWindow, until: AbortSignal) {
+      onRetained();
       const active = windows.get(scope) ?? new Set<PendingWindow>();
       windows.set(scope, active);
       active.add(pending);

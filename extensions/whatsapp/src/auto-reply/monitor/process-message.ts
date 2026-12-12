@@ -387,6 +387,22 @@ export async function processMessage(params: {
   };
   const checkpointId = randomUUID();
   const checkpointRows = () => [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
+  const registerCheckpoint = () => {
+    if (
+      turnDeferred &&
+      !checkpointClosed &&
+      ingressLifecycle?.updateMetadata &&
+      (visibleGroupHistory?.length || carriedGroupHistory.length)
+    ) {
+      unregisterCheckpoint ??= registerGroupHistoryCheckpoint(
+        params.groupHistories,
+        params.groupHistoryKey,
+        historyVisibility.authDir,
+        { rows: checkpointRows, refresh: checkpointGroupHistory },
+        ingressLifecycle.abortSignal,
+      );
+    }
+  };
   const writeCheckpoint = async () => {
     if (
       !ingressLifecycle?.updateMetadata ||
@@ -403,15 +419,7 @@ export async function processMessage(params: {
     const metadata = admittedGroupHistory.length
       ? { admittedGroupHistory, admittedGroupHistoryCheckpointId: checkpointId }
       : undefined;
-    if (metadata && !unregisterCheckpoint) {
-      unregisterCheckpoint = registerGroupHistoryCheckpoint(
-        params.groupHistories,
-        params.groupHistoryKey,
-        historyVisibility.authDir,
-        { rows: checkpointRows, refresh: checkpointGroupHistory },
-        ingressLifecycle.abortSignal,
-      );
-    }
+    registerCheckpoint();
     let updated: boolean;
     try {
       updated = await ingressLifecycle.updateMetadata(metadata);
@@ -446,8 +454,10 @@ export async function processMessage(params: {
           return baseTurnAdoptionLifecycle.onAdopted();
         },
         onDeferred: () => {
-          turnDeferred = true;
-          return baseTurnAdoptionLifecycle.onDeferred();
+          const defer: () => boolean | void = baseTurnAdoptionLifecycle.onDeferred;
+          const accepted = defer();
+          turnDeferred = accepted !== false;
+          return accepted;
         },
         ...(baseTurnAdoptionLifecycle.onAbandoned
           ? {
@@ -546,6 +556,8 @@ export async function processMessage(params: {
           !result.dispatchResult.beforeAgentRunBlocked;
         if (historyAdmitted) {
           historySnapshot?.markConsumed();
+        } else {
+          closeCheckpointRegistration();
         }
       },
       resolveTurn: () => {
@@ -603,6 +615,7 @@ export async function processMessage(params: {
                       historyVisibility.authDir,
                       inbound.message.inboundHistory ?? [],
                       visibleRows,
+                      registerCheckpoint,
                     ),
                     limit: historyLimit,
                     rowCount: visibleRows.length,
