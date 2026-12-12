@@ -245,6 +245,168 @@
               "cacheRead": 0.015,
               "cacheWrite": 0
             }
+          },
+          {
+            "id": "ministral-3b-latest",
+            "name": "Ministral 3 3B (latest)",
+            "input": ["text", "image"],
+            "contextWindow": 262144,
+            "maxTokens": 16384,
+            "cost": {
+              "input": 0.1,
+              "output": 0.1,
+              "cacheRead": 0.01,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "ministral-3b-2512",
+            "name": "Ministral 3 3B (2512)",
+            "input": ["text", "image"],
+            "contextWindow": 262144,
+            "maxTokens": 16384,
+            "cost": {
+              "input": 0.1,
+              "output": 0.1,
+              "cacheRead": 0.01,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "ministral-8b-latest",
+            "name": "Ministral 3 8B (latest)",
+            "input": ["text", "image"],
+            "contextWindow": 262144,
+            "maxTokens": 16384,
+            "cost": {
+              "input": 0.15,
+              "output": 0.15,
+              "cacheRead": 0.015,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "ministral-8b-2512",
+            "name": "Ministral 3 8B (2512)",
+            "input": ["text", "image"],
+            "contextWindow": 262144,
+            "maxTokens": 16384,
+            "cost": {
+              "input": 0.15,
+              "output": 0.15,
+              "cacheRead": 0.015,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "ministral-14b-latest",
+            "name": "Ministral 3 14B (latest)",
+            "input": ["text", "image"],
+            "contextWindow": 262144,
+            "maxTokens": 16384,
+            "cost": {
+              "input": 0.2,
+              "output": 0.2,
+              "cacheRead": 0.02,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "ministral-14b-2512",
+            "name": "Ministral 3 14B (2512)",
+            "input": ["text", "image"],
+            "contextWindow": 262144,
+            "maxTokens": 16384,
+            "cost": {
+              "input": 0.2,
+              "output": 0.2,
+              "cacheRead": 0.02,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "zai-glm-5-4",
+            "name": "Z.ai GLM 5.4",
+            "input": ["text", "image"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "cost": {
+              "input": 1.4,
+              "output": 4.4,
+              "cacheRead": 0.14,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "zai-glm-5-3",
+            "name": "Z.ai GLM 5.3",
+            "input": ["text"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"]
+            },
+            "cost": {
+              "input": 1.4,
+              "output": 4.4,
+              "cacheRead": 0.14,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "zai-glm-5-3-flash",
+            "name": "Z.ai GLM 5.3 Flash",
+            "input": ["text", "image"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "thinkingLevelMap": {
+              "off": "low",
+              "minimal": "low",
+              "low": "low",
+              "medium": "high",
+              "high": "high",
+              "xhigh": "max",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "high",
+              "thinkingRequired": true,
+              "thinkingLevels": ["low", "high", "max"]
+            },
+            "cost": {
+              "input": 0.15,
+              "output": 0.5,
+              "cacheRead": 0.03,
+              "cacheWrite": 0
+            }
+          },
+          {
+            "id": "deepseek-v4-1-flash-1017",
+            "name": "DeepSeek V4.1 Flash 1017",
+            "input": ["text", "image"],
+            "reasoning": true,
+            "contextWindow": 1048576,
+            "maxTokens": 16384,
+            "cost": {
+              "input": 0.3,
+              "output": 1.2,
+              "cacheRead": 0.007,
+              "cacheWrite": 0
+            }
           }
         ]
       }
