@@ -62,14 +62,24 @@ afterAll(() => receipts.close());
 afterEach(() => vi.unstubAllEnvs());
 
 describe("runCommandWithTimeout", () => {
-  it.skipIf(process.platform === "win32").each(["cooperative", "forced"] as const)(
+  it.skipIf(process.platform === "win32").for(["cooperative", "forced"] as const)(
     "reports invocation cleanup and honors the initial SIGINT signal: %s",
-    async (mode) => {
+    async (mode, { signal }) => {
       const controller = new AbortController();
       const started = createDeferred();
+      const admit = createDeferred();
+      const waitForCommandSpawn = execSpawn.waitForCommandSpawn;
+      const admission =
+        mode === "cooperative"
+          ? vi.spyOn(execSpawn, "waitForCommandSpawn").mockImplementationOnce(async (...args) => {
+              const startTime = await waitForCommandSpawn(...args);
+              await admit.promise;
+              return startTime;
+            })
+          : undefined;
       const program = `const timer=setInterval(()=>{},1000); process.on('SIGINT',()=>{${mode === "cooperative" ? "clearInterval(timer);process.stdout.write('interrupted');process.exitCode=17;" : ""}}); process.stdout.write('ready');`;
       // Keep process I/O and polling real, but don't let host scheduling consume the grace period.
-      const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+      const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
       try {
         const running = runNode(program, {
           signal: controller.signal,
@@ -79,18 +89,25 @@ describe("runCommandWithTimeout", () => {
           timeoutMs: 5000,
           onOutputChunk: () => started.resolve(undefined),
         });
-        await started.promise;
+        await withinTest(
+          awaitGateBeforeSettlement(started.promise, running, "command exited before readiness"),
+          signal,
+        );
         controller.abort();
+        admit.resolve(undefined);
         if (mode === "forced") {
           now.mockReturnValue(1_100);
         }
-        const result = await running;
+        const result = await withinTest(running, signal);
         expect(result).toMatchObject({ cleanup: mode, killIssuedByAbort: true });
         if (mode === "cooperative") {
           expect(result.code).toBe(17);
           expect(result.stdout).toContain("interrupted");
         }
       } finally {
+        controller.abort();
+        admit.resolve(undefined);
+        admission?.mockRestore();
         now.mockRestore();
       }
     },
