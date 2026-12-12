@@ -210,6 +210,7 @@ describe("supervisor anchored shell real process ownership", () => {
       );
       const run = await trackedSupervisor().spawn({
         mode: "child",
+        executionIntent: "agent-tool",
         argv: [process.execPath, root],
         cwd,
         stdinMode: "pipe-closed",
