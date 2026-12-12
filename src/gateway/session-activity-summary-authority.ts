@@ -8,7 +8,6 @@ import {
   captureResidentUserProfileAccess,
   prepareUserProfileCatalog,
 } from "../state/user-profile-list.js";
-import { decideOperatorAdmission, prepareOperatorAdmission } from "./operator-admission.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import { operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
@@ -96,11 +95,6 @@ export function createActivitySummaryAuthority({
           getRuntimeConfig: () => cfg,
           getCommittedRuntimeConfig: () => cfg,
         };
-        const facts = {
-          kind: "person",
-          snapshot: { profileId: canonicalProfileId },
-          agentId,
-        } as const;
         try {
           admitted = await prepareSessionPrincipalRunAuthority({
             ...session,
@@ -108,10 +102,6 @@ export function createActivitySummaryAuthority({
             agentId,
             profileId: canonicalProfileId,
             operation: "activity-summary",
-            restored: decideOperatorAdmission(
-              facts,
-              await prepareOperatorAdmission(facts, context),
-            ),
             assertCurrent: assertOwnerCurrent,
           });
           authority = admitted.authority;
@@ -160,6 +150,11 @@ export function createActivitySummaryAuthority({
           getRuntimeConfig: () => cfg,
         });
       }
+      const access = { operatorAuthority: authority, storePath: admitted?.storePath };
+      // A recap without new text still needs session access, but uses no model.
+      if (session && !sessionEntry) {
+        return access;
+      }
       const utility = resolveUtilityModelSelectionForAgent({
         cfg,
         agentId,
@@ -168,7 +163,7 @@ export function createActivitySummaryAuthority({
       });
       return "disabled" in utility && utility.disabled === "role-policy"
         ? refuse("role-policy")
-        : { operatorAuthority: authority, storePath: admitted?.storePath };
+        : access;
     },
     // The recap owner joins preparation and completion before releasing this lease.
     release(this: void) {

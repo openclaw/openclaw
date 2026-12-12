@@ -59,6 +59,7 @@ import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
+import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
 import {
   callSessionSharingHandler,
   sessionSharingTestContext,
@@ -533,11 +534,23 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await work.track(start);
     const context = sessionSharingTestContext(vi.fn(), cfg);
     context.sessionActivitySummaries = service;
+    const admin = createOperatorClient({ profileId: creator.id, scopes: ["operator.admin"] });
+    const respond = vi.fn();
+    await handleChatAbortRequest({
+      req: { type: "req", id: "stop", method: "chat.abort" },
+      params: { sessionKey: target.key },
+      context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+      client: admin,
+      respond,
+      isWebchatConnect: () => false,
+    });
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({ aborted: false, runIds: [] });
+    expect(complete.mock.calls[0]?.[0].abortSignal?.aborted).toBe(false);
     const removed = await callSessionSharingHandler(
       "session.members.remove",
       { sessionKey: target.key, identityId: profile.id },
       context,
-      createOperatorClient({ profileId: creator.id, scopes: ["operator.admin"] }),
+      admin,
     );
     expect(removed[0]?.slice(0, 2)).toEqual([
       true,

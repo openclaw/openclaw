@@ -188,7 +188,9 @@ export async function prepareSessionPrincipalRunAuthority(
   try {
     params.assertCurrent?.();
     const assertCurrent = () => params.assertCurrent?.();
-    if (!admitted && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
+    // Recaps start as the owner, independently of the last recorded sender.
+    const recap = params.operation === "activity-summary";
+    if (!admitted && !recap && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
       identity = await prepareUserProfileIdentity(params.profileId);
       const subject = operatorRoleSubject(identity.readCurrentProfile());
       admitted = await restoreSessionOperatorSource({
@@ -204,7 +206,7 @@ export async function prepareSessionPrincipalRunAuthority(
         assertCurrent,
       });
     }
-    const recordedSource = admitted !== undefined;
+    const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
       const facts = {
         kind: "person",
@@ -259,7 +261,7 @@ export async function prepareSessionPrincipalRunAuthority(
       method: "chat.send",
       ...(ceiling ? { participationRequired: true as const } : {}),
       sessionScope:
-        recordedSource &&
+        bindSessionScope &&
         !ceiling &&
         resolveMissingOperatorScope(["operator.write"], scopes) !== null
           ? "operator.sessions.write"
@@ -271,7 +273,7 @@ export async function prepareSessionPrincipalRunAuthority(
         if (
           !target ||
           target.agentId !== params.agentId ||
-          (target.entry.archivedAt !== undefined && params.operation !== "activity-summary") ||
+          (target.entry.archivedAt !== undefined && !recap) ||
           (delegatedTarget && !target.entry.delegatedOperatorSource) ||
           (origin &&
             !matchesSessionParticipationSource(
@@ -312,7 +314,9 @@ export async function prepareSessionPrincipalRunAuthority(
     if (!storePath) {
       throw new Error("Session is unavailable for this principal.");
     }
-    admitted = retainGatewayOperatorInvocation(admitted, sharing.retainForRun?.());
+    if (recap) {
+      admitted = retainGatewayOperatorInvocation(admitted, sharing.retainForRun?.());
+    }
     return {
       ...admitted,
       release,

@@ -378,7 +378,7 @@ export function createSessionActivitySummaries(deps: {
       const work = notes.length > 0 || Boolean(restyle && text);
       // The owner's authority gates model work before "updating" or a timer; execution's
       // fallback runner still picks the allowed model from this run's chain.
-      const admission = await recapAuthority.prepare(entry);
+      const admission = await recapAuthority.prepare(work ? entry : undefined);
       if (admission.refused) {
         // A refusal is published, never retried; the next activity asks again.
         publish(state, "unavailable");
@@ -391,6 +391,7 @@ export function createSessionActivitySummaries(deps: {
         storePath: admission.storePath ?? state.storePath,
         runId: randomUUID(),
         sessionId: state.sessionId,
+        controlUiVisible: false,
         initiatingPersonalOperator: admission.operatorAuthority,
       };
       await withExecRequestTurn({ identity }, async () => {
