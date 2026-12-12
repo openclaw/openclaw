@@ -180,14 +180,20 @@ describe("stale OAuth profile shadow doctor repair", () => {
     const profileId = "openai:default";
     const shared = shadowStore(profileId, now, "main");
     const local = shadowStore(profileId, now, "child");
-    const privateId = "openai:work";
-    shared.profiles[privateId] = oauthCredential({ provider: "openai", accountId: "work" });
-    const privateLogin = oauthCredential({
+    const unidentified = oauthCredential({
       provider: "openai",
-      accountId: "other",
-      expires: now - 1,
+      access: "private-access",
+      refresh: "private-refresh",
     });
-    local.profiles[privateId] = privateLogin;
+    const privateLogins = {
+      "openai:work": { ...unidentified, accountId: "other", expires: now - 1 },
+      "openai:unknown": unidentified,
+      "openai:expired": { ...unidentified, expires: now - 1 },
+    };
+    for (const [id, credential] of Object.entries(privateLogins)) {
+      shared.profiles[id] = oauthCredential({ provider: "openai", accountId: "work" });
+      local.profiles[id] = credential;
+    }
     writePersistedAuthProfileStoreRaw(shared);
     writePersistedAuthProfileStoreRaw(local, mainDir);
 
@@ -197,7 +203,7 @@ describe("stale OAuth profile shadow doctor repair", () => {
     const result = await repairStaleOAuthProfileShadows({ cfg: {} });
     expect(result.warnings).toEqual([]);
     expect(result.changes).toHaveLength(1);
-    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual({ [privateId]: privateLogin });
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual(privateLogins);
     expect(loadPersistedAuthProfileStore()?.profiles).toEqual(shared.profiles);
   });
 

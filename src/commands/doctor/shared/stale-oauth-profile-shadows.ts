@@ -9,6 +9,7 @@ import {
 } from "../../../agents/auth-profiles/legacy-oauth-ref.js";
 import {
   areOAuthCredentialsEquivalent,
+  hasMatchingOAuthIdentity,
   isSafeToAdoptMainStoreOAuthIdentity,
 } from "../../../agents/auth-profiles/oauth-shared.js";
 import { resolveSharedAuthStorePath } from "../../../agents/auth-profiles/path-resolve.js";
@@ -102,13 +103,10 @@ function shouldRemoveLocalOAuthShadow(params: {
   if (!main || isLegacyOAuthRef(local.oauthRef) || local.provider !== main.provider) {
     return false;
   }
-  if (!isSafeToAdoptMainStoreOAuthIdentity(local, main)) {
-    return false;
-  }
   if (areOAuthCredentialsEquivalent(local, main)) {
-    return true;
+    return isSafeToAdoptMainStoreOAuthIdentity(local, main);
   }
-  if (!hasUsableOAuthCredential(main, { now })) {
+  if (!hasMatchingOAuthIdentity(local, main) || !hasUsableOAuthCredential(main, { now })) {
     return false;
   }
   if (!hasUsableOAuthCredential(local, { now })) {
