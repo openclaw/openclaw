@@ -1,4 +1,8 @@
-import { hasGatewayToolRoutingContext, listNodes } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  hasGatewayToolRoutingContext,
+  listNodes,
+  readGatewayToolOperatorScopes,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { BROWSER_PROXY_COMMAND } from "./browser-node-commands.js";
@@ -88,6 +92,19 @@ export async function resolveBrowserToolNodeTarget(
         cfg.gateway?.mode !== "remote" &&
         !cfg.gateway?.remote?.url?.trim() &&
         !process.env.OPENCLAW_GATEWAY_URL?.trim()))
+  ) {
+    return null;
+  }
+  // Relaying browser.proxy to a node needs operator.admin, so automatic discovery
+  // cannot give a session-scoped caller a usable route. Use the host instead of
+  // asking the Gateway for a node list this caller may not be allowed to read.
+  const operatorScopes = readGatewayToolOperatorScopes();
+  if (
+    !explicitTarget &&
+    !requestedNode &&
+    !policy?.node?.trim() &&
+    operatorScopes !== undefined &&
+    !operatorScopes.includes("operator.admin")
   ) {
     return null;
   }
