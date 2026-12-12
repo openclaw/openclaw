@@ -29,6 +29,7 @@ export type ChatDetailsPeopleProps = ChatDetailsPeopleFacts & {
 
 export type ChatDetailsPeopleSummaryProps = ChatDetailsPeopleFacts & {
   expanded: boolean;
+  countInTitle?: boolean;
 };
 
 export function uniquePeople(people: readonly SessionParticipant[]): SessionParticipant[] {
@@ -63,15 +64,16 @@ export function ChatDetailsPeopleSummary(props: ChatDetailsPeopleSummaryProps) {
   const people = createMemo(() => uniquePeople(props.people));
   const preview = () => people().slice(0, people().length > 3 ? 2 : 3);
   const remaining = () => people().length - preview().length;
+  const showCount = () => !props.partial && !props.countInTitle;
   return (
     <span class="chat-details-people__summary">
-      <Show when={!props.partial}>
+      <Show when={showCount()}>
         <span class="sr-only">
           {t("chat.sessionDetails.peopleCount", { count: String(people().length) })}
         </span>
       </Show>
       <Show when={!props.expanded}>
-        <Show when={!props.partial && people().length > 3}>
+        <Show when={showCount() && people().length > 3}>
           <span
             class="chat-details-people__count chat-details-desktop-section__count"
             aria-hidden="true"

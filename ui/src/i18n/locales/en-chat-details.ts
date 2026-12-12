@@ -54,7 +54,7 @@ const enChatDetails = {
       createdBy: "Created by",
       owner: "Owner",
       participants: "{count} participants",
-      participantHeading: "Participants",
+      participantHeading: "Participants ({count})",
       oneMessage: "1 message",
       messageCount: "{count} messages",
       peopleCount: "People: {count}.",

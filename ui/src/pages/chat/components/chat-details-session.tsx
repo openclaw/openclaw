@@ -529,7 +529,9 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                             section="people"
                             title={
                               countedPeople()
-                                ? t("chat.sessionDetails.participantHeading")
+                                ? t("chat.sessionDetails.participantHeading", {
+                                    count: String(countedPeople()!.length),
+                                  })
                                 : presentation().peopleLabel
                             }
                             expanded={sectionExpanded("people")}
@@ -539,6 +541,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                               <Show when={desktopPeople().length > 0}>
                                 <ChatDetailsPeopleSummary
                                   people={countedPeople() ?? desktopPeople()}
+                                  countInTitle={Boolean(countedPeople())}
                                   partial={partialPeople()}
                                   expanded={sectionExpanded("people")}
                                 />
@@ -549,7 +552,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                               <ChatDetailsPeople
                                 people={countedPeople() ?? desktopPeople()}
                                 messageCounts={countedPeople() ? messageCounts() : undefined}
-                                ownerIdentity={owner()?.identity}
+                                ownerIdentity={countedPeople() ? undefined : owner()?.identity}
                                 personActivity={props.props?.personActivity}
                               />
                             </ChatLazyBoundary>
@@ -558,7 +561,6 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                               <ChatLazyBoundary>
                                 <ChatDetailsPeople
                                   people={otherPeople()}
-                                  ownerIdentity={owner()?.identity}
                                   personActivity={props.props?.personActivity}
                                 />
                               </ChatLazyBoundary>
@@ -579,7 +581,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                                 </span>
                               </div>
                             </Show>
-                            <Show when={owner() && !owner()?.identity}>
+                            <Show when={!countedPeople() && owner() && !owner()?.identity}>
                               <OwnerAttribution />
                             </Show>
                           </ChatDetailsDesktopSection>

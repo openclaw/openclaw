@@ -126,6 +126,11 @@ suite.define(() => {
         "sessions.list": {
           count: 1,
           owners: [owner, ...others],
+          people: [owner!, ...others].map(({ identity, label }) => ({
+            identity,
+            label,
+            sessionCount: 1,
+          })),
           sessions: [row],
           defaults: {},
           path: "",
@@ -147,7 +152,8 @@ suite.define(() => {
       });
       await writeFile(path.join(suite.artifactDir, `${name}.png`), frame.png);
     };
-    await expectBrowser(people.getByText("Participants", { exact: true })).toBeVisible();
+    const heading = people.getByText("Participants (5)", { exact: true });
+    await expectBrowser(heading).toBeVisible();
     const rows = people.getByRole("listitem");
     await expectBrowser(rows).toHaveText([
       /Devon.*14 messages/,
@@ -157,6 +163,9 @@ suite.define(() => {
     await capture("participant-details");
     await people.getByRole("button", { name: "Show 2 more" }).click();
     await expectBrowser(rows).toHaveCount(5);
+    await expectBrowser(heading).toBeVisible();
+    await expectBrowser(people.getByRole("link")).toHaveCount(5);
+    await expectBrowser(people.getByText("Owner", { exact: true })).toHaveCount(0);
     await expectBrowser(rows.last()).toContainText("1 message");
     await capture("participant-details-expanded");
     await people.getByRole("button", { name: "Show less" }).click();
@@ -177,5 +186,11 @@ suite.define(() => {
       ancestorSessions: [],
     });
     await expectBrowser(rows.first()).toHaveText(/Alex.*15 messages/);
+    await heading.click();
+    await expectBrowser(people.locator(".chat-details-people__count")).toHaveCount(0);
+    await heading.click();
+    await people.getByRole("link", { name: "Devon 14 messages" }).click();
+    await expectBrowser(page).toHaveURL(/\/activity\/devon$/);
+    await expectBrowser(page.locator('[data-activity-identity="devon"]')).toBeVisible();
   });
 });
