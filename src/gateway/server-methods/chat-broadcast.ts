@@ -215,11 +215,15 @@ function broadcastChatFrame(
 }
 
 /** Text-only clients need one acknowledgment; queue-aware clients use pending inputs. */
-export function broadcastChatQueueNotice(params: ChatBroadcastParams & { text: string }): void {
+export function broadcastChatQueueNotice(
+  params: ChatBroadcastParams & { text: string; everyClient?: true },
+): void {
+  const { everyClient, ...frame } = params;
   broadcastChatFrame(
-    { ...params, state: "delta" },
+    { ...frame, state: "delta" },
     undefined,
-    GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
+    // Queue presentation shows "queued" but cannot say that the turn ahead is stuck.
+    everyClient ? undefined : GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
   );
 }
 

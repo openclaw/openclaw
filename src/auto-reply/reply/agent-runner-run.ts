@@ -26,7 +26,10 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { hasReplySteeringRequesterMismatch } from "../../sessions/session-controller.message-join.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
-import { runAfterReplyOperationClear } from "../../sessions/session-controller.state.js";
+import {
+  isReplyOperationCleanupBlocked,
+  runAfterReplyOperationClear,
+} from "../../sessions/session-controller.state.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -367,6 +370,13 @@ export async function runReplyAgent(
       // messages. Registering after enqueue closes the owner-clear race.
       const queuedOperationOwner =
         controllerInput.mailbox.owner.active ?? activeReplyOperation ?? providedReplyOperation;
+      if (
+        replyOperationRunState &&
+        queuedOperationOwner &&
+        isReplyOperationCleanupBlocked(queuedOperationOwner)
+      ) {
+        replyOperationRunState.queuedBehindStuckRun = true;
+      }
       if (queuedOperationOwner) {
         scheduleFollowupDrainAfterReplyOperationClear({
           operation: queuedOperationOwner,

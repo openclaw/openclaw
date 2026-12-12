@@ -1,4 +1,8 @@
-import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  isQueueStatusNotice,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import type {
   QueuedFollowupReplyBatch,
   QueuedFollowupReplyDelivery,
@@ -83,7 +87,7 @@ export function createChatSendLateFollowupDisposition(params: {
           // Queue acceptance is transient transport status, never part of the later answer.
           progressPayloads.push(
             ...batch.payloads.filter(
-              (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
+              (payload) => !isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
             ),
           );
           await params.deliver({

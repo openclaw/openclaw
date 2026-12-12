@@ -27,6 +27,7 @@ import {
   COLLABORATIVE_STEERING_DISABLED_TEXT,
   createFinalDispatchPayloadDedupeKey,
   QUEUE_CAP_REJECTION_TEXT,
+  REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT,
   shouldDeliverDespiteSourceReplySuppression,
 } from "./dispatch-from-config.payloads.js";
 import {
@@ -101,10 +102,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   let queuedRequesterNotice: ReplyPayload | undefined;
   if (queueAdmission?.status === "accepted" && queueAdmission.mode === "followup") {
     queuedRequesterNotice = markReplyPayloadForSourceSuppressionDelivery({
-      text: "Your message is queued for a new turn after the current turn finishes. It hasn’t changed the work already in progress.",
+      text: state.replyOperationRunState.queuedBehindStuckRun
+        ? REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT
+        : "Your message is queued for a new turn after the current turn finishes. It hasn’t changed the work already in progress.",
       isStatusNotice: true,
     });
-    setReplyPayloadMetadata(queuedRequesterNotice, { queueAdmissionNotice: "queued" });
+    setReplyPayloadMetadata(queuedRequesterNotice, {
+      queueAdmissionNotice: state.replyOperationRunState.queuedBehindStuckRun ? "stuck" : "queued",
+    });
     replies.push(queuedRequesterNotice);
   }
   const pendingFinalDeliveryIdentity = replies
@@ -163,7 +168,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
               ? ""
               : " Please send it again after the current response finishes.");
           setReplyPayloadMetadata(reply, { queueAdmissionNotice: true });
-        } else if (isPolicyDrop() || !explicitFollowupQueued) {
+        } else if (
+          isPolicyDrop() ||
+          (!explicitFollowupQueued && !state.replyOperationRunState.queuedBehindStuckRun)
+        ) {
           continue;
         }
       }

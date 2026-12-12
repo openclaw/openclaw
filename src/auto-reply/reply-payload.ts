@@ -387,8 +387,11 @@ export type ReplyPayloadMetadata = {
   hostNotice?: true;
   /** The channel notice has a canonical model-fallback transcript event in the Control UI. */
   modelFallbackNotice?: true;
-  /** Runtime queue decision; successful acceptance can use a client's queue presentation. */
-  queueAdmissionNotice?: true | "queued";
+  /**
+   * Runtime queue decision; successful acceptance can use a client's queue presentation.
+   * "stuck" is queued behind a run whose cleanup is blocked, which queue presentation cannot show.
+   */
+  queueAdmissionNotice?: true | "queued" | "stuck";
 };
 
 // Source Gateways and native plugin SDK chunks must share the same payload identity.
@@ -571,6 +574,13 @@ export function selectAutomationReplyPayloads(
 }
 
 /** Marks a host-owned payload as deliverable even when normal source replies are suppressed. */
+/** Queue status shown while the input waits; never part of the later answer. */
+export function isQueueStatusNotice(
+  notice: ReplyPayloadMetadata["queueAdmissionNotice"],
+): notice is "queued" | "stuck" {
+  return notice === "queued" || notice === "stuck";
+}
+
 export function markReplyPayloadForSourceSuppressionDelivery<T extends object>(payload: T): T {
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,

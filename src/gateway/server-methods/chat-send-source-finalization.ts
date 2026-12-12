@@ -2,6 +2,7 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   isHostNoticePayload,
+  isQueueStatusNotice,
   isReplyPayloadStatusNotice,
 } from "../../auto-reply/reply-payload.js";
 import type { QueuedFollowupReplyBatch } from "../../auto-reply/reply/queue/types.js";
@@ -114,8 +115,11 @@ export function createChatSendLateReplyFinalizer(
     let publicationStarted = false;
     try {
       if (!terminal) {
-        const queueNotices = payloads.filter(
-          (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice === "queued",
+        const queueNotices = payloads.filter((payload) =>
+          isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
+        );
+        const stuck = queueNotices.some(
+          (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice === "stuck",
         );
         if (queueNotices.length > 0) {
           const noticeResult = await finalizeChatSendAgentReplyPayloads({
@@ -130,13 +134,13 @@ export function createChatSendLateReplyFinalizer(
               const text = typeof message?.text === "string" ? message.text : undefined;
               if (text) {
                 // Keep the existing final delivery checks, but never seed an answer buffer.
-                broadcastChatQueueNotice({ ...broadcastParams, text });
+                broadcastChatQueueNotice({ ...broadcastParams, text, ...(stuck ? { everyClient: true } : {}) });
               }
               return false;
             },
           });
           payloads = payloads.filter(
-            (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
+            (payload) => !isQueueStatusNotice(getReplyPayloadMetadata(payload)?.queueAdmissionNotice),
           );
           if (payloads.length === 0) {
             return noticeResult;
