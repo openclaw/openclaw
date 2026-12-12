@@ -78,7 +78,10 @@ export function* iterateTranscriptPayloadRows<Row extends { seq: number; payload
       count++;
       bytes += row.payload_bytes;
     }
-    if (count < POSTGRES_TRANSCRIPT_SLICE_ROWS && bytes < TRANSCRIPT_PAYLOAD_SLICE_BYTES) {
+    if (
+      afterSeq === options.throughSeq ||
+      (count < POSTGRES_TRANSCRIPT_SLICE_ROWS && bytes < TRANSCRIPT_PAYLOAD_SLICE_BYTES)
+    ) {
       return;
     }
   }
