@@ -40,6 +40,7 @@ import {
 import {
   findInstalledGatewayChildPid,
   findInstalledProcessPid,
+  hasInstalledGatewayLauncher,
   isNodeHostArgv,
   readWindowsProcessSnapshot,
 } from "./schtasks-process-snapshot.js";
@@ -422,6 +423,7 @@ export async function resolveFallbackRuntime(
       ? findInstalledGatewayChildPid(
           snapshot,
           port,
+          command.programArguments,
           mode === "terminate"
             ? command.programArguments
             : resolveServiceRuntimeArguments(command.programArguments),
@@ -433,6 +435,9 @@ export async function resolveFallbackRuntime(
       pid: processPid,
       detail: `Startup-folder login item installed; matching gateway process detected for port ${port}.`,
     };
+  }
+  if (snapshot && installedArguments && hasInstalledGatewayLauncher(snapshot, installedArguments)) {
+    return unknownRuntime("OpenClaw may still be starting. Wait a moment and try again.");
   }
   // Control must match persisted argv; a same-port gateway may belong to another checkout.
   const requireCommandOwnership = mode !== "observe" && process.platform === "win32";

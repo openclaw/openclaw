@@ -167,7 +167,16 @@ it("observes the selected release child after the installed updater converts the
   native.processes = [processEntry(42, running)];
   expect(await readRuntime({})).toMatchObject({ status: "running", pid: 42 });
   expect(await startup()).toMatchObject({ status: "running", pid: 42 });
-  native.processes.unshift(processEntry(43, [...native.command, WINDOWS_TASK_SUPERVISOR_FLAG]));
+  const supervisor = processEntry(43, [...native.command, WINDOWS_TASK_SUPERVISOR_FLAG]);
+  native.processes.unshift(supervisor);
+  expect(await startup("terminate")).toMatchObject({ status: "running", pid: 43 });
+  const legacyChild = () => processEntry(42, [...native.command, supervisorChild(65536)]);
+  native.processes = [supervisor, legacyChild()];
+  expect(await readRuntime({})).toMatchObject({ status: "running", pid: 42 });
+  expect(await startup()).toMatchObject({ status: "running", pid: 42 });
+  native.processes = [processEntry(43)];
+  expect(await controlRuntime()).toMatchObject({ status: "unknown" });
+  expect(await startup()).toMatchObject({ status: "unknown" });
   expect(await startup("terminate")).toMatchObject({ status: "running", pid: 43 });
   for (const unrelated of [
     running.with(0, "C:\\runtime-a\\node.exe"),
@@ -181,6 +190,8 @@ it("observes the selected release child after the installed updater converts the
   environmentPort();
   native.ownerAlive = true;
   native.processes = [processEntry(42, running.slice(0, -2))];
+  expect(await readRuntime({})).toMatchObject({ status: "running", pid: 42 });
+  native.processes = [legacyChild()];
   expect(await readRuntime({})).toMatchObject({ status: "running", pid: 42 });
 });
 
