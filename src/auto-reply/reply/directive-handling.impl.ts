@@ -351,6 +351,9 @@ export async function handleDirectiveOnly(
         mode: effectiveFastMode,
         source: fastModeState.source,
         fastAutoOnSeconds: fastModeState.fastAutoOnSeconds,
+        ...(fastModeState.declinedReason
+          ? { declined: { provider: resolvedProvider, reason: fastModeState.declinedReason } }
+          : {}),
       });
       return acknowledgeIgnoredDirective(
         isFastStatus

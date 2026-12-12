@@ -13,6 +13,7 @@ export {
   formatFastModeAutoProgressText,
   formatFastModeCommandOptions,
   formatFastModeCurrentStatus,
+  formatFastModeDeclined,
   formatFastModeSourceSuffix,
   formatFastModeStatusValue,
   formatFastModeValue,
@@ -26,6 +27,8 @@ type FastModeState = {
   enabled: boolean;
   source: FastModeSource;
   fastAutoOnSeconds: number;
+  /** Provider reason this model declined Fast for the session; the turn runs at standard speed. */
+  declinedReason?: string;
 };
 
 export function resolveFastModeState(params: {
@@ -33,7 +36,7 @@ export function resolveFastModeState(params: {
   provider: string;
   model: string | undefined;
   agentId?: string;
-  sessionEntry?: Pick<SessionEntry, "fastMode"> | undefined;
+  sessionEntry?: Pick<SessionEntry, "fastMode" | "fastModeDeclined"> | undefined;
   sessionModel?: { provider: string; model: string };
 }): FastModeState {
   const { defaultParams, modelParams, agentModelParams, agentParams } =
@@ -84,10 +87,23 @@ export function resolveFastModeState(params: {
     source = "config";
   }
 
+  const enabled = mode === "auto" || mode === true || mode === "ultrafast";
+  const declined = params.sessionEntry?.fastModeDeclined;
+  // A declined Fast request costs a rejected round trip and reports Fast that never ran.
+  if (enabled && declined && params.model && sameModelRoute(params, declined)) {
+    return {
+      mode: false,
+      requestMode: false,
+      enabled: false,
+      source,
+      fastAutoOnSeconds,
+      declinedReason: declined.reason,
+    };
+  }
   return {
     mode: mode ?? false,
     requestMode,
-    enabled: mode === "auto" || mode === true || mode === "ultrafast",
+    enabled,
     source: mode === undefined ? "default" : source,
     fastAutoOnSeconds,
   };
