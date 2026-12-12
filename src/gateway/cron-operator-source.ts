@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
+import { intersectParticipationCeilings } from "../agents/participation-ceiling.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
 import { isCronScriptClonerSource } from "../cron/human-owner.js";
@@ -14,7 +15,6 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
   operatorScopeSatisfied,
   intersectOperatorScopes,
@@ -210,7 +210,6 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   ) {
     return params.capture;
   }
-  const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
     !controlOnly &&
     previous.source.kind !== "gateway" &&
@@ -218,8 +217,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   ) {
     return params.capture;
   }
-  const sameRequester =
-    !participantControl && previous.source.snapshot.profileId === fresh?.snapshot.profileId;
+  const sameRequester = previous.source.snapshot.profileId === fresh?.snapshot.profileId;
   // Devices share their account's profile, so only the exact device listing that holds the
   // grant may refresh it; another device or a reapproval of the same one keeps the original.
   const sameDevice = isSameOpenClawIdTunnelPrincipal(
@@ -233,12 +231,17 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (fresh && sameRequester && sameDevice) {
     // A fresh connection may have broader invocation scopes; a timing edit does not grant them.
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
+    const participationCeiling = intersectParticipationCeilings(
+      previous.source.snapshot.participationCeiling,
+      fresh.snapshot.participationCeiling,
+    );
     return {
       ...params.capture,
-      operatorSource: freezeJsonSnapshot({
+      operatorSource: decodeGatewayOperatorRecoverySource({
         ...fresh,
         snapshot: {
           ...fresh.snapshot,
+          ...(participationCeiling ? { version: 2, participationCeiling } : {}),
           scopes,
           modelPolicy: previous.source.snapshot.modelPolicy,
           localOperator: previous.source.snapshot.localOperator && fresh.snapshot.localOperator,
