@@ -52,8 +52,14 @@ describe.each(["roster", "file inventory"] as const)("Agents %s native read", (k
     const [listLoading, setListLoading] = createSignal(false);
     const refresh = vi
       .fn()
-      .mockImplementationOnce(() => setRequest(first.promise))
-      .mockImplementationOnce(() => setRequest(retry.promise));
+      .mockImplementationOnce(() => {
+        setListLoading(true);
+        return setRequest(first.promise);
+      })
+      .mockImplementationOnce(() => {
+        setListLoading(true);
+        return setRequest(retry.promise);
+      });
     const fixture = createAgentViewTestProps();
     const view = mountSolid(() =>
       kind === "roster" ? (
@@ -73,23 +79,21 @@ describe.each(["roster", "file inventory"] as const)("Agents %s native read", (k
     );
     const button = view.getByRole("button", { name: "Refresh" });
     button.click();
-    setListLoading(true);
     await waitForSolid(() => expect(button).toHaveProperty("disabled", true));
     expect(view.container.querySelector(".callout.danger")).toBeNull();
 
-    first.resolve({ error: "Inventory unavailable" });
     setListLoading(false);
+    first.resolve({ error: "Inventory unavailable" });
     await waitForSolid(() => expect(view.container.textContent).toContain("Inventory unavailable"));
     expect(button).toHaveProperty("disabled", false);
     button.click();
-    setListLoading(true);
     await waitForSolid(() => {
       expect(button).toHaveProperty("disabled", true);
       expect(view.container.querySelector(".callout.danger")).toBeNull();
     });
 
-    retry.resolve({ result: null });
     setListLoading(false);
+    retry.resolve({ result: null });
     await waitForSolid(() => expect(button).toHaveProperty("disabled", false));
     expect(view.getByRole("button", { name: "Refresh" })).toBe(button);
     expect(view.container.querySelector(".callout.danger")).toBeNull();

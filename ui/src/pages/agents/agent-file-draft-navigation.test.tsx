@@ -25,8 +25,6 @@ it.each([
   "missing file",
   "matching external update",
   "pending save",
-  "pending refresh",
-  "failed refresh",
   "pending reconnect",
   "connection replacement",
   "reconnect",
@@ -47,8 +45,6 @@ it.each([
   let mainHash = "a".repeat(64);
   const draft = transition === "empty draft" ? "" : "unsaved local instructions";
   const pendingSave = createDeferred();
-  const pendingRefresh = createDeferred();
-  let holdRefresh = false;
   const request = vi.fn(
     async (
       method: string,
@@ -64,9 +60,6 @@ it.each([
         return roster;
       }
       if (method === "agents.files.list") {
-        if (holdRefresh) {
-          await pendingRefresh.promise;
-        }
         return fileList(params.agentId);
       }
       if (method === "agents.files.set") {
@@ -174,41 +167,6 @@ it.each([
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     expect(textarea().value).toBe(draft);
     await vi.waitFor(() => expect(save().disabled).toBe(false));
-    if (transition === "pending refresh" || transition === "failed refresh") {
-      const reset = () => mounted.getByRole<HTMLButtonElement>("button", { name: "Reset" });
-      const refresh = container.querySelector<HTMLButtonElement>("#agent-panel .refresh-button");
-      expect(refresh?.disabled).toBe(false);
-      expect(reset().disabled).toBe(false);
-      holdRefresh = true;
-      refresh!.click();
-      expect(request.mock.calls.filter(([method]) => method === "agents.files.list")).toHaveLength(
-        2,
-      );
-      await vi.waitFor(() => {
-        expect(save().disabled).toBe(true);
-        expect(reset().disabled).toBe(true);
-      });
-      save().click();
-      reset().click();
-      expect(request.mock.calls.some(([method]) => method === "agents.files.set")).toBe(false);
-      expect(textarea().value).toBe(draft);
-      if (transition === "failed refresh") {
-        pendingRefresh.reject(new Error("Inventory unavailable"));
-        await vi.waitFor(() =>
-          expect(container.querySelector(".callout.danger")?.textContent).toBe(
-            "Inventory unavailable",
-          ),
-        );
-      } else {
-        pendingRefresh.resolve();
-      }
-      await vi.waitFor(() => {
-        expect(save().disabled).toBe(false);
-        expect(reset().disabled).toBe(false);
-      });
-      expect(textarea().value).toBe(draft);
-      return;
-    }
     if (transition === "file tabs") {
       tab("SOUL.md");
       await settle();
@@ -217,7 +175,6 @@ it.each([
       await settle();
     } else if (transition !== "reconnect") {
       if (transition === "pending save" || transition === "pending reconnect") {
-        save().focus();
         save().click();
         await vi.waitFor(() => {
           expect(request).toHaveBeenCalledWith("agents.files.set", {
@@ -229,8 +186,6 @@ it.each([
           });
           expect(save().textContent).toContain("Saving");
           expect(save().getAttribute("aria-disabled")).toBe("true");
-          expect(save().disabled).toBe(false);
-          expect(document.activeElement).toBe(save());
         });
         save().click();
         expect(request.mock.calls.filter(([method]) => method === "agents.files.set")).toHaveLength(
@@ -332,7 +287,6 @@ it.each([
     }
   } finally {
     pendingSave.resolve();
-    pendingRefresh.resolve();
     page.dispose();
     mounted.unmount();
   }

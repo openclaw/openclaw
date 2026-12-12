@@ -292,6 +292,10 @@ suite.define(() => {
           expectedWorkspace: workspace,
           expectedHash: newHash,
         });
+        await expect.poll(() => save.textContent()).toBe("Saving…");
+        expect(await focused(save)).toBe(true);
+        await page.keyboard.press("Enter");
+        expect(await gateway.getRequests("agents.files.set")).toHaveLength(writeAfter + 1);
         await gateway.rejectDeferred("agents.files.set", {
           code: "UNAVAILABLE",
           message: "Synthetic overwrite refused",
@@ -757,6 +761,47 @@ suite.define(() => {
         ]);
       },
     );
+  });
+
+  it("blocks draft actions during a refresh and recovers after a failed inventory read", async () => {
+    const draft = "Unsaved example instructions";
+    const listError = "Synthetic inventory refresh refused";
+    const writeError = "Synthetic save refused";
+    await withFilePage("Original example instructions", async (fixture) => {
+      const { page, gateway, editor, refresh, reset, save, waitForRequests } = fixture;
+      const alert = page.locator(".agents-main").getByRole("alert");
+      await expect.poll(() => editor.inputValue()).toBe("Original example instructions");
+      await editor.fill(draft);
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      await expect.poll(() => reset.isEnabled()).toBe(true);
+
+      await gateway.deferNext("agents.files.list", { agentId: "main" });
+      await refresh.click();
+      await waitForRequests("agents.files.list", 2);
+      await expect.poll(() => save.isDisabled()).toBe(true);
+      expect(await reset.isDisabled()).toBe(true);
+      expect(await gateway.getRequests("agents.files.set")).toHaveLength(0);
+
+      await gateway.rejectDeferred("agents.files.list", {
+        code: "UNAVAILABLE",
+        message: listError,
+      });
+      await expect.poll(() => alert.textContent()).toContain(listError);
+      await expect.poll(() => save.isEnabled()).toBe(true);
+      await expect.poll(() => reset.isEnabled()).toBe(true);
+      expect(await editor.inputValue()).toBe(draft);
+
+      await gateway.deferNext("agents.files.set", { agentId: "main", name: "AGENTS.md" });
+      await save.click();
+      await waitForRequests("agents.files.set", 1);
+      await gateway.rejectDeferred("agents.files.set", {
+        code: "UNAVAILABLE",
+        message: writeError,
+      });
+      await expect.poll(() => alert.textContent()).toContain(writeError);
+      expect(await alert.textContent()).not.toContain(listError);
+      expect(await editor.inputValue()).toBe(draft);
+    });
   });
 
   it("preserves drafts and confirmed saves across overlapping refreshes", async () => {

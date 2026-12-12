@@ -378,7 +378,7 @@ export function AgentFiles(
                             aria-disabled={saving() ? "true" : undefined}
                             tabindex={saving() ? -1 : undefined}
                             onClick={() => {
-                              if (!saving() && !loading()) {
+                              if (!saving()) {
                                 save(entry().name);
                               }
                             }}
