@@ -586,6 +586,7 @@ suite.define(() => {
         // Known values must paint while the refreshed usage read is still pending.
         let knownTotal = alphaTotal;
         const heldOpen = async (scenario: string, refreshes: boolean, act: () => Promise<void>) => {
+          const prior = new Set(usage.state.held.map(({ id }) => id));
           usage.state.mode = "hold";
           await measure(scenario, async () => {
             await act();
@@ -593,7 +594,12 @@ suite.define(() => {
             await firstPaint(page);
             if (refreshes) {
               await expect
-                .poll(() => usage.state.held.length, { timeout: 30_000 })
+                .poll(
+                  () =>
+                    usage.state.held.filter(({ id, key }) => key === alpha.key && !prior.has(id))
+                      .length,
+                  { timeout: 30_000 },
+                )
                 .toBeGreaterThan(0);
             }
             await popover(page).locator(".chat-context__legend").waitFor({ timeout: 2_000 });
@@ -614,7 +620,7 @@ suite.define(() => {
               knownTotal = await totalText(page);
             }
           });
-          usage.state.mode = "pass";
+          usage.release();
           await closeRing(page);
         };
         await heldOpen("return-remount", false, async () => {
