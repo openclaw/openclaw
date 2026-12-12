@@ -27,6 +27,7 @@ scenario="$3"
 export OPENCLAW_INSTALL_CLI_SH_NO_RUN=1 OPENCLAW_INSTALL_SH_NO_RUN=1
 # shellcheck source=/dev/null
 source "$installer"
+install_node() { :; }
 run_quiet_step() { shift; "$@"; }
 git() {
   if [[ " $* " == *' ls-remote '* ]]; then
@@ -141,7 +142,9 @@ if [[ "$scenario" == full ]]; then
   git -C "$repo" config status.showUntrackedFiles no
   ensure_node() { exit 90; }
   ensure_pnpm() { exit 90; }
-  for local_file in local-note state.txt; do
+  PREFIX="$repo/.openclaw"
+  mkdir -p "$PREFIX/tools"
+  for local_file in .openclaw/tools/local-note state.txt; do
     echo keep > "$repo/$local_file"
     result=0
     (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?
@@ -153,6 +156,20 @@ if [[ "$scenario" == full ]]; then
       rm "$repo/$local_file"
     fi
   done
+  if [[ "$(basename "$installer")" == install-cli.sh ]]; then
+    git -C "$repo" worktree add -q --detach "$work/nested" HEAD
+    set +e
+    (
+      set -e
+      install_node() { mkdir -p "$PREFIX/tools"; touch "$PREFIX/tools/node"; }
+      ensure_pnpm() { exit 73; }
+      main --git --git-dir "$work/nested" --prefix "$work/nested/.openclaw" --version "$expected"
+    ) > "$work/nested.log" 2>&1
+    result=$?
+    set -e
+    [[ "$result" == 73 && -f "$work/nested/.openclaw/tools/node" &&
+      "$(git -C "$work/nested" rev-parse HEAD)" == "$expected" ]] || { cat "$work/nested.log"; exit 1; }
+  fi
 fi
 requested="$ref"
 [[ "$scenario" != missing ]] || requested=v404
