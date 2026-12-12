@@ -574,7 +574,7 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
   if (summary) {
     statusValue.append(el("span", ` · ${summary}`));
   }
-  const lastRun = runs[0];
+  const { lastRun } = snapshot;
   const facts: [string, string | Node][] = [[t("knowledge.scribes.facts.status"), statusValue]];
   if (job) {
     const scheduleValue = el("span", scheduleText(job.schedule), "scribe-status");

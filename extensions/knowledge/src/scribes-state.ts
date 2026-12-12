@@ -102,6 +102,7 @@ export type ScribeSnapshot = {
   scribe: ScribeDefinition;
   status: ScribeStatus;
   runs?: ScribeRun[];
+  lastRun?: ScribeRun;
   session?: ScribeSession;
   /** The automation shown: the one in the scribe's conversation, or another when none is. */
   job?: ScribeJob;
@@ -173,7 +174,7 @@ const STATUS_LINE =
  * Read the last status on its own line or after a sentence, keeping the full summary.
  * Strip Markdown at the edges so names like `America/Los_Angeles` survive.
  */
-export function statusFromText(text: string): ScribeResult | undefined {
+function statusFromText(text: string): ScribeResult | undefined {
   for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
     const match = STATUS_LINE.exec(
       line
@@ -445,9 +446,9 @@ export async function loadScribes(
         job?.sessionTarget === SCRIBE_SESSION_TARGET && job.state.lastRunAtMs && session;
       const runs =
         job && (detail || child)
-          ? await loadRuns(host, job, agentId, detail ? 10 : 1).catch(() => undefined)
+          ? await loadRuns(host, job, agentId, detail).catch(() => undefined)
           : undefined;
-      const latest = runs?.[0];
+      const latest = runs?.find((entry) => entry.status !== "skipped");
       const run =
         child && latest?.runId && latest.sessionKey && latest.sessionKey !== child.key
           ? latest
@@ -463,6 +464,7 @@ export async function loadScribes(
         scribe,
         status: deriveStatus({ latest, session, job, result: current, setupSent: sentIndex >= 0 }),
         runs,
+        lastRun: latest,
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
@@ -486,36 +488,40 @@ export async function loadScribes(
 }
 
 /** Recent runs of a scribe's automation, newest first. */
-async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: string, limit: number) {
+async function loadRuns(host: ScribeReader, job: ScribeJob, agentId: string, detail: boolean) {
   const result = await host.request<{ entries?: ScribeRun[] }>("cron.runs", {
     agentId,
     scope: "job",
     id: job.id,
-    limit,
+    ...(detail ? { limit: 10 } : { limit: 1, statuses: ["ok", "error"] }),
     sortDir: "desc",
     view: "summary",
   });
   const runs = result?.entries ?? [];
-  for (const run of runs) {
-    run.report = statusFromText(run.summary ?? "");
-  }
-  const latest = runs[0];
-  if (
-    job.sessionTarget === SCRIBE_SESSION_TARGET &&
-    latest?.runId &&
-    latest.sessionKey &&
-    latest.sessionKey !== job.sessionKey &&
-    !latest.report
-  ) {
-    const history = await host
-      .request<{ messages?: unknown[] }>("cron.history", {
-        id: job.id,
-        runId: latest.runId,
-        limit: 20,
-      })
-      .catch(() => undefined);
-    latest.report = parseScribeResult(history?.messages ?? []).result;
-  }
+  await Promise.all(
+    runs.map(async (run) => {
+      run.report = statusFromText(run.summary ?? "");
+      if (
+        run.report ||
+        schedulerFailed(run) ||
+        run.status === "skipped" ||
+        job.sessionTarget !== SCRIBE_SESSION_TARGET ||
+        !run.runId ||
+        !run.sessionKey ||
+        run.sessionKey === job.sessionKey
+      ) {
+        return;
+      }
+      const history = await host
+        .request<{ messages?: unknown[] }>("cron.history", {
+          id: job.id,
+          runId: run.runId,
+          limit: 20,
+        })
+        .catch(() => undefined);
+      run.report = parseScribeResult(history?.messages ?? []).result;
+    }),
+  );
   return runs;
 }
 

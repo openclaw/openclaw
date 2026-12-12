@@ -665,10 +665,11 @@ it("uses the same scheduled run and transcript for the status and run history", 
     status: "ok",
     summary: "Scribe status: no_change",
   };
+  const runs = [run];
   const { ui, render, calls } = fixture({
     sessions: reviewSession,
     jobs: [job],
-    runs: [run],
+    runs,
     history: { r1: [statusLine("failed", "could not read")] },
   });
   ui.s.scribe = "claim-consolidation";
@@ -678,11 +679,41 @@ it("uses the same scheduled run and transcript for the status and run history", 
   );
   expect(view.querySelector(".scribe-run")?.textContent).toContain("could not read");
   expect(calls.filter(([method]) => method === "cron.runs")).toHaveLength(1);
+  runs.unshift({
+    ...run,
+    runId: "r2",
+    runAtMs: at + 200,
+    ts: at + 300,
+    summary: "Scribe status: on — no pending claims",
+  });
+  const newer = await render();
+  expect(newer.querySelector(".scribe-status")?.textContent).toMatch(
+    /^On.*1 of 2 recent runs failed/,
+  );
+  expect(newer.querySelectorAll(".scribe-run")[1]?.textContent).toContain("could not read");
+  runs.pop();
   job.state = { ...job.state, lastRunStatus: "error" };
-  run.summary = "Scribe status: on — no pending claims";
   expect((await render()).querySelector(".scribe-status")?.textContent).toMatch(
     /^On.*all succeeded/,
   );
+});
+
+it("keeps a canceled request in history without replacing the last execution", async () => {
+  const at = reviewJob.state.lastRunAtMs;
+  const { ui, render } = fixture({
+    sessions: reviewSession,
+    jobs: [{ ...reviewJob, sessionTarget: "current", sessionKey: "s-review" }],
+    runs: [
+      { ts: at + 300, runAtMs: at + 200, status: "skipped", completionStatus: "failed" },
+      { ts: at + 100, runAtMs: at, status: "ok", summary: "Scribe status: on — no pending claims" },
+    ],
+  });
+  ui.s.scribe = "claim-consolidation";
+  const view = await render();
+  expect(view.querySelector(".scribe-status")?.textContent).toMatch(
+    /^On.*1 of 2 recent runs failed/,
+  );
+  expect(view.querySelectorAll(".scribe-run")).toHaveLength(2);
 });
 
 it("counts a finished run whose reply reports a failure as failed", async () => {

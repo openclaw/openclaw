@@ -14,7 +14,7 @@ import {
   setupIdempotencyKey,
   setupPrompt,
 } from "./scribes-catalog.js";
-import { detectSources, loadScribes, statusFromText, type ScribeJob } from "./scribes-state.js";
+import { detectSources, loadScribes, type ScribeJob } from "./scribes-state.js";
 
 const job = (overrides: Partial<ScribeJob> = {}): ScribeJob => ({
   id: "job-review",
@@ -424,28 +424,6 @@ describe("scribes catalog", () => {
       ),
     ).toEqual({ state: "custom" });
   });
-
-  it("reads a status line tolerantly", () => {
-    const cases: [string, string?, string?][] = [
-      ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
-      [
-        "All sources processed. Scribe status: done — 3 files read. No duplicates.",
-        "done",
-        "3 files read. No duplicates.",
-      ],
-      ["Waiting for Scribe status: done."],
-      ["**Scribe status:** Done – 12 saved", "done", "12 saved"],
-      ["`Scribe status: failed - not writable`", "failed", "not writable"],
-      ["_Scribe status: on — next run America/Los_Angeles_", "on", "next run America/Los_Angeles"],
-      ["scribe status: on", "on", ""],
-      ["Scribe status: needs attention — 3 left pending", "needs-attention", "3 left pending"],
-      ["Scribe status: maybe — x"],
-      ["All done."],
-    ];
-    for (const [text, state, summary] of cases) {
-      expect(statusFromText(text), text).toEqual(state ? { state, summary } : undefined);
-    }
-  });
 });
 
 describe("scribes state", () => {
@@ -478,6 +456,29 @@ describe("scribes state", () => {
   const session = { key: "agent:main:dock:1", displayName: "Scribe · Learn from conversations" };
   const result = (state: string) => assistant(`Scribe status: ${state} — x`);
   const start = user("Set up the Knowledge scribe, as edited by hand.");
+
+  it("reads a status line tolerantly", async () => {
+    const cases: [string, string?, string?][] = [
+      ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
+      [
+        "All sources processed. Scribe status: done — 3 files read. No duplicates.",
+        "done",
+        "3 files read. No duplicates.",
+      ],
+      ["Waiting for Scribe status: done."],
+      ["**Scribe status:** Done – 12 saved", "done", "12 saved"],
+      ["`Scribe status: failed - not writable`", "failed", "not writable"],
+      ["_Scribe status: on — next run America/Los_Angeles_", "on", "next run America/Los_Angeles"],
+      ["scribe status: on", "on", ""],
+      ["Scribe status: needs attention — 3 left pending", "needs-attention", "3 left pending"],
+      ["Scribe status: maybe — x"],
+      ["All done."],
+    ];
+    for (const [text, state, summary] of cases) {
+      const snapshot = await conversationsScribe({ session, messages: [assistant(text)] });
+      expect(snapshot.result, text).toEqual(state ? { state, summary } : undefined);
+    }
+  });
 
   it("reads the newest status line from assistant messages", async () => {
     const snapshot = await conversationsScribe({
