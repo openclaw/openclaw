@@ -84,6 +84,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         if (height === dock.height && width === dock.width && !deps.rightSidebar?.()) {
           return;
         }
+        clearPreview();
         dock.height = height;
         dock.width = width;
         dock.syncReservation();
@@ -139,6 +140,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
 
     setDock(placement: TDock, persist = true) {
       dock.dock = placement;
+      clearPreview();
       dock.syncReservation();
       if (persist) {
         dock.persist();
@@ -157,7 +159,10 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     syncReservation() {
-      // <html> receives the committed value in this same task, so no frame sees a gap.
+      // Presentation updates during a drag must not publish the preview on <html>.
+      if (preview && dock.open && deps.isAvailable() && reservesViewport()) {
+        return;
+      }
       clearPreview();
       if (!reservesViewport()) {
         return;
@@ -213,6 +218,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
 
     finishResize() {
       if (preview) {
+        clearPreview();
         dock.syncReservation();
       }
       const sidebar = deps.rightSidebar?.();

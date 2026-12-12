@@ -1,7 +1,10 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import "../lib/toast-host.tsx";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
-import { shellDockReservationReader } from "../components/dock-reservation-preview.ts";
+import {
+  shellDockReservationReader,
+  shellDockReservations,
+} from "../components/dock-reservation-preview.ts";
 import { registerModalSurface } from "../components/overlay-registry.ts";
 import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
@@ -138,6 +141,7 @@ export function ApplicationShell(props: {
   // column moves only the sidebar and the notice row.
   const contentNavPreview = shellNavWidthReader((px) => ({ "border-inline-start-width": px }));
   const contentDockPreview = shellDockReservationReader((side, total) => ({
+    transition: "none",
     [side === "bottom" ? "margin-bottom" : "margin-right"]: total,
   }));
   const readOnlyDockPreview = shellDockReservationReader((side, total) =>
@@ -299,6 +303,7 @@ export function ApplicationShell(props: {
           },
         ]}
         style={{
+          ...shellDockReservations,
           "--shell-nav-expanded-width": `${view().expandedNavWidth}px`,
           "--shell-nav-rail-width": `${view().railWidth}px`,
         }}

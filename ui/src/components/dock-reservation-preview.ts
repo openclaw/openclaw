@@ -14,10 +14,21 @@ import { inlineStyles } from "../lib/reactive/inline-styles.ts";
  */
 export type DockReservationSide = "bottom" | "right";
 
-// `.shell` sums these into --shell-dock-reserve-* (layout.css). Custom properties are
-// resolved where they are declared, so a descendant cannot change the sum by setting an
-// `--oc-*` property: readers below `.shell` get the sum itself.
+// CSS resolves custom properties where they are declared. During a drag, readers
+// below the shell need the same sum with just the active term replaced.
 const SHELL_RESERVE_PREFIXES = ["terminal", "browser", "link-reader", "assistant"];
+
+function shellReserve(side: DockReservationSide, active?: { prefix: string; px: number }) {
+  const terms = SHELL_RESERVE_PREFIXES.map((name) =>
+    name === active?.prefix ? `${active.px}px` : `var(--oc-${name}-reserve-${side}, 0px)`,
+  );
+  return `calc(${terms.join(" + ")})`;
+}
+
+export const shellDockReservations = {
+  "--shell-dock-reserve-bottom": shellReserve("bottom"),
+  "--shell-dock-reserve-right": shellReserve("right"),
+};
 
 type Reservation = {
   prefix: string;
@@ -37,17 +48,13 @@ export type DockReservationPreview = {
 
 export function startDockReservationPreview(prefix: string): DockReservationPreview {
   const inShell = SHELL_RESERVE_PREFIXES.includes(prefix);
-  // Home and Ask reserve a CSS expression that can change with the viewport.
-  const others = SHELL_RESERVE_PREFIXES.filter((name) => name !== prefix);
   return {
     apply(side, px) {
       setReservation({
         prefix,
         side,
         px,
-        shellTotal: inShell
-          ? `calc(${px}px + ${others.map((name) => `var(--oc-${name}-reserve-${side}, 0px)`).join(" + ")})`
-          : undefined,
+        shellTotal: inShell ? shellReserve(side, { prefix, px }) : undefined,
       });
     },
     clear() {

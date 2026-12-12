@@ -4,7 +4,7 @@ import { page } from "vitest/browser";
 import { createDockLayout } from "./dock-layout.ts";
 import { assistantPanelLayout, browserPanelLayout } from "./dock-panel-layout.ts";
 import { nativeDockPanelCss as dockStyles } from "./dock-panel-styles.ts";
-import { shellDockReservationReader } from "./dock-reservation-preview.ts";
+import { shellDockReservationReader, shellDockReservations } from "./dock-reservation-preview.ts";
 import browserStyles from "./browser/browser-panel.css?inline";
 import desktopStyles from "./desktop/desktop-panel.css?inline";
 
@@ -13,7 +13,13 @@ afterEach(() => document.body.replaceChildren());
 it("keeps Home and the browser side by side while dragging either divider", async () => {
   await page.viewport(1600, 900);
   const content = document.createElement("main");
-  document.body.append(content);
+  const shell = document.createElement("div");
+  for (const [name, value] of Object.entries(shellDockReservations)) {
+    shell.style.setProperty(name, value);
+  }
+  shell.innerHTML = "<style>main { margin-right: var(--shell-dock-reserve-right); }</style>";
+  shell.append(content);
+  document.body.append(shell);
   const dispose = createRoot((stop) => {
     shellDockReservationReader((side, total) => ({ [`margin-${side}`]: total }))(content);
     return stop;
@@ -39,8 +45,13 @@ it("keeps Home and the browser side by side while dragging either divider", asyn
     flush();
     expect(getComputedStyle(content).marginRight).toBe("1040px");
     home.finishResize();
+    flush();
+    expect(getComputedStyle(content).marginRight).toBe("1040px");
     expect(sidebar.persist).toHaveBeenCalledOnce();
     browser.resize(new CustomEvent("resize", { detail: { splitRatio: 1 } }));
+    flush();
+    expect(getComputedStyle(content).marginRight).toBe("860px");
+    browser.finishResize();
     flush();
     expect(getComputedStyle(content).marginRight).toBe("860px");
   } finally {

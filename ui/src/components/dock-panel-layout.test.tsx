@@ -277,6 +277,7 @@ it("previews a drag on reservation readers and writes <html> once on release", a
         detail: { splitRatio: 1 - width / window.innerWidth },
       }),
     );
+    controller.syncReservation();
   }
   flush();
   // A drag frame must not restyle the whole page through <html>.
