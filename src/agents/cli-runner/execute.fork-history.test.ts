@@ -184,6 +184,19 @@ it.for([
     const captions: unknown = JSON.parse(
       request.promptContext?.prependContext?.split("```json\n")[1]?.split("\n```")[0] ?? "null",
     );
+    if (!anchored) {
+      assert(Array.isArray(captions));
+      const captionChars = captions.reduce((sum: number, caption: unknown) => {
+        assert(
+          caption &&
+            typeof caption === "object" &&
+            "content" in caption &&
+            typeof caption.content === "string",
+        );
+        return sum + caption.content.length;
+      }, 0);
+      expect(captionChars).toBeLessThanOrEqual(12 * 1024);
+    }
     expect(captions).toMatchObject([
       {
         content: expect.stringContaining(anchored ? "Use the final row." : "Original screenshots"),

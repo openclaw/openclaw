@@ -734,7 +734,7 @@ function renderCliPreservedTurns(
         ? renderFreshForkImages(
             label,
             messages,
-            params.maxHistoryChars,
+            params.sessionManager ? params.maxHistoryChars : undefined,
             Boolean(params.sessionManager),
           )
         : formatContextJsonBlock(label, messages, `\n${STOPPED_PARTIAL_MODEL_TAG}`),
