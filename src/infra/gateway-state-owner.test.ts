@@ -104,6 +104,51 @@ function expectExistence(present: boolean, ...paths: string[]) {
 }
 
 describe("Gateway state ownership", () => {
+  it.each([0, 25])(
+    "names the live holder when schema admission is refused (budget %s)",
+    (busyTimeoutMs) => {
+      const marker = markerPath(databasePath);
+      const payload = { ...ownerPayload(root), role: "gateway" };
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      const bytes = JSON.stringify(payload);
+      fs.writeFileSync(marker, bytes);
+      expect(() => acquireStateDatabaseSchemaLease(databasePath, { busyTimeoutMs })).toThrow(
+        expect.objectContaining({
+          name: "GatewayStateOwnerContentionError",
+          databasePath,
+          holder: { pid: process.pid, role: "gateway" },
+          message: expect.stringContaining(`holder ${process.pid}`),
+        }),
+      );
+      expect(fs.readFileSync(marker, "utf8")).toBe(bytes);
+    },
+  );
+
+  it("keeps immediate same-process schema refusal non-retryable", () => {
+    const marker = markerPath(databasePath);
+    const bytes = JSON.stringify({
+      ...ownerPayload(root),
+      role: "sqlite-maintenance",
+      stateOwnerKind: "schema",
+    });
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, bytes);
+
+    let failure: unknown;
+    try {
+      acquireStateDatabaseSchemaLease(databasePath, { busyTimeoutMs: 25 }).release();
+    } catch (error) {
+      failure = error;
+    }
+    if (!(failure instanceof GatewayStateOwnerContentionError)) {
+      throw new Error("Expected immediate schema contention", { cause: failure });
+    }
+
+    expect(failure.holder).toStrictEqual({ pid: process.pid, role: "sqlite-maintenance" });
+    expect(failure.transientSchemaRetry(25, 10)).toBe(false);
+    expect(fs.readFileSync(marker, "utf8")).toBe(bytes);
+  });
+
   it("checks captured process custody without lock polling and rejects successors", async () => {
     const owner = gatewayOwner(databasePath, root);
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
