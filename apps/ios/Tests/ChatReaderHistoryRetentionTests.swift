@@ -39,6 +39,13 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(inserted.presentation(current: withNote, deletionRevision: 0), [first] + withNote)
         let moved = ChatReaderHistorySnapshot(messages: [note, next, later], deletionRevision: 0)
         XCTAssertEqual(moved.presentation(current: withNote, deletionRevision: 0), withNote)
+        let shorter = ChatReaderHistorySnapshot(messages: [first, next], deletionRevision: 0)
+        let leading = shorter.presentation(current: [live, next], deletionRevision: 0, previous: recent)
+        XCTAssertEqual(leading, [edited, live, next])
+        XCTAssertEqual(shorter.presentation(current: [next], deletionRevision: 0, previous: leading), recent)
+        let saved = shorter.presentation(current: [note, next], deletionRevision: 0, previous: leading)
+        XCTAssertEqual(saved, [edited, note, next])
+        XCTAssertEqual(moved.presentation(current: [note, later], deletionRevision: 0), [note, later])
     }
 
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {

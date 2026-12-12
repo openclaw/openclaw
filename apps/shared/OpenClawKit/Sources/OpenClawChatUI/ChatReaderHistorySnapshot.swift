@@ -10,8 +10,11 @@ struct ChatReaderHistorySnapshot: Equatable {
         deletionRevision: UInt64,
         previous: @autoclosure () -> [OpenClawChatMessage]? = nil) -> [OpenClawChatMessage]
     {
+        lazy var capturedIDs = Set(self.messages.lazy.map(\.id))
         guard self.deletionRevision == deletionRevision,
-              let first = current.first,
+              let first = current.first(where: {
+                  (!$0.isTransientNarration && $0.streamSegmentID == nil) || capturedIDs.contains($0.id)
+              }),
               let overlap = self.messages.indices.first(where: { self.messages[$0].id == first.id }), overlap > 0
         else { return current }
         var matched = 0
