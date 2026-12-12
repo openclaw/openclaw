@@ -6,7 +6,10 @@ import type {
   ChannelMessageSendResult,
 } from "../../channels/message/types.js";
 import { unknownSendReconciliationKinds } from "../../channels/message/types.js";
-import { createChannelRegistryLoader } from "../../channels/plugins/registry-loader.js";
+import {
+  createChannelRegistryLoader,
+  findChannelRegistration,
+} from "../../channels/plugins/registry-loader.js";
 import type {
   ChannelOutboundAdapter,
   ChannelOutboundPayloadContext,
@@ -76,7 +79,7 @@ async function loadBootstrappedChannelPlugin(params: {
     agentId: params.agentId,
   });
   return {
-    plugin: pluginRegistry?.channels.find((entry) => entry.plugin.id === params.channel)?.plugin,
+    plugin: findChannelRegistration(pluginRegistry, params.channel)?.plugin,
     pluginRegistry,
   };
 }

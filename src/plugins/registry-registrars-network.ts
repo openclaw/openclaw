@@ -479,6 +479,7 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
       getPluginInstance(record)?.admitFactory(plugin.agentTools, "tool");
     }
     const metadata = {
+      channelId: id,
       // Normalization copied the input; teardown must retain its registration owner.
       plugin: wrapCurrentPluginInstance(plugin),
       pluginName: record.name,
