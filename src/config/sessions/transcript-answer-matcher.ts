@@ -7,7 +7,7 @@ import {
   isContractToolCallBlock,
   readToolCallName,
 } from "../../shared/tool-block-contract.js";
-import type { SessionRecentConversationTurn } from "./transcript-recent-text.js";
+import type { SessionRecentConversationTurn } from "./transcript-recent-text.types.js";
 
 type DeliveredToolCall = { toolCallId: string; runId?: string; sourceTurnId?: string };
 
@@ -15,7 +15,7 @@ export class TranscriptAnswerMatcher {
   readonly #completedRuns = new Set<string>();
   readonly #deliveredToolCalls = new Map<string, DeliveredToolCall>();
   readonly #mirroredSources = new Map<string, DeliveredToolCall>();
-  readonly #unclaimedReplies = new Map<string, SessionRecentConversationTurn>();
+  readonly #unclaimedReplies = new Map<string | DeliveredToolCall, SessionRecentConversationTurn>();
   #toolReply?: DeliveredToolCall;
   #textReply = false;
   #unidentifiedReply = false;
@@ -95,6 +95,7 @@ export class TranscriptAnswerMatcher {
     const mirrored = source ? this.#mirroredSources.get(source) : undefined;
     if (mirrored) {
       this.#deliveredToolCalls.delete(mirrored.toolCallId);
+      this.#unclaimedReplies.delete(mirrored);
     }
     const runId = entry?.steerTargetRunId ?? entry?.runId ?? mirrored?.runId;
     const toolReply = this.#toolReply;
@@ -114,10 +115,10 @@ export class TranscriptAnswerMatcher {
     if (answered) {
       entry.isAnswered = true;
     } else if (toolReply && (!source || !toolReply.sourceTurnId) && entry.text) {
-      if (!toolReply.runId) {
+      if (!toolReply.runId && !toolReply.sourceTurnId) {
         entry.isAnswered = true;
-      } else if (!runId) {
-        this.#unclaimedReplies.set(toolReply.runId, entry);
+      } else if (!runId || !toolReply.runId) {
+        this.#unclaimedReplies.set(toolReply.runId ?? toolReply, entry);
       }
     }
   }
