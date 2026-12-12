@@ -942,15 +942,16 @@ describe("mattermost inbound user posts", () => {
     expect(ctx?.Body).not.toMatch(/denied text|system text/);
   });
 
-  it("flushes pending group text before authorizing /stop without a mention", async () => {
+  it("flushes pending group text before authorizing a bare abort without a mention", async () => {
     const config = mattermostConfig(
       { chatmode: "oncall", groupAllowFrom: ["user-1"] },
       { messages: { inbound: { debounceMs: 60_000 } } },
     );
+    const isBareAbort = (text?: string) => ["abort", "stop"].includes(text?.trim() ?? "");
     installRuntime(config, undefined, {
       inboundDebounceMs: 60_000,
       createInboundDebouncer,
-      isControlCommandMessage: (text) => text?.trim() === "/stop",
+      isControlCommandMessage: isBareAbort,
       shouldHandleTextCommands: () => true,
     });
     const { socket, abortController, stop } = await openMonitor(config);
@@ -959,13 +960,13 @@ describe("mattermost inbound user posts", () => {
     expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
     await emitMattermostChannelPost(socket, {
       id: "post-abort",
-      message: "/stop",
+      message: "abort",
       createAt: 1_714_000_000_100,
     });
     await stop();
     expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(1);
     expect(mockState.dispatchInboundMessage.mock.calls.at(0)?.[0].ctx).toMatchObject({
-      BodyForAgent: "/stop",
+      BodyForAgent: "abort",
       CommandAuthorized: true,
     });
   });

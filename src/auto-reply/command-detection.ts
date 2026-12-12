@@ -4,6 +4,7 @@ import { matchPluginCommand } from "../plugins/commands.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
 import { matchesNormalizedTextAlias, normalizeCommandBody } from "./commands-registry-normalize.js";
 import type { CommandNormalizeOptions } from "./commands-registry.types.js";
+import { isAbortTrigger } from "./reply/abort-trigger-text.js";
 import { isBangCommandInput } from "./reply/bash-command-input.js";
 import { stripInboundMetadata } from "./reply/strip-inbound-meta.js";
 
@@ -30,7 +31,15 @@ export function hasControlCommand(
   return hasNormalizedControlCommand(normalizeControlCommandBody(text, options), cfg);
 }
 
-export { hasControlCommand as isControlCommandMessage };
+/** Returns true for exact control commands or abort triggers after metadata stripping. */
+export function isControlCommandMessage(
+  text?: string,
+  cfg?: OpenClawConfig,
+  options?: CommandNormalizeOptions,
+): boolean {
+  const normalizedBody = normalizeControlCommandBody(text, options);
+  return hasNormalizedControlCommand(normalizedBody, cfg) || isAbortTrigger(normalizedBody);
+}
 
 /** Returns true when a command starts a new transcript rather than resetting in place. */
 export function isSessionBoundaryCommandText(
@@ -62,7 +71,7 @@ function hasCommandSyntax(
 ): boolean {
   if (
     isBangCommandInput(text) ||
-    hasControlCommand(text, cfg, options) ||
+    isControlCommandMessage(text, cfg, options) ||
     hasInlineCommandTokens(text)
   ) {
     return true;

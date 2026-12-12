@@ -1,3 +1,4 @@
+import { isAbortTrigger } from "../../../../src/auto-reply/reply/abort-trigger-text.js";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
@@ -71,9 +72,15 @@ export function isChatResetCommand(text: string) {
 /** Commands and Goals never acquire ambient context, including during queued-row edits. */
 export function acceptsChatAmbientContext(
   message: string,
+  quotedMessage: string,
   intent?: ChatQueueItem["intent"],
 ): boolean {
-  return !intent && !message.startsWith("/") && !message.startsWith("!");
+  return (
+    !intent &&
+    !message.startsWith("/") &&
+    !message.startsWith("!") &&
+    !isAbortTrigger(quotedMessage)
+  );
 }
 
 /** Commands and Goals have their own terminal receipts; chat needs input consumption. */

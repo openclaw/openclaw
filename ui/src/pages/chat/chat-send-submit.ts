@@ -84,6 +84,7 @@ import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import { activeQueuedMessageEdit, retireEditedQueuedMessageSource } from "./queued-message-edit.ts";
 import {
   handleAbortChat,
+  hasAbortableSessionRun,
   hasDirectSessionRun,
   isChatBusy,
   isChatStopCommand,
@@ -195,7 +196,8 @@ export async function handleSendChat(
   const isInlineEditSubmission = requestedEditId != null && inlineEdit?.id === requestedEditId;
   const submittedInlineEditRevision = isInlineEditSubmission ? inlineEdit.revision : null;
   // Classify the operator's raw row draft before browser annotation context is
-  // prepended. Otherwise annotation text can hide /stop or /compact.
+  // prepended. Otherwise annotation text can hide /stop, /compact, or a stop
+  // alias from the inline-edit command fence.
   let rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
   if (
     submitted.mentions?.length &&
@@ -207,7 +209,7 @@ export async function handleSendChat(
   if (isInlineEditSubmission && (rawParsedCommand || isChatStopCommand(userMessage))) {
     setChatError(
       host,
-      "Queued-row edits cannot run commands. Cancel this edit and send the command from the composer.",
+      "Queued-row edits cannot run commands or stop aliases. Cancel this edit and send the command from the composer.",
     );
     return undefined;
   }
@@ -283,7 +285,9 @@ export async function handleSendChat(
   }
 
   if (!intent) {
-    if (!opts?.widgetPrompt && isChatStopCommand(userMessage)) {
+    // Widget-prompt input is conversational text: skip the local stop-alias abort.
+    const stopAliasCommand = !opts?.widgetPrompt && isChatStopCommand(userMessage);
+    if (stopAliasCommand && (userMessage.startsWith("/") || hasAbortableSessionRun(host))) {
       if (host.connected && !requireChatSessionAction(host, "abort")) {
         return undefined;
       }
@@ -513,7 +517,7 @@ export async function handleSendChat(
   const quotedMessage =
     replyTarget && !replyToId && !intent ? prependReplyQuote(message, replyTarget) : message;
   const acceptsAmbientContext =
-    !opts?.recoveryRunId && acceptsChatAmbientContext(userMessage, intent);
+    !opts?.recoveryRunId && acceptsChatAmbientContext(userMessage, quotedMessage, intent);
   const attachedContext = draft.attachments.find((item) => item.workContext)?.workContext;
   const context = acceptsAmbientContext
     ? isInlineEditSubmission

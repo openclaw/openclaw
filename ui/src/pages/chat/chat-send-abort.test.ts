@@ -26,6 +26,7 @@ const readOnly = {
 it.each([
   { action: "toolbar", message: "next prompt" },
   { action: "typed", message: "/stop" },
+  { action: "typed", message: "stop" },
   { action: "read-only", message: "/stop" },
   { action: "offline", message: "/stop" },
 ] as const)("handles a stop during a run via $action ($message)", async ({ action, message }) => {

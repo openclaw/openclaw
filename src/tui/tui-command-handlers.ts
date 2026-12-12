@@ -21,6 +21,7 @@ import {
   formatTuiLevelCommandUsage,
   helpText,
   isTuiBtwCommand,
+  isTuiSlashStopCommand,
   parseCommand,
   resolveTuiCommandDescriptor,
   type TuiCommandHandlerName,
@@ -812,7 +813,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     }
     const isBtw = isTuiBtwCommand(text);
     const forgetRunId = isBtw ? forgetLocalBtwRunId : forgetLocalRunId;
-    if (isAbortRequestText(text)) {
+    if (isTuiSlashStopCommand(text) || (hasTrackedAbortTarget() && isAbortRequestText(text))) {
       await abortActive({ wholeSession: true });
       return;
     }
