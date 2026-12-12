@@ -94,7 +94,7 @@ export async function runEmbeddedFallbackCandidate(
     promptCacheKey: turn.opts?.promptCacheKey,
     allowTransientCooldownProbe: params.allowTransientCooldownProbe,
     model: params.model,
-    agentRuntime: params.candidateAgentRuntime,
+    agentRuntime: params.plan.runtime,
   });
   if (sourceReplyDeliveryRuntime) {
     bindSourceReplyDeliveryRuntime(runBaseParams, sourceReplyDeliveryRuntime);
@@ -180,6 +180,7 @@ export async function runEmbeddedFallbackCandidate(
           normalizeOptionalString(turn.sessionCtx.GroupSubject),
         groupSpace: normalizeOptionalString(turn.sessionCtx.GroupSpace),
         ...buildFallbackCandidateTurnParams(params),
+        ...turn.resumedCollector,
         contextWindow: turn.getActiveSessionEntry()?.contextWindow,
         sessionPromptDelivery: turn.getActiveSessionEntry()?.delivery,
         provider: params.provider,
@@ -267,9 +268,9 @@ export async function runEmbeddedFallbackCandidate(
           }
           return params.presentation.presentPartialReply(payload, "embedded");
         },
-        onAssistantMessageStart: async () => {
+        onAssistantMessageStart: async (assistantMessageIndex) => {
           await params.presentation.presentWithTyping(turn.typingSignals.signalMessageStart(), () =>
-            turn.opts?.onAssistantMessageStart?.(),
+            turn.opts?.onAssistantMessageStart?.(assistantMessageIndex),
           );
         },
         // Block streaming already delivers this text as a durable block.

@@ -26,7 +26,9 @@ import {
   resolveReplyDeliveryAccountId,
   resolveReplyToMode,
 } from "./reply-threading.js";
+import { captureInboundRequesterOrigin } from "./reply-tool-authority-inbound.js";
 import type { ResponsePrefixContext } from "./response-prefix-template.js";
+import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 function resolveReplyPolicyConversationType(ctx: GatherDispatchRequestReadyState["ctx"]) {
   const sourceSessionKey = ctx.SessionKey;
@@ -176,17 +178,16 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       normalizeReplyMediaPaths = createReplyMediaPathNormalizer({
         cfg,
         agentId: state.sessionAgentId,
-        sessionKey: state.acpDispatchSessionKey,
+        sessionKey: resolveRuntimePolicySessionKey({
+          agentId: state.sessionAgentId,
+          cfg,
+          ctx,
+          sessionKey: state.acpDispatchSessionKey,
+        }),
         workspaceDir: state.workspaceDir,
         messageProvider: deliveryChannel,
         accountId: replyContextAccountId,
-        groupId,
-        groupChannel: ctx.GroupChannel,
-        groupSpace: ctx.GroupSpace,
-        requesterSenderId: ctx.SenderId,
-        requesterSenderName: ctx.SenderName,
-        requesterSenderUsername: ctx.SenderUsername,
-        requesterSenderE164: ctx.SenderE164,
+        requesterOrigin: captureInboundRequesterOrigin(ctx),
       });
     }
     return await normalizeReplyMediaPaths(payload);

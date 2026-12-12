@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { clearCronJobActive, markCronJobActive } from "../active-jobs.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
-import type { CronJob } from "../types.js";
+import { pluginCommandSchedule } from "../plugin-command-schedule.test-support.js";
+import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
+import type { CronJob, CronStoredJob } from "../types.js";
 import { createCronServiceState, type CronServiceDeps } from "./state.js";
 import { wake } from "./wake.js";
 
-function createState(jobs: CronJob[] = []) {
+function createState(jobs: CronStoredJob[] = []) {
   const enqueueSessionEvent = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
   const deferSessionEvent = vi.fn<NonNullable<CronServiceDeps["deferSessionEvent"]>>();
   const state = createCronServiceState({
@@ -29,7 +32,7 @@ function createState(jobs: CronJob[] = []) {
 }
 const oneShot: CronJob["schedule"] = { kind: "at", at: new Date(60_000).toISOString() };
 const restrictedHours = { start: "09:00", end: "17:00", timezone: "UTC" };
-const receiverJob = (overrides: Partial<CronJob>) =>
+const receiverJob = (overrides: Partial<CronStoredJob>): CronStoredJob =>
   makeCronJob({
     sessionTarget: "main",
     state: { nextRunAtMs: 60_000 },
@@ -99,6 +102,57 @@ describe("wake (cron timer)", () => {
     );
     expect(fixture.enqueueSessionEvent).not.toHaveBeenCalled();
   });
+
+  it("skips a scheduled plugin command when choosing the next reminder for a webhook", async () => {
+    const pluginCommand = pluginCommandSchedule(10_000, {
+      parent: { agentId: "main", sessionKey: "agent:main:main", sessionId: "main-session" },
+      maxRuns: 1,
+    });
+    const command = receiverJob({
+      id: "plugin",
+      sessionTarget: `session:${pluginCommand.parent.sessionKey}`,
+      pluginCommand,
+      payload: {
+        kind: "agentTurn",
+        message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
+        toolsAllow: pluginCommand.toolsAllow,
+      },
+    });
+    const reminder = receiverJob({ id: "reminder", state: { nextRunAtMs: 120_000 } });
+    const { state, deferSessionEvent } = createState([command, reminder]);
+    await wake(state, { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" });
+    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe("reminder");
+  });
+
+  it.each(["running", "active"] as const)(
+    "does not bind a new notice to a once watcher that is already %s",
+    async (phase) => {
+      const watcher = receiverJob({
+        id: "once-watcher",
+        schedule: { kind: "every", everyMs: 45_000, anchorMs: 0 },
+        trigger: { script: "return { fire: true };", once: true },
+        state: { nextRunAtMs: 5_000, ...(phase === "running" && { runningAtMs: 5_000 }) },
+      });
+      const { state, enqueueSessionEvent, deferSessionEvent } = createState([watcher]);
+      const marker = phase === "active" ? markCronJobActive(watcher.id) : undefined;
+      const opts = { mode: "next-heartbeat", text: "Import finished" } as const;
+      try {
+        expect(await wake(state, opts)).toEqual(noReceiver);
+        expect(deferSessionEvent).not.toHaveBeenCalled();
+        const later = receiverJob({ id: "later", state: { nextRunAtMs: 120_000 } });
+        state.store!.jobs.push(later);
+        expect(await wake(state, opts)).toEqual({ ok: true });
+        expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+          [later.id, 120_000],
+        ]);
+        expect(enqueueSessionEvent).not.toHaveBeenCalled();
+      } finally {
+        if (marker) {
+          clearCronJobActive(watcher.id, marker);
+        }
+      }
+    },
+  );
 
   it.each<[CronJob["schedule"], string, string]>([
     [oneShot, "09:00", "09:00"],
@@ -179,6 +233,12 @@ describe("wake (cron timer)", () => {
       restricted.activeHours = { start: "12:00", end: "13:00", timezone: "UTC" };
       const { state, deferSessionEvent } = createState([
         restricted,
+        receiverJob({
+          id: "interval",
+          schedule: { kind: "every", everyMs: 6 * 3_600_000 },
+          activeHours: restrictedHours,
+          state: { nextRunAtMs: 8.5 * 3_600_000 },
+        }),
         daily("other", String(hour), hour),
       ]);
       await wake(state, { mode: "next-heartbeat", text: "Deploy finished" });
@@ -187,8 +247,35 @@ describe("wake (cron timer)", () => {
   );
 
   it.each([
+    [8, "open"],
+    [9, "interval"],
+  ] as const)(
+    "lets a reminder at %i:00 precede a closed interval only before its window opens",
+    async (hour, expected) => {
+      const interval = receiverJob({
+        id: "interval",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        activeHours: restrictedHours,
+        state: { nextRunAtMs: 3_600_000 },
+      });
+      const at = hour * 3_600_000;
+      const open = receiverJob({
+        id: "open",
+        schedule: { kind: "at", at: new Date(at).toISOString() },
+        state: { nextRunAtMs: at },
+      });
+      const { state, deferSessionEvent } = createState([interval, open]);
+      await wake(state, { mode: "next-heartbeat", text: "Deploy finished" });
+      expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+        [expected, expected === "open" ? at : interval.state.nextRunAtMs],
+      ]);
+    },
+  );
+
+  it.each([
     ["00:03", undefined, "waiting"],
     ["00:08", undefined, "open"],
+    ["00:08", "at", "open"],
     ["00:08", "cron", "repeat"],
     ["00:04", "every", "waiting"],
   ] as const)(
@@ -206,7 +293,9 @@ describe("wake (cron timer)", () => {
         state: { nextRunAtMs: at },
       });
       const jobs = [waiting, open];
-      if (competing) {
+      if (competing === "at") {
+        open.activeHours = { ...restrictedHours, start: "00:06" };
+      } else if (competing) {
         jobs.push(
           receiverJob({
             id: "repeat",

@@ -109,7 +109,7 @@ async function createFixture(sessionKey?: string) {
 }
 
 async function retireOriginalInputs(fixture: Fixture) {
-  const captured = await captureSessionQueuedInputsForRestart(fixture.scope);
+  const captured = await captureSessionQueuedInputsForRestart(fixture.scope, [fixture.scope]);
   await persistRunningSessionsForRestart({ cfg: getRuntimeConfig() });
   rotateAgentEventLifecycleGeneration();
   await fixture.finishDispatch();

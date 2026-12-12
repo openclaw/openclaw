@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginRuntime } from "../runtime-api.js";
 import { runMSTeamsFileConsentInvokeHandler } from "./file-consent-invoke.js";
 import { getPendingUploadFs, storePendingUploadFs } from "./pending-uploads-fs.js";
-import { getPendingUpload, removePendingUpload, storePendingUpload } from "./pending-uploads.js";
 import { setMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";
 
@@ -37,11 +36,20 @@ const log = {
   error: vi.fn(),
 };
 
-const createdUploadIds = new Set<string>();
+let tmpDir: string;
 
-afterEach(() => {
-  createdUploadIds.forEach(removePendingUpload);
-  createdUploadIds.clear();
+beforeEach(async () => {
+  tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "openclaw-msteams-invoke-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", tmpDir);
+  setMSTeamsRuntime(createRuntimeStub(tmpDir));
+  vi.clearAllMocks();
+  fileConsentMockState.uploadToConsentUrl.mockReset().mockResolvedValue(undefined);
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  await fs.promises.rm(tmpDir, { recursive: true, force: true });
 });
 
 function createInvokeContext(params: {
@@ -84,19 +92,20 @@ function createInvokeContext(params: {
   };
 }
 
-function createConsentInvokeHarness(params: {
+async function createConsentInvokeHarness(params: {
   invokeConversationId?: string;
   action?: "accept" | "decline";
   consentCardActivityId?: string;
 }) {
-  const uploadId = storePendingUpload({
+  const uploadId = "reply-upload-id";
+  await storePendingUploadFs({
+    id: uploadId,
     buffer: Buffer.from("TOP_SECRET_VICTIM_FILE\n"),
     filename: "secret.txt",
     contentType: "text/plain",
     conversationId: "19:victim@thread.v2",
     consentCardActivityId: params.consentCardActivityId,
   });
-  createdUploadIds.add(uploadId);
   const invoke = createInvokeContext({
     conversationId: params.invokeConversationId ?? "19:victim@thread.v2;messageid=abc123",
     uploadId,
@@ -105,13 +114,7 @@ function createConsentInvokeHarness(params: {
   return { uploadId, ...invoke };
 }
 
-beforeEach(() => {
-  setMSTeamsRuntime(createRuntimeStub());
-  vi.clearAllMocks();
-  fileConsentMockState.uploadToConsentUrl.mockReset().mockResolvedValue(undefined);
-});
-
-describe("msteams file consent invoke authz", () => {
+describe("msteams file consent invoke", () => {
   it("rejects malformed consent without logging its content", async () => {
     const { context, sendActivity } = createInvokeContext({
       conversationId: "19:victim@thread.v2",
@@ -130,7 +133,7 @@ describe("msteams file consent invoke authz", () => {
   });
 
   it.each([false, true])("completes the upload when card update fails=%s", async (fails) => {
-    const { uploadId, context, sendActivity, updateActivity } = createConsentInvokeHarness({
+    const { uploadId, context, sendActivity, updateActivity } = await createConsentInvokeHarness({
       consentCardActivityId: "consent-card-activity-id",
     });
     if (fails) {
@@ -152,13 +155,39 @@ describe("msteams file consent invoke authz", () => {
     if (!fails) {
       expect(sendActivity).not.toHaveBeenCalled();
     }
-    expect(getPendingUpload(uploadId)).toBeUndefined();
+    expect(await getPendingUploadFs(uploadId)).toBeUndefined();
+  });
+
+  it("uploads a file accepted hours after the card was sent", async () => {
+    const sentAt = new Date("2026-12-10T08:48:00.000Z");
+    vi.useFakeTimers({ now: sentAt, toFake: ["Date"] });
+    const { context, sendActivity } = await createConsentInvokeHarness({});
+    vi.setSystemTime(sentAt.getTime() + 19 * 60 * 60 * 1000);
+
+    await runMSTeamsFileConsentInvokeHandler(context, log);
+
+    expect(fileConsentMockState.uploadToConsentUrl).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ buffer: Buffer.from("TOP_SECRET_VICTIM_FILE\n") }),
+    );
+    expect(sendActivity).not.toHaveBeenCalledWith(
+      "The file upload request has expired. Please try sending the file again.",
+    );
+  });
+
+  it("drops the pending upload on decline", async () => {
+    const { uploadId, context, sendActivity } = await createConsentInvokeHarness({
+      action: "decline",
+    });
+    await runMSTeamsFileConsentInvokeHandler(context, log);
+    expect(fileConsentMockState.uploadToConsentUrl).not.toHaveBeenCalled();
+    expect(sendActivity).not.toHaveBeenCalled();
+    expect(await getPendingUploadFs(uploadId)).toBeUndefined();
   });
 
   it.each(["accept", "decline"] as const)(
     "rejects cross-conversation %s and keeps the pending upload",
     async (action) => {
-      const { uploadId, context, sendActivity } = createConsentInvokeHarness({
+      const { uploadId, context, sendActivity } = await createConsentInvokeHarness({
         invokeConversationId: "19:attacker@thread.v2",
         action,
       });
@@ -171,67 +200,11 @@ describe("msteams file consent invoke authz", () => {
         expect(sendActivity).not.toHaveBeenCalled();
       }
       expect(fileConsentMockState.uploadToConsentUrl).not.toHaveBeenCalled();
-      expect(getPendingUpload(uploadId)).toMatchObject({
+      expect(await getPendingUploadFs(uploadId)).toMatchObject({
         conversationId: "19:victim@thread.v2",
         filename: "secret.txt",
         contentType: "text/plain",
       });
-    },
-  );
-});
-
-describe("msteams file consent invoke FS fallback", () => {
-  let tmpDir: string;
-
-  beforeEach(async () => {
-    tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "openclaw-msteams-invoke-"));
-    vi.stubEnv("OPENCLAW_STATE_DIR", tmpDir);
-    setMSTeamsRuntime(createRuntimeStub(tmpDir));
-  });
-
-  afterEach(async () => {
-    vi.unstubAllEnvs();
-    await fs.promises.rm(tmpDir, { recursive: true, force: true });
-  });
-
-  it.each(["accept", "decline"] as const)(
-    "loads and cleans up a cross-process CLI upload on %s",
-    async (action) => {
-      const accepts = action === "accept";
-      const uploadId = accepts ? "cli-upload-id-123" : "cli-decline-id";
-      const conversationId = "19:victim@thread.v2";
-      await storePendingUploadFs({
-        id: uploadId,
-        conversationId,
-        buffer: Buffer.from(accepts ? "CLI PAYLOAD" : "DECLINED"),
-        filename: accepts ? "cli.bin" : "decline.txt",
-        contentType: accepts ? "application/octet-stream" : "text/plain",
-      });
-      expect(getPendingUpload(uploadId)).toBeUndefined();
-      const { context } = createInvokeContext({
-        conversationId: `${conversationId};messageid=abc123`,
-        uploadId,
-        action,
-        ...(accepts
-          ? {
-              file: {
-                name: "cli.bin",
-                contentUrl: "https://content.example.com/cli.bin",
-                uniqueId: "unique-cli",
-                fileType: "bin",
-              },
-            }
-          : {}),
-      });
-      await runMSTeamsFileConsentInvokeHandler(context, log);
-      if (accepts) {
-        expect(fileConsentMockState.uploadToConsentUrl).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ url: "https://upload.example.com/put" }),
-        );
-      } else {
-        expect(fileConsentMockState.uploadToConsentUrl).not.toHaveBeenCalled();
-      }
-      expect(await getPendingUploadFs(uploadId)).toBeUndefined();
     },
   );
 });

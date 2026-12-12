@@ -1,5 +1,5 @@
 import { parseAgentProfileV2Yaml } from "agentprofiles";
-import { prepareOpenClawModelProfiles, toolSearchDefaultsSchema } from "../model-profile.js";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
 import {
   GPT5_PROMPT_CLASS,
@@ -15,6 +15,7 @@ import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
+import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
 import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
 import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
@@ -27,6 +28,7 @@ const profiles = [
   parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
   GPT5_MODEL_PROFILE,
   OPENAI_GPT5_MODEL_PROFILE,
+  OPENAI_MODEL_PROFILE,
   GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE,
   ANTHROPIC_OPUS_55_MODEL_PROFILE,
   ANTHROPIC_SONNET_55_MODEL_PROFILE,
@@ -59,6 +61,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
     bindings: [
       { selector: { classId: GPT5_PROMPT_CLASS }, profileId: "openclaw/gpt-5" },
       { selector: { classId: "openclaw:openai-gpt-5" }, profileId: "openclaw/openai-gpt-5" },
+      { selector: { classId: "openclaw:openai" }, profileId: "openclaw/openai" },
       {
         selector: { canonicalModelId: "gemini-3.5-flash" },
         profileId: "openclaw/google-gemini-3-5-flash",
@@ -101,6 +104,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       [BASE_PROFILE_ID]: "openclaw/built-in",
       "openclaw/gpt-5": "openclaw/built-in",
       "openclaw/openai-gpt-5": "openclaw/built-in",
+      "openclaw/openai": "openclaw/built-in",
       "openclaw/google-gemini-3-5-flash": "openclaw/built-in",
       "openclaw/anthropic-opus-5-5": "openclaw/built-in",
       "openclaw/anthropic-sonnet-5-5": "openclaw/built-in",
@@ -159,8 +163,3 @@ const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "cha
 
 /** Embedded tool presentation can use these defaults even when inference is native-owned. */
 export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;
-
-/** Shared defaults for callers that resolve Tool Search without a selected model. */
-export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(
-  toolSearchDefaultsSchema.parse(builtInBase.toolSearch.defaults),
-);

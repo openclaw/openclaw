@@ -173,7 +173,7 @@ export function createFixture(mocks: {
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext: true },
+    transcriptPolicy: {},
     transport: {
       effectiveAgentTransport: "sse",
       effectiveExtraParams: {},

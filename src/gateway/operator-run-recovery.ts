@@ -2,6 +2,7 @@ import {
   createAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
@@ -27,6 +28,8 @@ import {
   type OperatorRunRecoverySnapshot,
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
+import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
 import { prepareRecoveredParticipation } from "./session-participation-recovery.js";
 
@@ -36,6 +39,8 @@ export type RestoredGatewayOperatorAuthority = {
   authenticatedUserProfile?: GatewayAuthenticatedUserProfile;
   release: () => void;
 };
+
+type RestoredOperatorAdmission = RestoredGatewayOperatorAuthority & { config: OpenClawConfig };
 
 type QueuedRecoveryParams = {
   source: unknown;
@@ -81,14 +86,28 @@ export async function restoreTalkConsultOperator(params: QueuedRecoveryParams) {
 
 /** Scheduled automations start on the grant that creates them: operator.cron, or write. */
 export async function restoreScheduledAutomationOperator(
-  params: QueuedRecoveryParams & { hostCommand?: boolean },
+  params: QueuedRecoveryParams & {
+    /** Schedule forms can require write even when their payload runs in a sandbox. */
+    requiredStartScope?: "operator.write";
+    /** Set only by an operation that is about to execute on the Gateway host. */
+    executionHost?: "gateway";
+  },
 ) {
-  return admitStart(
+  const admitted = await admitStart(
     params,
-    params.hostCommand ? "operator.write" : "operator.cron",
+    params.executionHost === "gateway"
+      ? "operator.write"
+      : (params.requiredStartScope ?? "operator.cron"),
     "run this automation",
     "operator.cron",
   );
+  if (params.executionHost === "gateway" && admitted.authority.rolePolicy?.sandboxRequired) {
+    admitted.release();
+    throw new OperatorRefusalError("automation-host-sandbox-required", {
+      action: "run this automation",
+    });
+  }
+  return admitted;
 }
 
 /** First allocation needs the create grant; an uncertain committed allocation is reconciled. */
@@ -106,7 +125,7 @@ async function admitStart(
   grant: "operator.sessions.write" | "operator.talk" | "operator.cron" | "operator.write",
   action: string,
   originStartGrant?: "operator.cron",
-): Promise<RestoredGatewayOperatorAuthority> {
+): Promise<RestoredOperatorAdmission> {
   const admitted = await admitQueuedSource(params, originStartGrant);
   const { channelRecoverySource, scopes } = admitted.authority;
   if (
@@ -127,7 +146,7 @@ async function admitStart(
 async function admitQueuedSource(
   params: QueuedRecoveryParams,
   originStartGrant = params.liveAuthority?.originStartGrant,
-): Promise<RestoredGatewayOperatorAuthority> {
+): Promise<RestoredOperatorAdmission> {
   params.assertCurrent();
   const captured = decodeQueuedOperatorRecoverySource(params.source);
   // Same-process work keeps its live facts; a saved channel owner is admitted again from config.
@@ -159,7 +178,7 @@ async function admitQueuedSource(
     prepared.identity?.release();
     throw error;
   }
-  const admitted = decideOperatorAdmission(facts, prepared);
+  const admitted = { ...decideOperatorAdmission(facts, prepared), config: prepared.config };
   const ceiling =
     facts.kind === "gateway"
       ? facts.snapshot.participationCeiling
@@ -195,26 +214,26 @@ async function admitQueuedSource(
 }
 
 /** A manual wake needs its actual submitter; missing authority cannot fall back to the destination. */
-export async function captureManualWakeRequester({
-  signal,
-  hasCurrentClientAuthority,
-  ...source
-}: Pick<
-  GatewayOperatorRunAdmissionInput,
-  "client" | "context" | "agentId" | "hasCurrentClientAuthority"
-> & { signal?: AbortSignal }) {
-  const assertCurrent = () => {
-    signal?.throwIfAborted();
-    if (hasCurrentClientAuthority?.() === false) {
-      throw new OperatorRefusalError("requester-access-ended", { action: "run this system event" });
-    }
-  };
+export async function captureManualWakeRequester(
+  request: GatewayRequestHandlerOptions,
+  agentId?: string,
+) {
+  const { client, context, signal, hasCurrentClientAuthority } = request;
+  const requestAuthority = readGatewayRequestMutationAuthority(request);
+  const assertCurrent =
+    requestAuthority.assertAdmittedInputCurrent ?? requestAuthority.assertLifetimeCurrent;
   const release = retainGatewayDeviceRevocation(hasCurrentClientAuthority);
   try {
     const requester = await captureGatewayOperatorContinuation({
-      ...source,
+      client,
+      context,
+      agentId,
       hasCurrentClientAuthority,
-      invocationAuthority: { signal, assertCurrent, release },
+      invocationAuthority: {
+        signal,
+        assertCurrent: requestAuthority.assertCurrent,
+        release,
+      },
     });
     if (!requester) {
       throw new OperatorRefusalError("requester-source-unavailable", {

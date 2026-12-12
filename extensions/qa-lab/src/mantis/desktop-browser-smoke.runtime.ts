@@ -227,7 +227,7 @@ cat >"$out/remote-metadata.json" <<MANTIS_REMOTE_METADATA
 MANTIS_REMOTE_METADATA
 test -s "$out/desktop-browser-smoke.png"
 `,
-      ["--no-sync"],
+      ["--no-sync", "--allow-env", profileArchiveEnv],
     );
     await copyCrabboxArtifacts({
       cwd: repoRoot,

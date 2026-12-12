@@ -320,7 +320,7 @@ it("reads all unowned durable FIFO inputs after a crash or graceful shutdown", a
         ),
       );
     }
-    const captured = await captureSessionQueuedInputsForRestart(scope);
+    const captured = await captureSessionQueuedInputsForRestart(scope, [scope]);
     expect(captured.queuedInputIds).toEqual(receipts.map((receipt) => receipt.inputId));
     expect((await readSessionQueuedInputPage(scope)).rows.map((row) => row.input_id)).toEqual([
       crashed.inputId,

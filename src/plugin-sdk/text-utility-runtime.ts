@@ -6,6 +6,7 @@ import { monotonicNow } from "../shared/monotonic-time.js";
 export { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
 export { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 export { findGraphemeChunkEnd } from "@openclaw/normalization-core/grapheme";
+export { formatInternationalPhoneNumber } from "@openclaw/normalization-core/phone-presentation";
 
 export {
   estimateToolResultTextChars,

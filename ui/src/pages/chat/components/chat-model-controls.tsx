@@ -60,7 +60,6 @@ function resolveCatalogTriggerStatus(
 
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
-  settingsInModelPicker?: boolean;
   initialDefaultsPending?: boolean;
 };
 
@@ -388,7 +387,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       selectionScopeLabel,
       currentOverride,
       defaultModel,
-      modelOverrideSource,
       modelOptions,
       activeModelOption,
       pickerValue,
@@ -517,12 +515,17 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
             : resolveCatalogTriggerStatus(catalogState, modelOptions.length);
     const hasResolvableModel =
       catalogState.hasSnapshot &&
-      (catalogState.status === "ready" ||
-        catalogState.status === "error" ||
-        catalogState.status === "loading" ||
-        catalogState.status === "offline") &&
+      catalogState.status !== "idle" &&
       activeModelOption?.disabled !== true &&
       modelOptions.some((option) => !option.disabled);
+    const showPendingSessionEffort =
+      !catalogState.hasSnapshot &&
+      !retired &&
+      (catalogState.status === "loading" || catalogState.status === "idle") &&
+      props.sessionRowCurrent &&
+      !props.modelSwitching &&
+      props.selectedSession?.thinkingLevels?.length &&
+      thinking.selection.kind === "anchored";
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
@@ -671,7 +674,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           props.onFastModeSelect?.(next, targetSessionKey),
         onThinkingSelect: async (next, targetSessionKey) =>
           props.onThinkingSelect?.(next, targetSessionKey),
-        reserved: !hasResolvableModel,
+        reserved: !hasResolvableModel && !showPendingSessionEffort,
       },
     };
   });
@@ -679,7 +682,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
 
 export function ChatModelControls(props: ModelControlsViewProps) {
   const controls = createChatModelControls(props);
-  const showEffort = () => props.showEffort !== false && controls().showEffort;
   return (
     <div
       class="chat-controls__session chat-controls__model chat-controls__model-settings"
@@ -687,14 +689,8 @@ export function ChatModelControls(props: ModelControlsViewProps) {
         !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
       }
     >
-      <ChatModelPicker
-        {...controls().model}
-        preserveComposerFocus={props.settingsInModelPicker}
-        sessionPreferences={
-          props.settingsInModelPicker && showEffort() ? controls().effort : undefined
-        }
-      />
-      {!props.settingsInModelPicker && showEffort() ? (
+      <ChatModelPicker {...controls().model} />
+      {props.showEffort !== false && controls().showEffort ? (
         <ChatEffortPicker {...controls().effort} />
       ) : undefined}
     </div>

@@ -244,7 +244,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: read-only host resource-profile subpath (#202478).
       // Beam connectors read host-admitted request facts and live guards through a versioned public subpath.
       // +1: native embedding codecs shared by provider adapters and ClawRouter (#191874).
-      166,
+      // +1: approved vendor-model-row-runtime lookup for hosted vendor models.
+      167,
       env,
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
@@ -355,7 +356,11 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +5: AgentHarnessV3, AgentHarnessAttemptParamsV3, EmbeddedRunAttemptParamsV3 on
       // agent-harness-runtime, plus harness/embedded type mirrors on agent-harness.
       // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
-      3964,
+      // +7: approved channel command-source types and projection helpers (#214012).
+      // +2: resolveVendorModelRow and VendorModelRow on vendor-model-row-runtime.
+      // +3: resolveChannelMediaLimit, formatChannelMediaLimitExceeded and ChannelMediaLimit on
+      // media-store, so channels read media caps from live config at each transfer.
+      3976,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -428,7 +433,10 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: listSessionEntriesByKeyAsync for Discord, Codex, and Zalo Personal.
       // +2: resolveCommandOwnerEntries and collectAccountCommandOwnerWarnings.
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
-      2279,
+      // +5: the same channel command-source projection helpers (#214012).
+      // +1: resolveVendorModelRow for hosted vendor models.
+      // +2: resolveChannelMediaLimit and formatChannelMediaLimitExceeded on media-store.
+      2287,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

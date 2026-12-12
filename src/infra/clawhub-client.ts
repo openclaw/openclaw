@@ -164,7 +164,14 @@ function resolveClawHubConfigPaths(): string[] {
   return configPaths;
 }
 
-export async function resolveClawHubAuthToken(): Promise<string | undefined> {
+export async function resolveClawHubAuthToken(
+  destination: URL | string,
+): Promise<string | undefined> {
+  const target = URL.parse(destination.toString());
+  const configured = URL.parse(resolveClawHubBaseUrl());
+  if (!target || !configured || target.origin !== configured.origin) {
+    return undefined;
+  }
   const envToken =
     normalizeOptionalString(process.env.CLAWHUB_TOKEN) ||
     normalizeOptionalString(process.env.CLAWHUB_AUTH_TOKEN);
@@ -219,7 +226,7 @@ async function requestClawHub(params: ClawHubRequestParams) {
   }
   const token = params.skipAuth
     ? undefined
-    : normalizeOptionalString(params.token) || (await resolveClawHubAuthToken());
+    : normalizeOptionalString(params.token) || (await resolveClawHubAuthToken(url));
   if (token) {
     registerSecretValueForRedaction(token);
   }

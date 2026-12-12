@@ -5,6 +5,7 @@ import { buildContextEngineRuntimeSettings } from "../../../context-engine/runti
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeAttemptResult } from "../run.overflow-compaction.fixture.js";
@@ -12,7 +13,10 @@ import { createUsageAccumulator } from "../usage-accumulator.js";
 import { readCompactionAccountingRecorder } from "./compaction-accounting-bridge.js";
 import { createEmbeddedRunCompactionRuntime } from "./compaction-runtime.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
-import { recoverEmbeddedRunOverflow } from "./overflow-context-recovery.js";
+import {
+  compactForEngineRequest,
+  recoverEmbeddedRunOverflow,
+} from "./overflow-context-recovery.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 
 type RecoveryParams = Parameters<typeof recoverEmbeddedRunOverflow>[0];
@@ -259,5 +263,42 @@ describe("earlier-history rejection", () => {
         expect(onCompactionHookMessages).not.toHaveBeenCalled();
       },
     );
+  });
+});
+
+describe("engine-requested compaction", () => {
+  it("calls the engine's compact for budget; one that compacts nothing declines later requests", async () => {
+    const runId = "run-engine-request";
+    await withRecovery(SessionManager.inMemory("/tmp/workspace"), runId, async (input) => {
+      try {
+        const compact = vi
+          .fn<ContextEngine["compact"]>()
+          .mockResolvedValueOnce({
+            ok: true,
+            compacted: true,
+            result: { summary: "done", tokensBefore: 20_000, tokensAfter: 2_000 },
+          })
+          .mockResolvedValueOnce({ ok: true, compacted: false, reason: "nothing to compact" });
+        input.contextEngine.compact = compact;
+        const recovery = { ...input, attempt: makeAttemptResult({}) };
+
+        await compactForEngineRequest(recovery);
+        expect(compact).toHaveBeenCalledWith(
+          expect.objectContaining({
+            force: true,
+            reason: "budget",
+            runtimeContext: expect.objectContaining({ trigger: "budget" }),
+          }),
+        );
+        expect(input.state.autoCompactionCount).toBe(1);
+        expect(isEngineCompactionDeclined(runId)).toBe(false);
+
+        await compactForEngineRequest(recovery);
+        expect(compact).toHaveBeenCalledTimes(2);
+        expect(isEngineCompactionDeclined(runId)).toBe(true);
+      } finally {
+        clearBoundaryMaintenance(runId);
+      }
+    });
   });
 });

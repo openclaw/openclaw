@@ -7,6 +7,7 @@ import {
   extractAssistantTranscriptSourceText,
 } from "../../../shared/chat-message-content.js";
 import { findCodeRegions, isInsideCode } from "../../../shared/text/code-regions.js";
+import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
@@ -38,6 +39,7 @@ import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
 import { hasComposedVisibleAnswerAfterSettledTools } from "./incomplete-turn-classification.js";
 import { shouldTreatEmptyAssistantReplyAsSilent } from "./incomplete-turn-recovery.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
+import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 type EmbeddedAttemptSubscription = ReturnType<typeof subscribeEmbeddedAgentSession>;
@@ -81,6 +83,7 @@ export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
 function resolveSettledTurnFinalizationContext(params: {
   assistant: EmbeddedRunAttemptResult["currentAttemptCompletedAssistant"];
   assistantTexts: readonly string[];
+  answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
   terminal: EmbeddedRunAttemptResult["terminal"];
 }): EmbeddedRunAttemptResult["settledTurnFinalizationContext"] {
@@ -142,7 +145,11 @@ export function completeEmbeddedAttemptResult(
   prompt: EmbeddedAttemptPromptState &
     Pick<
       EmbeddedRunAttemptResult,
-      "messagesSnapshot" | "sessionIdUsed" | "sessionFileUsed" | "beforeAgentFinalizeRevisionReason"
+      | "messagesSnapshot"
+      | "sessionIdUsed"
+      | "sessionFileUsed"
+      | "beforeAgentFinalizeRevisionReason"
+      | "promptTimeoutOutcome"
     >,
 ): EmbeddedRunAttemptWithReceiptEvidence {
   const { attempt } = input;
@@ -159,6 +166,7 @@ export function completeEmbeddedAttemptResult(
     agentTerminal: input.state.agentTerminal,
     terminal: input.state.terminal,
     requestBoundaryCompacted: prompt.requestBoundaryCompacted,
+    engineCompactionRequested: prompt.engineCompactionRequested,
     sessionIdUsed: prompt.sessionIdUsed,
     sessionFileUsed: prompt.sessionFileUsed,
     diagnosticTrace: input.diagnostics.diagnosticTrace,
@@ -186,11 +194,23 @@ export function completeEmbeddedAttemptResult(
   const { assistantTexts, setTerminalLifecycleMeta } = subscription;
   const evidence = readSubscriptionCompletionEvidence(subscription);
 
+  const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
+    attempt,
+    terminal: state.terminal,
+    currentAttemptAssistant: state.currentAttemptAssistant,
+    currentAttemptCompletedAssistant: state.currentAttemptCompletedAssistant,
+    messagesSnapshot: state.messagesSnapshot,
+    subscription,
+    yieldDetected: state.yieldDetected,
+    hasClientToolCalls: clientToolCallSlots.some((slot) => slot.completed && Boolean(slot.params)),
+  });
+
   if (
     !attempt.inputAlreadyDelivered &&
     attempt.operation !== "settled-tool-finalization" &&
     hookRunner?.hasHooks("llm_output") &&
     terminal.promptErrorSource !== "hook:before_agent_run" &&
+    !deferCompletionHooksForSupersededRuntime &&
     // A refresh continues this logical turn; its final attempt reports the output.
     !(state.terminal.kind === "ok" && captureAgentPluginRuntimeRefresh().continuesAfterAttempt())
   ) {
@@ -259,6 +279,7 @@ export function completeEmbeddedAttemptResult(
   const settledTurnFinalizationContext = resolveSettledTurnFinalizationContext({
     assistant: state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant,
     assistantTexts,
+    answerSegments: subscription.answerSegments,
     messagesSnapshot: state.messagesSnapshot,
     terminal: state.terminal,
   });
@@ -309,7 +330,17 @@ export function completeEmbeddedAttemptResult(
         !isInsideCode(inlineStart, findCodeRegions(sourceText))
           ? inlineCall[1]
           : undefined);
-      const allowed = name && resolveToolCallName(name, allowedToolNames, undefined, true);
+      const tagged = sourceText.trim();
+      const taggedCall =
+        (tagged.endsWith("</tool_call>") ||
+          !tagged.slice(tagged.lastIndexOf("<tool_call>")).includes("</tool_call>")) &&
+        /^<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:/.exec(tagged);
+      const allowed = resolveToolCallName(
+        name ?? (taggedCall ? taggedCall[1]! : ""),
+        allowedToolNames,
+        undefined,
+        true,
+      );
       if (allowed) {
         textToolCall = { name: allowed };
       }
@@ -319,6 +350,9 @@ export function completeEmbeddedAttemptResult(
     sessionRuntime.transport.effectiveExtraParams.accessPrograms,
   )?.cyber;
   const result: EmbeddedRunAttemptWithReceiptEvidence = {
+    cyberAccessProgramFallback: readAccessProgramFallback(
+      sessionRuntime.transport.effectiveExtraParams,
+    ),
     ...(accessProgram === "standard" ||
     accessProgram === "daybreak_blue" ||
     accessProgram === "daybreak_red"
@@ -327,6 +361,7 @@ export function completeEmbeddedAttemptResult(
     ...(textToolCall ? { textToolCallAttempt: true, textToolCallName: textToolCall.name } : {}),
     ...state,
     ...evidence,
+    ...(prompt.promptTimeoutOutcome ? { promptTimeoutOutcome: prompt.promptTimeoutOutcome } : {}),
     ...(attempt.inputAlreadyDelivered ? { inputAlreadyDelivered: true as const } : {}),
     preparedTerminalReply: keptReply,
     ...(finalPresentation ? { finalPresentation } : {}),

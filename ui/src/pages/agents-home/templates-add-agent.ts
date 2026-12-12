@@ -36,6 +36,7 @@ import {
 export type TemplateAddFailure = {
   entry: TemplateCatalogEntry;
   message: string;
+  catalogShelf?: string;
   /** ClawHub flagged this release; adding it needs the user's acknowledgement. */
   trustWarning?: string;
 };
@@ -74,6 +75,7 @@ export async function addTemplateAgent(
   template: {
     entry: TemplateCatalogEntry;
     source: TemplateCatalogSource;
+    catalogShelf?: string;
     /** The declared id, or a presentation-only id while resolveAgent reads the release. */
     agentId: string;
     agentName?: string;
@@ -341,7 +343,11 @@ export async function addTemplateAgent(
         }
       }
       if (result.status !== "complete" || !creation.admitted) {
-        throw new Error(result.error?.message ?? t("templatesCatalog.addFailed"));
+        const message =
+          result.error?.code === "agent_runtime_recovery_required"
+            ? t("templatesCatalog.setupRecoveryRequired", { name })
+            : (result.error?.message ?? t("templatesCatalog.addFailed"));
+        throw new Error(message);
       }
     } catch (error) {
       // A first request answered with an error kept nothing: the Gateway removed the
@@ -362,6 +368,7 @@ export async function addTemplateAgent(
         const failure: TemplateAddFailure = {
           entry: template.entry,
           message: formatUiError(error),
+          catalogShelf: template.catalogShelf,
           ...(trustWarning ? { trustWarning } : {}),
         };
         if (foreground) {
@@ -381,27 +388,33 @@ export async function addTemplateAgent(
                 },
           );
         } else {
-          showToast({ severity: "error", message: failure.message, durationMs: 12_000 });
+          showToast({ severity: "error", message: failure.message });
         }
       } else if (isCurrent() && !observation.signal.aborted) {
+        const message = formatUiError(error);
         if (durable && !setupComplete) {
-          composer.error = formatUiError(error);
+          composer.error = message;
           composer.recovery = {
-            error: composer.error,
+            error: message,
             label: t("newSession.retrySetup"),
             pending: true,
             retry: () => {
               void apply();
             },
           };
+          if (
+            composer.canDisplay() &&
+            context.chatSubmissions.readCreateComposer(creation.sessionKey) === composer
+          ) {
+            return;
+          }
         }
         if (!creation.admitted && !durable && ownsForeground() && initialRoute) {
           context.replace(initialRoute, initialLocation);
         }
         showToast({
           severity: creation.admitted || durable ? "warning" : "error",
-          message: formatUiError(error),
-          durationMs: 12_000,
+          message,
         });
       }
     } finally {

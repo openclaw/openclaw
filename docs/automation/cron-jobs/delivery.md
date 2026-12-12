@@ -36,6 +36,8 @@ open the run's session. Telegram and Discord show a compact **Inspect run**
 link instead of the full URL; other channels retain the plain `Inspect: <URL>`
 footer.
 
+An announced result opens with a `[job name]` line (the job id when it has no name) so the chat shows which automation produced it. The line is added only above a result that has text; a result without text is delivered unlabeled, so the label alone never counts as the delivered report.
+
 With `announce`, the chat that receives the result owns it. The result is added to the conversation after the channel confirms delivery, using the content actually sent after channel transforms and hooks. OpenClaw writes one assistant message into that chat's transcript so the next reply can use it as context. The result records its job and run; retries do not duplicate it, and it can commit while a turn is running. Transcript writes remain ordered, and the running turn keeps ownership of its reply. Destination creation and remembered-route updates happen only after confirmed delivery; newly created destinations inherit the source session's required sandbox policy.
 
 A newly committed visible result refreshes the destination's idle freshness, so a reply within the idle window retains the scheduled question. Replaying the same result, silent runs, and failed or uncertain deliveries do not refresh it. Recurring visible results can keep the destination idle-fresh; daily reset still uses the session start time.
@@ -89,6 +91,8 @@ Use `--announce --channel telegram --to "-1001234567890"` for channel delivery. 
 
 When an announcement omits `delivery.accountId`, OpenClaw uses the remembered session account, then the agent's channel binding, then the channel's configured default account. Set an explicit account to override this selection.
 
+When you move an announcement from Telegram to Slack with `openclaw automations edit <id> --announce --channel slack --to channel:<id>`, the edit clears the old Telegram account. Use `--account` to select a specific Slack account. Edits that still resolve to the same channel keep the account. For a job that already has a stale account, set the correct account explicitly or use `--clear-account`.
+
 In the Automations editor, choose **Its own session** under **Runs in** to start with fresh history. When no delivery destination is configured, choose a chat under **Report to** to send the result there. To continue the chat with its history, choose it under **Runs in**. The editor saves the conversation key, so renaming the chat keeps the job linked.
 
 In the Automations editor, choose **To a chat** under **Send results** and enter the **Recipient**. If the menu offers **The owner’s direct messages**, choose it to send to the owner. To redirect that automation to another chat, choose **A chat or person** under **Advanced → Results → Send to**, then enter the **Recipient**. Choose a channel and an **Account ID** under **Advanced** to see suggested recipients for that account. Selecting a target preserves your chosen account and does not infer a topic. Changing the agent, delivery mode, channel, account, or recipient clears the previous topic when you save. These configured suggestions apply only to the primary announce destination; failure-alert routing remains separate. You can still enter a target that is not in the suggestions.
@@ -96,6 +100,8 @@ In the Automations editor, choose **To a chat** under **Send results** and enter
 On hosts with multiple configured channels, isolated announce jobs created with `automations add|create` or changed with `automations edit` must set `--channel <channel-plugin-id>` unless a provider-prefixed `--to` or a preserved session route selects the channel. Use `--best-effort-deliver` only when unresolved fallback delivery is acceptable; it does not choose a channel, and a delivery failure does not fail the job.
 
 Channel announcements retry transient failures only when no payload may have reached the recipient. A successful retry records delivery without retaining the earlier attempt's error, including with best-effort delivery. Partial or ambiguous sends are not replayed by the announcement retry loop.
+
+When background recovery confirms the full result for the same run, the automation's latest delivery status is updated and its stale delivery error is cleared, provided the job's definition and latest run still match. The execution outcome and original run timing do not change. Captured completion history and one-shot cleanup policy also remain unchanged. Before finalization, an ACK for a retired route leaves the new occurrence unconfirmed rather than borrowing an earlier run's delivery status. Activity history remains a snapshot of the original completion. Results queued by an older version can still arrive while the previous delivery status remains, because older records may lack enough evidence to link the confirmation safely. OpenClaw does not resend an uncertain result just to repair the status display.
 
 When announce delivery uses `channel: "last"` or omits `channel`, a provider-prefixed target such as `telegram:123` can select the channel before the scheduler falls back to session history or a single configured channel. Only prefixes advertised by the loaded plugin are provider selectors. If `delivery.channel` is explicit, the target prefix must name the same provider; `channel: "whatsapp"` with `to: "telegram:123"` is rejected instead of letting WhatsApp interpret the Telegram ID as a phone number. Target-kind and service prefixes (`channel:<id>`, `user:<id>`, `imessage:<handle>`, `sms:<number>`) stay channel-owned target syntax, not provider selectors.
 
@@ -209,6 +215,10 @@ A timed one-shot job that ends after a permanent failure or exhausted retries no
 
 Repeated failures with the same cause form one incident and do not send repeated alerts, even after the cooldown expires or the Gateway restarts. A changed cause or destination can send a new alert after the cooldown. A successful run clears the incident and its cooldown without sending a notification, so the next failure can alert again; the recovery stays visible in automation history. Skipped runs and unknown delivery outcomes do not establish recovery. A successful quiet trigger check can recover a trigger failure, but cannot establish that a previously failed payload has recovered.
 
+If the last alert was confirmed **Not delivered**, the next qualifying failure of the same incident retries only the transport within the quiet period. It does not repeat the in-app fallback or restart owner repair. **Delivered** and **Unknown** outcomes keep the existing incident quieting.
+
+This retry does not replay historical alerts or reconstruct non-delivery facts that older runs already cleared. An intervening run that requests no alert can also clear the fact needed for this retry.
+
 Startup recovery reconciles incidents from saved run outcomes without sending historical notifications. A saved successful run clears the old incident even if its job-state update was interrupted, so a later recurrence can alert again.
 
 Failure notification routes resolve in this order:
@@ -226,6 +236,9 @@ Failure notification routes resolve in this order:
 - Local-provider preflight skips use the normal failure-alert threshold, incident deduplication, and cooldown even when `failureAlert.includeSkipped` is unset or false. Start the provider or check its endpoint in automation history; recurring jobs remain enabled and resume after a later preflight succeeds. When a skipped one-shot has no remaining scheduled run, or the job is paused, restore the provider and use **Run Now** or reschedule the automation. Failure alerts distinguish these cases from jobs with another scheduled run. These skips do not request owner-conversation repair. Explicit alert opt-outs and best-effort policy still apply.
 - `failureAlert.includeSkipped: true` opts a job or global automation alert policy into other repeated skipped-run alerts. Skipped runs keep a separate consecutive-skip counter, so they do not affect execution-error backoff.
 - `openclaw automations edit` exposes per-job alert tuning: `--failure-alert`/`--no-failure-alert`, `--failure-alert-after <n>`, `--failure-alert-channel`, `--failure-alert-to`, `--failure-alert-cooldown`, `--failure-alert-include-skipped`/`--failure-alert-exclude-skipped`, `--failure-alert-mode`, and `--failure-alert-account-id`.
+- When a job’s chat alert names Telegram and you switch it to Slack with `--failure-alert-channel slack`, the edit clears its Telegram account. If the job stores a Telegram recipient, pass `--failure-alert-to` with the Slack destination in the same edit. Clearing `--failure-alert-channel` also clears the old account when the inherited channel is different. Use `--failure-alert-account-id` to select a specific Slack account.
+
+A `cron.update` edit that moves `delivery.failureDestination` to a different effective chat channel also clears its old account unless the patch selects an account explicitly. Same-channel edits keep the account. For an already-stale destination, set `delivery.failureDestination.accountId` to the correct account or clear it with `null`.
 
 In the Control UI, custom failure alerts show stored threshold, cooldown, and mode overrides. An omitted channel displays the neutral `last` choice without storing it. Leave the threshold or cooldown blank, or choose **Default** for alert mode, to use the Gateway's normal global and routing defaults. Cooldowns accept decimal seconds with millisecond precision, including `0` for no cooldown; for example, `1.001` seconds preserves `1001` milliseconds. Editing other job fields or cloning a job preserves its alert policy, including its explicit thread/topic and skipped-run settings. Changing the destination clears a carried topic unless the same change supplies a replacement, matching normal delivery.
 
@@ -276,3 +289,5 @@ openclaw automations edit <jobId> \
 ```
 
 For template files, keep the language instruction in the rendered prompt and verify placeholders such as `{{language}}` are filled before the job runs. If the output mixes languages, make the rule explicit, for example: "Use Chinese for narrative text and keep technical terms in English."
+
+A transport-resolved recipient can retain its captured-to-canonical target pair with positive native delivery proof. That pair permits only the same definition after the transport's own target normalization; a different recipient or other configuration edit still blocks writeback. Legacy receipts without the pair are not upgraded by inference.

@@ -43,9 +43,8 @@ import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js
 import { accountFollowupTurn } from "./agent-runner-result-accounting.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
-import { executeFollowupTurn } from "./followup-turn-execution.js";
-import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
-import { enqueueTurnSuccessor, createGoalContinuationReturn } from "./goal-continuation.js";
+import { executeFollowupTurn, resolveFollowupTypingMode } from "./followup-turn-execution.js";
+import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import {
@@ -53,17 +52,16 @@ import {
   type InternalFollowupRun,
   type QueuedFollowupReplyBatch,
 } from "./queue/types.js";
-import {
-  prepareReplyAgentTurn,
-  type AdmittedFollowupTurn,
-  type FollowupRunnerParams,
-} from "./reply-agent-turn-preparation.js";
+import { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
+import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
 import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
+import { createTypingSignaler } from "./typing-mode.js";
 import { createTypingController, type TypingController } from "./typing.js";
 
 type FollowupDrainDisposition = { kind: "consumed" } | { kind: "retry"; error: unknown };
@@ -128,6 +126,21 @@ export function createFollowupTyping(
     keepalive: opts?.typingKeepalive ?? true,
     log: defaultRuntime.log,
   });
+}
+
+function createFollowupAdmissionTyping(
+  defaults: FollowupRunnerParams,
+): (turn?: AdmittedFollowupTurn) => Promise<void> {
+  return async (turn) => {
+    if (!turn) {
+      return;
+    }
+    bindReplyOperationTyping(turn.operation, defaults.typing);
+    await createTypingSignaler({
+      typing: defaults.typing,
+      mode: resolveFollowupTypingMode(turn, defaults),
+    }).signalRunStart();
+  };
 }
 
 export function createFollowupRunner(
@@ -226,6 +239,7 @@ export function createFollowupRunner(
         onOperationOwned: (owned) => {
           operation = owned;
         },
+        signalRunStart: createFollowupAdmissionTyping(defaults),
       });
       if (admission.kind === "skipped") {
         operation = admission.operation;
@@ -238,6 +252,10 @@ export function createFollowupRunner(
       const turn: AdmittedFollowupTurn = admission.turn;
       operation = turn.operation;
       admittedTurn = turn;
+      if (admission.kind === "observed") {
+        disposition = { kind: "consumed" };
+        return;
+      }
       if (turn.session.kind === "session" && turn.session.storePath) {
         activitySummaryCompletion =
           resolveGatewayContext?.()?.sessionActivitySummaries?.beginCompletion(
@@ -249,41 +267,14 @@ export function createFollowupRunner(
             turn.session.current(),
           );
       }
-      const initialSessionEntry = turn.session.current();
-      const initialGoal = initialSessionEntry?.goal;
-      // Queued user input can explicitly start the next goal after completion.
-      const initialGoalId = initialGoal?.status === "complete" ? undefined : initialGoal?.id;
-      const runWithGoalReturn = createGoalContinuationReturn(
-        turn.session.kind === "session" && turn.session.storePath && initialSessionEntry
-          ? {
-              base: turn.queued,
-              initialGoalId:
-                initialSessionEntry.goal?.status === "active" ? initialGoalId : undefined,
-              expectedSession: initialSessionEntry,
-              sessionKey: turn.session.key,
-              storePath: turn.session.storePath,
-              queueKey: turn.queued.run.sessionKey ?? turn.session.key,
-              settings: resolveQueueSettings({
-                cfg: turn.config,
-                sessionEntry: initialSessionEntry,
-                channel: turn.queued.originatingChannel,
-              }),
-              operation: turn.operation,
-              runFollowup,
-            }
-          : undefined,
-      );
       executionEntered = true;
-      // Nested backend preparation borrows this successor, never the waking predecessor.
       const execution = await runWithReplyOperationLifecycleAdmission(turn.operation, () =>
-        runWithGoalReturn(() =>
-          executeFollowupTurn({
-            turn,
-            defaults,
-            onToolResult: (payload) => deliverProgress(turn, [payload], "tool"),
-            onCompactionNoticePayload: (payload) => deliverProgress(turn, [payload], "block"),
-          }),
-        ),
+        executeFollowupTurn({
+          turn,
+          defaults,
+          onToolResult: (payload) => deliverProgress(turn, [payload], "tool"),
+          onCompactionNoticePayload: (payload) => deliverProgress(turn, [payload], "block"),
+        }),
       );
       // A closed execution result is terminal queue work. Commit consumption
       // before accounting/delivery so their failures cannot replay model or tool effects.
@@ -321,35 +312,33 @@ export function createFollowupRunner(
         commentaryPayloadsEnabled: execution.commentaryPayloadsEnabled,
         onObservedReplyDelivery,
       };
-      const { decision, accounting: completedAccounting } = await runWithGoalReturn(() =>
-        withAgentTurnCompletion(
-          {
-            agentId: turn.queued.run.agentId,
-            storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
-            sessionKey: turn.session.kind === "session" ? turn.session.key : undefined,
-            entry: turn.session.current(),
-            writer: execution.execution.outcome.sessionWriter,
-            operation: turn.operation,
-            activitySummaryCompletion,
-            publish: (entry) => turn.session.publish(entry),
-          },
-          async (turnCompletion) => {
-            const accounting = await accountFollowupTurn({
-              turn,
-              defaults,
-              execution,
-              completion: turnCompletion,
-            });
-            const resolved = await resolveFollowupDeliveryDecision({
-              turn,
-              execution: execution.execution,
-              accounting,
-              opts: deliveryOpts,
-            });
-            await turnCompletion?.complete();
-            return { decision: resolved, accounting };
-          },
-        ),
+      const { decision, accounting: completedAccounting } = await withAgentTurnCompletion(
+        {
+          agentId: turn.queued.run.agentId,
+          storePath: turn.session.kind === "session" ? turn.session.storePath : undefined,
+          sessionKey: turn.session.kind === "session" ? turn.session.key : undefined,
+          entry: turn.session.current(),
+          writer: execution.execution.outcome.sessionWriter,
+          operation: turn.operation,
+          activitySummaryCompletion,
+          publish: (entry) => turn.session.publish(entry),
+        },
+        async (turnCompletion) => {
+          const accounting = await accountFollowupTurn({
+            turn,
+            defaults,
+            execution,
+            completion: turnCompletion,
+          });
+          const resolved = await resolveFollowupDeliveryDecision({
+            turn,
+            execution: execution.execution,
+            accounting,
+            opts: deliveryOpts,
+          });
+          await turnCompletion?.complete();
+          return { decision: resolved, accounting };
+        },
       );
       if (decision.kind === "deliver") {
         for (const payload of decision.payloads) {
@@ -392,10 +381,6 @@ export function createFollowupRunner(
             goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,
-            initialGoalId:
-              runWithGoalReturn(() => readCreatedGoalContinuationId(turn.runId, turn.operation)) ??
-              turn.queued.goalContinuation?.goalId ??
-              initialGoalId,
             expectedSession: completedAccounting.expectedSession,
             sessionKey,
             storePath,
@@ -465,6 +450,8 @@ export function createFollowupRunner(
         disposition = { kind: "retry", error };
       }
     } finally {
+      defaults.typing.markRunComplete();
+      defaults.typing.markDispatchIdle();
       const claim = queued.controllerClaim ?? queued.controllerInput?.claim;
       if (
         disposition.kind === "retry" &&
@@ -658,8 +645,6 @@ export function createFollowupRunner(
         await admittedTurn?.releaseSourceAdmission?.();
       } finally {
         operation?.complete();
-        defaults.typing.markRunComplete();
-        defaults.typing.markDispatchIdle();
       }
     }
 

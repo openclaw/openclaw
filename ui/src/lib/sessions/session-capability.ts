@@ -68,6 +68,7 @@ export type SessionCapability = Pick<
   | "assignOwner"
   | "retireModelOverride"
   | "settingsPreview"
+  | "sidebarRootPreview"
   | "patchRowLocal"
   | "isPreparedWorkSession"
   | "reset"

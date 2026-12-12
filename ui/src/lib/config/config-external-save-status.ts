@@ -73,6 +73,9 @@ export function createConfigExternalSaveStatus(state: RuntimeConfigState, publis
         (!result.ok && result.reason === "deferred" && state.configAutoSaveStatus === "deferred");
       return result.ok ? result : { ...result, reported };
     },
+    get hasRetry() {
+      return failed !== null;
+    },
     /** Null when no independent write failed, so the form draft's own retry applies. */
     retry(): Promise<boolean> | null {
       if (!failed) {

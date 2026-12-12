@@ -19,6 +19,8 @@ See [Gateway calls](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
 Fresh workspaces can be created and dispatched concurrently. Creating another session's workspace does not invalidate a dispatch already in preparation; changes to the selected session's own workspace binding or archive status still prevent stale dispatch.
 
+Your queued first message and read-status updates can overlap cloud setup without canceling it.
+
 If the session already has an active turn, `sessions.dispatch` returns a busy error without interrupting the turn or starting worker provisioning. Wait for the turn to finish and retry dispatch.
 
 In the Control UI, open **New session** and choose a **Cloud** destination. A cloud destination is available when these eligibility gates pass:
@@ -36,6 +38,8 @@ When preparing a Gateway folder on a node, OpenClaw preserves its credential-fre
 If the origin cannot supply the selected local commit, OpenClaw discards the incomplete clone and transfers the Gateway's exact workspace snapshot, including its Git base. Unpublished local commits do not need to exist on the origin.
 
 If the Gateway restarts during provisioning, the pending first message waits for recovery and continues automatically when its worker is ready. Temporary startup or suspension errors do not cancel setup. The first message stays before later recovery notices in the chat, including after reconnecting.
+
+If the Gateway cannot find the new session, the Control UI keeps your unsent prompt and shows **Retry**. A session lookup that overlaps setup waits for the existing dispatch to finish before reporting a missing session.
 
 If startup recovery times out, the notice distinguishes setup still in progress from a Gateway that could not confirm completion, and confirms that the first message has not been sent. **Retry** checks the existing worker first. It checks delivery of an already submitted prompt using the same message identity. A prompt not yet submitted enters the Gateway queue once its destination is recorded. A replacement is requested only when the placement permits a new dispatch; a failed worker that still needs cleanup must be stopped first. Reconnecting alone never requests a replacement.
 

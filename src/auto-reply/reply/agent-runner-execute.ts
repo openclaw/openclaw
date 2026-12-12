@@ -24,7 +24,6 @@ import { accountAgentTurnCompaction } from "./agent-runner-result-accounting.js"
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { createFollowupRunner } from "./followup-runner.js";
-import { createGoalContinuationReturn } from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
@@ -233,22 +232,6 @@ async function executePreparedReplyAgentRunWithCompletion(
   activeSessionEntry = getActiveSessionEntry();
   // Adoption transfers the accepted input into ordinary execution custody.
   await admitFollowupRunLifecycle(followupRun);
-  const runWithGoalReturn = createGoalContinuationReturn(
-    sessionKey && storePath && activeSessionEntry
-      ? {
-          base: followupRun,
-          initialGoalId:
-            activeSessionEntry.goal?.status === "active" ? activeSessionEntry.goal.id : undefined,
-          expectedSession: activeSessionEntry,
-          sessionKey,
-          storePath,
-          queueKey: context.queueKey,
-          settings: context.resolvedQueue,
-          operation: replyOperation,
-          runFollowup: runFollowupTurn,
-        }
-      : undefined,
-  );
   const runOutcome = await withBeforeAgentReplyObserver(
     {
       beforeDispatch: async () => {
@@ -259,6 +242,8 @@ async function executePreparedReplyAgentRunWithCompletion(
         if (!hookResult?.handled) {
           return hookResult;
         }
+        await followupRun.userTurnTranscriptRecorder?.persistHandledReply?.();
+        activeSessionEntry = getActiveSessionEntry();
         const hookReply = hookResult.reply ?? {};
         const hookFinalDeliveryText = buildRecoverablePendingFinalDeliveryText([hookReply]);
         const normalizedHookReplies = normalizePendingFinalDeliveryPayloads([hookReply]);
@@ -300,14 +285,12 @@ async function executePreparedReplyAgentRunWithCompletion(
     () =>
       withCurrentUserTurnInput(followupRun.userTurnTranscriptRecorder, () =>
         traceAgentPhase("reply.run_agent_turn", () =>
-          runWithGoalReturn(() =>
-            executeAgentTurn({
-              ...context,
-              opts: executionOpts,
-              resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
-              replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
-            }),
-          ),
+          executeAgentTurn({
+            ...context,
+            opts: executionOpts,
+            resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
+            replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
+          }),
         ),
       ),
   );
@@ -349,18 +332,16 @@ async function executePreparedReplyAgentRunWithCompletion(
   }
 
   const execution = runOutcome.outcome;
-  const result = await runWithGoalReturn(() =>
-    finalizeReplyAgentRun({
-      ...context,
-      opts: executionOpts,
-      activeSessionEntry,
-      preflightCompactionApplied,
-      runFollowupTurn,
-      execution,
-      runId: runOutcome.runId,
-      runStartedAt,
-    }),
-  );
+  const result = await finalizeReplyAgentRun({
+    ...context,
+    opts: executionOpts,
+    activeSessionEntry,
+    preflightCompactionApplied,
+    runFollowupTurn,
+    execution,
+    runId: runOutcome.runId,
+    runStartedAt,
+  });
   const { postCompactionModelFailure } = execution;
   if (Array.isArray(result)) {
     return result.map((payload) =>

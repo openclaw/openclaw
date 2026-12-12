@@ -328,6 +328,11 @@
   row-gap: 0;
 }
 
+.ocid-access__row--member,
+.ocid-access__row--invited {
+  grid-template-columns: 30px minmax(0, 1fr) fit-content(40%);
+}
+
 #ocid-access-pending {
   display: flex;
   align-items: center;
@@ -342,8 +347,7 @@
   padding-block: var(--space-3);
 }
 
-.ocid-access__row--member:hover,
-.ocid-access__row--member:focus-within,
+.ocid-access__row--member:is(:hover, :focus-within),
 .ocid-access__row--confirming {
   background: var(--bg-hover);
 }
@@ -368,6 +372,10 @@
 .ocid-access__node-info {
   flex: 1 1 240px;
   min-width: 0;
+}
+
+.ocid-access__node-invite-info {
+  overflow-wrap: anywhere;
 }
 
 .ocid-access__node-details {
@@ -448,10 +456,6 @@
   text-transform: none;
 }
 
-.ocid-access .ocid-access__kit-badge {
-  text-transform: none;
-}
-
 .ocid-access__group .chip {
   font-size: calc(11.5px * var(--control-ui-text-scale));
 }
@@ -521,6 +525,12 @@
   justify-self: end;
 }
 
+.ocid-access__member-actions > .chip,
+.ocid-access__row--invited > .chip {
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
 .ocid-access__remove {
   position: absolute;
   inset-inline-end: calc(100% + 8px);
@@ -529,8 +539,7 @@
 }
 
 /* Keep the role edge fixed, while making room for the revealed action. */
-.ocid-access__row--member:hover .ocid-access__person,
-.ocid-access__row--member:focus-within .ocid-access__person {
+.ocid-access__row--member:is(:hover, :focus-within) .ocid-access__person {
   padding-inline-end: 76px;
 }
 
@@ -677,10 +686,8 @@
     transition: opacity 0.15s;
   }
 
-  .ocid-access__row:hover .ocid-access__remove,
-  .ocid-access__row:focus-within .ocid-access__remove,
-  .ocid-access__row:hover .ocid-access__node-remove,
-  .ocid-access__row:focus-within .ocid-access__node-remove {
+  .ocid-access__row:is(:hover, :focus-within) .ocid-access__remove,
+  .ocid-access__row:is(:hover, :focus-within) .ocid-access__node-remove {
     opacity: 1;
   }
 }
@@ -707,10 +714,6 @@
 
   .ocid-access__device > .btn {
     justify-self: start;
-  }
-
-  .ocid-access__form {
-    flex-wrap: wrap;
   }
 
   .ocid-access__form .settings-input {
@@ -744,6 +747,10 @@
     grid-column: 2 / -1;
     justify-self: stretch;
     justify-content: flex-end;
+  }
+
+  .ocid-access__member-actions > .chip {
+    max-inline-size: 65%;
   }
 
   .ocid-access__remove {
@@ -855,10 +862,6 @@
 .ocid-access__confirmation .ocid-access__role-picker {
   width: 100%;
   min-width: 0;
-}
-
-.ocid-access__form {
-  flex-wrap: wrap;
 }
 
 .ocid-access__form > .ocid-access__role-notice {

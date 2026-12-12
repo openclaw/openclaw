@@ -1,7 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { resolveBundledPluginsDir } from "../plugins/bundled-dir.js";
 import type { PluginPackageChannel } from "../plugins/manifest.js";
@@ -20,17 +19,6 @@ type ChannelCatalogEntryLike = {
 };
 
 const OFFICIAL_CHANNEL_CATALOG_RELATIVE_PATH = path.join("dist", "channel-catalog.json");
-
-function listPackageRoots(): string[] {
-  // Source checkouts and packaged installs can resolve OpenClaw from different roots; scan both
-  // once so channel metadata works in dev, linked packages, and published CLI layouts.
-  return uniqueStrings(
-    [
-      resolveOpenClawPackageRootSync({ cwd: process.cwd() }),
-      resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url }),
-    ].filter((entry): entry is string => Boolean(entry)),
-  );
-}
 
 function readBundledExtensionCatalogEntriesSync(
   pluginsDir: string | undefined,
@@ -53,7 +41,8 @@ function readBundledExtensionCatalogEntriesSync(
 
 function readOfficialCatalogFileSync(): ChannelCatalogEntryLike[] {
   const bundledExternalEntries = [...BUNDLED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_ENTRIES];
-  for (const packageRoot of listPackageRoots()) {
+  const packageRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  if (packageRoot) {
     const candidate = path.join(packageRoot, OFFICIAL_CHANNEL_CATALOG_RELATIVE_PATH);
     const payload = readPluginCacheJsonFile(candidate);
     if (payload.ok && isRecord(payload.value)) {
@@ -129,7 +118,9 @@ export function findBundledChannelCatalogMetadata(
   if (!normalized) {
     return undefined;
   }
-  return listBundledChannelCatalogEntries().find(
-    (entry) => entry.id === normalized || entry.aliases.includes(normalized),
+  const entries = listBundledChannelCatalogEntries();
+  return (
+    entries.find((entry) => entry.id === normalized) ??
+    entries.find((entry) => entry.aliases.includes(normalized))
   )?.channel;
 }

@@ -14,6 +14,16 @@ OpenClaw can run agent turns through a local AI CLI, such as Claude Code or Gemi
 - Sessions are supported, so follow-up turns stay coherent. During a Claude CLI session turn, the context meter updates when the parent model call reports usage. It does not count a subagent’s context or use the whole turn’s billing total. Backends that report usage only at the end do not show a new measurement mid-turn.
 - Images pass through if the CLI accepts image paths.
 
+Local CLI processes use the native agent's permissions. A chat that requires
+sandboxing cannot switch to a host CLI. Backends that support exact MCP tool
+selection can retain workspace, permission, and optional sandbox restrictions by
+disabling native tools and using OpenClaw's guarded tools. Otherwise, an administrator
+can choose **Continue for this session** to use the native runtime's permissions;
+OpenClaw records that choice on the chat. Model-origin runtime changes cannot grant
+this consent. See [sandbox modes](/gateway/sandboxing/modes-scope-and-backend).
+Filesystem and media tools served by OpenClaw retain their own policy and use the
+prepared session sandbox when one applies.
+
 If Claude continues a turn after a background task finishes, the saved turn usage
 includes both the original query and the continuation. The context meter still
 shows the latest parent call, not the sum.
@@ -251,10 +261,12 @@ a project's `.claude/agents/` are not loaded.
 - `WebSearch` is kept only while the agent's tool policy allows `web_search`
   (tool profiles, `tools.allow`/`tools.deny` including `group:web`, per-agent,
   group, sender, and sandbox policy), `tools.web.search` is enabled, and no
-  OpenClaw search provider is pinned (`tools.web.search.provider`) or configured
-  (credentials that make OpenClaw list `web_search`). A configured provider keeps
-  priority, so the agent sees one search tool: OpenClaw's `web_search`. A session
-  that turns web search off drops it from its next turn.
+  OpenClaw search provider is pinned (`tools.web.search.provider`). While it is
+  kept, the turn's OpenClaw tools leave out the managed `web_search`, so a
+  credential configured for something else (for example a Google key for Gemini
+  models or voice) does not replace native search, and the agent sees one search
+  tool. A pinned provider replaces `WebSearch` with OpenClaw's `web_search`. A
+  session that turns web search off drops it from its next turn.
   Verified child completions keep the definition but refuse `WebSearch` calls,
   because a completion's requester cap is checked per OpenClaw tool call and a
   native call has no such check. `before_tool_call` sees these calls as
@@ -596,8 +608,8 @@ opaque native logins. It never accompanies a fresh recovery attempt. A Claude CL
 conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
 is present in the copied chat history and the history account boundary permits replay,
 the fork also receives stopped replies after it and their matching chat prompts.
-If Claude rejects that checkpoint on the child's opening turn, a fresh retry can
-still receive the spawning request's saved images, but not the checkpoint handoff.
+If Claude rejects the checkpoint or cannot find the parent conversation on the child's
+opening turn, a fresh retry can still receive the spawning request's saved images.
 If a Claude child forks again during its opening turn, the next child receives the
 spawning task and eligible input its parent received beyond that same checkpoint,
 within the usual replay budget. Unrelated queued messages stay out.
@@ -660,6 +672,12 @@ A `claude-cli` attempt can fail over to a non-CLI candidate in [`agents.defaults
 
 ## Images
 
+OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Update Claude
+on the execution host with `claude update` when OpenClaw reports an older or
+unverifiable runtime. OpenClaw disables Claude's automatic `@file` expansion;
+the text remains intact, and available file tools apply the current turn's
+permissions. Approved images are sent as native image blocks.
+
 Plugin authors declare image-path support with `imageArg`:
 
 ```json5
@@ -672,6 +690,8 @@ For path-based input, OpenClaw writes base64 images to temp files. If `imageArg`
 On the Gateway host, a Claude CLI fork can receive up to eight saved requester images as native image blocks, with or without a caption. If the child starts without a compatible native checkpoint, its first turn can still receive images from the spawning message and from steering the parent accepted during that turn. If a child delegates again during its first turn, the next child can receive the requester images it actually received, whether the first child resumed a checkpoint or started fresh. The child’s own images take priority. Requester images that do not fit are omitted; file paths mentioned in history are not reopened.
 
 Images come from the current turn's attachments and explicit image references, including reply-to media supplied by the channel. Image paths in injected conversation history or runtime context do not become new attachments on later text-only turns. Starting a new session with `/new` still clears the native conversation binding.
+
+With `tools.fs.workspaceOnly: true`, OpenClaw confines image paths discovered in prompt text to the agent workspace. Managed attachments remain available. The same configured policy applies to image hydration during an active CLI turn. The CLI's own filesystem capabilities follow its separate permission policy.
 
 ## Inputs and outputs
 
@@ -725,8 +745,6 @@ The bundled Anthropic plugin registers for `claude-cli`:
 | `sessionArgs`         | `["--session-id", "{sessionId}"]`                                                                                                                                                                                      |
 | `sessionMode`         | `always`                                                                                                                                                                                                               |
 | agent runtime         | Direct stdio transport to a warm, session-scoped Claude Code subprocess                                                                                                                                                |
-| `imageArg`            | `@`                                                                                                                                                                                                                    |
-| `imagePathScope`      | `workspace`                                                                                                                                                                                                            |
 | `systemPromptFileArg` | `--append-system-prompt-file`                                                                                                                                                                                          |
 | `systemPromptMode`    | `append`                                                                                                                                                                                                               |
 

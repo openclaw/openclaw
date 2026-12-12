@@ -76,31 +76,34 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
     expect(prompt).toContain("read exact `<location>`");
     const executionBias = prompt.split("## Execution Bias\n")[1]?.split("\n## ")[0];
-    expect(executionBias).toContain("Act on actionable requests");
-    for (const authority of [
-      "Explicit skill gates",
+    expect(executionBias).toContain("Do the requested work once");
+    expect(executionBias).toContain("Keep reads and reviews read-only");
+    for (const boundary of [
       "user instructions",
       "prior authorization",
+      "skill gates",
       "safety",
       "tool policy",
     ]) {
-      expect(executionBias).toContain(authority);
+      expect(executionBias).toContain(boundary);
     }
-    expect(executionBias).toContain("stay authoritative");
   });
 
-  it.each(["available", "source-reply-only", "absent"] as const)(
+  it.each(["available", "source-reply-only", "not-callable", "absent"] as const)(
     "advertises ClawHub from the actual %s message tool schema",
     async (surface) => {
       const message = createStubTool("message");
       message.parameters = Type.Object({
         message: Type.Optional(Type.String()),
-        ...(surface === "available" ? { clawhub: Type.Object({ query: Type.String() }) } : {}),
+        ...(surface === "available" || surface === "not-callable"
+          ? { clawhub: Type.Object({ query: Type.String() }) }
+          : {}),
       });
       const prompt = await buildConfiguredAgentSystemPrompt({
         ...fixedEmbeddedPromptInputs(),
         runtimeInfo: { ...fixedEmbeddedPromptInputs().runtimeInfo, channel: "webchat" },
         tools: surface === "absent" ? [] : [message],
+        capabilityToolNames: surface === "not-callable" || surface === "absent" ? [] : ["message"],
       });
 
       expect(prompt.includes("follow the ClawHub skill when available")).toBe(
@@ -243,14 +246,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     const prompt = await buildConfiguredAgentSystemPrompt(params);
 
     expect(prompt).not.toContain("Active exec sessions");
-    expect(prompt).toContain("Before input: process log");
+    expect(prompt).toContain("Before sending input to a background command");
     expect(prompt).toContain("waitingForInput/stdinWritable");
-    expect(prompt).toContain("process list");
+    expect(prompt).toMatch(/`?process`? list/);
 
     const restrictedPrompt = await buildConfiguredAgentSystemPrompt({ ...params, tools: [] });
     expect(restrictedPrompt).not.toContain("Active exec sessions");
-    expect(restrictedPrompt).not.toContain("process log");
-    expect(restrictedPrompt).not.toContain("process list");
+    expect(restrictedPrompt).not.toMatch(/`?process`? (?:log|list)/);
   });
 
   it.each([

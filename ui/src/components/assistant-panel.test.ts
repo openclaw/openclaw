@@ -15,6 +15,7 @@ import {
   CHAT_ROUTE_READY_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import { publishChatWorkContext } from "../pages/chat/chat-work-context.ts";
 import { createContext } from "../pages/custodian/custodian-page.test-harness.ts";
 import { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
@@ -159,7 +160,7 @@ describe("assistant panel", () => {
     vi.stubGlobal(
       "matchMedia",
       vi.fn(() => ({
-        matches: true,
+        matches: false,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
       })),
@@ -246,6 +247,9 @@ describe("assistant panel", () => {
       pageAgentId: "research",
       pageRouteId: "chat",
     });
+    context.sessions.state.result = sessionListResult(0, [
+      session("agent:research:home", "research", { label: "Research notebook" }),
+    ]);
     await openHome(panel);
     expect(home(panel)).toMatchObject({ sessionKey: "agent:main:home", agentId: "main" });
     expect(context.assistantDock.homeOpen).toBe(true);
@@ -256,6 +260,11 @@ describe("assistant panel", () => {
     context.agentSelection.state.selectedId = "research";
     await update(panel, { pageSessionKey: "agent:research:other-task" });
     expect(home(panel)).toMatchObject({ sessionKey: "agent:research:home", agentId: "research" });
+    expect(dom.query(".assistant-panel-title")?.textContent?.trim()).toBe("Research notebook");
+    expect(dom.query(".assistant-panel-session-link")?.getAttribute("href")).toBe("/chat/research");
+    expect(dom.query(".assistant-panel-session-link")?.getAttribute("aria-label")).toBe(
+      "Open Research notebook chat",
+    );
     expect(panel.assistantPanelOpen).toBe(true);
     expect(context.assistantDock.homeOpen).toBe(true);
 
@@ -350,6 +359,36 @@ describe("assistant panel", () => {
     expect(panel.assistantPanelOpen).toBe(false);
     await update(panel, { pageRouteId: "appearance" });
     expect(panel.assistantPanelOpen).toBe(false);
+  });
+
+  it("attaches plugin context to the visible chat without opening a duplicate dock", async () => {
+    const sessionKey = "agent:research:review";
+    const pane: ChatPaneElement = document.createElement("openclaw-chat-pane");
+    const { context, panel } = await mountPanel({
+      homeAvailable: true,
+      pageRouteId: "chat",
+      pageSessionKey: sessionKey,
+      pageAgentId: "research",
+      getPrimaryChatPane: (key) => (key === sessionKey ? pane : undefined),
+    });
+    context.assistantDock.openSession(
+      {
+        sessionKey,
+        agentId: "research",
+        label: "Review conversation",
+        context: { page: "review:board", detail: { filter: "stuck" } },
+      },
+      {},
+    );
+    await panel.updateComplete;
+    expect(pane.workContextAttachment).toEqual({
+      page: "review:board",
+      title: "Review conversation",
+      detail: { filter: "stuck" },
+    });
+    expect(home(panel)).toBeNull();
+    expect(context.assistantDock.openSessionKey).toBeNull();
+    expect(chatInputOwnerForContext(context).current).toBe("page");
   });
 
   it("retains plugin intent across context replacement and retires it on element removal", async () => {
@@ -511,7 +550,8 @@ describe("assistant panel", () => {
     async (replacement) => {
       const { panel, provider, context } = await restoreHomePanel();
       expect(panel.assistantPanelOpen).toBe(true);
-      expect(reserveRight()).toBe("440px");
+      const loadingReservation = reserveRight();
+      expect(loadingReservation).not.toBe("0px");
       expect(home(panel)).toBeNull();
 
       const render = createDeferred();
@@ -554,7 +594,7 @@ describe("assistant panel", () => {
         pane.dispatchEvent(new Event(CHAT_ROUTE_READY_EVENT, { bubbles: true }));
       }
       await vi.waitFor(() => expect(home(panel)).not.toBeNull());
-      expect(reserveRight()).toBe("440px");
+      expect(reserveRight()).toBe(loadingReservation);
 
       await update(panel, { pageSessionKey: "agent:main:next-task" });
       expect(home(panel)).not.toBeNull();
@@ -615,7 +655,7 @@ describe("assistant panel", () => {
     expect(store.activeVariant).toBe("onboarding");
     expect(chatRequests()).toHaveLength(1);
     expect(panel.textContent).toContain(userText);
-    expect(reserveRight()).toBe("440px");
+    expect(reserveRight()).toContain("400px");
     await click(panel, ".assistant-panel-actions .assistant-panel-icon:last-child");
     expect(panel.assistantPanelOpen).toBe(false);
     await update(panel, { custodianSuppressed: true });
@@ -665,9 +705,35 @@ describe("assistant panel", () => {
     expect(restored.assistantPanelOpen).toBe(true);
   });
 
-  it.each(["right", "bottom"])("drags only passive header chrome when docked %s", async (dock) => {
+  it("restores both built-in sidebars on the right without replacing a plugin dock's saved layout", async () => {
+    localStorage.setItem(
+      "openclaw.custodian.panel.v1",
+      JSON.stringify({ open: true, dock: "bottom", height: 350, width: 720 }),
+    );
+    const { panel, context, dom } = await mountPanel({ homeAvailable: true });
+    expect(dom.query<HTMLElement>(".assistant-panel--right")?.style.width).toContain("400px");
+    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
+    expect(dom.query(".assistant-panel--bottom")).toBeNull();
+    await toggle(panel, HOME_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
+    expect(dom.query(".assistant-panel--right")).not.toBeNull();
+    const divider = dom.query<HTMLElement>(".assistant-panel-resizer--right")!;
+    divider.dispatchEvent(new CustomEvent("resize", { detail: { splitRatio: 0.1 } }));
+    divider.dispatchEvent(new CustomEvent("resize-end"));
+    await panel.updateComplete;
+    expect(dom.query<HTMLElement>(".assistant-panel--right")?.style.width).toContain("480px");
+    expect(document.documentElement.style.getPropertyValue("--oc-assistant-reserve-bottom")).toBe(
+      "0px",
+    );
+    openReview(context.assistantDock);
+    await panel.updateComplete;
+    expect(dom.query<HTMLElement>(".assistant-panel--bottom")?.style.height).toBe("350px");
+    await click(panel, ".assistant-panel-actions button:first-child");
+    expect(reserveRight()).toBe("720px");
+  });
+
+  it("drags only passive header chrome in Ask OpenClaw", async () => {
     const { panel, dom } = await mountPanel({ custodianSuppressed: false });
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true, dock });
+    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true });
 
     const postMessage = vi.fn();
     vi.stubGlobal("webkit", { messageHandlers: { openclawWindowDrag: { postMessage } } });
@@ -698,8 +764,6 @@ describe("assistant panel", () => {
       expect(event.defaultPrevented, selector).toBe(draggable);
     }
 
-    await click(panel, ".assistant-panel-actions button:first-child");
-    expect(dom.query(`.assistant-panel--${dock === "right" ? "bottom" : "right"}`)).not.toBeNull();
     await click(panel, ".assistant-panel-actions button:last-child");
     expect(panel.assistantPanelOpen).toBe(false);
   });

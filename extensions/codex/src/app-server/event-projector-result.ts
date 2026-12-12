@@ -63,7 +63,10 @@ class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<CodexRu
   }
 
   get completedAnswer() {
-    const turn = this.terminalReceipt;
+    return this.projectCompletedAnswer(this.terminalReceipt);
+  }
+
+  projectCompletedAnswer(turn: CodexTurn | undefined) {
     // Codex 0.153.0 turn/completed carries the last assistant item as a summary.
     const answer = turn?.items?.findLast(
       (item) =>
@@ -72,7 +75,20 @@ class CodexProjectionSettlement extends AgentHarnessProjectionSettlement<CodexRu
         item.delivery !== "async" &&
         item.text.trim().length > 0,
     );
-    return turn?.status === "completed" && answer ? { turn, answer } : undefined;
+    if (turn?.status !== "completed" || !answer) {
+      return undefined;
+    }
+    const format = this.params.toolBindings?.knowledge_memory_import_report;
+    const text: unknown = typeof format === "function" ? format(answer.text) : undefined;
+    if (typeof text !== "string") {
+      return { turn, answer };
+    }
+    // Project the same completed answer for normal delivery and recovery.
+    const report = { ...answer, text };
+    return {
+      turn: { ...turn, items: turn.items.map((item) => (item === answer ? report : item)) },
+      answer: report,
+    };
   }
 }
 
@@ -336,9 +352,10 @@ export abstract class CodexTurnProjection {
       promptError: initialPromptError,
       providerRefusal,
     };
+    // Billing-only yield receipts must not claim the reply owner of an empty stopped turn.
     const lastAssistant = providerRefusal
       ? this.assistantProjection.createAssistantMessage("", assistantMessageOptions)
-      : rawTranscriptTexts.length
+      : rawTranscriptTexts.length || (yieldDetected && projectedUsage?.total !== undefined)
         ? this.assistantProjection.createAssistantMessage(
             rawTranscriptTexts.join("\n\n"),
             assistantMessageOptions,

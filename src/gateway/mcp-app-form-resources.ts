@@ -460,6 +460,7 @@ async function preview(
         )
         .map((entry) => entry.toolName),
     ),
+    appToolPolicyNames: origin.appToolPolicyNames,
     prepareToolCall: origin.prepareToolCall,
     uploadResources: form.uploadResources,
     authorizeAppInteraction: () => {

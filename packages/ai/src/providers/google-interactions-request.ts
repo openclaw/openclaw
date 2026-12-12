@@ -8,16 +8,9 @@ import {
   type ProviderModel,
   type ProviderStreamOptions,
 } from "../provider-types.js";
-import {
-  hasRuntimeContextMarker,
-  isRuntimeContextMessage,
-  runtimeContextContentToText,
-  type Model,
-  type ModelRequestHeaders,
-  type RuntimeContextMessage,
-} from "../types.js";
+import type { Model, ModelRequestHeaders } from "../types.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
-import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import {
   buildGoogleInteractionsSimpleThinking,
   type GoogleApiType,
@@ -60,10 +53,6 @@ type GoogleInteractionsStep =
         | { type: "image"; mime_type: string; data: string }
         | { type: "video"; mime_type: string; data: string; processing?: Record<string, unknown> }
       >;
-    }
-  | {
-      type: "system_input";
-      content: Array<{ type: "text"; text: string }>;
     }
   | {
       type: "thought";
@@ -118,7 +107,6 @@ function convertMessages<T extends GoogleApiType>(
   model: ProviderModel<T>,
   context: ProviderContext,
   videoSlots?: GoogleVideoSlots,
-  systemInput = false,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
   const transformed = transformProviderMessages(context.messages, model);
@@ -126,28 +114,8 @@ function convertMessages<T extends GoogleApiType>(
   // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
   const messages = transformed as ProviderContext["messages"];
 
-  let pendingStart = 0;
-  let pendingContextIndex = 0;
-  let pendingContextCount = 0;
-  let pendingUserCount = 0;
-  let pendingContext: RuntimeContextMessage | undefined;
   for (const message of messages) {
     if (message.role === "user") {
-      if (systemInput) {
-        if (steps.at(-1)?.type !== "user_input") {
-          pendingStart = steps.length;
-          pendingContextCount = 0;
-          pendingUserCount = 0;
-          pendingContext = undefined;
-        }
-        if (hasRuntimeContextMarker(message)) {
-          pendingContextCount++;
-          pendingContextIndex = steps.length;
-          pendingContext = isRuntimeContextMessage(message) ? message : undefined;
-        } else {
-          pendingUserCount++;
-        }
-      }
       const sourceContent = message.content;
       const parts =
         typeof sourceContent === "string"
@@ -251,23 +219,6 @@ function convertMessages<T extends GoogleApiType>(
     flushText();
   }
 
-  if (
-    systemInput &&
-    pendingContextCount === 1 &&
-    pendingUserCount === 1 &&
-    pendingContext &&
-    steps.at(-1)?.type === "user_input" &&
-    steps[pendingStart - 1]?.type === "model_output"
-  ) {
-    const user = steps[pendingContextIndex === pendingStart ? pendingStart + 1 : pendingStart];
-    const text = sanitizeSurrogates(runtimeContextContentToText(pendingContext.content));
-    if (user?.type === "user_input" && text.trim()) {
-      // Main's projection is unchanged except for this eligible pending singleton.
-      steps[pendingStart] = { type: "system_input", content: [{ type: "text", text }] };
-      steps[pendingStart + 1] = user;
-    }
-  }
-
   return steps;
 }
 
@@ -297,8 +248,6 @@ export function normalizeGoogleInteractionsToolChoice(
 export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
   ProviderStreamOptions & {
     perUserQuota?: boolean;
-    /** Provider-resolved capability; not a request-body field. */
-    supportsSystemInput?: boolean;
     toolChoice?: GoogleInteractionsToolChoice;
   };
 
@@ -345,23 +294,25 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     description: tool.description || "",
     parameters: googleToolParameters(tool.parameters),
   }));
+  const input = convertMessages(
+    { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
+    context,
+    videoSlots,
+  );
+  const prompt = context.systemPrompt
+    ? prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt)
+    : undefined;
+  const relocation = prompt?.relocation;
+  if (relocation) {
+    input.unshift({
+      type: "user_input",
+      content: [{ type: "text", text: relocation.relocatable }],
+    });
+  }
   return {
     model: model.id,
-    // Video admission follows the provider-normalized input (official AI Studio
-    // Flash models), not the canonical text/image model input.
-    input: convertMessages(
-      { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
-      context,
-      videoSlots,
-      options.supportsSystemInput === true,
-    ),
-    ...(context.systemPrompt
-      ? {
-          system_instruction: sanitizeSurrogates(
-            stripSystemPromptCacheBoundary(context.systemPrompt),
-          ),
-        }
-      : {}),
+    input,
+    ...(prompt ? { system_instruction: relocation?.remainingPrompt ?? prompt.instructions } : {}),
     ...(tools && tools.length > 0 ? { tools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generation_config: generationConfig } : {}),
     store: false,

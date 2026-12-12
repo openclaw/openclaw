@@ -1039,15 +1039,16 @@ exec "$CRABBOX_TEST_NODE" "$@"
     },
   );
 
-  it("prepares runtime without project capture for an opted-out profile", async () => {
+  it("enrolls without separate runtime preparation or project capture for an opted-out profile", async () => {
     const profile = { ...PROFILE, warmImage: false };
     const f = projectFixture();
     const { options, provider, calls } = f;
     expect(provider.supportsProjectPreparation?.(profile)).toBe(false);
     await f.provision({}, profile);
     expect(options.project.prepare).not.toHaveBeenCalled();
-    expect(options.prepareNodeRuntime).toHaveBeenCalledOnce();
+    expect(options.prepareNodeRuntime).not.toHaveBeenCalled();
     expect(options.beginNodeEnrollment).toHaveBeenCalledOnce();
+    expect(commandCount(calls, "run")).toBe(1);
     expect(commandCount(calls, "checkpoint")).toBe(0);
     expect(await listCrabboxWarmImages(crabboxState)).toEqual([]);
   });

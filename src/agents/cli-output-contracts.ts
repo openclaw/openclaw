@@ -33,6 +33,9 @@ export type CliTerminalInterruption = {
 
 /** A completed visible Claude text record; canonical history mirrors it by native identity. */
 export type CliNativeReply = {
+  line?: number;
+  sourceText?: string;
+  messageId?: string;
   text: string;
   cliSessionId: string;
   externalId: string;
@@ -40,11 +43,20 @@ export type CliNativeReply = {
   timestamp: number;
 };
 
+export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
+  line: number;
+  sourceText?: string;
+  offset: number;
+};
+
 /** Normalized result from a CLI-backed model provider turn. */
 export type CliOutput = {
   text: string;
+  preToolText?: CliPreToolText[];
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
+  /** Indexes of held `textParts` whose own final message was a visible answer. */
+  answerTextParts?: number[];
   /** Visible Claude text streamed after its last completed native text record; no native row holds it. */
   pendingNativeText?: string;
   rawText?: string;
@@ -111,6 +123,8 @@ export type CliOutput = {
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
   /** The latest sign-in button a tool asked the reply to show. */
   latestMcpConnectAction?: McpConnectAction;
+  /** Successful scheduler (automations/cron) adds this turn, for the reminder guard. */
+  successfulCronAdds?: number;
   yielded?: true;
   yieldAcknowledgment?: string;
 };

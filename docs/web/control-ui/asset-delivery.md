@@ -16,7 +16,7 @@ security headers, cache policy, and WebSocket behavior.
 
 The [UI build](https://github.com/openclaw/openclaw/blob/main/ui/vite.config.ts)
 produces Brotli quality 11 for the measured boot assets and service worker,
-quality 10 for other eligible assets, and libdeflate gzip level 11 sidecars.
+quality 10 for other eligible assets, and libdeflate gzip level 12 sidecars.
 Maximum Brotli effort stays on the first-load graph to limit rebuild cost. The
 [static response owner](https://github.com/openclaw/openclaw/blob/main/src/gateway/control-ui-static.ts)
 selects a representation using `Accept-Encoding`, emits `Vary: Accept-Encoding`,

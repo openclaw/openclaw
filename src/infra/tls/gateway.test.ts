@@ -20,13 +20,14 @@ import { CONFIG_DIR } from "../../utils.js";
 type PublishParams = Parameters<typeof Durability.publishFileExclusive>[0];
 type ExecArgs = [string, string[], { logOutput: boolean; timeoutMs: number }];
 
-const { publication, exec } = vi.hoisted(() => ({
+const { publication, exec, resolveOpenSsl } = vi.hoisted(() => ({
   publication: {
     beforePublish: vi.fn<(params: PublishParams) => void | Promise<void>>(),
     afterPublish: vi.fn<(params: PublishParams) => void | Promise<void>>(),
     exclusiveCopy: false,
   },
   exec: vi.fn<(...args: ExecArgs) => Promise<void>>(),
+  resolveOpenSsl: vi.fn<() => string | null>(() => "/usr/bin/openssl"),
 }));
 
 vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
@@ -51,7 +52,7 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
 
 vi.mock("../resolve-system-bin.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../resolve-system-bin.js")>()),
-  resolveSystemBin: () => "/usr/bin/openssl",
+  resolveSystemBin: resolveOpenSsl,
 }));
 
 import {
@@ -116,6 +117,7 @@ afterEach(async () => {
   publication.afterPublish.mockReset();
   publication.exclusiveCopy = false;
   exec.mockReset();
+  resolveOpenSsl.mockReset().mockReturnValue("/usr/bin/openssl");
   vi.restoreAllMocks();
   await tempDirs.cleanup();
 });
@@ -127,6 +129,31 @@ it("disables tls when config is absent or disabled", async () => {
   const disabled = { enabled: false };
   await expect(loadTls(undefined)).resolves.toEqual(disabled);
   await expect(loadTls({ enabled: false })).resolves.toEqual(disabled);
+});
+
+it("generates a self-signed RSA-3072 certificate signed with SHA-384", async (context) => {
+  const { resolveSystemBin } = await vi.importActual<typeof import("../resolve-system-bin.js")>(
+    "../resolve-system-bin.js",
+  );
+  const openssl = resolveSystemBin("openssl");
+  // Generation itself requires an OS-managed OpenSSL installation.
+  if (!openssl) {
+    context.skip();
+    return;
+  }
+  const { runExec } =
+    await vi.importActual<typeof import("../../process/exec.js")>("../../process/exec.js");
+  resolveOpenSsl.mockReturnValueOnce(openssl);
+  exec.mockImplementationOnce(async (...args) => {
+    await runExec(...args);
+  });
+  const config = await createConfig();
+  const runtime = await loadTls(config);
+  expect(runtime.enabled, runtime.error).toBe(true);
+  const cert = new X509Certificate(await fs.readFile(config.certPath));
+  expect(cert.publicKey.asymmetricKeyDetails?.modulusLength).toBe(3072);
+  expect(cert.signatureAlgorithmOid).toBe("1.2.840.113549.1.1.12");
+  expect(cert.verify(cert.publicKey)).toBe(true);
 });
 
 it("loads and inspects a chain with a large CA bundle and configured symlinks", async () => {
@@ -158,11 +185,11 @@ it("loads and inspects a chain with a large CA bundle and configured symlinks", 
   expect(exec).not.toHaveBeenCalled();
 });
 
-it("limits renewal to the issuer's validity window when it is shorter than the leaf's", async () => {
-  const issuer = await fs.readFile(
-    new URL("./fixtures/renewed-issuer.pem", import.meta.url),
-    "utf8",
-  );
+it.each([
+  ["renewed-issuer", true],
+  ["client-only-issuer", false],
+] as const)("respects the dates and server purpose of %s", async (fixture, permitsServerAuth) => {
+  const issuer = await fs.readFile(new URL(`./fixtures/${fixture}.pem`, import.meta.url), "utf8");
   const { validFromDate, validToDate } = new X509Certificate(issuer);
   const config = await createConfig(
     `${PROXY_FIXTURE_SERVER_CERTIFICATE}\n${issuer}`,
@@ -172,6 +199,7 @@ it("limits renewal to the issuer's validity window when it is shorter than the l
     enabled: true,
     validFrom: validFromDate,
     validTo: validToDate,
+    permitsServerAuth,
   });
 });
 

@@ -18,6 +18,7 @@ import {
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
+import { showToast } from "../../lib/toast.ts";
 import { navigateToAgent } from "../agents/route-navigation.ts";
 import { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
 import { createModelProviderConfigActions } from "./config-actions.ts";
@@ -31,7 +32,11 @@ import {
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
-import { ModelProviderCoreLoader, type ModelProviderRefreshReason } from "./core-load.ts";
+import {
+  ModelProviderCoreLoader,
+  type ModelProviderAuthReconciler,
+  type ModelProviderRefreshReason,
+} from "./core-load.ts";
 import { buildModelProviderPresentation, type DefaultsDraft } from "./data.ts";
 import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 import { createInstalledAgents } from "./installed-agents.tsx";
@@ -64,6 +69,7 @@ export function createModelProviders(
     keyEditorProvider: null,
     keyDraft: "",
     profileOrders: {},
+    profileNamePreviews: {},
     addProviderId: "",
     addProviderKey: "",
     addStartChat: null,
@@ -212,11 +218,15 @@ export function createModelProviders(
     getOrders: () => state.profileOrders,
     setData: (data) => (state.data = data),
     setOrders: (orders) => (state.profileOrders = orders),
+    setRenamePreview: (profileId, name) => {
+      state.profileNamePreviews = updateRecordEntry(state.profileNamePreviews, profileId, name);
+    },
     clearMessage: (cardId) => setMessage(cardId, null),
     canMutate: () => canMutate(),
     hasMutationAccess: () => mutationBlockedReason() === null,
     cancelRefresh: () => core.invalidate(),
-    refresh: (force = true) => refresh(force ? "forced" : "replacement"),
+    refresh: (force, reconcileAuth) =>
+      refresh(force === false ? "replacement" : "forced", undefined, reconcileAuth),
     isCurrentClient: (client, epoch) => gateway.isCurrent({ client, epoch }),
     isBusy: (key) => Boolean(state.busy[key]),
     setBusy: (key, value) => setBusy(key, value),
@@ -230,8 +240,14 @@ export function createModelProviders(
       agentId: context.settingsAgentSelection.state.selectedId,
     }),
     onClose: () => void refresh("replacement"),
-    onError: (error) =>
-      setMessage("connection", { kind: "error", text: modelProviderErrorMessage(error) }),
+    onError: (error, phase) => {
+      const text = modelProviderErrorMessage(error);
+      if (phase === "loading") {
+        showToast({ message: text, severity: "error" });
+      } else {
+        setMessage("connection", { kind: "error", text });
+      }
+    },
   });
   const login = createModelProviderLogin({
     getScope: () => {
@@ -446,6 +462,7 @@ export function createModelProviders(
 
   function invalidateRequests() {
     profileActions.cancelLogout();
+    state.profileNamePreviews = {};
     core.invalidate();
     supplemental.invalidate();
     login.invalidateInventory();
@@ -505,7 +522,11 @@ export function createModelProviders(
     ensureInitialData();
   }
 
-  function refresh(reason: ModelProviderRefreshReason, providerId?: string): Promise<void> {
+  function refresh(
+    reason: ModelProviderRefreshReason,
+    providerId?: string,
+    reconcileAuth?: ModelProviderAuthReconciler,
+  ): Promise<void> {
     if (!state.selectedAgentId) {
       return Promise.resolve();
     }
@@ -526,6 +547,7 @@ export function createModelProviders(
         providerId: crossClient ? undefined : providerId,
         data: target,
       },
+      reconcileAuth,
     );
   }
 
@@ -669,6 +691,7 @@ export function createModelProviders(
       keyEditorProvider: state.keyEditorProvider,
       keyDraft: state.keyDraft,
       profileOrders: state.profileOrders,
+      profileNamePreviews: state.profileNamePreviews,
       addProviderOpen: addProviderOpen(),
       addProviderId: state.addProviderId,
       addProviderKey: state.addProviderKey,
@@ -688,8 +711,8 @@ export function createModelProviders(
       onKeyDraftChange: (value: string) => (state.keyDraft = value),
       onSaveKey: (provider: string, configKey: string) =>
         void mutateApiKey(provider, configKey, state.keyDraft.trim()),
-      onProbe: (cardId: string, providers: string[]) =>
-        void profileActions.probe(cardId, providers),
+      onProbe: (cardId: string, providerName: string, providers: string[]) =>
+        void profileActions.probe(cardId, providerName, providers),
       onRequestLogout: (pending: Parameters<typeof profileActions.requestLogout>[0]) =>
         void profileActions.requestLogout(pending),
       ...profileActions.orderProps,

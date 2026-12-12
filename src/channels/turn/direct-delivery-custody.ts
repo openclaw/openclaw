@@ -96,5 +96,7 @@ export function toCoreManagedDeliveryInfo(info: ChannelDeliveryInfo, payload: Re
       ? {}
       : { assistantMessageIndex: info.assistantMessageIndex }),
     ...(blockSource ? { blockSourceRange: blockSource.sourceRange } : {}),
+    // The waiting reply's card handoff belongs to the adapter contract, not to custody.
+    ...(info.adoptProgressDraft ? { adoptProgressDraft: info.adoptProgressDraft } : {}),
   };
 }

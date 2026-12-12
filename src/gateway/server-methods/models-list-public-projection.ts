@@ -8,8 +8,11 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { ModelAuthAvailabilityEvaluation } from "../../agents/model-auth-availability.js";
 import { isLocalBaseUrl } from "../../agents/model-catalog-route.js";
+import {
+  limitModelServiceTiers,
+  readAccountModelServiceTiers,
+} from "../../agents/model-catalog-service-tiers.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import { modelMatchesProviderModelRoute } from "../../agents/provider-model-route.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { supportsOpenAIResponsesFastMode } from "../../llm/providers/openai-fast-mode.js";
 import type { ProviderCatalogOutcome } from "../../plugins/provider-catalog.types.js";
@@ -52,38 +55,14 @@ function resolveModelCatalogServiceTiers(params: {
   ) {
     return undefined;
   }
-  const readAccountTiers = () => {
-    if (
-      route.requestTransportOverrides === "present" ||
-      snapshot.refreshFailed ||
-      snapshot.pendingProviders?.some(
-        (provider) => normalizeProviderId(provider) === normalizeProviderId(entry.provider),
-      )
-    ) {
-      return undefined;
-    }
-    const outcome = snapshot.providerOutcomes?.find(
-      (candidate) =>
-        normalizeProviderId(candidate.provider) === normalizeProviderId(entry.provider) &&
-        candidate.profileId ===
-          (credential.source === "profile" ? credential.profileId : undefined),
-    );
-    if (outcome?.status !== "ready") {
-      return undefined;
-    }
-    const observation = outcome.modelServiceTiers?.find(
-      (candidate) =>
-        candidate.modelId === entry.id &&
-        candidate.runtimeId === runtimeId &&
-        modelMatchesProviderModelRoute({
-          provider: entry.provider,
-          api: candidate.api,
-          baseUrl: candidate.baseUrl,
-          route,
-        }),
-    );
-    return observation ? [...observation.serviceTiers] : undefined;
-  };
+  const accountTiers = readAccountModelServiceTiers(
+    snapshot,
+    entry.provider,
+    entry.id,
+    runtimeId,
+    credential.source === "profile" ? credential.profileId : undefined,
+    route,
+  );
   // API-key Responses accept every tier unless the key's account catalog says otherwise.
   if (
     runtimeId === "openclaw" &&
@@ -93,9 +72,14 @@ function resolveModelCatalogServiceTiers(params: {
     route.api === "openai-responses" &&
     supportsOpenAIResponsesFastMode({ provider: "openai", ...route })
   ) {
-    return readAccountTiers() ?? [...(params.modelServiceTiers ?? ["priority", "ultrafast"])];
+    return [
+      ...(limitModelServiceTiers(params.modelServiceTiers, accountTiers) ?? [
+        "priority",
+        "ultrafast",
+      ]),
+    ];
   }
-  return credential.source === "profile" ? readAccountTiers() : undefined;
+  return credential.source === "profile" ? accountTiers : undefined;
 }
 
 /** Harness policy can remove tiers from account/route evidence, never grant new ones. */

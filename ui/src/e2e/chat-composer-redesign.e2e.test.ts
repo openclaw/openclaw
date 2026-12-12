@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { devices } from "playwright";
 import { expect, it } from "vitest";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -32,94 +31,75 @@ const modelFixture = (extra: Partial<Model> = {}): Model => ({
 });
 
 suite.define(() => {
-  it("changes model, effort and speed in one keyboard-open mobile picker", async () => {
-    await suite.withPage(
-      { ...devices["iPhone 16 Pro"], viewport: { width: 320, height: 874 }, deviceScaleFactor: 1 },
-      async ({ page }) => {
-        const gateway = await installMockGateway(page, {
-          models: [
-            modelFixture({
-              thinkingLevels: [
-                { id: "off", label: "off" },
-                { id: "low", label: "low" },
-              ],
-              thinkingDefault: "low",
-            }),
-            modelFixture({
-              id: "gpt-5.4",
-              name: "GPT-5.4",
-              thinkingLevels: [
-                { id: "off", label: "off" },
-                { id: "medium", label: "medium" },
-                { id: "high", label: "high" },
-              ],
-              thinkingDefault: "medium",
-            }),
-          ],
-        });
-        await page.emulateMedia({ reducedMotion: "reduce" });
-        await page.goto(suite.server.baseUrl + "chat");
-        const composer = page.locator(".agent-chat__input--chat");
-        const editor = composer.locator("textarea");
-        const model = composer.locator("[data-chat-model-select]");
-        const standalone = composer.locator("[data-chat-thinking-select]");
-        await standalone.waitFor({ state: "attached" });
-        await editor.tap();
-        await page.evaluate(() => {
-          const viewport = window.visualViewport!;
-          for (const [key, value] of Object.entries({ height: 634, offsetTop: 0, scale: 1 })) {
-            Object.defineProperty(viewport, key, { configurable: true, value });
-          }
-          viewport.dispatchEvent(new Event("resize"));
-          viewport.dispatchEvent(new Event("scroll"));
-        });
-        await polledCount(standalone).toBe(0);
-        const tap = async (control: typeof model, fraction = 0.5) => {
-          await control.waitFor();
-          await expect
-            .poll(() =>
-              control.evaluate((el, f) => {
-                const b = el.getBoundingClientRect();
-                return (
-                  b.left >= 0 &&
-                  b.right <= 320 &&
-                  b.top >= 0 &&
-                  b.bottom <= 634 &&
-                  el.contains(document.elementFromPoint(b.left + b.width * f, b.top + b.height / 2))
-                );
-              }, fraction),
-            )
-            .toBe(true);
-          const box = await layoutBox(control);
-          await page.touchscreen.tap(box.x + box.width * fraction, box.y + box.height / 2);
-        };
-        await tap(model);
-        const menu = composer.locator(".chat-controls__model-menu");
-        const slider = menu.getByRole("slider");
-        await polledAttribute(slider, "data-chat-thinking-values").toBe("off,low");
-        await tap(menu.locator('[data-chat-model-option="openai/gpt-5.4"]').first());
-        await polledAttribute(model, "data-chat-select-value").toBe("openai/gpt-5.4");
-        await polledAttribute(slider, "data-chat-thinking-values").toBe("off,medium,high");
-        await tap(slider, 0.98);
-        await polledAttribute(slider, "aria-valuetext").toBe("High");
-        const fast = menu.locator('[data-chat-speed-option="on"]');
-        await tap(fast);
-        await polledAttribute(fast, "aria-checked").toBe("true");
-        await polledFocus(editor).toBe(true);
-        const patches = (await gateway.getRequests("sessions.patch")).map(
-          (request) => request.params,
-        );
-        expect(patches).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({ model: "openai/gpt-5.4" }),
-            expect.objectContaining({ thinkingLevel: "high" }),
-            expect.objectContaining({ fastMode: true }),
-          ]),
-        );
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-        expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
-      },
-    );
+  it.each([
+    { width: 390, height: 844 },
+    { width: 1280, height: 900 },
+  ])("shows model provider, reasoning and speed in the composer at $width px", async (viewport) => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        agentModel: "openai/gpt-5.5",
+        historyMessages: [{ role: "assistant", content: "Ready to review the draft." }],
+        sessionInfo: {
+          model: "gpt-5.5",
+          modelProvider: "openai",
+          thinkingLevel: "high",
+          agentRuntime: { id: "openclaw", source: "session" },
+        },
+        models: [
+          modelFixture({
+            reasoning: true,
+            thinkingLevels: [
+              { id: "low", label: "low" },
+              { id: "high", label: "high" },
+            ],
+            thinkingDefault: "high",
+            supportsFastMode: true,
+            available: true,
+            agentRuntime: { id: "openclaw", source: "model" },
+            serviceTiers: ["priority", "ultrafast"],
+          }),
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const composer = page.locator(".agent-chat__input--chat");
+      const editor = composer.locator("textarea");
+      await editor.fill("Keep this draft.");
+      const model = composer.locator("[data-chat-model-select]");
+      const effort = composer.locator("[data-chat-thinking-select]");
+      // Assert the independent entry point first: current main has no mobile Effort control.
+      await polledVisible(effort).toBe(true);
+      const narrow = viewport.width === 390;
+      const effortIndicator = narrow
+        ? ".chat-controls__effort-gauge"
+        : ".chat-controls__inline-select-label";
+      const speedIndicator = narrow
+        ? ".chat-controls__effort-fast-badge"
+        : ".chat-controls__effort-zap";
+      const providerIcon = model.locator('[data-provider-icon="codex"]');
+      await polledCount(providerIcon).toBe(1);
+      if (!narrow) {
+        await polledVisible(providerIcon).toBe(true);
+      }
+      await polledVisible(effort.locator(effortIndicator)).toBe(true);
+      await polledAttribute(effort, "aria-label").toContain("High");
+      await effort.click();
+      await composer.getByRole("radio", { name: "Fast", exact: true }).click();
+      await polledAttribute(effort, "aria-label").toContain("Fast");
+      await polledVisible(effort.locator(speedIndicator)).toBe(true);
+      await composer.getByRole("radio", { name: "Ultrafast", exact: true }).click();
+      await polledAttribute(effort, "aria-label").toContain("Ultrafast");
+      await polledVisible(
+        effort.locator(speedIndicator + ".chat-controls__effort-zap--ultrafast"),
+      ).toBe(true);
+      expect((await gateway.getRequests("sessions.patch")).map(({ params }) => params)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ fastMode: true }),
+          expect.objectContaining({ fastMode: "ultrafast" }),
+        ]),
+      );
+      expect(await editor.inputValue()).toBe("Keep this draft.");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
   });
 
   it.each([
@@ -352,8 +332,7 @@ suite.define(() => {
           .toBe(true);
       }
       await result.click();
-      // The reduced viewport keeps settings in this picker after model selection.
-      await polledVisible(modelMenu).toBe(true);
+      await polledVisible(modelMenu).toBe(false);
     });
   });
 

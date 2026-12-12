@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
@@ -26,6 +26,7 @@ import {
   outputTesting as subagentAnnounceOutputTesting,
 } from "../announce/subagent-announce-overrides.test-support.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
+import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
 import * as completionStore from "../completion/subagent-completion-admission.store.js";
 import { registerRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -200,7 +201,9 @@ describe("requester settle wake product flow", () => {
   let previousFastTestEnv: string | undefined;
   let testState: OpenClawTestState;
   let settleRootWork: ReturnType<typeof observeRootWork>;
-  const { flushAsync, waitForDeliveredCleanup } = createLifecycleWaits(MAIN_REQUESTER_SESSION_KEY);
+  const { flushAsync, waitForRun, waitForDeliveredCleanup } = createLifecycleWaits(
+    MAIN_REQUESTER_SESSION_KEY,
+  );
   const flushOwnedWork = async () => {
     await flushAsync();
     await settleRootWork(true);
@@ -779,7 +782,8 @@ describe("requester settle wake product flow", () => {
     },
   );
 
-  it("keeps the requester yielded until its last missed child wake settles", async () => {
+  const lastWakeOutcomes = ["missed", "quiet", "retired", "consumed"] as const;
+  it.each(lastWakeOutcomes)("settles its last %s wake", async (outcome) => {
     const context = createGatewayContext();
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(() => context);
@@ -787,26 +791,124 @@ describe("requester settle wake product flow", () => {
     const scope = { storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY };
     const first = visibleChild("first");
     const last = visibleChild("last");
+    const signal = new AbortController().signal;
+    const release = vi.fn();
+    const delivered = vi.fn();
+    const completion = SessionFollowupCompletion.bind({
+      runId,
+      targetSessionKey: scope.sessionKey,
+      custody: { signal, assertCurrent: () => signal.throwIfAborted(), release },
+    });
+    completion.markAccepted(runId);
+    const delivery = completion.take().then((reply) => {
+      delivered(reply);
+      completion.close();
+    });
+    onTestFinished(async () => {
+      completion.close();
+      await delivery.catch(() => {});
+    });
     for (const child of [first, last]) {
       await spawnVisibleChild({ ...child, requesterTurnRunId: runId });
     }
     await createRequesterYieldTool(scope.sessionKey, runId).execute("yield", {});
     await settleTurn(runId, [first, last], true);
+    expect(await completion.settle(runId, { status: "ok", yielded: true })).toEqual({
+      kind: "yielded",
+    });
+    completion.finishExecution(runId);
     await flushOwnedWork();
     await replaceSessionEntry(scope, {
       ...sessionStore[scope.sessionKey]!,
       lifecycleRunId: runId,
       endedAt: Date.now(),
     });
-    for (const child of [first, last]) {
-      rejectNextRequesterWake = true;
-      emitCompleted(child.runId, child.childSessionKey, child.runId);
-      await waitForDeliveredCleanup(child.runId);
-      await flushOwnedWork();
-      expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
-        child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
+    const commit = createDeferred();
+    onTestFinished(() => commit.resolve());
+    if (outcome === "quiet" || outcome === "consumed") {
+      vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockImplementation(
+        async ({ settledEntry, completeBatch, recordRequesterDelivery }) => {
+          const batch = [settledEntry];
+          if (outcome === "consumed") {
+            await recordRequesterDelivery!(
+              batch,
+              { state: "consumed", runId: "intermediate-turn", at: Date.now() },
+              () => {},
+            );
+            await commit.promise;
+          }
+          await completeBatch(
+            batch,
+            settledEntry.requesterSettleWake?.rearmGeneration,
+            outcome === "consumed" ? { delivered: false, path: "none" } : undefined,
+          );
+          return false;
+        },
       );
     }
+    for (const child of [first, last]) {
+      if (outcome === "retired" || (outcome === "consumed" && child === last)) {
+        await registry.markSubagentRunTerminated({
+          runId: child.runId,
+          reason: "killed",
+          suppressTaskDelivery: true,
+        });
+        if (child === last && outcome === "retired") {
+          const stopped = registry.getSubagentRunByRunId(child.runId)!;
+          await registry.addSubagentRunForTests({
+            ...stopped,
+            requesterSettleWake: {
+              ...stopped.requesterSettleWake!,
+              pauseNotice: { acknowledgment: "Waiting for direction" },
+            },
+          });
+          expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toMatchObject({
+            requesterYieldBatch: true,
+            requesterRunId: runId,
+            pauseNotice: { acknowledgment: "Waiting for direction" },
+          });
+        }
+        await registry.retireSubagentObligations(
+          registry.getSubagentRunByRunId(child.runId)!,
+          () => {},
+          { requesterNotified: true },
+        );
+        expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toBeUndefined();
+        if (outcome === "consumed") {
+          expect(registry.getSubagentRunByRunId(first.runId)?.requesterSettleWake).toBeDefined();
+          expect(delivered).not.toHaveBeenCalled();
+          commit.resolve();
+        }
+      } else {
+        rejectNextRequesterWake = outcome === "missed";
+        emitCompleted(child.runId, child.childSessionKey, child.runId);
+        if (outcome === "consumed") {
+          await waitForRun(
+            child.runId,
+            (run) => run.delivery?.requesterDelivery?.state === "consumed",
+          );
+          continue;
+        }
+        if (outcome === "quiet") {
+          await waitForRun(child.runId, (run) => !run.requesterSettleWake);
+        } else {
+          await waitForDeliveredCleanup(child.runId);
+        }
+      }
+      await flushOwnedWork();
+      if (outcome === "missed") {
+        expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
+          child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
+        );
+      }
+      await vi.waitFor(() => {
+        expect(delivered).toHaveBeenCalledTimes(child === first ? 0 : 1);
+        expect(release).toHaveBeenCalledTimes(child === first ? 0 : 1);
+      });
+    }
+    expect(delivered).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "error", error: expect.any(String) }),
+    );
   });
 
   it.each(["after", "before"] as const)(
@@ -869,6 +971,7 @@ describe("requester settle wake product flow", () => {
       const first = findings(getRequesterWakeCalls()[0]);
       expect(first).toContain("done findings");
       expect(first).toContain("still working: run-slow");
+      expect(first).toContain("reply with exactly NO_REPLY");
       await waitForDeliveredCleanup(done.runId);
 
       // The background command finishes; its continuation completes the paused task.

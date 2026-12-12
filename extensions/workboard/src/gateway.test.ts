@@ -91,6 +91,40 @@ describe("workboard gateway methods", () => {
     expect((await invoke("cards.list", {})).data.boards).toEqual([]);
   });
 
+  it("marks only a nonempty board's pre-write delete refusal", async () => {
+    const { store, invoke } = createGateway();
+    const id = "operations";
+    await store.upsertBoard({ id, name: "Operations" });
+    const card = await store.create({ title: "Release checklist", boardId: id });
+    const subscription = await store.subscribeNotifications({
+      boardId: id,
+      target: "session:operator",
+      eventKinds: ["completed"],
+    });
+    const refusal = await invoke("boards.delete", { id });
+    expect(refusal).toHaveBeenCalledExactlyOnceWith(false, undefined, {
+      code: "workboard_error",
+      message: "board still has cards; archive it or move/delete the cards first.",
+      details: { type: "workboard_board_not_empty" },
+    });
+    expect((await store.listBoards()).boards).toContainEqual(
+      expect.objectContaining({ id, total: 1 }),
+    );
+    expect(await store.get(card.id)).toMatchObject({ title: "Release checklist" });
+    expect(await store.listNotificationSubscriptions({ boardId: id })).toEqual({
+      subscriptions: [subscription],
+    });
+
+    const invalid = await invoke("boards.delete", { id: "invalid/board" });
+    expect(invalid.error).toEqual({
+      code: "workboard_error",
+      message: "board id must match [a-z0-9][a-z0-9._-]{0,79}.",
+    });
+    vi.spyOn(store, "deleteBoard").mockRejectedValueOnce(new Error("Storage outcome unknown"));
+    const unknown = await invoke("boards.delete", { id });
+    expect(unknown.error).toEqual({ code: "workboard_error", message: "Storage outcome unknown" });
+  });
+
   it("checks new Sessions board references before persisting a create", async () => {
     const shared = facts("shared");
     const readable = shared.key;

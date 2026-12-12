@@ -210,6 +210,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
   const { childSessionKey } = params;
   // A requester-bound run belongs to that requester. Without one, the woken session is
   // its own root: Stop on another session (main included) never reaches its work.
+  const independentWake = params.requester === undefined;
   const requesterSessionKey = params.requester?.sessionKey ?? childSessionKey;
   const {
     adoptPausedSubagentRunForFollowUp,
@@ -237,6 +238,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
     !params.requester &&
     (await adoptPausedSubagentRunForFollowUp({
       childSessionKey,
+      startedByPluginId: params.pluginId,
       sessionEntry,
       childAgentId: params.childAgentId,
       runId: params.runId,
@@ -257,6 +259,10 @@ export async function registerPluginSubagentRunFromGateway(params: {
       sessionEntry,
       controllerSessionKey: requesterSessionKey,
       requesterSessionKey,
+      // A global session key carries no agent id, so launch would otherwise resolve the
+      // requester from config and record the default agent's identity and store locators,
+      // making the wake unreachable from its own agent's Stop. Keep the admitted owner.
+      ...(independentWake ? { requesterAgentId: params.childAgentId } : {}),
       requesterOrigin: params.requester?.origin,
       requesterDisplayKey: requesterSessionKey,
       task: params.task,
@@ -269,6 +275,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
           workspaceDir: sessionEntry?.spawnedWorkspaceDir,
           cwd: sessionEntry?.spawnedCwd,
         }) ?? params.workspaceDir,
+      startedByPluginId: params.pluginId,
       ...(params.pluginId ? { label: `plugin:${params.pluginId}` } : {}),
       expectsCompletionMessage: params.requester !== undefined,
       spawnMode: "run",

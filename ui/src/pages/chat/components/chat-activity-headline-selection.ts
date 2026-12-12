@@ -4,7 +4,7 @@ import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { addressedSession } from "../chat-spawned-subagent.ts";
-import { resolveToolOperationLabel } from "./chat-tool-row-presentation.ts";
+import type { resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
 
 export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"> & {
   compaction?: boolean;
@@ -16,7 +16,10 @@ export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"
 /** Select the recorded operation; execution containers never replace a child's action. */
 export function selectActivityHeadline(
   activity: readonly AgentActivityItem[],
-  preparedByCard: ReadonlyMap<ToolCard, AgentActivityItem>,
+  raw?: {
+    preparedByCard: ReadonlyMap<ToolCard, AgentActivityItem>;
+    label: typeof resolveToolOperationLabel;
+  },
   subagentSessions?: readonly GatewaySessionRow[],
   recordedStopNames?: ReadonlyMap<string, string>,
 ): ActivityHeadline | undefined {
@@ -33,8 +36,8 @@ export function selectActivityHeadline(
   const callId = operation.toolCallId;
   let operationLabel: string | undefined;
   let hasRawCard = false;
-  if (callId) {
-    for (const [card, recorded] of preparedByCard) {
+  if (callId && raw) {
+    for (const [card, recorded] of raw.preparedByCard) {
       if (recorded !== operation) {
         continue;
       }
@@ -51,7 +54,7 @@ export function selectActivityHeadline(
         toolName !== "sessions_history" &&
         toolName !== "agents_wait"
           ? operation.title
-          : resolveToolOperationLabel(card, outcome, addressed, operation.meta);
+          : raw.label(card, outcome, addressed, operation.meta);
       if (operationLabel) {
         break;
       }
