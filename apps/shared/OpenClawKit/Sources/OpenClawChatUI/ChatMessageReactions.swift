@@ -126,14 +126,15 @@ struct ChatReactionPill: View {
     }
 
     var content: ChatReactionPillContent? {
-        guard let messageID = self.message.transcriptMessageID else { return nil }
-        let reactions = self.viewModel.messageReactions(for: self.message)
-        guard let summary = ChatReactionSummary(reactions) else { return nil }
+        guard let messageID = self.message.transcriptMessageID,
+              let pill = self.viewModel.reactionPill(for: self.message),
+              let summary = ChatReactionSummary(pill.reactions)
+        else { return nil }
         return ChatReactionPillContent(
             summary: summary,
             messageID: messageID,
-            canReact: self.viewModel.canReact(to: self.message),
-            accessibilityLabel: reactions
+            canReact: pill.canReact,
+            accessibilityLabel: pill.reactions
                 .map { ChatReactionNames.label($0, viewerID: self.viewModel.viewerReactionUserID) }
                 .joined(separator: "; "),
             alignsWithReply: self.alignsWithReply,

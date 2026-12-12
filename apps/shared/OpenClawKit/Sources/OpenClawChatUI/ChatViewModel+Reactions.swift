@@ -80,8 +80,19 @@ extension OpenClawChatViewModel {
         guard self.savedReactionMessageID(message) != nil,
               self.hasCurrentSessionMetadata,
               let target = self.reactionState.target,
-              self.isCurrentReactionTarget(target),
-              let access = self.reactionState.lease?.access,
+              self.isCurrentReactionTarget(target)
+        else { return false }
+        return self.sessionAllowsReactions
+    }
+
+    func reactionPill(for message: OpenClawChatMessage) -> (reactions: [OpenClawChatReactionSummary], canReact: Bool)? {
+        let reactions = self.messageReactions(for: message)
+        guard !reactions.isEmpty else { return nil }
+        return (reactions, self.hasCurrentSessionMetadata && self.sessionAllowsReactions)
+    }
+
+    private var sessionAllowsReactions: Bool {
+        guard let access = self.reactionState.lease?.access,
               let session = self.currentSessionEntry()
         else { return false }
         return access.canReact(
