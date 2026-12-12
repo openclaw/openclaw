@@ -396,25 +396,25 @@ async function readPlan(
   }
   // A person started the turn that made the last request: the row records an interaction at
   // (chat) or after (agent command) that turn's input. Automation and event turns record none.
-  const turnInput = branch
+  const turnInputs = branch
     .slice(0, settled.index)
-    .findLast(
-      (item) =>
-        item.type === "message" &&
-        item.message.role === "user" &&
-        !isSteeredTurnInput(item.message),
+    .flatMap((item) =>
+      item.type === "message" && item.message.role === "user" && !isSteeredTurnInput(item.message)
+        ? [item.message]
+        : [],
     );
-  const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
+  const inputAt = turnInputs.at(-1)?.timestamp;
   const turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
   // A scheduled job or another session can run soon after the person's last interaction. A
-  // child's completion report still counts: it continues the person's delegated work.
-  const inputProvenance =
-    handoff && turnInput?.type === "message"
-      ? normalizeInputProvenance(Reflect.get(turnInput.message, "provenance"))
-      : undefined;
+  // child's completion report continues the work its delegation started, so a handoff takes
+  // its origin from the newest input that is not one; none within the window admits nothing.
+  const origin = turnInputs.findLast(
+    (message) => !isCompletionReportInputProvenance(Reflect.get(message, "provenance")),
+  );
   const hostInput =
-    isHostGeneratedInputProvenance(inputProvenance) &&
-    !isCompletionReportInputProvenance(inputProvenance);
+    handoff &&
+    (!origin ||
+      isHostGeneratedInputProvenance(normalizeInputProvenance(Reflect.get(origin, "provenance"))));
   if (hostInput || (!compaction && !((entry.lastInteractionAt ?? 0) >= turnStartedAt - 60_000))) {
     return "not interactive";
   }

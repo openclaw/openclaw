@@ -259,6 +259,8 @@ describe("keep-warm eligibility", () => {
     inputProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
     /** Another session's message joined the running turn before it yielded. */
     steeredPeer?: true;
+    /** Input provenance of the turn before the last, which can start a delegation. */
+    originProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
     direct?: true;
@@ -299,6 +301,7 @@ describe("keep-warm eligibility", () => {
         role: "user",
         content: `earlier question ${turn}`,
         timestamp: params.replyTimestamp - 10_000 + turn * 2,
+        ...(turn === 2 && params.originProvenance ? { provenance: params.originProvenance } : {}),
       });
       await manager.appendMessageAsync({
         role: "assistant",
@@ -442,10 +445,16 @@ describe("keep-warm eligibility", () => {
       inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
     },
     {
-      name: "a child's completion that waits on the remaining children",
+      name: "a child's completion that waits on the rest of a person's delegation",
       tail: "handoff",
       inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
       slot: "ping",
+    },
+    {
+      name: "a child's completion that waits on the rest of a scheduled job's delegation",
+      tail: "handoff",
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+      originProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
     },
   ] as const)("gives $name its slot", async (row) => {
     await withSessionState("keep-warm-handoff", async ({ scope, state: fixtureState }) => {
@@ -466,6 +475,7 @@ describe("keep-warm eligibility", () => {
           ...("automation" in row ? { automation: true as const } : {}),
           ...("inputProvenance" in row ? { inputProvenance: row.inputProvenance } : {}),
           ...("steeredPeer" in row ? { steeredPeer: true as const } : {}),
+          ...("originProvenance" in row ? { originProvenance: row.originProvenance } : {}),
         });
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },

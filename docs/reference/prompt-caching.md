@@ -352,8 +352,8 @@ A session gets prewarms only when all of these hold:
   succeeded and every tool call in that batch has its result (a yield that found
   nothing to wait on, deferred or failed does not count), so the cache stays warm while the parent
   waits for its children. A handoff gets prewarms only, never an idle summary,
-  and none when a scheduled job or another session started the turn (a child's
-  completion report still counts). A message steered into a running turn does
+  and none when a scheduled job or another session started the turn. A child's
+  completion report takes the origin of the delegation it continues. A message steered into a running turn does
   not change who started it. A tool call that is still running gets none.
 - A person used the session within one cache lifetime of its last request.
   Automation runs, subagents and ACP sessions get none. With
