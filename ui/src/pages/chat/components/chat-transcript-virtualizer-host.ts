@@ -678,6 +678,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     if (measureSkippedRows) {
       this.#presentation.measureRowsWithoutScrollAdjustment();
     }
+    if (preserveEnd && this.layout.rowShift !== 0) {
+      this.#position.syncVirtual(true);
+    }
     const element = this.scrollElement;
     // The end anchor owns later measurements. A completed dynamic destination
     // would also follow new, unmeasured rows before end preparation admits them.
