@@ -307,6 +307,7 @@ export async function openHarnessToolLoopback(params: {
       runtimeOwnerToken: runtime.ownerToken,
       captureKey,
       userTurnEntryId: params.userTurnEntryId,
+      admissionClosed: finalSourceReply.signal,
       assertCurrent: assertActive,
     });
     if (!activated) {
