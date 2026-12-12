@@ -96,7 +96,7 @@ export function ChatContextReport(
           <>
             {/* Hidden token changes still reach the store, which invalidates without fetching. */}
             <Show when={`${props.used} ${presented()}`} keyed>
-              {() => {
+              {(_key) => {
                 const current = target();
                 const shown = presented();
                 onSettled(() => reports.watch(owner, current, shown));
