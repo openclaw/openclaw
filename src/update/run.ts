@@ -614,7 +614,7 @@ export async function prepareUpdate(params: {
       const { launcher, previous } = await attachLauncher({
         prefix,
         runningRoot,
-        selected: serving.selection?.capture.target,
+        selected: serving.selection,
         convertService: globalPackage,
         env,
         warn: (message) => warnings.push(message),

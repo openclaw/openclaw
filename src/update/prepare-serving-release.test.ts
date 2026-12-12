@@ -13,6 +13,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import { packageReleaseLinkTarget } from "../infra/package-release-slot.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { toPublicUpdateRun } from "../infra/update-run-record.js";
@@ -40,7 +41,7 @@ const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
 const targetVersion = "2026.11.21";
 
-async function selectedRelease() {
+async function selectedRelease(layout = "openclaw") {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const fixture = await repository(false, ">=1", true, undefined, undefined, servingVersion);
   const git = (...args: string[]) => exec("git", ["-C", fixture.checkout, ...args]);
@@ -54,7 +55,7 @@ async function selectedRelease() {
   await git("commit", "-m", "ignore generated build files");
   const servingSha = (await git("rev-parse", "HEAD")).stdout.trim();
   const prefix = resolvePrefix();
-  let serving = path.join(prefix, "releases", "serving", "openclaw");
+  let serving = path.join(prefix, "releases", "serving", layout);
   await fs.mkdir(path.dirname(serving), { recursive: true });
   await git("worktree", "add", "--detach", serving, servingSha);
   serving = await fs.realpath(serving);
@@ -78,12 +79,18 @@ async function selectedRelease() {
     path.join(updater, "dist", "build-info.json"),
     JSON.stringify({ commit: targetSha, buildId: "updater-build" }),
   );
-  await switchLink(path.relative(prefix, serving));
+  const slot = path.join(prefix, layout);
+  if (layout === "openclaw") {
+    await switchLink(path.relative(prefix, serving));
+  } else {
+    await fs.mkdir(path.dirname(slot), { recursive: true });
+    await fs.symlink(packageReleaseLinkTarget(slot, serving), slot, "junction");
+  }
   // These belong to the repository owner, not the selected running release.
   await fs.appendFile(packagePath, "\n ");
   await fs.writeFile(path.join(fixture.checkout, "local-work.txt"), "uncommitted owner work\n");
   openOpenClawStateDatabase({ env: process.env });
-  return { ...fixture, git, packagePath, prefix, serving, servingSha, updater, targetSha };
+  return { ...fixture, git, packagePath, prefix, slot, serving, servingSha, updater, targetSha };
 }
 
 afterEach(async () => {
@@ -655,10 +662,25 @@ describe("preparing the selected Git release", () => {
     },
   );
 
-  it.each(["serving", "updater", "checkout"] as const)(
-    "preserves the dirty repository and running release when invoked by %s",
-    async (invoker) => {
-      const fixture = await selectedRelease();
+  it.each(["serving", "updater", "checkout", "nested-empty", "nested-pending"] as const)(
+    "preserves the dirty repository and running release (%s)",
+    async (scenario) => {
+      const nested = scenario === "nested-empty" || scenario === "nested-pending";
+      const invoker = nested ? "updater" : scenario;
+      const fixture = await selectedRelease(nested ? "lib/node_modules/openclaw" : "openclaw");
+      if (scenario === "nested-pending") {
+        await fs.writeFile(
+          path.join(fixture.prefix, "releases", ".trial"),
+          JSON.stringify({
+            pending: true,
+            previous: await fs.readlink(fixture.slot),
+            target: "../../releases/deferred/lib/node_modules/openclaw",
+            version: servingVersion,
+            createdAt: Date.now(),
+            attempts: 0,
+          }),
+        );
+      }
       vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
       const entry = path.join(fixture.checkout, "dist", "entry.mjs");
       if (invoker === "checkout") {
@@ -697,6 +719,10 @@ describe("preparing the selected Git release", () => {
       expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
       const trial = await readTrial();
       expect(trial).toMatchObject({ phase: "pending", version: targetVersion });
+      const prepared = path.resolve(fixture.prefix, trial!.target);
+      expect((await fixture.git("-C", prepared, "rev-parse", "HEAD")).stdout.trim()).toBe(
+        fixture.targetSha,
+      );
       expect(path.resolve(fixture.prefix, trial!.previous)).toBe(fixture.serving);
       expect((await getUpdateRunAsync(run.runId))?.before).toMatchObject({
         version: servingVersion,

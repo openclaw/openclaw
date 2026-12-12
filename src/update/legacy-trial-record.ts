@@ -20,6 +20,12 @@ export const legacyTrialSchema = z.object({
 
 export type LegacyTrial = z.infer<typeof legacyTrialSchema>;
 
+export const legacyPendingTrialSchema = legacyTrialSchema.extend({
+  pending: z.literal(true),
+  attempts: z.literal(0),
+  buildId: legacyTrialSchema.shape.buildId.optional(),
+});
+
 export type LegacyTrialReceipt = { step: string; version: string; buildId: string };
 
 export function legacyTrialReceipt({

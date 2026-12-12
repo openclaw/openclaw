@@ -3,6 +3,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
+import { gitReleaseSlot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
   capturePackageReleaseSlot,
@@ -19,6 +20,7 @@ import {
   resolveUpdateInstallationIdentity,
   updateInstallationMismatch,
 } from "./installation-identity.js";
+import { legacyPendingTrialSchema } from "./legacy-trial-record.js";
 import type { Trial } from "./store.js";
 
 export class ServingReleaseError extends Error {
@@ -70,7 +72,7 @@ export async function captureServingRelease(params: {
           })
       : undefined;
   const rollbackRoot = trial?.phase === "rolled-back" ? trialRoot : undefined;
-  const slot = path.join(params.prefix, "openclaw");
+  const slot = servingGitReleaseSlot(params.prefix);
   const selected = readPackageReleaseSlotSync(slot);
   // A first-conversion rollback can select its original source outside releases/.
   if (!selected && !rollbackRoot) {
@@ -104,7 +106,14 @@ export async function captureServingRelease(params: {
   if (mismatch) {
     throw new ServingReleaseError("installation-mismatch", mismatch);
   }
-  if (trial && trialRoot !== capture.release.path) {
+  if (
+    trial &&
+    trialRoot !== capture.release.path &&
+    !(
+      slot !== gitReleaseSlot(params.prefix) &&
+      legacyPendingTrialSchema.safeParse(trial).data?.previous === capture.target
+    )
+  ) {
     throw new ServingReleaseError(
       "release-selection-mismatch",
       "The selected release disagrees with the completed trial. Repair the release selection before updating.",
