@@ -146,7 +146,9 @@ it("looks up a lost shared publish by its key and releases the key once found", 
   });
   (await settled()).publish();
   await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
-  const key = (calls("publish")[0]?.[1] as { idempotencyKey: string }).idempotencyKey;
+  const sent = calls("publish").at(0)?.[1] as { idempotencyKey: string } | undefined;
+  const key = sent?.idempotencyKey;
+  expect(key).toBeTypeOf("string");
   harness.emitEvent(publicationEvent);
   await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
   expect(calls("options")[1]?.[1]).toMatchObject({ idempotencyKey: key });
