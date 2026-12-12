@@ -2,6 +2,7 @@
 // launcher, whose next start switches to the pending trial.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isReleaseLauncherPathEligible } from "../../release-launcher-forward.mjs";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { readRegularFile, root as fsRoot } from "../infra/fs-safe.js";
 import { stageReleaseService } from "./convert-service.js";
@@ -92,9 +93,11 @@ async function resolveForwardingMarker(runningRoot: string, launcher: string, pr
         return false;
       }
       const current = existing.buffer.toString("utf8").trim();
+      const canonical = path.isAbsolute(current) ? await fs.realpath(current) : undefined;
       if (
-        path.isAbsolute(current) &&
-        (await fs.realpath(current)) === (await fs.realpath(launcher))
+        canonical !== undefined &&
+        canonical === (await fs.realpath(launcher)) &&
+        isReleaseLauncherPathEligible(current, canonical)
       ) {
         return true;
       }

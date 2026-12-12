@@ -28,6 +28,15 @@ function rootControlsLauncherPath(launcher) {
   }
 }
 
+/** Whether this process may forward through the original and canonical launcher paths. */
+export function isReleaseLauncherPathEligible(launcher, canonical) {
+  return (
+    process.geteuid?.() !== 0 ||
+    (rootControlsLauncherPath(launcher) &&
+      (canonical === launcher || rootControlsLauncherPath(canonical)))
+  );
+}
+
 function readLauncher(root) {
   for (const marker of [
     path.join(root, ".openclaw-launcher"),
@@ -38,10 +47,7 @@ function readLauncher(root) {
       if (launcher && existsSync(launcher)) {
         if (process.geteuid?.() === 0) {
           const canonical = realpathSync(launcher);
-          if (
-            !rootControlsLauncherPath(launcher) ||
-            (canonical !== launcher && !rootControlsLauncherPath(canonical))
-          ) {
+          if (!isReleaseLauncherPathEligible(launcher, canonical)) {
             console.error(
               `OpenClaw: Not forwarding to release launcher ${launcher}: root requires root-owned files and parent directories that are not group/other writable. Continuing with this installed package. Run as the service account with its existing state selectors, or have the deployment owner fix launcher ownership and permissions.`,
             );

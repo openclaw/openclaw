@@ -8,6 +8,7 @@ import * as databaseEngine from "../../infra/database-engine/context.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import * as updateRuns from "../../infra/update-run-ledger.js";
 import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
+import { readRemoteTagRevisions } from "../../infra/update-runner-git-target.js";
 import * as processExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
@@ -23,6 +24,15 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+});
+
+it.each([
+  `invalid\trefs/tags/v2026.9.1`,
+  `${"a".repeat(40)}\trefs/heads/v2026.9.1`,
+  `${"a".repeat(40)}\trefs/tags/`,
+  `${"a".repeat(40)}\trefs/tags/v2026.9.1\textra`,
+])("rejects malformed release advertisements (%s)", (record) => {
+  expect(readRemoteTagRevisions(record)).toBeNull();
 });
 
 function git(root: string, ...args: string[]): string {
@@ -89,12 +99,17 @@ it.each(["tag", "stable", "beta"] as const)(
     const tag = "v2026.9.1";
     const sha = git(source, "rev-parse", "HEAD");
     git(source, "tag", "-a", tag, "-m", "release");
+    const unrelated = `archive/refs/tags/${tag}`;
+    git(source, "tag", "-a", unrelated, "-m", "archived release");
     commitFile(
       source,
       "package.json",
       JSON.stringify({ version: "2026.9.2", engines: { node: ">=26" } }),
     );
-    git(source, "push", "origin", "main", `refs/tags/${tag}`);
+    git(source, "push", "origin", "main", `refs/tags/${tag}`, `refs/tags/${unrelated}`);
+    expect(git(source, "ls-remote", "--tags", "origin", `refs/tags/${tag}`)).toContain(
+      `\trefs/tags/${unrelated}`,
+    );
     git(checkout, "fetch", "--no-tags", "origin");
     const linked = path.join(path.dirname(checkout), "invoking");
     const localTag = git(checkout, "rev-parse", "origin/main");

@@ -385,9 +385,13 @@ export function readRemoteTagRevisions(stdout: string): Map<string, string> | nu
     if (extra !== undefined || !isFullGitObjectId(sha)) {
       return null;
     }
-    const match = /^refs\/tags\/(v.*?)(\^\{\})?$/su.exec(ref);
+    const match = /^refs\/tags\/(.+?)(\^\{\})?$/su.exec(ref);
     if (!match) {
       return null;
+    }
+    // ls-remote also matches ref tails, so a release query can include unrelated tags.
+    if (!match[1]!.startsWith("v")) {
+      continue;
     }
     (match[2] ? peeled : direct).set(match[1]!, sha);
   }

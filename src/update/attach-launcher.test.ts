@@ -10,6 +10,10 @@ let frontend: string;
 let prefix: string;
 let launcher: string;
 beforeEach(async () => {
+  // These fixtures run as the service account; root's stricter policy is exercised explicitly.
+  if (process.geteuid) {
+    vi.spyOn(process, "geteuid").mockReturnValue(1000);
+  }
   root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-forwarding-"));
   frontend = path.join(root, "frontend");
   prefix = path.join(root, "state");
@@ -53,6 +57,18 @@ it("preserves a root marker naming the same launcher through an alias", async ()
   expect(await fs.readFile(marker, "utf8")).toBe(bytes);
 });
 
+it.skipIf(process.platform === "win32")(
+  "preserves and refuses a same-target marker that root cannot use",
+  async () => {
+    vi.spyOn(process, "geteuid").mockReturnValue(0);
+    const marker = path.join(frontend, ".openclaw-launcher");
+    const bytes = `${prefix}${path.sep}.${path.sep}openclaw-launcher.mjs\n`;
+    await fs.writeFile(marker, bytes);
+    await expect(markForwarding(frontend, launcher, prefix)).rejects.toThrow("was preserved");
+    expect(await fs.readFile(marker, "utf8")).toBe(bytes);
+  },
+);
+
 it.each(["root", "git", "dangling", "empty"])("preserves a conflicting %s marker", async (kind) => {
   await fs.mkdir(path.join(frontend, ".git"));
   const marker = path.join(
@@ -81,7 +97,7 @@ it.each([false, true])(
     const bytes = owned ? `${launcher}\n` : "operator-edited-marker\n";
     const link = fsSync.linkSync.bind(fsSync);
     let raced = false;
-    vi.spyOn(fsSync, "linkSync").mockImplementation((source, destination) => {
+    const linkSpy = vi.spyOn(fsSync, "linkSync").mockImplementation((source, destination) => {
       if (destination === canonicalMarker && !raced) {
         raced = true;
         fsSync.writeFileSync(marker, bytes);
@@ -91,7 +107,7 @@ it.each([false, true])(
     await expect(markForwarding(frontend, launcher, prefix)).rejects.toBeInstanceOf(Error);
     expect(raced).toBe(true);
     expect(await fs.readFile(marker, "utf8")).toBe(bytes);
-    vi.restoreAllMocks();
+    linkSpy.mockRestore();
     if (owned) {
       await markForwarding(frontend, launcher, prefix);
     } else {
@@ -118,7 +134,7 @@ it("removes an incomplete private stage and allows a complete retry", async () =
   const canonicalRoot = await fs.realpath(frontend);
   const open = fs.open.bind(fs);
   let failedStage: string | undefined;
-  vi.spyOn(fs, "open").mockImplementation(async (file, ...args) => {
+  const openSpy = vi.spyOn(fs, "open").mockImplementation(async (file, ...args) => {
     const handle = await open(file, ...args);
     if (
       typeof file === "string" &&
@@ -135,7 +151,7 @@ it("removes an incomplete private stage and allows a complete retry", async () =
   await expect(markForwarding(frontend, launcher, prefix)).rejects.toBeInstanceOf(Error);
   expect(failedStage).toBeDefined();
   expect(await fs.readdir(frontend)).toEqual([]);
-  vi.restoreAllMocks();
+  openSpy.mockRestore();
   await markForwarding(frontend, launcher, prefix);
   expect(await fs.readFile(path.join(frontend, ".openclaw-launcher"), "utf8")).toBe(
     `${launcher}\n`,
@@ -148,7 +164,7 @@ it("preserves a complete marker when publication acknowledgment is lost", async 
   const canonicalMarker = path.join(await fs.realpath(frontend), ".openclaw-launcher");
   const link = fsSync.linkSync.bind(fsSync);
   let published = false;
-  vi.spyOn(fsSync, "linkSync").mockImplementation((source, destination) => {
+  const linkSpy = vi.spyOn(fsSync, "linkSync").mockImplementation((source, destination) => {
     link(source, destination);
     if (destination === canonicalMarker && !published) {
       published = true;
@@ -158,7 +174,7 @@ it("preserves a complete marker when publication acknowledgment is lost", async 
   await expect(markForwarding(frontend, launcher, prefix)).rejects.toBeInstanceOf(Error);
   expect(published).toBe(true);
   expect(await fs.readFile(marker, "utf8")).toBe(`${launcher}\n`);
-  vi.restoreAllMocks();
+  linkSpy.mockRestore();
   await markForwarding(frontend, launcher, prefix);
   expect(await fs.readFile(marker, "utf8")).toBe(`${launcher}\n`);
 });
