@@ -52,6 +52,7 @@ const custodyFault = vi.hoisted(() => ({
 /** The quarantine receipt cannot be handed to delivery: enqueueing or arming it fails. */
 const receiptFault = vi.hoisted(() => ({ armed: false }));
 const RECEIPT_TAG = vi.hoisted(() => "[continuation:bracket-election-quarantined]");
+const bracketElectionLog = vi.hoisted(() => ({ lines: [] as string[] }));
 
 // Passes the real custody store through; only an armed fault on a named record changes a commit.
 vi.mock("../auto-reply/continuation/custody/custody-store.js", async (importOriginal) => {
@@ -90,6 +91,25 @@ vi.mock("../auto-reply/continuation/custody/custody-store.js", async (importOrig
     };
   }
   return wrapped;
+});
+// Passes the real subsystem loggers through; records what the bracket election logs.
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "continuation/bracket-election"
+        ? {
+            ...logger,
+            warn: (...args: Parameters<typeof logger.warn>) => {
+              bracketElectionLog.lines.push(args[0]);
+              logger.warn(...args);
+            },
+          }
+        : logger;
+    },
+  };
 });
 // Passes the real delivery queue through; an armed fault fails only the quarantine receipt.
 vi.mock("../infra/session-delivery-queue-runtime.js", async (importOriginal) => {
@@ -499,6 +519,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     custodyFault.at = undefined;
     custodyFault.calls = [...ELECTION_COMMITS];
     receiptFault.armed = false;
+    bracketElectionLog.lines = [];
     callGatewayMock.mockClear();
     stateDir = mkdtempSync(join(tmpdir(), "openclaw-bracket-quarantine-"));
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
@@ -538,8 +559,8 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     expect(existsSync(stateDir)).toBe(false);
   });
 
-  it("keeps the bracket's requested delay in the held intent and names it in the receipt", async () => {
-    const { run } = await quarantineRun({ task: "QR-DELAY", bracket: "QR-DELAY +30s" });
+  it("keeps the bracket's requested delay in the held intent and names the election in its log line and receipt", async () => {
+    const { run, earlier } = await quarantineRun({ task: "QR-DELAY", bracket: "QR-DELAY +30s" });
 
     const held = await readCustodyRecordForTest(run.bracketRecordId);
     expect(held && custodyStateForTest(held)).toMatchObject({
@@ -549,6 +570,11 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     });
     const [receipt] = await receiptRows(run);
     expect(receipt?.kind === "systemEvent" ? receipt.text : "").toContain("delay 30s");
+    const logged = bracketElectionLog.lines.filter((line) => line.includes(run.runId));
+    expect(logged).toHaveLength(1);
+    for (const part of [QUARANTINE_TAG, run.bracketRecordId, earlier.recordId, "task=QR-DELAY"]) {
+      expect(logged[0]).toContain(part);
+    }
   });
 
   it("keeps the held election past the retention window and across restarts", async () => {
