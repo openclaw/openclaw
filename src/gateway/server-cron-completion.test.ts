@@ -35,6 +35,7 @@ import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
 } from "../infra/outbound/deliver-types.js";
+import * as deliveryQueueStorage from "../infra/outbound/delivery-queue-storage.js";
 import * as outboundSession from "../infra/outbound/outbound-session.js";
 import { getChildLogger } from "../logging.js";
 import {
@@ -344,52 +345,110 @@ async function withCompletionFixture(
 describe("completion announcement", () => {
   const confirmed = { deliveryAttempted: true, delivered: true };
 
-  it("delivers a script announcement with its producing session", async () => {
-    await withCompletionFixture("script", async (fixture) => {
-      setRuntimeConfigSnapshot(fixture.cfg);
-      const { buildGatewayCronService } = await import("./server-cron.js");
-      const { cron } = buildGatewayCronService({
-        cfg: fixture.cfg,
-        storePath: fixture.cronStorePath,
-        scheduler: createTestGatewayScheduler(),
-        deps: {},
-        broadcast: () => {},
-        resolvePluginRegistry: () => fixture.pluginRegistry,
-      });
-      try {
-        const job = await cron.add({
-          name: "sender-bound script",
-          agentId: "main",
-          enabled: true,
-          schedule: { kind: "at", at: new Date(Date.now() - 1000).toISOString() },
-          deleteAfterRun: false,
-          sessionTarget: "isolated",
-          wakeMode: "next-heartbeat",
-          payload: {
-            kind: "script",
-            toolsAllow: [],
-            script: 'return { notify: "done", sessionKey: "forged" };',
-          },
-          delivery: { mode: "announce", channel: "telegram", to: "123" },
+  it.each(["script", "command", "rejected"] as const)(
+    "keeps the real %s runner's provider outcome after queue bookkeeping fails",
+    async (kind) => {
+      await withCompletionFixture(kind === "script" ? "script" : "command", async (fixture) => {
+        setRuntimeConfigSnapshot(fixture.cfg);
+        const { buildGatewayCronService } = await import("./server-cron.js");
+        const { cron } = buildGatewayCronService({
+          cfg: fixture.cfg,
+          storePath: fixture.cronStorePath,
+          scheduler: createTestGatewayScheduler(),
+          deps: {},
+          broadcast: () => {},
+          resolvePluginRegistry: () => fixture.pluginRegistry,
         });
-        fixture.sendText.mockImplementation(async ({ sessionKey }) => {
-          if (sessionKey !== `agent:main:cron:${job.id}:trigger`) {
-            throw new PlatformMessageNotDispatchedError("wrong producer session", {
+        fixture.sendText.mockImplementation(async ({ onPlatformSendDispatch }) => {
+          await onPlatformSendDispatch?.();
+          if (kind === "rejected") {
+            throw new PlatformMessageNotDispatchedError("provider rejected the report", {
               cause: undefined,
               retryable: false,
             });
           }
-          return { channel: "telegram", messageId: "accepted" };
+          return {
+            channel: "telegram",
+            messageId: "confirmed-report",
+            target: { kind: "chat", id: "123" },
+          };
         });
-        await cron.run(job.id, "due");
-        const result = cron.getJob(job.id)?.state;
-        expect(result?.lastDeliveryStatus, JSON.stringify(result)).toBe("delivered");
-        expect(fixture.sendText).toHaveBeenCalled();
-      } finally {
-        cron.stop();
-      }
-    });
-  });
+        const ack = vi.spyOn(deliveryQueueStorage, "ackDelivery");
+        try {
+          const job = await cron.add({
+            name: "ACK report",
+            agentId: "main",
+            enabled: true,
+            schedule: { kind: "at", at: new Date(Date.now() - 1000).toISOString() },
+            deleteAfterRun: false,
+            sessionTarget: "isolated",
+            wakeMode: "next-heartbeat",
+            payload:
+              kind === "script"
+                ? {
+                    kind: "script",
+                    toolsAllow: [],
+                    script: 'return { notify: "ACK report", sessionKey: "forged" };',
+                  }
+                : {
+                    kind: "command",
+                    argv: [process.execPath, "-e", 'process.stdout.write("ACK report")'],
+                  },
+            delivery: { mode: "announce", channel: "telegram", to: "123" },
+          });
+          if (kind !== "rejected") {
+            ack.mockRejectedValueOnce(new Error("queue acknowledgment unavailable"));
+          }
+          await cron.run(job.id, "due");
+          const current = await cron.readJob(job.id);
+          const history = readCronRunHistoryPageForTests({
+            storeKey: cronStoreKey(fixture.cronStorePath),
+            jobId: job.id,
+            limit: 1,
+          }).entries[0];
+          expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              text: expect.stringContaining("ACK report"),
+              ...(kind === "script" ? { sessionKey: `agent:main:cron:${job.id}:trigger` } : {}),
+            }),
+          );
+          expect(current?.state.lastRunStatus).toBe("ok");
+          if (kind === "rejected") {
+            expect(current?.state).toMatchObject({
+              lastDelivered: false,
+              lastDeliveryStatus: "not-delivered",
+              lastDeliveryError: expect.stringContaining("provider rejected"),
+            });
+          } else {
+            expect(ack).toHaveBeenCalledOnce();
+            expect(cron.getJob(job.id)?.state.lastDeliveryStatus).toBe("delivered");
+            expect(current?.state).toMatchObject({
+              lastDelivered: true,
+              lastDeliveryStatus: "delivered",
+            });
+            expect(current?.state.lastDeliveryError).toBeUndefined();
+            expect(history).toMatchObject({
+              ...deliveryDiagnostics("queue acknowledgment unavailable", true, true),
+              delivered: true,
+              delivery: {
+                delivered: true,
+                receipts: expect.arrayContaining([
+                  expect.objectContaining({
+                    channel: "telegram",
+                    to: "123",
+                    messageId: "confirmed-report",
+                  }),
+                ]),
+              },
+            });
+            expect(history?.delivery?.resolved).toBeUndefined();
+          }
+        } finally {
+          await cron.stopAndDrain!();
+        }
+      });
+    },
+  );
 
   it.each(["explicit", "session"])(
     "records a failure alert once for its %s owner, not the creating conversation",

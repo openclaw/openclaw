@@ -190,6 +190,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         }
         return finish(true);
       }
+      diagnostics = mergeCronRunDiagnostics(diagnostics, result.diagnostics);
       deliveryState.status = "delivered";
       deliveryState.delivered = true;
       return finish(true);

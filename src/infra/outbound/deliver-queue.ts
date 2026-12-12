@@ -85,6 +85,7 @@ export async function runOutboundDelivery(
   return await runOutboundDeliveryInternal({
     ...params,
     conversationDeliveryTarget: undefined,
+    onDeliveryBatch: undefined,
     sessionGeneration: undefined,
     deliveryQueueStateContext: undefined,
   });
