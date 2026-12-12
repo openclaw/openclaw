@@ -13,7 +13,7 @@ const inside = (root, file) => file === root || file.startsWith(`${root}${path.s
 const inputLimit = 32 * 1024 * 1024;
 const fileLimit = 4 * 1024 * 1024;
 const references = {
-  current: "9bdbd59d6ad656ac4f6a6a44bed09ff41c86f2e2ead4cd0ba867ae84e463ddb8",
+  current: "c0b20f8315d2a1af554910c620c0f72ab1dadf1a030d9324c5b28d0b83bf3740",
   historical: "5f2cc18f26292c6bcaf0cdaad22e25a872814865540d7e3a1311287b6812bca2",
 };
 
@@ -32,76 +32,93 @@ export function readInstalledTerminalReference(role, encoded) {
 const applications = {
   "sqlite-session": {
     entry: "dist/infra/sqlite-readonly-location.worker.js",
-    entrySha256: "751763a4ebf020aa4516b7f657fd041257a56044aa9a2a65d2bc63f6baf2d9d9",
-    sha256: "929c3976791a8deb2e3942663d8f90f2cdf1c97f6bbeb2c8dc15e16dc30764c5",
+    entrySha256: "2dac12a17baaf8dbc55ab0e7fba1d626ea79516fc14b730eac7180e1b4f6dda0",
+    sha256: "c14d5b9616441a65a0d7a22956b6595fa421280a9ca3dbc453b01d74c44d3816",
+    // Cleanup warnings launch this manifest-resolved worker outside the import
+    // graph. Admit its static closure with the caller, resolver and manifest.
+    additionalRoots: {
+      "dist/logging/logger-file.worker.js":
+        "0e1a667e74397914f3b390fd38533284b9fad721c8b085ce7cff012859b288f3",
+    },
     dynamic: {
       "dist/infra/sqlite-readonly-location.worker.js": {
-        sha256: "751763a4ebf020aa4516b7f657fd041257a56044aa9a2a65d2bc63f6baf2d9d9",
+        sha256: "2dac12a17baaf8dbc55ab0e7fba1d626ea79516fc14b730eac7180e1b4f6dda0",
         imports: [
           [
-            178999,
-            179073,
-            "./sqlite-readonly-startup-metadata-live-read.worker-BT1aHYBb.mjs",
-            "dist/infra/sqlite-readonly-startup-metadata-live-read.worker-BT1aHYBb.mjs",
+            142268,
+            142342,
+            "./sqlite-readonly-startup-metadata-live-read.worker-BBZWomsR.mjs",
+            "dist/infra/sqlite-readonly-startup-metadata-live-read.worker-BBZWomsR.mjs",
           ],
           [
-            179160,
-            179247,
-            "./sqlite-readonly-deferred-plugin-session-transcript-read.worker-BtLXeh4v.mjs",
-            "dist/infra/sqlite-readonly-deferred-plugin-session-transcript-read.worker-BtLXeh4v.mjs",
+            142410,
+            142497,
+            "./sqlite-readonly-deferred-plugin-session-transcript-read.worker-BPnF6oCy.mjs",
+            "dist/infra/sqlite-readonly-deferred-plugin-session-transcript-read.worker-BPnF6oCy.mjs",
           ],
           [
-            179338,
-            179419,
-            "./sqlite-readonly-agent-delete-session-store-safety.kernel-ChtS-e_K.mjs",
-            "dist/infra/sqlite-readonly-agent-delete-session-store-safety.kernel-ChtS-e_K.mjs",
+            142569,
+            142650,
+            "./sqlite-readonly-agent-delete-session-store-safety.kernel-CsQe5wl_.mjs",
+            "dist/infra/sqlite-readonly-agent-delete-session-store-safety.kernel-CsQe5wl_.mjs",
           ],
           [
-            179510,
-            179575,
-            "./sqlite-readonly-sqlite-page-cache.worker-B3T3EUn4.mjs",
-            "dist/infra/sqlite-readonly-sqlite-page-cache.worker-B3T3EUn4.mjs",
+            142722,
+            142787,
+            "./sqlite-readonly-sqlite-page-cache.worker-ly5kkQwD.mjs",
+            "dist/infra/sqlite-readonly-sqlite-page-cache.worker-ly5kkQwD.mjs",
           ],
           [
-            179648,
-            179720,
-            "./sqlite-readonly-database-store-live-read.worker-1ZvedlUi.mjs",
-            "dist/infra/sqlite-readonly-database-store-live-read.worker-1ZvedlUi.mjs",
+            142841,
+            142913,
+            "./sqlite-readonly-database-store-live-read.worker-sqNAj8K8.mjs",
+            "dist/infra/sqlite-readonly-database-store-live-read.worker-sqNAj8K8.mjs",
           ],
           [
-            179804,
-            179880,
-            "./sqlite-readonly-package-update-activation-immutable-Cw6Yi-Uw.mjs",
-            "dist/infra/sqlite-readonly-package-update-activation-immutable-Cw6Yi-Uw.mjs",
+            142978,
+            143054,
+            "./sqlite-readonly-package-update-activation-immutable-Djb4vIGz.mjs",
+            "dist/infra/sqlite-readonly-package-update-activation-immutable-Djb4vIGz.mjs",
           ],
           [
-            188604,
-            188672,
-            "./sqlite-readonly-sqlite-snapshot-reclamation-BDZx0wnf.mjs",
-            "dist/infra/sqlite-readonly-sqlite-snapshot-reclamation-BDZx0wnf.mjs",
+            148827,
+            148895,
+            "./sqlite-readonly-sqlite-snapshot-reclamation-B4LA0gF2.mjs",
+            "dist/infra/sqlite-readonly-sqlite-snapshot-reclamation-B4LA0gF2.mjs",
           ],
           [
-            198827,
-            198879,
-            "./sqlite-readonly-sqlite-json-DSnEoviU.mjs",
-            "dist/infra/sqlite-readonly-sqlite-json-DSnEoviU.mjs",
+            154273,
+            154325,
+            "./sqlite-readonly-sqlite-json-Dkjlg0k9.mjs",
+            "dist/infra/sqlite-readonly-sqlite-json-Dkjlg0k9.mjs",
           ],
           [
-            198956,
-            199019,
-            "./sqlite-readonly-sqlite-snapshot-source-DMJNg2wb.mjs",
-            "dist/infra/sqlite-readonly-sqlite-snapshot-source-DMJNg2wb.mjs",
+            154414,
+            154477,
+            "./sqlite-readonly-sqlite-snapshot-source-BlAJNdYv.mjs",
+            "dist/infra/sqlite-readonly-sqlite-snapshot-source-BlAJNdYv.mjs",
           ],
         ],
       },
-      "dist/infra/sqlite-readonly-startup-metadata-live-read.worker-BT1aHYBb.mjs": {
-        sha256: "d2c1fc212b8a51ec4529f02a318ee40b386deaeaa81f588120c37349576f8870",
+      "dist/infra/sqlite-readonly-startup-metadata-live-read.worker-BBZWomsR.mjs": {
+        sha256: "7dc8d95851eb54b91f4e7081f3d041bf0a316703887b335f71e6861a97423f9d",
         imports: [
           [
-            3941,
-            4007,
-            "./sqlite-readonly-update-run-admission.read-BD3ifqKO.mjs",
-            "dist/infra/sqlite-readonly-update-run-admission.read-BD3ifqKO.mjs",
+            2440,
+            2506,
+            "./sqlite-readonly-update-run-admission.read-CIywPM3J.mjs",
+            "dist/infra/sqlite-readonly-update-run-admission.read-CIywPM3J.mjs",
+          ],
+        ],
+      },
+      "dist/infra/sqlite-readonly-subsystem-tZRFiP1a.mjs": {
+        sha256: "fd94f986b902a74069f72e6b9f4db8507355d5ac91680909a982dd59928786ee",
+        imports: [
+          [
+            231368,
+            231427,
+            "./sqlite-readonly-logger-file-worker-DsP8YvF8.mjs",
+            "dist/infra/sqlite-readonly-logger-file-worker-DsP8YvF8.mjs",
           ],
         ],
       },
@@ -109,31 +126,43 @@ const applications = {
   },
   "finalizer-check": {
     entry: "dist/infra/update-migrated-finalize.worker.js",
-    entrySha256: "f337ac2ea0230a2525b41620961583b048bf2e1bbe6c8b572666a378c459a6f1",
-    sha256: "5e8610ed6fc9555e884a0d306a39ba33a9d39de938561648c8b757a1d9142c4c",
+    entrySha256: "8be4fa55bd4c906678201da3f307dd06047b8236fb39cf9c1f8b7d90e6241cf9",
+    sha256: "f2ab1d2c2c0613a4220a6bfed7498de2723370b4b3c4885059d18b684fb0d880",
     dynamic: {
       "dist/infra/update-migrated-finalize.worker.js": {
-        sha256: "f337ac2ea0230a2525b41620961583b048bf2e1bbe6c8b572666a378c459a6f1",
-        imports: [[11027, 11057, "../cli/daemon-cli.js", "dist/cli/daemon-cli.js"]],
+        sha256: "8be4fa55bd4c906678201da3f307dd06047b8236fb39cf9c1f8b7d90e6241cf9",
+        imports: [[9564, 9594, "../cli/daemon-cli.js", "dist/cli/daemon-cli.js"]],
       },
     },
   },
   "heartbeat-sqlite": {
     entry: "dist/state/openclaw-state-lease-heartbeat.worker.js",
-    entrySha256: "a068f87cf96505f8fcf3bf7f114400da69fc044f4232dfd045bacc3fb665317b",
-    sha256: "923760e3e28f74f1e672a3712e414451368a137cab263ce9f3f1ae8486685762",
+    entrySha256: "7a382639e8f8bccf36e4bac74dd7fcd4683ebe990ccbd7bd7a3c803bdab7c56a",
+    sha256: "7ae859f9921359bf3084045f349919dddf06e38c61e68248df70ee3e9bfeb3c1",
     // The observed clone-safe SQLite selection excludes the PostgreSQL loader.
     // No nested Worker initiates the GC-profile request/response callback.
-    dynamic: {},
+    dynamic: {
+      "dist/state/openclaw-state-lease-heartbeat.worker-subsystem-CtI4flXr.mjs": {
+        sha256: "2f1c5991f8ca17f88f8bb67ea68b332f382020127206ce7d89b946d216a67377",
+        imports: [
+          [
+            140512,
+            140593,
+            "./openclaw-state-lease-heartbeat.worker-logger-file-worker-CWL-cdAf.mjs",
+            "dist/state/openclaw-state-lease-heartbeat.worker-logger-file-worker-CWL-cdAf.mjs",
+          ],
+        ],
+      },
+    },
   },
 };
 
 const schemas = {
-  agent: "2fe012a21b77e818eafab3b7a31d2be2cc822c7852475f42ea18e9105a32a18f",
+  agent: "715f31e71846bd60e1accd95959ae8210a17b441117f5938c56ed3f46571c799",
   client: "961a307699f42a614abd5a5abcccf5df3a6d3c1ad660a8c8072372aef856a729",
   daemon: "2ae987e7ab0f92db7c248fc7da3acd6ef80050b52302a037fbaf71f6b3602ba4",
   memory: "ba6a348ded1aa0f141926fa848a0c867bc31eeeab388fda927cdde85e0f34219",
-  state: "ba14bfc01da973b6282a55b6dde7cc5465f5fe1b8b9f0ad8c4b44240849ae4fb",
+  state: "ad2d446aa341a04f40df58d376a0b629940feed34975525b2a8a354d7cef31d6",
 };
 
 /** Rebind host-prepared code identities to each stamped application's inventory. */
@@ -142,6 +171,9 @@ export function assertInstalledTerminalApplication(identity, prepared) {
   for (const [role, contract] of Object.entries(applications)) {
     const files = prepared.roles[role].files;
     assert(Array.isArray(files) && files.length <= 4096);
+    for (const [file, sha256] of Object.entries(contract.additionalRoots ?? {})) {
+      assert.equal(identity.files[file]?.sha256, sha256, "Additional application root changed");
+    }
     assert.equal(digest(JSON.stringify(files)), contract.sha256, `Unreviewed ${role} closure`);
     assert.equal(identity.files[contract.entry]?.sha256, contract.entrySha256);
     for (const [file, size, sha256] of files) {
@@ -192,13 +224,14 @@ export function assertInstalledTerminalDependencyTree(root, expected) {
 export function readInstalledTerminalMetadata(root, identity) {
   const files = {};
   const contents = {};
-  // Exact VERSION and loaded-commit candidates in the three emitted root depths.
+  // Exact package scopes, VERSION and loaded-commit candidates for the admitted roots.
   // An earlier foreign candidate must not override the tarball's provenance.
   for (const relative of [
     "package.json",
     "dist/package.json",
     "dist/infra/package.json",
     "dist/state/package.json",
+    "dist/logging/package.json",
     "../package.json",
     "../../package.json",
     "dist/build-info.json",
@@ -239,11 +272,28 @@ export function readInstalledTerminalMetadata(root, identity) {
   assert.equal(manifest.name, "openclaw");
   assert.equal(manifest.version, identity.version);
   assert.deepEqual(build, identity.buildInfo);
-  return { version: manifest.version, build, files };
+  const schemaVersions = manifest.openclaw?.schemaVersions;
+  for (const kind of ["state", "agent"]) {
+    assert(
+      Number.isSafeInteger(schemaVersions?.[kind]) && schemaVersions[kind] >= 0,
+      `Invalid package schema version: ${kind}`,
+    );
+  }
+  return {
+    version: manifest.version,
+    build,
+    files,
+    schemaVersions: { state: schemaVersions.state, agent: schemaVersions.agent },
+  };
 }
 
-/** Host-only: the established packaging parser supplies edges, never a new resolver. */
-export async function prepareInstalledTerminalApplication(root, identity) {
+/** Host-only collection against explicit contracts; fixed application admission stays below. */
+export async function collectInstalledTerminalApplication(
+  root,
+  identity,
+  contracts,
+  schemaDigests,
+) {
   const { collectPackageDistImports } = await import("../../../lib/package-dist-imports.mjs");
   let bytesRead = 0;
   const sources = new Map();
@@ -267,10 +317,37 @@ export async function prepareInstalledTerminalApplication(root, identity) {
     sources.set(relative, source);
     return source;
   };
+  const packageJsons = new Map();
+  const packageScopes = new Set();
+  const scopesFor = (file) => {
+    assert(!path.posix.isAbsolute(file) && !file.split("/").includes(".."));
+    // Match Node's nearest package scope, including an absent type. Reading only
+    // the root manifest can misclassify a verified nested CommonJS package.
+    let directory = path.posix.dirname(file);
+    while (true) {
+      const relative = path.posix.join(directory, "package.json");
+      if (!packageScopes.has(relative)) {
+        const stat = fs.lstatSync(path.resolve(root, relative), { throwIfNoEntry: false });
+        if (stat) {
+          packageJsons.set(relative, read(relative));
+        } else {
+          assert(!identity.files[relative], "Application package scope disappeared");
+        }
+        packageScopes.add(relative);
+      }
+      if (directory === ".") {
+        return packageJsons;
+      }
+      directory = path.posix.dirname(directory);
+    }
+  };
   const roles = {};
-  for (const [role, contract] of Object.entries(applications)) {
+  for (const [role, contract] of Object.entries(contracts)) {
     assert.equal(identity.files[contract.entry]?.sha256, contract.entrySha256);
-    const pending = [contract.entry];
+    const pending = [contract.entry, ...Object.keys(contract.additionalRoots ?? {})];
+    for (const [file, sha256] of Object.entries(contract.additionalRoots ?? {})) {
+      assert.equal(identity.files[file]?.sha256, sha256, "Additional application root changed");
+    }
     const selected = new Set();
     while (pending.length) {
       const file = pending.pop();
@@ -285,9 +362,13 @@ export async function prepareInstalledTerminalApplication(root, identity) {
       const observedCalls = new Set();
       collectPackageDistImports({
         files: [file],
-        packageJsons: new Map([["package.json", read("package.json")]]),
+        packageJsons: scopesFor(file),
         readText: read,
         onImportOccurrence(occurrence) {
+          assert(
+            occurrence.kind !== "require" || !occurrence.importedPath,
+            "Package-local CommonJS requires are unsupported in worker closures",
+          );
           const eager = ["static-import", "static-export"].includes(occurrence.kind);
           const selectedCall = calls?.imports.find(([start]) => start === occurrence.start);
           if (selectedCall) {
@@ -312,11 +393,16 @@ export async function prepareInstalledTerminalApplication(root, identity) {
     assert.equal(digest(JSON.stringify(files)), contract.sha256, `Unreviewed ${role} closure`);
     roles[role] = { sha256: contract.sha256, files };
   }
-  const assets = Object.entries(schemas).map(([name, sha256]) => {
+  const assets = Object.entries(schemaDigests).map(([name, sha256]) => {
     const relative = `dist/assets/sqlite-schema/sqlite-${name}-catalogs.json`;
     read(relative);
     assert.equal(identity.files[relative].sha256, sha256);
     return [relative, identity.files[relative].size, sha256];
   });
   return { roles, assets, metadata: readInstalledTerminalMetadata(root, identity) };
+}
+
+/** Admit only the reviewed emitted application and its complete selected closures. */
+export async function prepareInstalledTerminalApplication(root, identity) {
+  return collectInstalledTerminalApplication(root, identity, applications, schemas);
 }
