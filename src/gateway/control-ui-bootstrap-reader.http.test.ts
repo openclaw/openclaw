@@ -11,7 +11,7 @@ import { requestDevicePairing } from "../infra/device-pairing.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
-import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import type { ResolvedGatewayAuth as Auth } from "./auth.js";
@@ -106,7 +106,7 @@ it("serves configured viewer policy without granting plugin or config access", (
       pluginControlUiModules: [],
       pluginFrameGrants: [],
     });
-    const profile = await ensureCanonicalUserProfileForEmail(viewerEmail);
+    const profile = ensureProfileForEmail(viewerEmail);
     const deviceId = "control-ui-bootstrap-admin";
     const scopes = ["operator.admin"];
     const { request } = await requestDevicePairing({
@@ -149,11 +149,11 @@ it("serves configured viewer policy without granting plugin or config access", (
     const head = await read("/control-ui-config.json", "operator.sessions.read", "HEAD");
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
-    for (const scopes of [undefined, "operator.approvals"]) {
-      const denied = await read("/control-ui-config.json", scopes);
-      expect(denied.status).toBe(scopes === undefined ? 401 : 403);
+    for (const deniedScopes of [undefined, "operator.approvals"]) {
+      const denied = await read("/control-ui-config.json", deniedScopes);
+      expect(denied.status).toBe(deniedScopes === undefined ? 401 : 403);
       expect(await denied.text()).not.toContain("embedSandbox");
-      const document = await read("/", scopes);
+      const document = await read("/", deniedScopes);
       expect(await document.text()).not.toContain(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
     }
   }));
