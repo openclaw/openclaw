@@ -1,4 +1,12 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { describe, expect, it } from "vitest";
+import { requestBrowserLogin } from "../operator-control.js";
+import { getPlaywrightCore } from "../playwright-core.runtime.js";
+import { openPrivateSignIn } from "../private-sign-in.js";
+import { handleBrowserScreencastUpgrade } from "../screencast/upgrade.js";
 import { withChromiumPage } from "./chromium.test-support.js";
 import { registerBrowserRoutes } from "./index.js";
 import type { BrowserRequest } from "./types.js";
@@ -13,8 +21,89 @@ const operatorRequester = {
 };
 
 describe.runIf(process.env.OPENCLAW_BROWSER_OPERATOR_PAGES_E2E === "1")(
-  "Chrome settings pages are operator-only",
+  "operator-only pages",
   () => {
+    it("keeps the restored page private until confirmation and stops its stream on the next sign-in", async () => {
+      let verified = false;
+      await using server = createServer((req, res) => {
+        res.setHeader("Set-Cookie", "visitor=fixture; HttpOnly");
+        res.setHeader("Content-Type", "text/html");
+        res.end(
+          verified && req.headers.cookie
+            ? "<h1>Account</h1>"
+            : "<label>Verification code<input></label>",
+        );
+      });
+      server.on("upgrade", (req, socket, head) => {
+        void handleBrowserScreencastUpgrade(req, socket, head);
+      });
+      await once(server.listen(0, "127.0.0.1"), "listening");
+      const url = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+      await withChromiumPage(
+        { [url.href]: "<main>Working tab</main>" },
+        async ({ ctx, page, cdpUrl, request, targetId }) => {
+          const requester = { ...operatorRequester, connId: "panel" };
+          const start = () =>
+            requestBrowserLogin(ctx.state(), ctx.forProfile().profile, targetId, "chat", () =>
+              openPrivateSignIn({
+                source: page,
+                cdpUrl,
+                url,
+                executablePath:
+                  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ??
+                  getPlaywrightCore().chromium.executablePath(),
+                noSandbox: true,
+                timeoutMs: 10_000,
+                signal: requester.signal,
+                policy: { ssrfPolicy: { dangerouslyAllowPrivateNetwork: true } },
+              }),
+            );
+          const control = async (action: string, id: string) => {
+            const response = await request("post", "/control", {
+              requester,
+              panelSessionKey: "chat",
+              body: { action, targetId: id },
+            });
+            expect(response.statusCode, JSON.stringify(response.body)).toBe(200);
+            return (response.body as { privateTargetId: string }).privateTargetId;
+          };
+          const read = () => request("get", "/text", { query: { targetId } });
+          const first = start();
+          const form = await control("claimLogin", targetId);
+          const code = await control("finishLogin", form);
+          expect((await read()).statusCode).toBe(409);
+          const resumed = await control("resumeLogin", code);
+          verified = true;
+          const preview = await control("finishLogin", resumed);
+          expect((await read()).statusCode).toBe(409);
+          verified = false;
+          await control("confirmLogin", preview);
+          await expect(first).resolves.toBe("handed_back");
+          expect((await read()).body).toMatchObject({ text: "Account" });
+          const cast = await request("post", "/screencast", { body: { targetId } });
+          const viewer = new WebSocket(new URL((cast.body as { wsPath: string }).wsPath, url));
+          try {
+            let frames = 0;
+            viewer.on("message", (_data, binary) => {
+              if (binary) {
+                frames++;
+              }
+            });
+            await expect.poll(() => frames).toBeGreaterThan(0);
+            const second = start();
+            await control("claimLogin", targetId);
+            await expect.poll(() => viewer.readyState).toBe(WebSocket.CLOSED);
+            await request("delete", "/control", { requester });
+            await expect(second).resolves.toBe("cancelled");
+            expect((await read()).body).toMatchObject({ text: "Account" });
+          } finally {
+            viewer.terminate();
+          }
+        },
+        registerBrowserRoutes,
+      );
+    }, 60_000);
+
     it("lets the Control UI operator open and use them while agent calls stay blocked", async () => {
       await withChromiumPage(
         { "http://127.0.0.1:11111/start": "<main>Agent page</main>" },

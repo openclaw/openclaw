@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { Page } from "playwright-core";
 import type { ResolvedBrowserProfile } from "./profile.types.js";
@@ -12,11 +11,12 @@ export const BROWSER_PRIVATE_SIGN_IN_MESSAGE =
 const BROWSER_OPERATOR_CONTROL_IDLE_MS = 5 * 60_000;
 
 const handbackMessages = {
-  incomplete: "Finish signing in, then hand the page back.",
-  originalSite: "Return to the site where you started signing in, then hand the page back.",
+  incomplete: "Finish signing in, then review the page.",
+  originalSite: "Return to the site where you started signing in, then review the page.",
   noSession:
     "Finish signing in first. If you’re already signed in, cancel and use another sign-in method.",
   restore: "This site couldn’t keep you signed in. Cancel and use another sign-in method.",
+  changed: "The page changed. Go back to sign-in and review it again.",
   owner: "Use the Browser panel where you started signing in.",
   ended: "Private sign-in has ended. Ask the agent to request it again.",
 } as const;
@@ -34,15 +34,16 @@ export type PrivateBrowserPage = {
   page: Page;
   signal: AbortSignal;
 };
-type PrivateSignIn = {
-  sourceTargetId: string;
-  privateTargetId: string;
-  view?: PrivateBrowserPage;
+export type PrivateSignInWindow = {
+  readonly view: PrivateBrowserPage;
+  readonly reviewing: boolean;
   close: () => void;
-  finish?: () => Promise<PrivateBrowserPage>;
+  review: () => Promise<void>;
+  resume: () => Promise<void>;
+  confirm: () => Promise<PrivateBrowserPage>;
 };
 
-export type PrivateSignInWindow = Required<Pick<PrivateSignIn, "view" | "finish" | "close">>;
+type LoginClaim = { window?: PrivateSignInWindow; pending?: boolean };
 
 type ProfileControl = {
   loginRequest?: {
@@ -50,10 +51,10 @@ type ProfileControl = {
     sessionKey: string;
     open: () => Promise<PrivateSignInWindow>;
     claimTimer: NodeJS.Timeout;
+    claim?: LoginClaim;
     settle: (status: BrowserLoginOutcome) => void;
   };
   observations?: AbortController;
-  privateSignIn?: PrivateSignIn;
   signedPages?: Map<string, PrivateBrowserPage>;
   controller?: { connId: string; lastInputAt: number; release: () => void };
 };
@@ -136,6 +137,7 @@ type BrowserOperatorControlStatus = {
   byYou: boolean;
   privateSignIn?: true;
   privateTargetId?: string;
+  reviewingLogin?: true;
   loginTargetId?: string;
 };
 
@@ -147,16 +149,14 @@ export function readBrowserOperatorControl(
 ): BrowserOperatorControlStatus {
   const control = controls.get(state)?.get(browserKey(profile));
   const controller = control?.controller;
+  const login = control?.loginRequest;
+  const claim = login?.claim;
+  const window = connId && controller?.connId === connId ? claim?.window : undefined;
   return {
-    ...(sessionKey &&
-      control?.loginRequest?.sessionKey === sessionKey && {
-        loginTargetId: control.loginRequest.targetId,
-      }),
-    ...(control?.privateSignIn && {
-      privateSignIn: true as const,
-      ...(controller?.connId === connId &&
-        connId && { privateTargetId: control.privateSignIn.privateTargetId }),
-    }),
+    ...(sessionKey && login?.sessionKey === sessionKey && { loginTargetId: login.targetId }),
+    ...(claim && { privateSignIn: true as const }),
+    ...(window && { privateTargetId: window.view.id }),
+    ...(window?.reviewing && { reviewingLogin: true as const }),
     available: connId !== undefined,
     controlled: controller !== undefined,
     byYou: controller !== undefined && controller.connId === connId,
@@ -174,7 +174,7 @@ export function takeBrowserOperatorControl(
     control.controller.lastInputAt = Date.now();
     return readBrowserOperatorControl(state, profile, requester.connId);
   }
-  if (control.privateSignIn) {
+  if (control.loginRequest?.claim) {
     throw new Error(BROWSER_PRIVATE_SIGN_IN_MESSAGE);
   }
   control.controller?.release();
@@ -204,13 +204,12 @@ export function takeBrowserOperatorControl(
       clearTimeout(timer);
       requester.signal.removeEventListener("abort", release);
       if (control.controller?.connId === connId) {
-        const pending = control.privateSignIn;
-        control.privateSignIn = undefined;
-        if (pending) {
-          control.loginRequest?.settle("cancelled");
-          pending.close();
-        }
         control.controller = undefined;
+        const login = control.loginRequest;
+        if (login?.claim) {
+          login.settle("cancelled");
+          login.claim.window?.close();
+        }
       }
     },
   };
@@ -251,7 +250,7 @@ export function requestBrowserLogin(
   }
   const { promise, resolve } = createDeferred<BrowserLoginOutcome>();
   const cancel = () => {
-    if (control.privateSignIn) {
+    if (control.loginRequest?.claim) {
       control.controller?.release();
     } else {
       request.settle("cancelled");
@@ -300,7 +299,8 @@ export async function beginBrowserPrivateSignIn(
     !sessionKey ||
     request?.sessionKey !== sessionKey ||
     request.targetId !== sourceTargetId ||
-    control.privateSignIn ||
+    request.claim ||
+    requester.signal.aborted ||
     !requester.operatorUi ||
     !requester.isCurrent()
   ) {
@@ -308,25 +308,21 @@ export async function beginBrowserPrivateSignIn(
   }
   takeBrowserOperatorControl(state, profile, requester);
   clearTimeout(request.claimTimer);
-  const pending: PrivateSignIn = {
-    privateTargetId: `private-sign-in-${randomUUID()}`,
-    sourceTargetId,
-    close: () => {},
-  };
-  control.privateSignIn = pending;
+  const claim: LoginClaim = {};
+  request.claim = claim;
   control.observations?.abort(new Error(BROWSER_PRIVATE_SIGN_IN_MESSAGE));
   control.observations = undefined;
   try {
-    const resource = await request.open();
-    if (control.privateSignIn !== pending || !requester.isCurrent()) {
-      resource.close();
-      throw new Error("Private sign-in ended. Open it again to continue.");
+    const window = await request.open();
+    if (control.loginRequest !== request || !requester.isCurrent() || window.view.signal.aborted) {
+      window.close();
+      throw new PrivateSignInHandbackError("ended");
     }
-    Object.assign(pending, resource);
-    resource.view.signal.addEventListener(
+    claim.window = window;
+    window.view.signal.addEventListener(
       "abort",
       () => {
-        if (control.privateSignIn === pending) {
+        if (control.loginRequest === request) {
           control.controller?.release();
         }
       },
@@ -334,7 +330,7 @@ export async function beginBrowserPrivateSignIn(
     );
     return readBrowserOperatorControl(state, profile, requester.connId);
   } catch (error) {
-    if (control.privateSignIn === pending) {
+    if (control.loginRequest === request) {
       control.controller?.release();
     }
     throw error;
@@ -345,50 +341,61 @@ export async function finishBrowserPrivateSignIn(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,
   requester: BrowserRequest["requester"],
+  action: "finishLogin" | "resumeLogin" | "confirmLogin",
+  targetId: unknown,
 ) {
   const control = controls.get(state)?.get(browserKey(profile));
-  const session = control?.privateSignIn;
+  const login = control?.loginRequest;
+  const claim = login?.claim;
+  const window = claim?.window;
+  if (!control || !login || !claim || !window || window.view.id !== targetId) {
+    throw new PrivateSignInHandbackError("ended");
+  }
   if (
-    !session?.finish ||
     !requester?.operatorUi ||
     !requester.connId ||
-    control?.controller?.connId !== requester.connId ||
+    control.controller?.connId !== requester.connId ||
     !requester.isCurrent()
   ) {
     throw new PrivateSignInHandbackError("owner");
   }
-  const finish = session.finish;
-  session.finish = undefined;
+  if (claim.pending || window.reviewing !== (action !== "finishLogin")) {
+    throw new PrivateSignInHandbackError("changed");
+  }
+  claim.pending = true;
   try {
-    const signed = await finish();
-    if (control.privateSignIn !== session || signed.signal.aborted) {
-      throw new PrivateSignInHandbackError("ended");
-    }
-    const signedPages = (control.signedPages ??= new Map());
-    const previous = signedPages.get(session.sourceTargetId);
-    signedPages.set(session.sourceTargetId, signed);
-    signed.signal.addEventListener(
-      "abort",
-      () => {
-        if (signedPages.get(session.sourceTargetId) === signed) {
-          signedPages.delete(session.sourceTargetId);
-        }
-      },
-      { once: true },
-    );
-    control.privateSignIn = undefined;
-    control.loginRequest?.settle("handed_back");
-    control.controller?.release();
-    if (previous) {
-      void previous.page
+    if (action === "finishLogin") {
+      await window.review();
+    } else if (action === "resumeLogin") {
+      await window.resume();
+    } else {
+      const signed = await window.confirm();
+      if (control.loginRequest !== login || signed.signal.aborted || !requester.isCurrent()) {
+        throw new PrivateSignInHandbackError("ended");
+      }
+      const signedPages = (control.signedPages ??= new Map());
+      const id = login.targetId;
+      const previous = signedPages.get(id);
+      signedPages.set(id, signed);
+      signed.signal.addEventListener(
+        "abort",
+        () => {
+          if (signedPages.get(id) === signed) {
+            signedPages.delete(id);
+          }
+        },
+        { once: true },
+      );
+      login.settle("handed_back");
+      control.controller?.release();
+      void previous?.page
         .context()
         .browser()
         ?.close()
         .catch(() => {});
     }
     return readBrowserOperatorControl(state, profile, requester.connId);
-  } catch (error) {
-    session.finish = finish;
-    throw error;
+  } finally {
+    claim.pending = false;
   }
 }

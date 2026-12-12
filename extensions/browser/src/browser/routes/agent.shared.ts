@@ -202,20 +202,19 @@ export async function runResolvedRouteTab<T>(
         const operatorPages = params.snapshotSelection ? {} : operatorPagesOption(params.req);
         const pages = browserControlPages(params.ctx.state(), profileCtx.profile);
         const requested = params.targetId;
-        const entering =
-          requested && pages?.privateSignIn?.privateTargetId === requested
-            ? pages.privateSignIn
-            : undefined;
+        const login = pages?.loginRequest;
+        const view = login?.claim?.window?.view;
+        const entering = view && view.id === requested ? view : undefined;
         if (
           requested?.startsWith("private-sign-in-") &&
-          (!entering?.view ||
+          (!entering ||
             !operatorPages.includeOperatorPages ||
             params.req.requester?.connId !== pages?.controller?.connId)
         ) {
           jsonError(params.res, 409, "Private sign-in has ended.");
           return undefined;
         }
-        const source = await profileCtx.ensureTabAvailable(entering?.sourceTargetId ?? requested, {
+        const source = await profileCtx.ensureTabAvailable(entering ? login?.targetId : requested, {
           allowPlaywrightFallback: params.snapshotSelection?.allowPlaywrightFallback ?? true,
           signal,
           timeoutMs: params.snapshotSelection
@@ -226,7 +225,7 @@ export async function runResolvedRouteTab<T>(
         });
         const route = params.req.registeredPath;
         const privatePage =
-          entering?.view ??
+          entering ??
           (route === "/control" || route === "/trace/stop"
             ? undefined
             : pages?.signedPages?.get(source.targetId));
@@ -263,7 +262,7 @@ export async function runResolvedRouteTab<T>(
         }
         const tab = privatePage
           ? {
-              targetId: entering?.privateTargetId ?? source.targetId,
+              targetId: entering?.id ?? source.targetId,
               ...(!entering && {
                 tabId: source.tabId,
                 suggestedTargetId: source.suggestedTargetId,

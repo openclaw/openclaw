@@ -20,6 +20,7 @@ type RouteCall = (
 export async function withChromiumPage(
   pages: Record<string, string>,
   run: (fixture: {
+    ctx: ReturnType<typeof createBrowserRouteContext>;
     page: Page;
     call: RouteCall;
     request: ReturnType<typeof createRouteFixture>["request"];
@@ -56,8 +57,10 @@ export async function withChromiumPage(
       profiles: new Map(),
     };
     const routes = createRouteFixture();
-    register(routes.app, createBrowserRouteContext({ getState: () => state }));
+    const ctx = createBrowserRouteContext({ getState: () => state });
+    register(routes.app, ctx);
     await run({
+      ctx,
       page,
       cdpUrl,
       targetId,

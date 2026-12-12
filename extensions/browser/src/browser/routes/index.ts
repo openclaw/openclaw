@@ -143,7 +143,8 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
             profileSignal,
             lifecycleSignal: AbortSignal.any([
               lifecycle.controller.signal,
-              privatePage?.signal ?? browserObservationSignal(state, profileCtx.profile),
+              browserObservationSignal(state, profileCtx.profile),
+              ...(privatePage ? [privatePage.signal] : []),
               ...(req.screencastAuthority ? [req.screencastAuthority.signal] : []),
             ]),
             requesterSignal: retainedRequester?.signal ?? req.requester?.signal,
@@ -292,25 +293,22 @@ function registerBrowserControlRoutes(app: BrowserRouteRegistrar, ctx: BrowserRo
   app.post("/control", async (req, res) => {
     const requester = req.requester;
     const body = readBody(req);
-    if (
-      body.action === "requestLogin" ||
-      body.action === "claimLogin" ||
-      body.action === "finishLogin"
-    ) {
+    const action = body.action;
+    const handback =
+      action === "finishLogin" || action === "resumeLogin" || action === "confirmLogin";
+    if (action === "requestLogin" || action === "claimLogin" || handback) {
       const profileCtx = getProfileContext(req, ctx);
       if ("error" in profileCtx) {
         return jsonError(res, profileCtx.status, profileCtx.error);
       }
       const profile = profileCtx.profile;
       const state = ctx.state();
-      if (body.action === "finishLogin") {
+      if (handback) {
         try {
-          if (
-            browserControlPages(state, profile)?.privateSignIn?.privateTargetId !== body.targetId
-          ) {
-            throw new PrivateSignInHandbackError("ended");
-          }
-          res.json(await finishBrowserPrivateSignIn(state, profile, requester));
+          await req.assertCurrent?.(profile);
+          res.json(
+            await finishBrowserPrivateSignIn(state, profile, requester, action, body.targetId),
+          );
         } catch (error) {
           res.status(409).json({
             code: "PRIVATE_SIGN_IN_HANDBACK_FAILED",
@@ -326,7 +324,7 @@ function registerBrowserControlRoutes(app: BrowserRouteRegistrar, ctx: BrowserRo
       if (!targetId) {
         return jsonError(res, 400, "Select the working tab first.");
       }
-      if (body.action === "claimLogin") {
+      if (action === "claimLogin") {
         if (!requester?.operatorUi || !requester.connId || !req.panelSessionKey) {
           return jsonError(res, 403, "Open this conversation’s Browser panel.");
         }

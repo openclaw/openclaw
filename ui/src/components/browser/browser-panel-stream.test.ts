@@ -497,18 +497,18 @@ describe("Browser panel streaming", () => {
     },
   );
 
-  it("submits one handback and keeps the private form available after a recoverable failure", async () => {
+  it("requests one preview and keeps the private form available after a recoverable failure", async () => {
     const attempt = createDeferred<never>();
     const { controller, calls } = setup(async (request) =>
       request.path === "/control" ? attempt.promise : undefined,
     );
     const login = { sourceTargetId: "tab-a", privateTargetId: "private-tab" };
     controller.setState("login", login);
-    const returning = controller.handBackLogin();
-    await controller.handBackLogin();
-    await controller.handBackLogin(true);
+    const returning = controller.updateLogin("finishLogin");
+    await controller.updateLogin("finishLogin");
+    await controller.updateLogin("release");
     expect(calls("/control")).toHaveLength(1);
-    const message = "Finish signing in, then hand the page back.";
+    const message = "Finish signing in, then review the page.";
     attempt.reject(
       new GatewayRequestError({
         code: "INVALID_REQUEST",

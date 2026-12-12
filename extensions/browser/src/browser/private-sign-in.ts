@@ -10,7 +10,7 @@ import {
 } from "./operator-control.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
 import { gotoPageWithNavigationGuard } from "./pw-session-navigation.js";
-import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
+import { readDocumentIdentitiesForPage, withPageScopedCdpClient } from "./pw-session.page-cdp.js";
 
 export async function openPrivateSignIn(params: {
   executablePath: string;
@@ -56,7 +56,7 @@ export async function openPrivateSignIn(params: {
     closed.signal.throwIfAborted();
   };
   const view = (page: Page): PrivateBrowserPage => ({
-    id: randomUUID(),
+    id: `private-sign-in-${randomUUID()}`,
     page,
     signal: closed.signal,
   });
@@ -80,10 +80,19 @@ export async function openPrivateSignIn(params: {
     const context = await browser.newContext(options);
     const page = await context.newPage();
     await navigate(page, start.href);
+    const form = view(page);
+    let preview: { view: PrivateBrowserPage; documentId: string; url: string } | undefined;
+    const identify = (candidate: Page) =>
+      readDocumentIdentitiesForPage(candidate, params.timeoutMs, closed.signal);
     return {
-      view: view(page),
+      get view() {
+        return preview?.view ?? form;
+      },
+      get reviewing() {
+        return preview !== undefined;
+      },
       close,
-      finish: async () => {
+      review: async () => {
         const landing = new URL(page.url());
         if (landing.origin !== start.origin) {
           throw new PrivateSignInHandbackError("originalSite");
@@ -102,18 +111,40 @@ export async function openPrivateSignIn(params: {
           await next.addCookies(cookies);
           const signedIn = await next.newPage();
           await navigate(signedIn, start.href);
+          const document = await identify(signedIn);
           if (
-            new URL(signedIn.url()).origin !== landing.origin ||
+            !document.mainFrame ||
+            !document.url ||
+            new URL(document.url).origin !== start.origin ||
             (await signedIn.locator('input[type="password"]:visible').count())
           ) {
             throw new PrivateSignInHandbackError("restore");
           }
-          await context.close();
-          return view(signedIn);
+          preview = { view: view(signedIn), documentId: document.mainFrame, url: document.url };
         } catch (error) {
           await next.close().catch(() => {});
           throw error;
         }
+      },
+      resume: async () => {
+        await preview?.view.page.context().close();
+        preview = undefined;
+      },
+      confirm: async () => {
+        if (!preview || preview.view.page.isClosed()) {
+          throw new PrivateSignInHandbackError("changed");
+        }
+        const candidate = preview.view.page;
+        const document = await identify(candidate);
+        if (
+          document.mainFrame !== preview.documentId ||
+          document.url !== preview.url ||
+          (await candidate.locator('input[type="password"]:visible').count())
+        ) {
+          throw new PrivateSignInHandbackError("changed");
+        }
+        await context.close();
+        return preview.view;
       },
     };
   } catch (error) {

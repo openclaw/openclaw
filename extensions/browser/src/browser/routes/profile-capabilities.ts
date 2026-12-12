@@ -59,7 +59,7 @@ export function withBrowserProfileCapabilities(
         const control = browserControlPages(ctx.state(), profileCtx.profile);
         if (
           path !== "/control" &&
-          control?.privateSignIn &&
+          control?.loginRequest?.claim &&
           !(
             req.requester?.operatorUi &&
             req.requester.isCurrent() &&
@@ -69,10 +69,14 @@ export function withBrowserProfileCapabilities(
           return jsonError(res, 409, BROWSER_PRIVATE_SIGN_IN_MESSAGE);
         }
         const pending = control?.loginRequest;
+        const window = pending?.claim?.window;
         if (
           pending &&
           (path === "/operator/input" || path === "/act") &&
-          (!control?.privateSignIn?.view || body.targetId !== control.privateSignIn.privateTargetId)
+          (!window ||
+            pending.claim?.pending ||
+            body.targetId !== window.view.id ||
+            (window.reviewing && path === "/operator/input"))
         ) {
           return jsonError(res, 409, "Wait for the private sign-in window.");
         }

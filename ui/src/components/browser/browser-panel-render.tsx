@@ -434,6 +434,7 @@ export function BrowserPanelChrome(
       !props.controller.host.fixedTab &&
       (!props.embedded || (!props.tabsInHeader && props.controller.tabs.length > 0)),
   );
+  const reviewing = () => props.controller.login?.reviewingLogin === true;
   const signInActionPending = () => props.controller.login?.pendingAction !== undefined;
   const notice = () =>
     props.controller.noticeText ??
@@ -542,31 +543,60 @@ export function BrowserPanelChrome(
             <strong>{t("browser.privateSignIn")}</strong>
             <span>{props.controller.view?.url && URL.parse(props.controller.view.url)?.host}</span>
             <span>
-              {t(props.controller.view ? "browser.onlyYouCanSee" : "browser.openingPrivateWindow")}
+              {t(
+                !props.controller.view
+                  ? "browser.openingPrivateWindow"
+                  : reviewing()
+                    ? "browser.checkRestoredPage"
+                    : "browser.onlyYouCanSee",
+              )}
             </span>
           </div>
           <button
             class="btn"
             disabled={!props.controller.login.privateTargetId || signInActionPending()}
-            onClick={() => void props.controller.handBackLogin(true)}
+            onClick={() => void props.controller.updateLogin("release")}
           >
             {t(
-              props.controller.login.pendingAction === "cancel"
+              props.controller.login.pendingAction === "release"
                 ? "browser.cancellingSignIn"
                 : "browser.cancelSignIn",
             )}
           </button>
-          <button
-            class="btn primary"
-            disabled={!props.controller.view || signInActionPending()}
-            onClick={() => void props.controller.handBackLogin()}
-          >
-            {t(
-              props.controller.login.pendingAction === "handback"
-                ? "browser.handingBack"
-                : "browser.handBack",
-            )}
-          </button>
+          {reviewing() ? (
+            <>
+              <button
+                class="btn"
+                disabled={signInActionPending()}
+                onClick={() => void props.controller.updateLogin("resumeLogin")}
+              >
+                {t("browser.backToSignIn")}
+              </button>
+              <button
+                class="btn primary"
+                disabled={!props.controller.view || signInActionPending()}
+                onClick={() => void props.controller.updateLogin("confirmLogin")}
+              >
+                {t(
+                  props.controller.login.pendingAction === "confirmLogin"
+                    ? "browser.handingBack"
+                    : "browser.handBack",
+                )}
+              </button>
+            </>
+          ) : (
+            <button
+              class="btn primary"
+              disabled={!props.controller.view || signInActionPending()}
+              onClick={() => void props.controller.updateLogin("finishLogin")}
+            >
+              {t(
+                props.controller.login.pendingAction === "finishLogin"
+                  ? "browser.preparingPreview"
+                  : "browser.reviewPage",
+              )}
+            </button>
+          )}
         </div>
       ) : (
         <BrowserToolbar
@@ -592,7 +622,7 @@ export function BrowserPanelChrome(
         ref={(element) => (props.controller.input.elements.viewport = element)}
         id={panelId}
         class="bp-viewport"
-        inert={signInActionPending()}
+        inert={signInActionPending() || reviewing()}
         role="tabpanel"
         aria-hidden="false"
         aria-labelledby={

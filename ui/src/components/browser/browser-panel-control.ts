@@ -1,6 +1,10 @@
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
-import { requestBrowserOperatorControl, type BrowserRequestClient } from "./browser-client.ts";
+import {
+  requestBrowserOperatorControl,
+  type BrowserOperatorControl,
+  type BrowserRequestClient,
+} from "./browser-client.ts";
 import type { BrowserPanelOperations } from "./browser-panel-operation-ownership.ts";
 import type { BrowserPanelStateWriter } from "./browser-panel-state.ts";
 import { browserRouteKey } from "./browser-target.ts";
@@ -15,7 +19,7 @@ interface BrowserPanelControlHost extends BrowserPanelStateWriter<
   acceptLoginRequest(
     client: BrowserRequestClient,
     sourceTargetId: string,
-    privateTargetId?: string,
+    status: BrowserOperatorControl,
   ): Promise<void>;
   endLoginView(): void;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
@@ -42,7 +46,7 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
           if (probed === probe) {
             host.setState("controlAvailable", control.available);
             if (control.loginTargetId && !host.login && (!control.controlled || control.byYou)) {
-              void host.acceptLoginRequest(client, control.loginTargetId, control.privateTargetId);
+              void host.acceptLoginRequest(client, control.loginTargetId, control);
             }
           }
         },

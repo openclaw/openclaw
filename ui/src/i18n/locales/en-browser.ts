@@ -10,9 +10,14 @@ const enBrowser = {
     stop: "Stop loading",
     privateSignIn: "Private sign-in",
     onlyYouCanSee:
-      "The agent can’t see or use this form while you sign in. Hand it back to let the agent see and use the signed-in page.",
+      "The agent can’t see or use this form. After signing in, review the page the agent will get.",
     openingPrivateWindow: "Opening your private window…",
     privateWindowUnavailable: "Couldn’t open private sign-in. Ask the agent to request it again.",
+    reviewPage: "Review page",
+    preparingPreview: "Preparing preview…",
+    checkRestoredPage:
+      "Check that you’re signed in. The agent can see and use this page only after you hand it back.",
+    backToSignIn: "Back to sign-in",
     handBack: "Hand back to agent",
     handingBack: "Handing back…",
     cancellingSignIn: "Cancelling…",

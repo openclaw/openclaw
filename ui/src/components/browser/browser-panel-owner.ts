@@ -5,7 +5,11 @@ import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
-import type { BrowserRequestClient } from "./browser-client.ts";
+import type {
+  BrowserLoginAction,
+  BrowserOperatorControl,
+  BrowserRequestClient,
+} from "./browser-client.ts";
 import {
   closeBrowserTab,
   focusBrowserTab,
@@ -610,13 +614,12 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     async acceptLoginRequest(
       client: BrowserRequestClient,
       sourceTargetId: string,
-      privateTargetId?: string,
+      current: BrowserOperatorControl,
     ): Promise<void> {
       if (panel.login || !host.sessionKey || host.dashboardTarget) {
         return;
       }
       invalidateViewOperations();
-      input.resetCaptureState();
       panel.exitCaptureModes();
       panel.setState("view", null);
       panel.setState("activeTargetId", null);
@@ -626,8 +629,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const login = { sourceTargetId };
       panel.setState("login", login);
       try {
-        const status = privateTargetId
-          ? { byYou: true, privateTargetId }
+        const status = current.privateTargetId
+          ? current
           : await requestBrowserOperatorControl(client, "claimLogin", sourceTargetId);
         if (panel.login !== login || operations.captureClient() !== client) {
           if (status.byYou) {
@@ -635,14 +638,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           }
           return;
         }
-        if (!status.byYou || !status.privateTargetId) {
-          throw new Error(t("browser.privateWindowUnavailable"));
-        }
-        panel.setState("controlling", true);
-        panel.setState("login", { sourceTargetId, privateTargetId: status.privateTargetId });
-        panel.setState("activeTargetId", status.privateTargetId);
+        await showLoginPage(sourceTargetId, status);
         control.watch();
-        await panel.refreshView(status.privateTargetId);
       } catch (error) {
         if (panel.login === login) {
           panel.endLoginView();
@@ -667,27 +664,32 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       void panel.refreshAll();
     },
 
-    async handBackLogin(cancel = false): Promise<void> {
+    async updateLogin(action: BrowserLoginAction): Promise<void> {
       const login = panel.login;
       if (!login?.privateTargetId || login.pendingAction) {
         return;
       }
       const targetId = login.privateTargetId;
-      const pending: NonNullable<BrowserPanelState["login"]> = {
-        ...login,
-        pendingAction: cancel ? "cancel" : "handback",
-      };
+      const pending = { ...login, pendingAction: action };
       panel.setState("login", pending);
       try {
         await panel.runAction(async (client) => {
-          await requestBrowserOperatorControl(client, cancel ? "release" : "finishLogin", targetId);
-          if (panel.login === pending) {
-            panel.endLoginView();
-            panel.setState(
-              "noticeText",
-              t(cancel ? "browser.signInCancelled" : "browser.signInHandedBack"),
-            );
+          const status = await requestBrowserOperatorControl(client, action, targetId);
+          if (panel.login !== pending || operations.captureClient() !== client) {
+            return;
           }
+          if (action === "finishLogin" || action === "resumeLogin") {
+            invalidateViewOperations();
+            panel.exitCaptureModes();
+            panel.setState("view", null);
+            await showLoginPage(login.sourceTargetId, status);
+            return;
+          }
+          panel.endLoginView();
+          panel.setState(
+            "noticeText",
+            t(action === "release" ? "browser.signInCancelled" : "browser.signInHandedBack"),
+          );
         }, false);
       } finally {
         if (panel.login === pending) {
@@ -850,6 +852,17 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   const native = createBrowserPanelNative(panel);
   const viewport = new BrowserPanelViewportOwner(panel);
   const snapshots = createBrowserPanelSnapshot(panel);
+
+  async function showLoginPage(sourceTargetId: string, status: BrowserOperatorControl) {
+    const { privateTargetId, reviewingLogin } = status;
+    if (!status.byYou || !privateTargetId) {
+      throw new UserFacingError(t("browser.privateWindowUnavailable"));
+    }
+    panel.setState("controlling", true);
+    panel.setState("login", { sourceTargetId, privateTargetId, reviewingLogin });
+    panel.setState("activeTargetId", privateTargetId);
+    await panel.refreshView(privateTargetId);
+  }
 
   function invalidateViewOperations(): void {
     download.cancel();

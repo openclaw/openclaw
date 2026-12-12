@@ -261,18 +261,21 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
   };
 }
 
+export type BrowserLoginAction = "finishLogin" | "confirmLogin" | "resumeLogin" | "release";
+
 export type BrowserOperatorControl = {
   available: boolean;
   controlled: boolean;
   byYou: boolean;
   loginTargetId?: string;
   privateTargetId?: string;
+  reviewingLogin?: true;
 };
 
 /** Read, take or release operator control; while this connection holds it, other input waits. */
 export async function requestBrowserOperatorControl(
   client: BrowserRequestClient,
-  action: "read" | "take" | "release" | "claimLogin" | "finishLogin",
+  action: "read" | "take" | "claimLogin" | BrowserLoginAction,
   targetId?: string,
 ): Promise<BrowserOperatorControl> {
   const method = action === "read" ? "GET" : action === "release" ? "DELETE" : "POST";
@@ -280,13 +283,10 @@ export async function requestBrowserOperatorControl(
     await browserRequest(client, {
       method,
       path: "/control",
-      ...(action === "claimLogin" || action === "finishLogin"
-        ? { body: { action, targetId } }
-        : {}),
+      ...(method === "POST" && action !== "take" ? { body: { action, targetId } } : {}),
     }).catch((error: unknown) => {
       const details = error instanceof GatewayRequestError ? asRecord(error.details) : null;
       if (
-        action === "finishLogin" &&
         details?.code === "PRIVATE_SIGN_IN_HANDBACK_FAILED" &&
         typeof details.error === "string"
       ) {
@@ -307,6 +307,7 @@ export async function requestBrowserOperatorControl(
     controlled: result.controlled,
     byYou: result.byYou,
     ...(typeof result.loginTargetId === "string" && { loginTargetId: result.loginTargetId }),
+    ...(result.reviewingLogin === true && { reviewingLogin: true as const }),
     ...(typeof result.privateTargetId === "string" && { privateTargetId: result.privateTargetId }),
   };
 }

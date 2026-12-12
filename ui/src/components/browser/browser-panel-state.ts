@@ -1,5 +1,10 @@
 import type { AnnotationStroke } from "./browser-annotation.ts";
-import type { BrowserInspectedNode, BrowserPanelTab, BrowserSelectMenu } from "./browser-client.ts";
+import type {
+  BrowserLoginAction,
+  BrowserInspectedNode,
+  BrowserPanelTab,
+  BrowserSelectMenu,
+} from "./browser-client.ts";
 import type { BrowserPanelView } from "./browser-panel-surface.ts";
 
 export type BrowserPanelMode = "interact" | "annotate" | "inspect";
@@ -27,7 +32,8 @@ export type BrowserPanelState = {
   login: {
     sourceTargetId: string;
     privateTargetId?: string;
-    pendingAction?: "handback" | "cancel";
+    reviewingLogin?: true;
+    pendingAction?: BrowserLoginAction;
   } | null;
   /** The Gateway confirmed this route reaches a browser the panel can take control of. */
   controlAvailable: boolean;

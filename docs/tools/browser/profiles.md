@@ -73,8 +73,13 @@ the page and take screenshots. For passwords and sign-in codes, wait for
 
 Open the **Browser** panel in the conversation that asked for the login. Wait for
 **Private sign-in** and check the site name above the form. Type your login details
-into the site. Choose **Hand back to agent** after you see the signed-in page.
-The waiting browser call returns. The agent can check the page and continue on its working tab.
+into the site and choose **Review page**. OpenClaw reopens the original address
+in a separate window using the site's HTTP-only cookies. Only you can see the preview.
+
+Check that the preview shows the signed-in page you want to share. If the site
+still asks for an email address or code, choose **Back to sign-in** to finish
+in the private form. Choose **Hand back to agent** to let the agent see and use
+the page you reviewed on its working tab.
 Choose **Cancel** to discard the sign-in. An unanswered request expires after five minutes.
 
 OpenClaw opens the form in a temporary Chrome process that only the paired panel
@@ -83,9 +88,7 @@ screenshots, streams, and recordings of the working tab cannot capture the
 private window. Closing the connection or leaving the sign-in idle for five
 minutes discards it.
 
-Handback reopens the original address using the site's HTTP-only cookies. The
-agent can read and interact with the page you hand back. The login form, its
-history, and its browser storage stay behind. Cookie export, JavaScript execution,
+The login form, its history, and its browser storage stay behind. Cookie export, JavaScript execution,
 and network diagnostics are unavailable to the agent on the signed-in tab.
 Sites that need other browser storage or a sign-in popup may require a different
 login method.
