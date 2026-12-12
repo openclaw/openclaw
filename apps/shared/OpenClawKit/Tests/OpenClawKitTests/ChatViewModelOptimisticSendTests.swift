@@ -92,6 +92,38 @@ struct ChatViewModelOptimisticSendTests {
         #expect(vm.input == "still unsent")
     }
 
+    @Test(arguments: [false, true])
+    func `returning while a draft is queued keeps only newer edits`(retype: Bool) async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vm = await makeOutboxViewModel(transport: OutboxTestTransport(healthy: false), outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        await vm.restoreOutboxMessages(session: vm.currentSessionSnapshot())?.value
+        let key = try #require(vm.composerDraftKey)
+        let write = OutboxTestGate()
+        databases.composerDraftWrites.append { await write.wait() }
+        vm.healthOK = true
+        vm.input = "queued once"
+        let send = try #require(vm.send(queueMode: .followup))
+        try await waitForOutboxState { vm.isSending }
+        vm.switchSession(to: "agent:main:other")
+        vm.switchSession(to: "main")
+        if retype {
+            vm.input = ""
+            vm.input = "queued once"
+        }
+        await write.release()
+        await send.value
+        await vm.bootstrapTask?.value
+        await settleComposerDraft(vm)
+
+        let expected = retype ? "queued once" : ""
+        #expect(await store.loadCommands().map(\.text) == ["queued once"])
+        #expect(vm.input == expected)
+        #expect(await store.loadComposerDraft(key: key)?.text == expected)
+    }
+
     @Test func `a send the queue refuses goes back above what was typed since`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -665,6 +665,9 @@ extension OpenClawChatViewModel {
             }
             return false
         }
+        if let draftConsumption {
+            self.noteComposerDraftConsumed(draftConsumption)
+        }
         // Acceptance is durable even if the user switched sessions during the
         // await. The caller must still retire that session's draft/history.
         // Bubble render and flush scheduling stay with the displayed session
@@ -673,9 +676,6 @@ extension OpenClawChatViewModel {
         guard self.isCurrentSession(session) else { return true }
         if let draftInput, self.input == draftInput, self.composerRevision(for: session.key) == draftRevision {
             self.input = ""
-        }
-        if let draftConsumption {
-            self.noteComposerDraftConsumed(draftConsumption)
         }
         let capturedAttachmentIDs = Set(draftAttachments.map(\.id))
         self.attachments.removeAll { capturedAttachmentIDs.contains($0.id) }
