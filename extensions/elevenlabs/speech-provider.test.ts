@@ -78,14 +78,15 @@ describe("elevenlabs speech provider", () => {
     },
   );
 
-  it("keeps the configured Talk format without overriding the client's voice", () => {
+  it("keeps voice aliases and the output format in the resolved Talk config", () => {
+    const voiceAliases = { narrator: "CwhRBWXzGAHq8TQ4Fs17" };
     const config = provider.resolveTalkConfig?.({
       cfg: {},
       baseTtsConfig: {},
-      talkProviderConfig: { outputFormat: "mp3_44100_128" },
+      talkProviderConfig: { voiceAliases, outputFormat: "mp3_44100_128" },
       timeoutMs: 1_000,
     });
-    expect(config).toHaveProperty("outputFormat", "mp3_44100_128");
+    expect(config).toMatchObject({ voiceAliases, outputFormat: "mp3_44100_128" });
     expect(config?.voiceId).toBeUndefined();
   });
 
