@@ -3,7 +3,6 @@ import { parsePatchFiles } from "@pierre/diffs";
 import { preloadDiffHTML, type PreloadDiffOptions } from "@pierre/diffs/ssr";
 import { escapeHtml } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
-  collectDiffPayloadLanguageHints,
   isBaseDiffViewerLanguage,
   normalizeDiffViewerPayloadLanguages,
   normalizeSupportedLanguageHint,
@@ -21,6 +20,7 @@ const MAX_PATCH_FILE_COUNT = 128;
 const MAX_PATCH_TOTAL_LINES = 120_000;
 const VIEWER_LOADER_DOCUMENT_PATH = "../../assets/viewer.js";
 const LANGUAGE_PACK_VIEWER_LOADER_DOCUMENT_PATH = "../../../diffs-language-pack/assets/viewer.js";
+const LINE_EXPAND_BUTTON_PATTERN = /<button\b[^>]*\sdata-expand-line(?=[\s=>])/u;
 
 export class DiffInputError extends Error {
   constructor(message: string) {
@@ -156,7 +156,7 @@ function buildRenderVariants(options: DiffRenderOptions, target: DiffRenderTarge
     target === "viewer" || target === "both" ? buildDiffOptions(options) : undefined;
   const imageOptions =
     target === "image" || target === "both"
-      ? buildDiffOptions(buildImageRenderOptions(options))
+      ? { ...buildDiffOptions(buildImageRenderOptions(options)), tokenizeMaxLineLength: 0 }
       : undefined;
   const preloadOptions = viewerOptions ?? imageOptions;
   if (!preloadOptions) {
@@ -248,21 +248,32 @@ async function renderSection(
   anchorId?: string,
 ) {
   const prerenderedHTML = await preloadDiffHTMLWithFallback({ ...input, options: preloadOptions });
+  const imagePrerenderedHTML =
+    viewerOptions && imageOptions && LINE_EXPAND_BUTTON_PATTERN.test(prerenderedHTML)
+      ? await preloadDiffHTMLWithFallback({ ...input, options: imageOptions })
+      : prerenderedHTML;
   const payload = await normalizeDiffViewerPayloadLanguages(
     {
       prerenderedHTML,
       ...input,
       options: preloadOptions,
-      langs: collectDiffPayloadLanguageHints(input),
+      langs: [],
     },
     { languagePackAvailable },
   );
   return {
-    ...(viewerOptions
-      ? { viewer: renderDiffCard({ ...payload, options: viewerOptions }, anchorId) }
-      : {}),
+    ...(viewerOptions ? { viewer: renderDiffCard(payload, anchorId) } : {}),
     ...(imageOptions
-      ? { image: renderDiffCard({ ...payload, options: imageOptions }, anchorId) }
+      ? {
+          image: renderDiffCard(
+            {
+              ...payload,
+              options: imageOptions,
+              prerenderedHTML: imagePrerenderedHTML,
+            },
+            anchorId,
+          ),
+        }
       : {}),
     usesLanguagePack: payload.langs.some((lang) => !isBaseDiffViewerLanguage(lang)),
   };

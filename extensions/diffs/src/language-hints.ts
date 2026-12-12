@@ -1,4 +1,4 @@
-import { resolveLanguage } from "@pierre/diffs";
+import { getFiletypeFromFileName, resolveLanguage } from "@pierre/diffs";
 import type { FileContents, FileDiffMetadata, SupportedLanguages } from "@pierre/diffs";
 import { bundledLanguagesBase, bundledLanguagesInfo } from "./shiki-curated-languages.js";
 import type { DiffViewerPayload } from "./types.js";
@@ -63,22 +63,20 @@ async function normalizeSupportedLanguageHints(
   return [...supported];
 }
 
-export function collectDiffPayloadLanguageHints(payload: {
-  fileDiff?: FileDiffMetadata;
-  oldFile?: FileContents;
-  newFile?: FileContents;
-}): SupportedLanguages[] {
+function collectDiffPayloadLanguageHints(
+  payload: Pick<DiffViewerPayload, "fileDiff" | "oldFile" | "newFile">,
+) {
   const langs = new Set<SupportedLanguages>();
-  if (payload.fileDiff?.lang) {
-    langs.add(payload.fileDiff.lang);
+  for (const file of [payload.fileDiff, payload.oldFile, payload.newFile]) {
+    if (file) {
+      langs.add(file.lang ?? getFiletypeFromFileName(file.name));
+    }
   }
-  if (payload.oldFile?.lang) {
-    langs.add(payload.oldFile.lang);
+  // Pierre infers the two sides of a rename independently unless lang overrides both.
+  if (payload.fileDiff?.prevName && !payload.fileDiff.lang) {
+    langs.add(getFiletypeFromFileName(payload.fileDiff.prevName));
   }
-  if (payload.newFile?.lang) {
-    langs.add(payload.newFile.lang);
-  }
-  return [...langs];
+  return langs;
 }
 
 function normalizeDiffPayloadFileLanguage(
@@ -93,19 +91,16 @@ async function normalizeDiffPayloadFileLanguage(
   file: DiffPayloadFile | undefined,
   options: { languagePackAvailable?: boolean },
 ): Promise<DiffPayloadFile | undefined> {
-  if (!file) {
-    return undefined;
-  }
-  if (typeof file.lang !== "string") {
+  if (!file || typeof file.lang !== "string") {
     return file;
   }
-  const normalized = await normalizeSupportedLanguageHint(file.lang, options);
+  const normalized = (await normalizeSupportedLanguageHint(file.lang, options)) ?? "text";
   if (file.lang === normalized) {
     return file;
   }
   return {
     ...file,
-    lang: normalized ?? "text",
+    lang: normalized,
   };
 }
 
@@ -113,25 +108,22 @@ export async function normalizeDiffViewerPayloadLanguages(
   payload: DiffViewerPayload,
   options: { languagePackAvailable?: boolean } = {},
 ): Promise<DiffViewerPayload> {
-  const [fileDiff, oldFile, newFile, payloadLangs] = await Promise.all([
+  const [fileDiff, oldFile, newFile] = await Promise.all([
     normalizeDiffPayloadFileLanguage(payload.fileDiff, options),
     normalizeDiffPayloadFileLanguage(payload.oldFile, options),
     normalizeDiffPayloadFileLanguage(payload.newFile, options),
-    normalizeSupportedLanguageHints(payload.langs, options),
   ]);
-  const langs = new Set<SupportedLanguages>(payloadLangs);
-  for (const lang of collectDiffPayloadLanguageHints({ fileDiff, oldFile, newFile })) {
-    langs.add(lang);
-  }
-  if (langs.size === 0) {
-    langs.add("text");
-  }
+  const hints = new Set([
+    ...payload.langs,
+    ...collectDiffPayloadLanguageHints({ fileDiff, oldFile, newFile }),
+  ]);
+  const langs = await normalizeSupportedLanguageHints(hints, options);
   return {
     ...payload,
     fileDiff,
     oldFile,
     newFile,
-    langs: [...langs],
+    langs: langs.length ? langs : ["text"],
   };
 }
 

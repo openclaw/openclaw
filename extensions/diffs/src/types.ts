@@ -80,6 +80,7 @@ export type DiffViewerOptions = {
   themeType: DiffTheme;
   backgroundEnabled: boolean;
   overflow: "scroll" | "wrap";
+  tokenizeMaxLineLength?: number;
   unsafeCSS: string;
 };
 
