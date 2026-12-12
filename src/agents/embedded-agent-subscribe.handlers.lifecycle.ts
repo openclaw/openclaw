@@ -492,6 +492,9 @@ export function handleAgentEnd(
     }
 
     const flushChannel = () => {
+      if (ctx.state.unsubscribed) {
+        return undefined;
+      }
       const result = ctx.params.onBlockReplyFlush?.({ reason: "terminal" });
       return isPromiseLike<void>(result) ? result : undefined;
     };

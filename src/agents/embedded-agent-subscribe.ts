@@ -395,6 +395,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     // Mark as unsubscribed FIRST to prevent waitForCompactionRetry from creating
     // new un-resolvable promises during teardown.
     state.unsubscribed = true;
+    state.deterministicApprovalPromptPending = false;
     removeSourceReplyTerminalHook();
     clearAssistantStream();
     cleanupRunToolStartData(params.runId);

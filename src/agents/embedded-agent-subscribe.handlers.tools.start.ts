@@ -475,10 +475,12 @@ export function handleToolExecutionStart(
     () =>
       flushBeforeStart(
         () =>
-          ctx.params.onBlockReplyFlush?.({
-            reason: "tool_start",
-            assistantMessageIndex: ctx.state.assistantMessageIndex,
-          }),
+          ctx.state.unsubscribed
+            ? undefined
+            : ctx.params.onBlockReplyFlush?.({
+                reason: "tool_start",
+                assistantMessageIndex: ctx.state.assistantMessageIndex,
+              }),
         continueToolExecutionStart,
       ),
   );
