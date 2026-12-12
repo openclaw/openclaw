@@ -447,39 +447,72 @@ async function checkGitUpdateStatus(params: {
   };
   let identity: NonNullable<UpdateInstallIdentity["git"]> | undefined;
   try {
-    const [observedIdentity, shaResult, commitAtResult, dirtyRes] = await Promise.all([
+    const observations = await Promise.allSettled([
       params.identity,
       runGit("rev-parse", "HEAD"),
       runGit("show", "-s", "--format=%ct", "HEAD"),
       runGit("status", "--porcelain", "--", ":!dist/control-ui/"),
-    ]);
-    identity = observedIdentity;
-    const { branch, tag, error } = identity;
-    // Join initial process probes before rejecting incomplete metadata.
-    for (const result of [shaResult, commitAtResult]) {
-      if (result) {
-        assertCompleteGitMetadata(result);
-      }
+    ] as const);
+    const failures = observations.flatMap((observation) =>
+      observation.status === "rejected" ? [observation.reason as unknown] : [],
+    );
+    const cleanupFailure = failures.find(hasCommandProcessCleanupError);
+    if (cleanupFailure !== undefined) {
+      throw cleanupFailure;
     }
-    const sha = shaResult?.code === 0 ? shaResult.stdout.trim() : null;
-    const commitAtRaw = commitAtResult?.code === 0 ? commitAtResult.stdout.trim() : null;
+    params.signal?.throwIfAborted();
+    const controlFailure = failures.find(
+      (failure) =>
+        isAbortError(failure) || readCommandProcessFailure(failure)?.termination === "signal",
+    );
+    if (controlFailure !== undefined) {
+      throw controlFailure;
+    }
+    const [identityResult, shaResult, commitAtResult, dirtyResult] = observations;
+    identity =
+      identityResult.status === "fulfilled"
+        ? identityResult.value
+        : { branch: null, tag: null, error: "Git identity could not be inspected." };
+    const observedIdentity = identity;
+    const { branch, tag } = observedIdentity;
+    const diagnostics = observedIdentity.error ? [observedIdentity.error] : [];
+    const readObservation = (
+      observation: PromiseSettledResult<Awaited<ReturnType<typeof runGit>>>,
+      label: string,
+    ): string | undefined => {
+      if (observation.status === "rejected" || !observation.value) {
+        diagnostics.push(`Git ${label} could not be inspected.`);
+        return undefined;
+      }
+      const result = observation.value;
+      try {
+        assertCompleteGitMetadata(result);
+      } catch (error) {
+        if (!(error instanceof UpdatePreMutationError)) {
+          throw error;
+        }
+        diagnostics.push(`Git ${label} returned incomplete metadata.`);
+        return undefined;
+      }
+      if (result.code !== 0) {
+        diagnostics.push(`Git ${label} could not be inspected.`);
+        return undefined;
+      }
+      return result.stdout;
+    };
+    const sha = readObservation(shaResult, "HEAD")?.trim() || null;
+    const commitAtRaw = readObservation(commitAtResult, "commit time");
     const commitAtSeconds = Number.parseInt(commitAtRaw ?? "", 10);
     const commitAtMs = Number.isSafeInteger(commitAtSeconds) ? commitAtSeconds * 1000 : null;
-    let dirty = dirtyRes?.code === 0 ? dirtyRes.stdout.trim().length > 0 : null;
-    // A later marker/source refusal must retain the already observed serving facts.
+    const porcelain = readObservation(dirtyResult, "worktree status");
+    let dirty = porcelain === undefined ? null : porcelain.trim().length > 0;
+    // Keep each complete observation even when a sibling or marker qualification fails.
     Object.assign(base, { sha, commitAtMs, dirty });
-    if (error) {
-      return { ...base, ...identity, error };
-    }
-    if (dirtyRes?.code === 0) {
+    if (porcelain !== undefined) {
       try {
         dirty =
-          (
-            await filterOwnedForwardingMarker(
-              dirtyRes.stdout.trim().split("\n").filter(Boolean),
-              root,
-            )
-          ).length > 0;
+          (await filterOwnedForwardingMarker(porcelain.trim().split("\n").filter(Boolean), root))
+            .length > 0;
         base.dirty = dirty;
       } catch (qualificationError) {
         if (hasCommandProcessCleanupError(qualificationError)) {
@@ -492,14 +525,15 @@ async function checkGitUpdateStatus(params: {
         ) {
           throw qualificationError;
         }
-        throw new UpdatePreMutationError(
-          "git-target-lookup-failed",
+        diagnostics.push(
           qualificationError instanceof Error
             ? qualificationError.message
             : String(qualificationError),
-          { cause: qualificationError },
         );
       }
+    }
+    if (diagnostics.length) {
+      return { ...base, ...identity, error: [...new Set(diagnostics)].join(" ") };
     }
     const selectedChannel = params.sourceChannel ? await params.sourceChannel : undefined;
     const preparationSource = selectedChannel === "dev";

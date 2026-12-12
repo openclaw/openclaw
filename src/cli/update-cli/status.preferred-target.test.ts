@@ -226,6 +226,42 @@ it.each(["checkout", "linked", "bare"] as const)(
     const markerBefore = await fs.readFile(marker);
     await expectTarget("stable", "v2026.9.2", nextSha);
     expect(await fs.readFile(marker)).toEqual(markerBefore);
+    const observe = processExec.runCommandWithTimeout;
+    let failedIdentity = false;
+    const identityFailure = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockImplementation((argv, options) => {
+        if (argv.includes("describe")) {
+          failedIdentity = true;
+          return Promise.reject(new Error("fixture identity unavailable"));
+        }
+        return observe(argv, options);
+      });
+    try {
+      for (const owned of [true, false]) {
+        await fs.writeFile(marker, `${launcher}${owned ? "" : ".foreign"}\n`);
+        const status = await read({ update: { channel: "stable" } });
+        expect(failedIdentity).toBe(true);
+        expect(status).toMatchObject({
+          update: {
+            git: {
+              root: serving,
+              sha,
+              dirty: !owned,
+              error: expect.stringContaining("tag identity"),
+            },
+          },
+          availability: { available: false },
+        });
+        expect(status.update.git).not.toHaveProperty("identityKnown");
+        expect(status).not.toHaveProperty("update.git.preferredTarget");
+        if (!owned) {
+          expect(status.update.git.error).toContain("forwarding marker");
+        }
+      }
+    } finally {
+      identityFailure.mockRestore();
+    }
     await fs.writeFile(marker, `${launcher}.foreign\n`);
     const foreign = await read({ update: { channel: "stable" } });
     expect(foreign).toMatchObject({
@@ -416,7 +452,9 @@ it.each(["checkout", "linked", "bare"] as const)(
         .spyOn(processExec, "runCommandWithTimeout")
         .mockImplementation((argv, options) => {
           const privateRoot = argv.some((arg) => arg.startsWith("--git-dir="));
-          if (privateRoot && argv.includes("fetch")) fetches += 1;
+          if (privateRoot && argv.includes("fetch")) {
+            fetches += 1;
+          }
           if (privateRoot && argv.includes("config") && argv.at(-1) === key) {
             reached = true;
             return Promise.resolve(

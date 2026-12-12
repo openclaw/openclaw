@@ -120,6 +120,36 @@ describe("reference source candidate preparation", () => {
 
   afterEach(() => vi.unstubAllEnvs());
 
+  it.each([
+    { stdout: "", stderr: "", accepted: true },
+    { stdout: "", stderr: "fixture config warning", accepted: false },
+    { stdout: "remote.origin.url\npartial\0", stderr: "", accepted: false },
+  ])("accepts only clean absent configuration in a private snapshot (%j)", async (config) => {
+    let reached = false;
+    let consumed = false;
+    const runCommand: CommandRunner = async (argv, options) => {
+      if (argv.includes("config") && argv.includes("--get-regexp")) {
+        reached = true;
+        return { code: 1, stdout: config.stdout, stderr: config.stderr };
+      }
+      return runCommandWithTimeout(argv, options);
+    };
+    const inspection = withGitTargetInspectionRoot(
+      { root, runCommand, timeoutMs: 5000, onWarning: () => {} },
+      async () => {
+        consumed = true;
+      },
+    );
+    if (config.accepted) {
+      await expect(inspection).resolves.toBeUndefined();
+    } else {
+      await expect(inspection).rejects.toThrow("Git target inspection config failed (exit 1)");
+    }
+    expect(reached).toBe(true);
+    expect(consumed).toBe(config.accepted);
+    await expectHead(root, base);
+  });
+
   it.each(["candidate-uncertain", "cleanup-uncertain", "joined-failure"] as const)(
     "preserves private preparation only while child cleanup is uncertain: %s",
     async (phase) => {

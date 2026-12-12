@@ -167,10 +167,16 @@ it.each([
   ["stable", "active"],
   ["stable", "offline"],
   ["stable", "deduplicated"],
+  ["unknown", "normal"],
+  ["unknown", "notice"],
+  ["unknown", "trial"],
+  ["unknown", "active"],
+  ["unknown", "offline"],
+  ["unknown", "deduplicated"],
 ] as const)(
   "shows retained Git diagnostics for %s in JSON and human status (%s)",
   async (channel, mode) => {
-    mockStatusConfig({ update: { channel } });
+    mockStatusConfig(channel === "unknown" ? {} : { update: { channel } });
     vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
       root: "/fixture/openclaw",
       installKind: "git",
@@ -180,9 +186,9 @@ it.each([
     const git = {
       root: "/fixture/openclaw",
       sha: null,
-      tag: "v2026.9.1",
-      branch: "main",
-      identityKnown: true as const,
+      tag: channel === "unknown" ? null : "v2026.9.1",
+      branch: channel === "unknown" ? null : "main",
+      ...(channel === "unknown" ? {} : { identityKnown: true as const }),
       error: "fixture metadata unavailable",
       dirty: false,
       upstream: null,
@@ -252,7 +258,7 @@ it.each([
       );
     }
     expect(await jsonStatus()).toMatchObject({
-      channel: { value: channel },
+      channel: { value: channel === "unknown" ? null : channel },
       update: { git: { error: git.error }, error: { status: "failed", message: git.error } },
       availability: { available: false },
     });
@@ -261,6 +267,23 @@ it.each([
     expect(output.split(git.error)).toHaveLength(2);
   },
 );
+
+it.each([
+  { raw: "{ invalid: ", expected: "JSON5" },
+  { raw: '{ "$include": "missing-status-config.json" }', expected: "missing-status-config.json" },
+])("retains invalid configuration snapshot diagnostics (%j)", async ({ raw, expected }) => {
+  const configPath = process.env.OPENCLAW_CONFIG_PATH!;
+  await fs.writeFile(configPath, raw);
+  const read = vi.spyOn(channelConfig, "readUpdateChannelConfig");
+  const status = await jsonStatus();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith(false, { dryRun: true });
+  expect(status.configWarnings.join("\n")).toContain(expected);
+  expect(status.configWarnings).toContain("Run openclaw doctor --fix to repair the configuration.");
+  const output = await textStatus();
+  expect(output).toContain(expected);
+  expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+});
 
 it("names the service-account write refusal and the selected root update command", async () => {
   mockStatusConfig({

@@ -22,6 +22,7 @@ import { DEV_BRANCH, isBetaTag, isStableTag, type UpdateChannel } from "./update
 import { isFullGitObjectId, type DevUpdateTarget } from "./update-dev-target.js";
 import {
   assertCompleteGitMetadata,
+  isUnsetGitConfigRead,
   readGitRefFetchTarget,
   readGitRemoteFetchRefs,
   readGitUpdateFetchTarget,
@@ -160,7 +161,10 @@ export async function withGitTargetInspectionRoot<T>(
       ...options,
     });
     assertCompleteGitMetadata(result);
-    if (result.code !== 0 && !(allowMissing && result.code === 1)) {
+    if (
+      result.code !== 0 &&
+      !(allowMissing && (args[0] === "config" ? isUnsetGitConfigRead(result) : result.code === 1))
+    ) {
       // Configuration can contain credentials; never include its output in errors.
       throw new Error(`Git target inspection ${args[0]} failed (exit ${result.code})`);
     }

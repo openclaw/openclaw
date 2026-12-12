@@ -529,6 +529,42 @@ it("retains Git inspection failure when registry selection is unknown", async ({
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it.for(["HEAD", "commit time", "worktree status"] as const)(
+  "retains complete sibling observations when %s is incomplete",
+  async (probe, { repo }) => {
+    const sha = await runGit(repo, "rev-parse", "HEAD");
+    const commitAtMs = Number(await runGit(repo, "show", "-s", "--format=%ct", "HEAD")) * 1000;
+    await fs.writeFile(path.join(repo, "local-change.txt"), "retained local change");
+    let reached = false;
+    const actual = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const result = await actual(argv, options);
+      const matches =
+        probe === "HEAD"
+          ? argv.includes("rev-parse") && argv.at(-1) === "HEAD" && !argv.includes("--abbrev-ref")
+          : probe === "commit time"
+            ? argv.includes("--format=%ct")
+            : argv.includes("--porcelain");
+      if (matches) {
+        reached = true;
+        return { ...result, stdoutTruncatedBytes: 1 };
+      }
+      return result;
+    });
+    const status = await inspectStatus(repo);
+    expect(reached).toBe(true);
+    expect(status.git).toMatchObject({
+      sha: probe === "HEAD" ? null : sha,
+      commitAtMs: probe === "commit time" ? null : commitAtMs,
+      dirty: probe === "worktree status" ? null : true,
+      identityKnown: true,
+      error: expect.stringContaining(`Git ${probe} returned incomplete metadata`),
+      ahead: null,
+      behind: null,
+    });
+  },
+);
+
 it("preserves completed identity and registry policy after later Git metadata fails", async ({
   repo,
 }) => {

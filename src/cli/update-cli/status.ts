@@ -339,6 +339,7 @@ async function inspectUpdateStatus(
           : undefined;
   const updateAvailability = resolveUpdateAvailability(update, currentVersion, availabilitySource);
 
+  const channelError = updateInspectionError ?? update.git?.error;
   const channelInfo =
     !channelContext && !configChannel
       ? { channel: null, source: "unknown", label: "unknown (serving installation unavailable)" }
@@ -351,10 +352,15 @@ async function inspectUpdateStatus(
               : update.installKind,
           gitTag: update.git?.tag ?? null,
           gitBranch: update.git?.branch ?? null,
-          gitError: updateInspectionError ?? update.git?.error,
+          gitError: channelError,
           gitIdentityKnown: updateInspectionError ? undefined : update.git?.identityKnown,
         });
   const channelLabel = channelInfo.label;
+  const channelDisplaysInspectionError =
+    Boolean(channelContext || configChannel) &&
+    channelInfo.source === "unknown" &&
+    channelError !== undefined &&
+    channelError === update.error?.message;
 
   let immutableCoverage;
   let immutableCoverageLines: string[] = [];
@@ -399,12 +405,22 @@ async function inspectUpdateStatus(
     sanitizeTerminalText(redactSensitiveText(message, { mode: "tools" }));
   const printWarning = (message: string) => defaultRuntime.log(theme.warn(message));
   const configValidation = validateConfigObjectRaw(applyImplicitAgentRosterDefaults(config));
-  const configWarnings = configValidation.ok
-    ? []
-    : [
-        ...formatConfigIssueLines(configValidation.issues, "", { normalizeRoot: true }),
-        "Run openclaw doctor --fix to repair the configuration.",
-      ].map(safeMessage);
+  const snapshotIssues =
+    initialConfig?.configSnapshot.valid === false ? initialConfig.configSnapshot.issues : [];
+  const configIssues = [...snapshotIssues, ...(configValidation.ok ? [] : configValidation.issues)];
+  const configWarnings =
+    configIssues.length || initialConfig?.configSnapshot.valid === false
+      ? [
+          ...new Set(
+            [
+              ...(configIssues.length
+                ? formatConfigIssueLines(configIssues, "", { normalizeRoot: true })
+                : ["Configuration could not be validated."]),
+              "Run openclaw doctor --fix to repair the configuration.",
+            ].map(safeMessage),
+          ),
+        ]
+      : [];
   const lastGatewayInstallationReplacement = replacement
     ? { ...replacement, reason: safeMessage(replacement.reason) }
     : undefined;
@@ -554,7 +570,12 @@ async function inspectUpdateStatus(
       : undefined);
   const updateLine =
     releaseSummary ??
-    formatUpdateOneLiner(update, currentVersion, availabilitySource).replace(/^Update:\s*/i, "");
+    (channelDisplaysInspectionError
+      ? "unavailable"
+      : formatUpdateOneLiner(update, currentVersion, availabilitySource).replace(
+          /^Update:\s*/i,
+          "",
+        ));
   const tableWidth = getTerminalTableWidth();
   const installLabel =
     update.installKind === "host"
@@ -573,7 +594,7 @@ async function inspectUpdateStatus(
   const verifiedGateway = lastActivation?.gateway;
   const rows = [
     { Item: "Install", Value: installLabel },
-    { Item: "Channel", Value: channelLabel },
+    { Item: "Channel", Value: safeMessage(channelLabel) },
     ...releaseRows,
     ...(immutable
       ? [
@@ -684,11 +705,22 @@ async function inspectUpdateStatus(
     defaultRuntime.log("");
   }
   for (const error of inspectionErrors) {
+    if (
+      channelDisplaysInspectionError &&
+      channelError !== undefined &&
+      error.message === safeMessage(channelError)
+    ) {
+      continue;
+    }
     printWarning(`${error.section} unavailable: ${error.message}`);
   }
   // Resident and active-run summaries take precedence in the Update row, but
   // must not hide an independently failed inspection.
-  if (update.error && (releaseSummary !== undefined || activeRun || progressUnavailable)) {
+  if (
+    update.error &&
+    !channelDisplaysInspectionError &&
+    (releaseSummary !== undefined || activeRun || progressUnavailable)
+  ) {
     const message = safeMessage(update.error.message);
     if (!inspectionErrors.some((error) => error.message === message)) {
       printWarning(`Update inspection unavailable: ${message}`);
