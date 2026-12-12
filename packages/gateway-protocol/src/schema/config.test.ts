@@ -366,6 +366,13 @@ describe("update protocol schemas", () => {
         },
       }),
     ).toBe(false);
+    const o = { schemaVersion: 1, owner: "macos-app", displayName: "A", updateHint: "H" };
+    const hostOk = (install: unknown) =>
+      Value.Check(UpdateScheduleStateSchema, { channel: "stable", autoEnabled: false, install });
+    expect([hostOk({ kind: "host" }), hostOk({ kind: "host", owner: o })]).toEqual([true, true]);
+    expect(hostOk({ kind: "host", owner: { ...o, owner: "immutable-deployer" } })).toBe(true);
+    const bad = [{ owner: "unknown" }, { displayName: "" }, { extra: true }];
+    expect(bad.some((b) => hostOk({ kind: "host", owner: { ...o, ...b } }))).toBe(false);
   });
 
   it("accepts optional bounded dev commit summaries", () => {

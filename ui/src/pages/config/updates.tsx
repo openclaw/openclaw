@@ -230,6 +230,10 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       ? (update?.commits ?? [])
       : [];
   };
+  const host = () => (schedule()?.install?.kind === "host" ? schedule()?.install : undefined);
+  const pending = () => !props.connected && !schedule();
+  const statusBody = () =>
+    pending() ? t("updates.history.now.reconnecting") : host()?.owner?.updateHint;
   const retryBlocked = () =>
     !props.connected ||
     !props.canAdmin ||
@@ -370,7 +374,13 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
     if (git?.status === "current" || schedule()?.install?.kind === "package") {
       return { tone: "ok", available: false, title: t("updates.history.now.upToDate") } as const;
     }
-    return { tone: "muted", available: false, title: t("updates.page.statusUnavailable") } as const;
+    const owner = host()?.owner?.displayName;
+    const title = pending()
+      ? t("updates.page.checking")
+      : owner
+        ? t("updates.history.now.managedBy", { owner })
+        : t(host() ? "updates.page.hostManaged" : "updates.page.statusUnavailable");
+    return { tone: "muted", available: false, title } as const;
   });
   const statusTitle = () => {
     const check = props.update.updateStatusCheckBanner;
@@ -631,7 +641,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   ? "check"
                   : statusTitle().tone === "warn"
                     ? "alertTriangle"
-                    : "download"
+                    : host() || pending()
+                      ? undefined
+                      : "download"
             }
             title={statusTitle().title}
           >
@@ -676,6 +688,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                             ),
                           })}
                     </p>
+                  </Show>
+                  <Show when={statusBody()}>
+                    {(hint) => <p class="updates-event__body">{hint()}</p>}
                   </Show>
                   <Show when={props.canUpdate}>
                     <div class="updates-actions">
@@ -827,7 +842,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             <Show
               when={props.historyClient}
               fallback={
-                <Show when={!props.connected}>
+                <Show when={!props.connected && (props.full || !pending())}>
                   <li class="updates-more muted">{t("updates.history.now.reconnecting")}</li>
                 </Show>
               }
@@ -844,7 +859,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               >
                 <Loading
                   fallback={
-                    <li class="updates-more muted" data-loading>
+                    <li class="updates-more muted" data-loading hidden={!props.full}>
                       {t("updates.page.checking")}
                     </li>
                   }
@@ -892,7 +907,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 </span>
               }
             />
-            <Show when={installKind()}>
+            <Show when={installKind() ?? (pending() ? "pending" : undefined)}>
               {(kind) => (
                 <SettingsRow
                   info
@@ -903,7 +918,9 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                           kind: t("updates.installKind.git"),
                           branch: branch(),
                         })
-                      : t(`updates.installKind.${kind()}`)
+                      : kind() === "pending"
+                        ? t("common.na")
+                        : (host()?.owner?.displayName ?? t(`updates.installKind.${kind()}`))
                   }
                 />
               )}
@@ -1036,6 +1053,7 @@ export function Updates(props: UpdatesViewProps & { full?: boolean; historyHref?
           {(_scope) => (
             <GatewayUpdates
               {...props}
+              canUpdate={props.canUpdate && props.update.updateSchedule?.install?.kind !== "host"}
               full={props.full ?? false}
               historyHref={props.historyHref ?? "?tab=history"}
             />

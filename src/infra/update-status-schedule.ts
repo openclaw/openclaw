@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
 import { isGatewayExternallySupervised } from "./gateway-supervision.js";
+import type { InstallOwner } from "./install-owner.js";
 import {
   normalizeUpdateChannel,
   resolveEffectiveUpdateChannel,
@@ -23,6 +24,13 @@ import {
   withoutUpdateCampaign,
 } from "./update-status-state.js";
 
+export function seedHostUpdateSchedule(cfg: OpenClawConfig, owner: InstallOwner): void {
+  const c = normalizeUpdateChannel(cfg.update?.channel);
+  const o = { configChannel: c, currentVersion: VERSION, installKind: "host" as const };
+  const next = { channel: resolveEffectiveUpdateChannel(o).channel, autoEnabled: false };
+  setUpdateScheduleCache({ next: { ...next, install: { kind: "host", owner } } });
+}
+
 /** Projects scheduler facts independently of optional checkout discovery. */
 export function getGatewayUpdateSchedule(
   cfg: OpenClawConfig,
@@ -37,10 +45,11 @@ export function getGatewayUpdateSchedule(
     schedule &&
     (schedule.channel === channel || (campaign && schedule.campaign?.id === campaign.id))
       ? withoutUpdateCampaign(schedule)
-      : { channel };
+      : { channel, ...(schedule?.install?.kind === "host" ? { install: schedule.install } : {}) };
   const result = {
     ...facts,
     autoEnabled:
+      facts.install?.kind !== "host" &&
       Boolean(cfg.update?.auto?.enabled) &&
       cfg.update?.checkOnStart !== false &&
       !isTruthyEnvValue(process.env.OPENCLAW_NO_AUTO_UPDATE),

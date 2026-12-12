@@ -198,15 +198,23 @@ const UpdateImmutableInstallSchema = closedObject({
   ),
 });
 
+const UpdateInstallOwnerSchema = closedObject({
+  schemaVersion: Type.Literal(1),
+  owner: stringLiteralUnion(["macos-app", "desktop-app", "container-image", "immutable-deployer"]),
+  displayName: NonEmptyString,
+  updateHint: NonEmptyString,
+});
+
 /** Authoritative automatic-update schedule and in-memory campaign state. */
 export const UpdateScheduleStateSchema = closedObject({
   channel: NonEmptyString,
   autoEnabled: Type.Boolean(),
   install: Type.Optional(
     closedObject({
-      kind: stringLiteralUnion(["package", "git", "immutable", "unknown"]),
+      kind: stringLiteralUnion(["package", "git", "immutable", "host", "unknown"]),
       git: Type.Optional(GitUpdateStatusSchema),
       immutable: Type.Optional(UpdateImmutableInstallSchema),
+      owner: Type.Optional(UpdateInstallOwnerSchema),
     }),
   ),
   target: Type.Optional(

@@ -226,6 +226,13 @@ describe("buildGatewaySnapshot update metadata", () => {
 
     expect(snapshot.updateAvailable).toBe(updateAvailable);
     expect(snapshot.updateSchedule).toBe(updateSchedule);
+    const base = { channel: "stable", autoEnabled: false };
+    const host = { ...base, install: { kind: "host" as const } };
+    getUpdateScheduleMock.mockReturnValue(host);
+    const opt = { includeUpdateDetails: true, revisionProjector };
+    const s = (caps: string[]) =>
+      healthState.buildGatewaySnapshot({ ...opt, client: { connect: { caps } } as never });
+    expect([s(["update-host-install"]).updateSchedule, s([]).updateSchedule]).toEqual([host, base]);
   });
 });
 

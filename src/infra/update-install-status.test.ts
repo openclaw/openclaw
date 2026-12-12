@@ -55,7 +55,8 @@ it.each(["root", "current", "release"] as const)(
       packageManager: "unknown",
     });
     expect(prepared.installStatus.status.error).toBeUndefined();
-    expect(prepared.readOnlySchedule).toEqual({ channel: "dev", autoEnabled: false });
+    const install = { kind: "host", owner: prepared.installStatus.status.installOwner };
+    expect(prepared.readOnlySchedule).toEqual({ channel: "dev", autoEnabled: false, install });
     expect(mocks.git).not.toHaveBeenCalled();
     expect((await fs.readdir(root)).toSorted()).toEqual(["current", "releases"]);
     expect(await fs.readlink(path.join(root, "current"))).toBe(`releases/${sha}`);

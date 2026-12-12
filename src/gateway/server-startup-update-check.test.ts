@@ -202,6 +202,16 @@ it.each(["background", "early manual"])(
       broadcast({ updateAvailable, schedule }, ["operator-read"]),
       publicBroadcast,
     ]);
+    const base = { channel: "stable", autoEnabled: false };
+    const host = { ...base, install: { kind: "host" as const } };
+    const cap = { ...clients[2]!.connect, caps: ["update-host-install"] };
+    clients.push({ connId: "host", connect: cap } as never);
+    broadcastToConnIds.mockClear();
+    updateCheckParams.onUpdateScheduleChange?.(host);
+    expect(broadcastToConnIds.mock.calls.slice(0, 2)).toEqual([
+      broadcast({ updateAvailable, schedule: host }, ["host"]),
+      broadcast({ updateAvailable, schedule: base }, ["operator-read"]),
+    ]);
     await result.stop();
     ready.resolve();
     broadcastToConnIds.mockClear();

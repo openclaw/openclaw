@@ -39,6 +39,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-plane-audit.js";
+import { projectUpdateSchedule } from "../events.js";
 import {
   getLatestUpdateRestartSentinel,
   prepareLatestUpdateRestartSentinel,
@@ -47,7 +48,7 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 export const updateStatusHandlers: GatewayRequestHandlers = {
-  "update.status": async ({ params, respond, context }) => {
+  "update.status": async ({ params, respond, client, context }) => {
     if (!assertValidParams(params, validateUpdateStatusParams, "update.status", respond)) {
       return;
     }
@@ -156,7 +157,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         ...(lastRun ? { lastRun: toPublicUpdateRun(lastRun) } : {}),
         updateAvailable: getUpdateAvailable(),
         ...(effectiveChannel ? { effectiveChannel } : {}),
-        ...(schedule ? { schedule } : {}),
+        ...(schedule ? { schedule: projectUpdateSchedule(schedule, client?.connect?.caps) } : {}),
       };
       respond(true, result);
     } finally {
@@ -187,7 +188,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
     const campaign = currentUpdateCheckLifecycle().campaign;
     const campaignBeforeHold = campaign?.getState();
     const ok = campaign?.hold() ?? false;
-    const schedule = getUpdateSchedule();
+    const schedule = projectUpdateSchedule(getUpdateSchedule(), client?.connect?.caps);
     if (ok) {
       const heldCampaign = campaign?.getState();
       context?.logGateway?.info(

@@ -414,7 +414,14 @@ async function runGatewayUpdateCheckOwned(
     const channel = configChannel ?? schedule?.channel ?? DEFAULT_PACKAGE_CHANNEL;
     const currentSchedule =
       schedule?.channel === channel ? schedule : { channel, autoEnabled: false };
-    retireUpdateTarget({ ...currentSchedule, autoEnabled: false }, updateCampaign, params);
+    const k = schedule?.install;
+    const keep = k?.kind === "host" || k?.kind === "immutable" ? { install: k } : {};
+    let next: UpdateScheduleState = { ...currentSchedule, autoEnabled: false, ...keep };
+    const s = lifecycle.installStatus;
+    if (s?.status.installKind === "host" || s?.status.installKind === "immutable") {
+      next = withUpdateInstallStatus(next, s.status, false, s.installReceipt, s.root);
+    }
+    retireUpdateTarget(next, updateCampaign, params);
     return;
   }
   const autoDisabledByExternalSupervisor = isGatewayExternallySupervised();

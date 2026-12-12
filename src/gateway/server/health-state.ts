@@ -14,7 +14,7 @@ import { normalizeMainKey } from "../../routing/session-key.js";
 import { resolveGatewayAgentSelectionState } from "../agent-list.js";
 import type { GatewayHotReloadStatus } from "../config-reload-status.types.js";
 import type { GatewayConfigRevisionProjector } from "../config-revision-token.js";
-import { projectUpdateAvailable } from "../events.js";
+import { projectUpdateAvailable, projectUpdateSchedule } from "../events.js";
 import type { ChannelHealthSummary, HealthSummary } from "../health/types.js";
 import { createPresenceRecipientProjection } from "../presence-projection.js";
 import type { ChannelRuntimeSnapshot } from "../server-channel-runtime.types.js";
@@ -67,7 +67,9 @@ export function buildGatewaySnapshot(opts: {
   const includeUpdateDetails = opts.includeUpdateDetails === true;
   const updateAvailable =
     projectUpdateAvailable(getUpdateAvailable(), includeUpdateDetails) ?? undefined;
-  const updateSchedule = includeUpdateDetails ? (getUpdateSchedule() ?? undefined) : undefined;
+  const updateSchedule = includeUpdateDetails
+    ? projectUpdateSchedule(getUpdateSchedule(), opts.client?.connect.caps)
+    : undefined;
   const appliedConfigHash = getRuntimeConfigAppliedHash();
   const snapshot: Snapshot = {
     suspension: { phase: getGatewaySuspendAdmissionPhase() },

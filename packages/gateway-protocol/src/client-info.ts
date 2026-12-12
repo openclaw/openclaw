@@ -129,6 +129,7 @@ export const GATEWAY_CLIENT_CAPS = {
   UI_AGENT_GITHUB_SETTINGS: "ui-agent-github-settings",
   UI_COMMANDS: "ui-commands",
   ULTRAFAST: "ultrafast",
+  UPDATE_HOST_INSTALL: "update-host-install",
   USAGE_REFRESHING: "usage-refreshing",
 } as const;
 
