@@ -19,6 +19,7 @@ import { mapThinkingLevel } from "../../agents/embedded-agent-runner/utils.js";
 import { resolveFastModeForElapsed, resolveFastModeState } from "../../agents/fast-mode.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { registerProviderStreamForModel } from "../../agents/provider-stream.js";
+import type { AgentMessage } from "../../agents/runtime/index.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import {
@@ -27,6 +28,7 @@ import {
   normalizeUsage,
   toDiagnosticUsage,
 } from "../../agents/usage.js";
+import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
@@ -38,6 +40,7 @@ import {
 import { getModelLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import type {
+  AssistantHistoryMessage,
   AssistantMessage,
   AssistantMessageEvent,
   Context,
@@ -126,11 +129,81 @@ function toWorkerStreamEvent(
   return undefined;
 }
 
+type WorkerResponsesReplay = Map<
+  string,
+  {
+    input: Record<string, unknown> | undefined;
+    reasoning: Map<string, unknown>;
+  }
+>;
+
+function rememberResponsesReplay(
+  replay: WorkerResponsesReplay,
+  message: AssistantHistoryMessage,
+  projected: AssistantHistoryMessage = message,
+) {
+  if (!message.responseId) {
+    return;
+  }
+  const input = readResponsesInputReplayState(message);
+  const reasoning = new Map<string, unknown>();
+  for (const [index, block] of message.content.entries()) {
+    const target = projected.content[index];
+    if (
+      block.type === "thinking" &&
+      "openclawReasoningReplay" in block &&
+      target?.type === "thinking" &&
+      target.thinkingSignature
+    ) {
+      reasoning.set(target.thinkingSignature, block.openclawReasoningReplay);
+    }
+  }
+  if (input || reasoning.size) {
+    replay.set(message.responseId, { input, reasoning });
+  }
+}
+
+function restoreResponsesReplay<T extends AssistantHistoryMessage>(
+  replay: WorkerResponsesReplay,
+  message: T,
+): T {
+  const state = message.responseId && replay.get(message.responseId);
+  if (!state) {
+    return message;
+  }
+  return {
+    ...message,
+    ...(state.input ? { openclawResponsesInputReplay: state.input } : {}),
+    content: message.content.map((block) => {
+      const metadata =
+        block.type === "thinking" &&
+        block.thinkingSignature &&
+        state.reasoning.get(block.thinkingSignature);
+      return metadata ? { ...block, openclawReasoningReplay: metadata } : block;
+    }),
+  };
+}
+
+export function bindWorkerResponsesReplay(
+  replay: WorkerResponsesReplay | undefined,
+  history: readonly AgentMessage[],
+  prepare?: PrepareAssistantTranscriptMessage,
+): PrepareAssistantTranscriptMessage | undefined {
+  if (!replay) {
+    return prepare;
+  }
+  for (const message of history) {
+    if (message.role === "assistant") {
+      rememberResponsesReplay(replay, message);
+    }
+  }
+  return (message, sourceText) =>
+    restoreResponsesReplay(replay, prepare?.(message, sourceText) ?? message);
+}
+
 export const executePreparedWorkerInference = async (
   approved: PreparedWorkerInference,
-  persistent:
-    | { reasoning: PersistentResponsesTurn; replay: Map<string, Record<string, unknown>> }
-    | undefined,
+  persistent: { reasoning: PersistentResponsesTurn; replay: WorkerResponsesReplay } | undefined,
   params: Parameters<WorkerInferenceExecutor>[0],
 ): ReturnType<WorkerInferenceExecutor> => {
   const { identity, request, signal } = params;
@@ -155,13 +228,9 @@ export const executePreparedWorkerInference = async (
     return inferenceError("invalid-context");
   }
   if (persistent?.replay.size) {
-    context.messages = context.messages.map((message) => {
-      const replay =
-        message.role === "assistant" &&
-        message.responseId &&
-        persistent.replay.get(message.responseId);
-      return replay ? { ...message, openclawResponsesInputReplay: replay } : message;
-    });
+    context.messages = context.messages.map((message) =>
+      message.role === "assistant" ? restoreResponsesReplay(persistent.replay, message) : message,
+    );
   }
   if (
     splitTrailingAuthProfile(`${request.modelRef.provider}/${request.modelRef.model}`).profile ||
@@ -467,11 +536,8 @@ export const executePreparedWorkerInference = async (
               WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE,
             );
           }
-          if (persistent && event.message.responseId) {
-            const replay = readResponsesInputReplayState(event.message);
-            if (replay) {
-              persistent.replay.set(event.message.responseId, replay);
-            }
+          if (persistent) {
+            rememberResponsesReplay(persistent.replay, event.message, terminal.message);
           }
           return { type: "done", message: terminal.message };
         }

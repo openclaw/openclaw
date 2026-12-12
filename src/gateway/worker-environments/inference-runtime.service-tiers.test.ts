@@ -3,13 +3,17 @@ import { expect, it, vi } from "vitest";
 import * as extraParamsRuntime from "../../agents/embedded-agent-runner/extra-params.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../agents/openai-transport-stream.js";
 import { createPreparedAccountCatalogAccess } from "../../agents/prepared-model-runtime.catalog-auth.js";
+import { sanitizeTranscriptMessageForStorage } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   createOpenAIFastModeWrapper,
   resolveOpenAIFastMode,
 } from "../../llm/providers/stream-wrappers/openai.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { toWorkerInferenceContext } from "../../worker/embedded-agent-transcript.runtime.js";
+import { toWorkerTranscriptMessage } from "../../worker/transcript-message.js";
 import * as fixture from "./inference-runtime.test-support.js";
+import { windowInitialMessages } from "./worker-turn-payload.js";
 
 const { AUTH_MARKER, MODEL, PROVIDER, SESSION_ID, config, logicalModel, params, request, setup } =
   fixture;
@@ -141,6 +145,86 @@ it("continues one Persistent worker deadline through a local tool result", async
     call_id: "call_lookup",
     output: "42",
   });
+});
+
+it("reopens projected worker history with Persistent timing around encrypted reasoning", async () => {
+  const { runtime, model } = setupDirect("gpt-6.3-astra");
+  const deadline = {
+    type: "reasoning_deadline",
+    id: "rd_1",
+    deadline: "2026-12-12T12:00:00Z",
+    reason: "activated",
+  };
+  const reminder = {
+    type: "current_time_reminder",
+    id: "ctr_1",
+    current_time: "2026-12-11T12:00:00Z",
+  };
+  const reasoning = {
+    type: "reasoning",
+    summary: [],
+    content: [],
+    encrypted_content: "encrypted_1",
+  };
+  const clock = [
+    { type: "clock_call", id: "cc_1", call_id: "time" },
+    { type: "clock_call_output", id: "cco_1", call_id: "time", output: "2026-12-11T12:00:01Z" },
+  ];
+  const answer = {
+    type: "message",
+    role: "assistant",
+    id: "msg_1",
+    status: "completed",
+    content: [{ type: "output_text", text: "Done", annotations: [] }],
+  };
+  transport.outputs.push([deadline, reminder, { ...reasoning, id: "rs_1" }, ...clock, answer]);
+  const input = request(model.id);
+  input.options = {};
+  const first = params(input, vi.fn());
+  const saved = await runtime.withPreparedInference(
+    async (prepare) => {
+      const result = await runtime.executePrepared(first);
+      assert(result.type === "done");
+      const projected = toWorkerTranscriptMessage(result.message, "transcript");
+      assert(projected?.kind === "complete" && projected.message.role === "assistant");
+      const message = prepare?.(projected.message, "Done") ?? projected.message;
+      return JSON.stringify([
+        ...input.context.messages,
+        sanitizeTranscriptMessageForStorage(message),
+      ]);
+    },
+    first,
+    "persistent",
+  );
+  expect(runtime.releaseRuntime).toHaveBeenCalledOnce();
+  const history: Parameters<typeof windowInitialMessages>[0] = JSON.parse(saved);
+  const launch = windowInitialMessages(history);
+  assert(launch.kind === "complete");
+  const projected = toWorkerInferenceContext({
+    messages: [
+      ...launch.messages.filter((m) => m.role !== "custom"),
+      { role: "user", content: "Follow-up", timestamp: 30 },
+    ],
+  });
+  assert(projected.kind === "complete");
+  const next = params({ ...input, turnId: "next", context: projected.context }, vi.fn());
+  await runtime.withPreparedInference(
+    async () => {
+      await expect(runtime.executePrepared(next)).resolves.toMatchObject({ type: "done" });
+    },
+    next,
+    "persistent",
+    history,
+  );
+  expect(transport.requests[1]?.input).toEqual([
+    expect.objectContaining({ role: "user" }),
+    deadline,
+    reminder,
+    reasoning,
+    ...clock,
+    expect.objectContaining({ role: "assistant" }),
+    expect.objectContaining({ role: "user" }),
+  ]);
 });
 
 it("uses session speed and publishes a downgrade for a direct credential", async () => {

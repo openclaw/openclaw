@@ -32,6 +32,7 @@ import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-state.js";
 import type { WorkerConnectionIdentity, WorkerInferenceExecutor } from "./connection-identity.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
+import { bindWorkerResponsesReplay } from "./inference-runtime.js";
 import { executeWorkerInference } from "./inference.js";
 import * as workerTurnOwners from "./placement-turn-claim-events.js";
 import { prepareWorkerTurnModel } from "./worker-turn-model.js";
@@ -351,16 +352,17 @@ export function setup(
     spanId: "2".repeat(16),
   });
   const withPreparedInference = async <T>(
-    run: () => Promise<T>,
+    run: (prepare: ReturnType<typeof bindWorkerResponsesReplay>) => Promise<T>,
     input = params(request(), vi.fn()),
     thinkLevel?: ThinkLevel,
+    history: Parameters<typeof bindWorkerResponsesReplay>[1] = [],
   ) => {
     await using lease = await acquireRuntimeLease({
       config: options.config ?? config,
       agentId: sessionTarget.agentId,
       agentDir: "/gateway-agent",
     });
-    const { inference } = await prepareWorkerTurnModel({
+    const { inference, replay } = await prepareWorkerTurnModel({
       target: sessionTarget,
       modelRef: input.request.modelRef,
       runtimeSnapshot: lease.snapshot,
@@ -372,8 +374,12 @@ export function setup(
         }
       },
     });
-    vi.spyOn(workerTurnOwners, "getWorkerTurnInference").mockReturnValue(inference);
-    return await run();
+    const binding = vi.spyOn(workerTurnOwners, "getWorkerTurnInference").mockReturnValue(inference);
+    try {
+      return await run(bindWorkerResponsesReplay(replay, history));
+    } finally {
+      binding.mockRestore();
+    }
   };
   return {
     applyStreamPolicy,

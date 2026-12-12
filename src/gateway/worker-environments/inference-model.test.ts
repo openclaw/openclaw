@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareSimpleCompletionModel } from "../../agents/simple-completion-runtime.js";
@@ -114,7 +113,7 @@ it.each(["wrong session", "revoked selection"] as const)(
   },
 );
 
-it("approves a worker-local configured model without resolving Gateway credentials", async () => {
+it("allows fixed effort but rejects Persistent on worker-local inference without Gateway credentials", async () => {
   await using fixture = await modelFixture(
     {
       config: { ...structuredClone(configured), cloudWorkers: { requiredProfile: "required" } },
@@ -122,16 +121,19 @@ it("approves a worker-local configured model without resolving Gateway credentia
     },
     configured,
   );
-  const approved = await prepareWorkerTurnModel({
-    target: params(request(), vi.fn()).sessionTarget,
-    modelRef,
-    runtimeSnapshot: fixture.snapshot,
-    inferencePlacement: "worker",
-    turn: { config: fixture.snapshot.config, workspaceDir: WORKSPACE },
-    assertCurrent: () => undefined,
-  });
-  assert(approved && !("error" in approved));
+  const prepare = (thinkLevel: "high" | "persistent") =>
+    prepareWorkerTurnModel({
+      target: params(request(), vi.fn()).sessionTarget,
+      modelRef,
+      runtimeSnapshot: fixture.snapshot,
+      inferencePlacement: "worker",
+      turn: { config: fixture.snapshot.config, workspaceDir: WORKSPACE, thinkLevel },
+      assertCurrent: () => undefined,
+    });
+  const approved = await prepare("high");
   expect(approved.model).toBe(model);
+  expect(approved.reasoning).toBe("high");
+  await expect(prepare("persistent")).rejects.toThrow(/Gateway inference.*fixed thinking level/);
   expect(fixture.runtime.resolveAuthSelection).not.toHaveBeenCalled();
   expect(fixture.runtime.prepareModel).not.toHaveBeenCalled();
 });

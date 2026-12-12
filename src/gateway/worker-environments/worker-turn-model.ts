@@ -92,6 +92,11 @@ export async function prepareWorkerTurnModel(params: {
   if ("error" in approved) {
     throw new Error(boundedWorkerError(approved.error, 256));
   }
+  if (params.turn.thinkLevel === "persistent" && !("prepared" in approved)) {
+    throw new Error(
+      "Worker-local inference does not support Persistent reasoning. Use Gateway inference or choose a fixed thinking level.",
+    );
+  }
   const model = "prepared" in approved ? approved.prepared.model : approved.model;
   const reasoning = resolveProviderThinkingLevel({
     provider: params.modelRef.provider,
@@ -110,19 +115,20 @@ export async function prepareWorkerTurnModel(params: {
     agentRuntime: "openclaw",
     level: params.turn.thinkLevel,
   });
-  const persistent =
+  const persistent: Parameters<typeof executePreparedWorkerInference>[1] =
     "prepared" in approved &&
     params.turn.thinkLevel === "persistent" &&
     supportsNativeOpenAIResponsesEndpoint(model)
       ? {
           reasoning: new PersistentResponsesTurn(),
-          replay: new Map<string, Record<string, unknown>>(),
+          replay: new Map(),
         }
       : undefined;
   return {
     model,
     reasoning,
     transcriptPolicy: approved.transcriptPolicy,
+    replay: persistent?.replay,
     inference:
       "prepared" in approved
         ? executePreparedWorkerInference.bind(undefined, approved, persistent)

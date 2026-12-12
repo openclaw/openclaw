@@ -24,6 +24,7 @@ import { prepareAgentRuntimeIdentityTokenSigner } from "../agent-runtime-identit
 import { readGitHubPublicationFact } from "../github-publication-discovery.js";
 import { requireCurrentWorkerTurnEnvironment, StaleWorkerBuildError } from "./admission.js";
 import { workerInferencePlacement } from "./inference-placement.js";
+import { bindWorkerResponsesReplay } from "./inference-runtime.js";
 import { sameWorkerSessionTurnClaim } from "./placement-record.js";
 import { isWorkerEnvironmentAttachedTo } from "./placement-target.js";
 import {
@@ -180,7 +181,7 @@ export async function executeWorkerTurn(
     const { manager, history, userMessageAlreadyPersisted } = context;
     let baseLeafId = context.baseLeafId;
 
-    const { model, reasoning, transcriptPolicy, inference } = await prepareWorkerTurnModel({
+    const { model, reasoning, transcriptPolicy, inference, replay } = await prepareWorkerTurnModel({
       target: transcriptTarget,
       modelRef,
       runtimeSnapshot: preparedRuntime.snapshot,
@@ -255,6 +256,14 @@ export async function executeWorkerTurn(
     });
     const turnOwner = await prepareWorkerAgentRuntimeIdentity({
       ...params,
+      turn: {
+        ...turn,
+        prepareAssistantTranscriptMessage: bindWorkerResponsesReplay(
+          replay,
+          history,
+          turn.prepareAssistantTranscriptMessage,
+        ),
+      },
       agentId: placement.agentId,
       runtimeInstanceId: placement.environmentId,
       sessionKey: placement.sessionKey,
