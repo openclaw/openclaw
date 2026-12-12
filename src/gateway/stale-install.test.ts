@@ -308,6 +308,39 @@ describe("running installation replacement", () => {
     expect(handoff).toHaveBeenCalledOnce();
   });
 
+  it("waits for declared runtime dependencies before recording replacement", async () => {
+    const handoff = registerReplacement();
+    await fs.writeFile(
+      path.join(fixture.root, "package.json"),
+      JSON.stringify({
+        name: "openclaw",
+        version: "2026.9.5",
+        dependencies: {
+          "@openclaw/fs-safe": "1.0.0",
+        },
+      }),
+    );
+    await writeIdentity("2026.9.5", "build-after");
+
+    // npm has written build-info.json and package.json, but has not finished extracting dependencies
+    await owner.checkGatewayInstallationReplacement();
+    expectPending(handoff);
+
+    // Once dependencies finish extracting, replacement is recorded on the next tick
+    const depDir = path.join(fixture.root, "node_modules", "@openclaw", "fs-safe");
+    await fs.mkdir(depDir, { recursive: true });
+    await fs.writeFile(
+      path.join(depDir, "package.json"),
+      JSON.stringify({ name: "@openclaw/fs-safe", version: "1.0.0" }),
+    );
+    await owner.checkGatewayInstallationReplacement();
+    expect(handoff).toHaveBeenCalledOnce();
+    expect(owner.getGatewayInstallationReplacement()).toMatchObject({
+      running: { version: "2026.9.4", buildId: "build-before" },
+      onDisk: { version: "2026.9.5", buildId: "build-after" },
+    });
+  });
+
   it("follows a replaced stable pnpm link after the running version directory is removed", async () => {
     const globalRoot = fixture.root;
     const stableRoot = path.join(globalRoot, "node_modules", "openclaw");

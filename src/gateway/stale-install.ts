@@ -293,6 +293,54 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
   return observer.legacyTrialCheck;
 }
 
+async function hasInstalledDependencyPackage(root: string, depName: string): Promise<boolean> {
+  if (!depName || depName.includes("..") || path.isAbsolute(depName)) {
+    return true;
+  }
+  const segments = depName.split("/");
+  let dir = root;
+  while (true) {
+    try {
+      await fs.access(path.join(dir, "node_modules", ...segments, "package.json"));
+      return true;
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) {
+        return false;
+      }
+      dir = parent;
+    }
+  }
+}
+
+async function areInstallationDependenciesPresent(root: string): Promise<boolean> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(path.join(root, "package.json"), "utf8");
+  } catch (error) {
+    // Minimal synthetic roots without package.json do not declare runtime dependencies.
+    return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  const pkg = asNullableRecord(parsed);
+  const dependencies = asNullableRecord(pkg?.dependencies);
+  if (!dependencies) {
+    return true;
+  }
+  const depNames = Object.keys(dependencies);
+  for (const depName of depNames) {
+    if (!(await hasInstalledDependencyPackage(root, depName))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Maintenance checks the installed build; requests only consume recorded facts. */
 export async function checkGatewayInstallationReplacement(): Promise<boolean> {
   const observer = installationState.observer;
@@ -324,7 +372,8 @@ export async function checkGatewayInstallationReplacement(): Promise<boolean> {
       const replaced = version !== observer.running.version || buildId !== observer.running.buildId;
       if (
         replaced &&
-        !(observer.updateKey && (await isInstallationHeldByUpdateRun(observer.updateKey)))
+        !(observer.updateKey && (await isInstallationHeldByUpdateRun(observer.updateKey))) &&
+        (await areInstallationDependenciesPresent(root))
       ) {
         recordReplacement(observer, { version, buildId });
       }
