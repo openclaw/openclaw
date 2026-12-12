@@ -1,8 +1,11 @@
 import path from "node:path";
+import { createOpenClawCodingToolsAsync } from "openclaw/plugin-sdk/agent-harness";
 import { gateAgentToolExecution } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { expect, it } from "vitest";
+import { createCodexDynamicToolSpecs, projectCodexDynamicTools } from "./dynamic-tool-catalog.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
+import { matchReviewedAskUser } from "./reviewed-ask-user.js";
 import {
   createCodexRuntimePlanFixture,
   createParams,
@@ -13,6 +16,7 @@ import {
   setupRunAttemptTestHooks,
   tempDir,
 } from "./run-attempt-test-harness.js";
+import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 
 setupRunAttemptTestHooks();
 
@@ -118,3 +122,24 @@ it.each([false, true])(
     }
   },
 );
+
+it("matches only the complete v2026.12.10 catalog for a reviewed ask_user continuation", async () => {
+  // Captured with tools.allow = ["ask_user"] and the released searchable catalog builder.
+  const saved = "sha256:c96eb5fae74eefed946aa24df26ce29a6a25a017f2c340d554f64008dd6ee504";
+  const tools = await createOpenClawCodingToolsAsync({
+    config: { tools: { allow: ["ask_user"] } },
+    workspaceDir: tempDir,
+    sessionKey: "agent:main:main",
+  });
+  const current = createCodexDynamicToolSpecs({
+    entries: projectCodexDynamicTools(tools).tools,
+    loading: "searchable",
+  });
+  expect(codexDynamicToolsFingerprint(matchReviewedAskUser(current, saved, true))).toBe(saved);
+  expect(current.map((spec) => spec.name)).toEqual(["ask_user"]);
+  const drift: CodexDynamicToolSpec[] = [
+    ...current,
+    { type: "function", name: "other", description: "", inputSchema: {} },
+  ];
+  expect(matchReviewedAskUser(drift, saved, true)).toBe(drift);
+});

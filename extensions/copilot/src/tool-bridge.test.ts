@@ -364,13 +364,13 @@ describe("createCopilotToolBridge", () => {
         workspaceDir,
       });
       try {
-        const { tools } = result.promptToolPolicy.apply();
+        const { tools, callableToolNames } = result.promptToolPolicy.apply();
         expect(tools.map((tool) => tool.name)).toEqual(
-          expect.arrayContaining(["read", "apply_patch", "write"]),
+          expect.arrayContaining(["read", "apply_patch", "write", "ask_user"]),
         );
-        expect(tools.map((tool) => tool.name)).not.toContain("ask_user");
+        expect(callableToolNames).not.toContain("ask_user");
         const outputPath = path.join(workspaceDir, "denied.txt");
-        for (const denied of ["exec", "process", "write", "edit"]) {
+        for (const denied of ["exec", "process", "write", "edit", "ask_user"]) {
           await expect(
             invoke(sdkToolNamed(result, denied), {
               path: outputPath,

@@ -10,21 +10,14 @@ import {
   SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
 } from "./tool-description-presets.js";
 
-it("keeps ask_user native-control requirements visible to the model", () => {
+it("leads with when to ask and distinguishes decisions from manual steps", () => {
   const description = describeAskUserTool();
-
-  expect(description).toContain("only the actual question or human-action request");
-  expect(description).toContain("preamble, progress, context, commands, and explanatory prose");
-  expect(description).toContain("regular assistant message BEFORE calling this tool");
-  expect(description).toContain("exactly one question per call");
-  expect(description).toContain("native controls");
-  expect(description).toContain("Put every selectable choice in `options`");
-  expect(description).toContain("Use `multiSelect` only");
-  expect(description).toContain("observed external prerequisite");
-  expect(description).toContain("try supported recovery within current permissions before asking");
-  expect(description).toContain("Do not invent approval or manual prerequisites");
-  expect(description).toContain("not the current user-requested turn");
-  expect(description).toContain("finish the turn first");
+  expect(description.startsWith("Use this tool whenever you need an answer from the user")).toBe(
+    true,
+  );
+  expect(description).toContain("sensible defaults");
+  expect(description).toContain("action only they can perform");
+  expect(description).not.toMatch(/ask_user|requiredAction/);
 });
 
 it("distinguishes secret config references from egress permission without offering plaintext", () => {
