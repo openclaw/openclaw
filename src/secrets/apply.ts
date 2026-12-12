@@ -269,6 +269,7 @@ async function projectPlanState(params: {
   }));
   const scrubbedValues = new Set<string>();
   const providerTargets = new Set<string>();
+  const selectedPaths = new Set<string>();
   let configChanged = false;
 
   for (const { target, resolved } of resolvedTargets) {
@@ -288,6 +289,7 @@ async function projectPlanState(params: {
       continue;
     }
 
+    selectedPaths.add(JSON.stringify(resolved.pathSegments));
     if (applySecretRefTargetMutation(nextConfig, target, resolved, scrubbedValues)) {
       configChanged = true;
     }
@@ -423,24 +425,19 @@ async function projectPlanState(params: {
       }
     }
   }
-  const configBackupTargetPaths = resolvedTargets
-    .filter(({ resolved }) => resolved.entry.configFile !== "auth-profile-store")
-    .map(({ resolved }) => resolved.pathSegments);
-  const configBackupSources = listSecretsConfigBackupSources(snapshot, {
-    env: params.env,
-    includeFileTargetsForWrite: writeOptions.includeFileTargetsForWrite,
-  });
   const liveFilesChanged = changedFiles.size > 0;
-  for (const backupPath of scrubSecretsConfigBackups({
+  const configBackups = {
     snapshot,
-    sources: configBackupSources,
-    targetPaths: configBackupTargetPaths,
     env: params.env,
-    write: false,
+    sources: listSecretsConfigBackupSources(snapshot, {
+      env: params.env,
+      includeFileTargetsForWrite: writeOptions.includeFileTargetsForWrite,
+    }),
+    selectedPaths,
+    changedFiles,
     warnings,
-  })) {
-    changedFiles.add(backupPath);
-  }
+  };
+  scrubSecretsConfigBackups(configBackups, false);
   if (params.write && changedFiles.size > 0) {
     assertConfigWriteAllowedInCurrentMode({ configPath, env: params.env });
     captureConfigRootWriteTarget(snapshot.path, fs);
@@ -511,11 +508,8 @@ async function projectPlanState(params: {
   return {
     nextConfig,
     authStoreEnv,
-    configSnapshot: snapshot,
-    configPath,
     configWriteOptions: writeOptions,
-    configBackupSources,
-    configBackupTargetPaths,
+    configBackups,
     liveFilesChanged,
     authStores,
     envRawByPath,
@@ -709,13 +703,8 @@ export async function runSecretsApply(params: {
   const io = createSecretsConfigIO({ env });
   const snapshots = new Map<string, FileSnapshot>();
   const authStoreSnapshots: AuthStoreSnapshot[] = [];
-  const capture = (pathname: string) => {
-    if (!snapshots.has(pathname)) {
-      snapshots.set(pathname, captureFileSnapshot(pathname));
-    }
-  };
   for (const pathname of projected.envRawByPath.keys()) {
-    capture(pathname);
+    snapshots.set(pathname, captureFileSnapshot(pathname));
   }
   for (const { target, store, credentialsRaw, stateRaw } of projected.authStores.values()) {
     const persistence = captureAuthProfileStorePersistenceSnapshot(
@@ -734,16 +723,7 @@ export async function runSecretsApply(params: {
   }
 
   try {
-    const scrubbedBackups = new Set(
-      scrubSecretsConfigBackups({
-        snapshot: projected.configSnapshot,
-        sources: projected.configBackupSources,
-        targetPaths: projected.configBackupTargetPaths,
-        env,
-        write: true,
-        warnings: projected.warnings,
-      }),
-    );
+    scrubSecretsConfigBackups(projected.configBackups, true);
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
       writeTextFileAtomic(pathname, raw, 0o600, env);
     }
@@ -764,32 +744,20 @@ export async function runSecretsApply(params: {
       }
     }
     if (projected.liveFilesChanged) {
-      const transformBackup = createSecretsConfigBackupTransform({
-        snapshot: projected.configSnapshot,
-        sources: projected.configBackupSources,
-        targetPaths: projected.configBackupTargetPaths,
-        env,
-      });
       await runWithConfigBackupTransform(
-        projected.configBackupSources.map((source) => source.path),
-        (raw, configPath) => {
-          const scrubbed = transformBackup(raw, configPath);
-          if (scrubbed !== raw) {
-            scrubbedBackups.add(`${configPath}.bak`);
-          }
-          return scrubbed;
-        },
+        projected.configBackups.sources.map((source) => source.path),
+        createSecretsConfigBackupTransform(projected.configBackups),
         () =>
           replaceConfigFile({
             nextConfig: projected.nextConfig,
-            snapshot: projected.configSnapshot,
+            snapshot: projected.configBackups.snapshot,
             writeOptions: projected.configWriteOptions,
             io,
             afterWrite: { mode: "auto" },
           }),
       );
     }
-    result.changedFiles = [...new Set([...changedFiles, ...scrubbedBackups])].toSorted();
+    result.changedFiles = [...projected.changedFiles].toSorted();
   } catch (err) {
     for (const [pathname, snapshot] of snapshots.entries()) {
       try {

@@ -6,7 +6,7 @@ import {
 } from "../commands/doctor/shared/legacy-config-core-normalizers.js";
 import { migrateLegacyMemorySearch } from "../commands/doctor/shared/legacy-config-migrations.runtime.agents.js";
 import { migrateLegacyOpenAICodexProvider } from "../commands/doctor/shared/legacy-config-migrations.runtime.models.codex.js";
-import { listLegacyChannelCredentialMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tier-eval.js";
+import { migrateGoogleChatServiceAccounts } from "../commands/doctor/shared/legacy-config-migrations.runtime.tier-eval.js";
 import { listLegacyTtsConfigMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tts.js";
 import { listLegacyWebConfigMoves } from "../commands/doctor/shared/legacy-web-tools-migrate.js";
 import {
@@ -155,11 +155,9 @@ export function parseSecretsConfigBackup(
           })),
     ),
   };
-  const rawAgents = getPath(original, ["agents"]);
-  const agents = isRecord(rawAgents) ? rawAgents : undefined;
-  const roster = Array.isArray(agents?.list)
-    ? projectLegacyAgentRosterEntries(agents.list)
-    : undefined;
+  const discovery = { env: params.env, manifestRegistry };
+  const list = getPath(original, ["agents", "list"]);
+  const roster = Array.isArray(list) ? projectLegacyAgentRosterEntries(list) : undefined;
   const configs: { config: Record<string, unknown>; roster?: typeof roster }[] = [
     { config: original },
   ];
@@ -183,11 +181,7 @@ export function parseSecretsConfigBackup(
         ? ["agents", "list", String(index), ...segments.slice(3)]
         : segments;
     };
-    const moves = [
-      ...listLegacyTtsConfigMoves(config),
-      ...listLegacyWebConfigMoves(config),
-      ...listLegacyChannelCredentialMoves(config),
-    ];
+    const moves = [...listLegacyTtsConfigMoves(config), ...listLegacyWebConfigMoves(config)];
     const onMove = (source: string[], target: string[]) => {
       moves.push({ source, target });
     };
@@ -200,6 +194,7 @@ export function parseSecretsConfigBackup(
       resolveSurface: (key) =>
         resolveDiscoveredChannelSetupPromotionSurface(key, liveConfig, manifestRegistry),
     });
+    migrateGoogleChatServiceAccounts(migrated, [], onMove);
     if (isRecord(config.talk)) {
       const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<{
         migrateElevenLabsLegacyTalkConfig(raw: typeof config, move: typeof onMove): void;
@@ -226,15 +221,8 @@ export function parseSecretsConfigBackup(
         onMove(["models", "providers", from], ["models", "providers", to]);
       }
     }
-    for (const target of discoverConfigSecretTargets(config, {
-      env: params.env,
-      manifestRegistry,
-    })) {
-      const originalPath = sourcePath(target.pathSegments);
-      const value = getPath(original, originalPath);
-      if (value !== undefined) {
-        targets.push({ ...target, value, sourcePath: originalPath });
-      }
+    for (const target of discoverConfigSecretTargets(config, discovery)) {
+      targets.push({ ...target, sourcePath: sourcePath(target.pathSegments) });
     }
     for (const move of moves) {
       const originalPath = sourcePath(move.source);
@@ -244,10 +232,7 @@ export function parseSecretsConfigBackup(
       }
       const mapped = {};
       setPathCreateStrict(mapped, move.target, value);
-      for (const target of discoverConfigSecretTargets(mapped, {
-        env: params.env,
-        manifestRegistry,
-      })) {
+      for (const target of discoverConfigSecretTargets(mapped, discovery)) {
         targets.push({
           ...target,
           sourcePath: [...originalPath, ...target.pathSegments.slice(move.target.length)],
@@ -255,16 +240,16 @@ export function parseSecretsConfigBackup(
       }
     }
   }
-  const config = original;
-  return { original, config, targets };
+  return { config: original, targets };
 }
 
 type ConfigBackupSelection = {
   snapshot: ConfigFileSnapshot;
   sources: readonly ConfigBackupSource[];
-  targetPaths: readonly string[][];
+  selectedPaths: ReadonlySet<string>;
+  changedFiles: Set<string>;
   env: NodeJS.ProcessEnv;
-  warnings?: string[];
+  warnings: string[];
 };
 
 function scrubSecretsConfigBackupSource(
@@ -274,12 +259,11 @@ function scrubSecretsConfigBackupSource(
     backupPath: string;
   },
 ): string {
-  const selectedPaths = new Set(params.targetPaths.map((segments) => JSON.stringify(segments)));
-  const { original, config, targets } = parseSecretsConfigBackup(params);
+  const { config, targets } = parseSecretsConfigBackup(params);
   let changed = false;
   for (const target of targets) {
     if (
-      selectedPaths.has(JSON.stringify(target.pathSegments)) &&
+      params.selectedPaths.has(JSON.stringify(target.pathSegments)) &&
       resolveConfigSecretRef({
         config,
         path: target.path,
@@ -288,7 +272,7 @@ function scrubSecretsConfigBackupSource(
       }) === null &&
       hasConfiguredPlaintextSecretValue(target.value, target.entry.expectedResolvedValue)
     ) {
-      changed = deletePathStrict(original, target.sourcePath) || changed;
+      changed = deletePathStrict(config, target.sourcePath) || changed;
     }
   }
   if (!changed) {
@@ -307,7 +291,7 @@ function scrubSecretsConfigBackupSource(
     );
   }
   const value =
-    params.source.prefix.length === 0 ? original : getPath(original, [...params.source.prefix]);
+    params.source.prefix.length === 0 ? config : getPath(config, [...params.source.prefix]);
   rejectConfigNonFiniteNumbers(value);
   visitConfigValueTree(value, (candidate) => {
     if (
@@ -327,45 +311,39 @@ function scrubSecretsConfigBackupSource(
 
 export function createSecretsConfigBackupTransform(params: ConfigBackupSelection) {
   return (raw: string, configPath: string): string => {
-    const matching = params.sources.filter((source) => source.path === configPath);
-    if (matching.length === 0) {
-      throw new Error(`Cannot identify config backup source ${configPath}`);
-    }
+    const backupPath = `${configPath}.bak`;
     let scrubbed = raw;
-    for (const source of matching) {
-      scrubbed = scrubSecretsConfigBackupSource({
-        ...params,
-        source,
-        raw: scrubbed,
-        backupPath: `${configPath}.bak`,
-      });
+    for (const source of params.sources) {
+      if (source.path === configPath) {
+        scrubbed = scrubSecretsConfigBackupSource({ ...params, source, raw: scrubbed, backupPath });
+      }
+    }
+    if (scrubbed !== raw) {
+      params.changedFiles.add(backupPath);
     }
     return scrubbed;
   };
 }
 
-export function scrubSecretsConfigBackups(
-  params: ConfigBackupSelection & { write: boolean },
-): string[] {
-  const changedFiles = new Set<string>();
+export function scrubSecretsConfigBackups(params: ConfigBackupSelection, write: boolean): void {
+  if (!params.selectedPaths.size) {
+    return;
+  }
   for (const source of params.sources) {
-    if (params.targetPaths.length === 0) {
-      continue;
-    }
     for (const backupBase of source.backupPaths) {
-      for (const changedPath of rewriteConfigBackups(
+      const changed = rewriteConfigBackups(
         backupBase,
         (raw, backupPath) => scrubSecretsConfigBackupSource({ ...params, source, raw, backupPath }),
-        params.write,
+        write,
         (message) => {
-          if (!params.warnings?.includes(message)) {
-            params.warnings?.push(message);
+          if (!params.warnings.includes(message)) {
+            params.warnings.push(message);
           }
         },
-      )) {
-        changedFiles.add(changedPath);
+      );
+      for (const path of changed) {
+        params.changedFiles.add(path);
       }
     }
   }
-  return [...changedFiles];
 }

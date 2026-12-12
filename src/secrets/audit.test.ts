@@ -12,6 +12,7 @@ import {
   resolveAuthProfileDatabasePath,
   writePersistedAuthProfileStoreRaw,
 } from "../agents/auth-profiles/sqlite.js";
+import { setConfigValueAtPath } from "../config/config-paths.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -287,23 +288,9 @@ module.exports = { secretTargetRegistryEntries: [] };`,
     });
   });
 
-  it.each([
-    {
-      path: "tts.providers.openai.apiKey",
-      backup: {
-        messages: { tts: { openai: { apiKey: "synthetic-retired-tts" } } },
-      },
-    },
-    {
-      path: "agents.entries.main.memory.search.remote.apiKey",
-      backup: {
-        agents: {
-          entries: { main: { memory: { search: { remote: { apiKey: ENV_REF } } } } },
-          list: [{ id: "main", memorySearch: { remote: { apiKey: "synthetic-residual-roster" } } }],
-        },
-      },
-    },
-    ...[
+  it("reports each retired credential at its canonical path in the correct backup", async () => {
+    const mappings: [string, string][] = [
+      ["messages.tts.openai.apiKey", "tts.providers.openai.apiKey"],
       ["tools.web.x_search.apiKey", "plugins.entries.xai.config.webSearch.apiKey"],
       ["tools.web.search.apiKey", "plugins.entries.brave.config.webSearch.apiKey"],
       ["tools.web.search.brave.apiKey", "plugins.entries.brave.config.webSearch.apiKey"],
@@ -322,31 +309,45 @@ module.exports = { secretTargetRegistryEntries: [] };`,
       ],
       ["models.providers.openai-codex.apiKey", "models.providers.openai.apiKey"],
       ["channels.googlechat.serviceAccountRef", "channels.googlechat.serviceAccount"],
-    ].map(([source, target]) => ({
-      path: target!,
-      backup: source!.split(".").reduceRight<Record<string, unknown>>(
-        (value, key, index, segments) => ({
-          [key]: index === segments.length - 1 ? "synthetic-retired-credential" : value,
-        }),
-        {},
-      ),
-    })),
-    {
-      path: "models.providers.ollama-cloud.apiKey",
-      backup: {
-        models: {
-          providers: { ollama: { baseUrl: "https://ollama.com", apiKey: "synthetic-cloud-key" } },
+    ];
+    const cases: [unknown, string][] = [
+      [
+        {
+          agents: {
+            entries: { main: { memory: { search: { remote: { apiKey: ENV_REF } } } } },
+            list: [
+              { id: "main", memorySearch: { remote: { apiKey: "synthetic-residual-roster" } } },
+            ],
+          },
         },
-      },
-    },
-    {
-      path: "channels.discord.accounts.default.token",
-      backup: { channels: { discord: { token: "synthetic-discord-token", accounts: {} } } },
-    },
-  ])("reports retired backup plaintext at $path", async ({ path: jsonPath, backup }) => {
-    const file = `${fixture.configPath}.bak`;
-    await writeJsonFile(file, backup);
-    expectFinding(await audit(), { code: "PLAINTEXT_FOUND", file, jsonPath });
+        "agents.entries.main.memory.search.remote.apiKey",
+      ],
+      [
+        {
+          models: {
+            providers: { ollama: { baseUrl: "https://ollama.com", apiKey: "synthetic-cloud-key" } },
+          },
+        },
+        "models.providers.ollama-cloud.apiKey",
+      ],
+      [
+        { channels: { discord: { token: "synthetic-discord-token", accounts: {} } } },
+        "channels.discord.accounts.default.token",
+      ],
+    ];
+    for (const [source, target] of mappings) {
+      const backup = {};
+      setConfigValueAtPath(backup, source.split("."), "synthetic-retired-credential");
+      cases.push([backup, target]);
+    }
+    const files = cases.map((_, index) => `${fixture.configPath}.bak.${index}`);
+    for (const [index, [backup]] of cases.entries()) {
+      await writeJsonFile(files[index]!, backup);
+    }
+    const report = await audit();
+    for (const [index, [, jsonPath]] of cases.entries()) {
+      expectFinding(report, { code: "PLAINTEXT_FOUND", file: files[index]!, jsonPath });
+    }
   });
 
   it("reports backup archives as not inspected instead of clean", async () => {
@@ -378,27 +379,20 @@ module.exports = { secretTargetRegistryEntries: [] };`,
 
     expect(report.status).toBe("unresolved");
     expect(report.summary.unresolvedRefCount).toBe(3);
-    for (const file of [malformed, oversized, invalidUtf8]) {
-      expectFinding(report, { code: "REF_UNRESOLVED", file, jsonPath: "<root>" });
+    for (const [file, message] of [
+      [malformed, /JSON.*[Rr]epair/],
+      [oversized, /size|large|16777216/i],
+      [invalidUtf8, /UTF-8/],
+    ] as const) {
+      expect(report.findings).toContainEqual(
+        expect.objectContaining({
+          file,
+          code: "REF_UNRESOLVED",
+          jsonPath: "<root>",
+          message: expect.stringMatching(message),
+        }),
+      );
     }
-    expect(report.findings).toContainEqual(
-      expect.objectContaining({
-        file: malformed,
-        message: expect.stringMatching(/JSON.*[Rr]epair/),
-      }),
-    );
-    expect(report.findings).toContainEqual(
-      expect.objectContaining({
-        file: oversized,
-        message: expect.stringMatching(/size|large|16777216/i),
-      }),
-    );
-    expect(report.findings).toContainEqual(
-      expect.objectContaining({
-        file: invalidUtf8,
-        message: expect.stringMatching(/UTF-8/),
-      }),
-    );
     expect(JSON.stringify(report)).not.toContain("synthetic-private-value");
   });
 

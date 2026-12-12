@@ -92,7 +92,7 @@ export function deleteRetiredPath(
 export function visitChannelEntries(
   raw: JsonRecord,
   channelId: string,
-  visitor: (entry: JsonRecord, path: string) => void,
+  visitor: (entry: JsonRecord, path: string, accountId?: string) => void,
 ): void {
   const channels = raw.channels;
   if (!isRecord(channels)) {
@@ -108,7 +108,7 @@ export function visitChannelEntries(
   }
   for (const [accountId, account] of Object.entries(channel.accounts)) {
     if (isRecord(account)) {
-      visitor(account, `channels.${channelId}.accounts.${accountId}`);
+      visitor(account, `channels.${channelId}.accounts.${accountId}`, accountId);
     }
   }
 }

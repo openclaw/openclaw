@@ -135,20 +135,19 @@ function collectConfigSecrets(params: {
   configPath: string;
   collector: AuditCollector;
   env: NodeJS.ProcessEnv;
-  plaintextOnly?: boolean;
-  targets?: readonly DiscoveredConfigSecretTarget[];
+  backupTargets?: readonly DiscoveredConfigSecretTarget[];
 }): void {
-  for (const target of params.targets ??
+  for (const target of params.backupTargets ??
     discoverConfigSecretTargets(params.config, { env: params.env })) {
     const { ref, plaintext } = classifyConfigSecretTarget(params.config, target);
-    if (!params.plaintextOnly && plaintext && typeof target.value === "string") {
+    if (!params.backupTargets && plaintext && typeof target.value === "string") {
       params.collector.configPlaintextAssignments.push({
         file: params.configPath,
         path: target.path,
         value: target.value,
       });
     }
-    if (ref && !params.plaintextOnly) {
+    if (ref && !params.backupTargets) {
       params.collector.refAssignments.push({
         file: params.configPath,
         path: target.path,
@@ -629,11 +628,10 @@ export async function runSecretsAudit(
         });
         collectConfigSecrets({
           config: backup.config,
-          targets: backup.targets,
+          backupTargets: backup.targets,
           configPath: backupPath,
           collector,
           env,
-          plaintextOnly: true,
         });
       } catch (error) {
         collector.findings.push({

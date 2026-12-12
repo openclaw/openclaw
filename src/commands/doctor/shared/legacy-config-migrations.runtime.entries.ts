@@ -14,7 +14,7 @@ import {
 import { copyConfigResolutionFacts } from "../../../config/resolution-facts.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 
-function migrateLegacyAgentEntries(
+function migrateAgentEntries(
   raw: Record<string, unknown>,
   changes: string[],
   context?: LegacyConfigMigrationContext,
@@ -25,14 +25,14 @@ function migrateLegacyAgentEntries(
     !Object.prototype.propertyIsEnumerable.call(agents, "list") ||
     !Array.isArray(agents.list)
   ) {
-    return undefined;
+    return;
   }
   if (Object.hasOwn(agents, "entries")) {
     if (getRecord(agents.entries)) {
       delete agents.list;
       changes.push("Removed agents.list because agents.entries is already set.");
     }
-    return undefined;
+    return;
   }
   const projected = projectLegacyAgentRosterEntries(agents.list);
   changes.push(...projected.diagnostics);
@@ -111,7 +111,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_ENTRIES: LegacyConfigMigrationSpec
   {
     id: "runtime.agents-entries",
     legacyRules: LEGACY_AGENT_ROSTER_RULES,
-    apply: migrateLegacyAgentEntries,
+    apply: migrateAgentEntries,
   },
   {
     id: "runtime.agents-explicit-ownership",

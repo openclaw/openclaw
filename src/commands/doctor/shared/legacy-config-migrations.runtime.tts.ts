@@ -219,22 +219,21 @@ function* visitKnownTtsConfigLocations(
 
 export function* listLegacyTtsConfigMoves(raw: Record<string, unknown>) {
   const legacyTts = getRecord(getRecord(raw.messages)?.tts);
-  const scopes: [Record<string, unknown> | null, string[], string[]][] = [
-    [legacyTts, ["messages", "tts"], ["tts"]],
-    ...[...visitKnownTtsConfigLocations({ tts: raw.tts, plugins: raw.plugins })].map(
-      ([value, path]): [Record<string, unknown> | null, string[], string[]] => [
-        value,
-        path.split("."),
-        path.split("."),
-      ],
-    ),
+  const scopes = [
+    [legacyTts, "messages.tts"] as const,
+    ...visitKnownTtsConfigLocations({ tts: raw.tts, plugins: raw.plugins }),
   ];
-  if (legacyTts) {
-    yield { source: ["messages", "tts"], target: ["tts"] };
-  }
-  for (const [tts, source, target] of scopes) {
+  for (const [tts, path] of scopes) {
+    if (!tts) {
+      continue;
+    }
+    const source = path.split(".");
+    const target = path === "messages.tts" ? ["tts"] : source;
+    if (path === "messages.tts") {
+      yield { source, target };
+    }
     for (const [key, provider, owner] of LEGACY_TTS_PROVIDER_MOVES) {
-      if (getRecord(owner === "providers" ? getRecord(tts?.providers)?.[key] : tts?.[key])) {
+      if (getRecord(owner === "providers" ? getRecord(tts.providers)?.[key] : tts[key])) {
         yield {
           source: [...source, ...(owner === "providers" ? ["providers"] : []), key],
           target: [...target, "providers", provider],
