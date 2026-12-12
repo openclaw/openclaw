@@ -603,7 +603,17 @@ it("keeps an expanded execution's disclosure and live label between child comman
       ),
     );
     const parent = createToolCall("parent", "exec", { code: "await first(); await second();" });
-    const activity = [exec("parent", parentStatus), ...children];
+    const activity: AgentActivityItem[] = [
+      exec("parent", parentStatus),
+      ...children,
+      {
+        itemId: "fast-mode-auto:off",
+        kind: "status",
+        title: "Fast",
+        phase: "update",
+        status: "running",
+      },
+    ];
     activityRoot.render(
       [
         entryGroup(
@@ -617,6 +627,7 @@ it("keeps an expanded execution's disclosure and live label between child comman
   };
   draw("running");
   const disclosure = query("summary");
+  expect(label()).toBe("Running commands");
   draw("running", true);
   expect(query("summary")).toBe(disclosure);
   expect(label()).toBe("Running commands");
@@ -624,3 +635,64 @@ it("keeps an expanded execution's disclosure and live label between child comman
   expect(query("summary")).toBe(disclosure);
   expect(label()).toBe("Ran commands");
 });
+
+it("shows a fast mode change as a note without taking over the activity headline", async () => {
+  const read = prepared("first");
+  const fast: AgentActivityItem = {
+    itemId: "fast-mode-auto:off",
+    kind: "status",
+    title: "Fast",
+    phase: "update",
+    status: "running",
+    summary: "Fast: auto-off(63s>=60s)",
+  };
+  const message = createAssistantMessage(
+    [createToolCall("first", "read", { path: "/repo/first.ts" })],
+    { runId: "active-run", activity: [read, fast] },
+  );
+  await renderActivityFixture([entryGroup("current", message)], {
+    ...liveOptions,
+    isToolMessageExpanded: () => true,
+  });
+  advanceTimersByTime(200);
+  expect(label()).toBe("Reading files");
+  const note = container.querySelector(".chat-status-note");
+  expect(note?.textContent?.trim()).toBe("Fast mode turned off for the rest of this run");
+  expect(container.textContent).not.toContain("auto-off");
+  expect(container.textContent).not.toContain("Running");
+
+  const done = createAssistantMessage(
+    [createToolCall("first", "read", { path: "/repo/first.ts" })],
+    { runId: "active-run", activity: [prepared("first", "completed"), fast] },
+  );
+  await renderActivityFixture([entryGroup("current", done)], liveOptions);
+  advanceTimersByTime(200);
+  expect(label()).toBe("Read first.ts");
+
+  await renderActivityFixture([entryGroup("current", done)], { ...liveOptions, runActive: false });
+  expect(label()).toBe("Read files");
+});
+
+it.each([false, true])(
+  "shows a fast mode change alone as a plain note, not an empty disclosure (bubble mode: %s)",
+  async (bubbleMode) => {
+    const fastOn: AgentActivityItem = {
+      itemId: "fast-mode-auto:on",
+      kind: "status",
+      title: "Fast",
+      phase: "update",
+      status: "running",
+      summary: "💨Fast: auto-on",
+    };
+    const message = createAssistantMessage([], { runId: "active-run", activity: [fastOn] });
+    await renderActivityFixture([entryGroup("reset", message)], {
+      ...liveOptions,
+      runActive: false,
+      bubbleMode,
+    });
+    expect(query("summary")).toBeNull();
+    expect(container.querySelector(".chat-status-note")?.textContent?.trim()).toBe(
+      "Fast mode is back on for the next run",
+    );
+  },
+);
