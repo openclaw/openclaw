@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { appendMemoryHostEvent } from "openclaw/plugin-sdk/memory-host-events";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateKeyedStoreForTests,
@@ -2684,12 +2685,26 @@ describe("short-term promotion", () => {
         execFileSync("mkfifo", [alias], { timeout: 5_000 });
       }
       const snippet = "Keep the Tuesday deployment window.";
-      await writeDailyMemoryNote(workspaceDir, "2026-04-02", [snippet]);
-      const result = await applyAllCandidates(workspaceDir, [
-        promotionCandidateFixture({ path: source, snippet }),
+      await writeDailyMemoryNote(workspaceDir, "2026-04-02", ["# Deployment", "", snippet]);
+      await recordMemoryRecalls(workspaceDir, "deployment window", [
+        memoryRecallResult(source, 1, 1, 0.9, snippet),
       ]);
+      const ranked = await rankAllCandidates(workspaceDir);
+      const { key } = expectDefined(ranked[0], "legacy recall candidate");
+      const result = await applyAllCandidates(workspaceDir, ranked);
       expect(result.applied).toBe(1);
-      expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toContain(snippet);
+      expect(await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).toContain(
+        "source=memory/2026-04-02.md:3-3",
+      );
+      const citation = { key, path: "memory/2026-04-02.md", startLine: 3, endLine: 3 };
+      expect(appendMemoryHostEvent).toHaveBeenLastCalledWith(
+        workspaceDir,
+        expect.objectContaining({
+          type: "memory.promotion.applied",
+          candidates: [expect.objectContaining(citation)],
+        }),
+      );
+      expect((await readRecallStoreEntries(workspaceDir))[key]).toMatchObject(citation);
     });
 
     it("revalidates the matched legacy fallback before committing a promotion", async (workspaceDir) => {

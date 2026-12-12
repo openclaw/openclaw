@@ -180,7 +180,7 @@ async function runShortTermDreamingPromotion(params: {
         const candidates = await rankShortTermPromotionCandidates({
           workspaceDir,
           limit: params.config.limit,
-          isSourceExcluded: sourceFiles.isSourceExcluded,
+          isSourceExcluded: (candidate) => sourceFiles.isSourceExcluded(candidate, "deep"),
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
           minUniqueQueries: params.config.minUniqueQueries,

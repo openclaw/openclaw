@@ -42,18 +42,21 @@ existing output files retain their permissions.
 
 Malformed UTF-8 daily notes are skipped without changing their bytes. Healthy
 notes still reach the remaining phases and durable promotion. Cached recalls from
-malformed sources are excluded from Light, REM, and Deep selection without being
-deleted, including recalled files outside the daily-ingestion window. These
-sources do not consume the nightly promotion limit. For legacy daily-note paths,
-Each phase checks the file that still contains the recalled text; an unused malformed
-copy does not block a healthy match. Other selection rejections
-keep the original rank window and all-or-nothing memory budget. The sweep keeps
+malformed sources are not deleted, even outside the daily-ingestion window. Each
+phase looks for the recalled text outside managed dreaming blocks. For legacy
+paths, a healthy match in either location can be used, and durable promotion
+cites the matched file and lines. When a malformed source has no healthy match,
+Light and REM skip the recall. Deep skips it before counting its nightly promotion
+limit unless another source could not be checked because of a filesystem error.
+Other selection rejections keep the original rank window and all-or-nothing
+memory budget. The sweep keeps
 affected paths and UTF-8 repair guidance in each workspace's phase and Deep reports and
 failed events. Its error reply contains only a summary and directs readers to
 the affected workspace's `DREAMS.md` or `memory/dreaming/` reports. If today's
 inline report destination is malformed, that phase writes a separate report
-under `memory/dreaming/` instead. Preserve the original and convert a copy to UTF-8; the corrected note is retried on the next sweep. This
-does not allow rewriting malformed `MEMORY.md` or `DREAMS.md`.
+under `memory/dreaming/` instead. Preserve the original and convert a copy to UTF-8;
+the corrected note is retried on the next sweep. This does not allow rewriting
+malformed `MEMORY.md` or `DREAMS.md`.
 
 The built-in SQLite store reads only the selected workspace's state for lookups
 and cleanup. Corrupt JSON in another workspace does not block these operations;

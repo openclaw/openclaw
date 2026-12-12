@@ -76,7 +76,7 @@ export function createDreamingSourceFiles(
       sourceReader.clear();
       preparedCandidates.clear();
     },
-    async isSourceExcluded(candidate) {
+    async isSourceExcluded(candidate, phase) {
       const prepared = preparedCandidates.get(candidate.key);
       if (prepared && promotionSourceCandidateMatches(prepared.candidate, candidate)) {
         return prepared.invalidUtf8;
@@ -99,7 +99,7 @@ export function createDreamingSourceFiles(
         if (code !== "EACCES" && code !== "EPERM" && code !== "EISDIR" && code !== "ENOTDIR") {
           throw error;
         }
-        return false;
+        return phase !== "deep" && invalidUtf8;
       }
       return invalidUtf8;
     },

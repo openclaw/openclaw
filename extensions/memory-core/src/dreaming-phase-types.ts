@@ -39,7 +39,10 @@ export type DreamingSourceFiles = {
   recordInvalidUtf8: (sourcePath: string, error: string) => void;
   preparedCandidates: Map<string, PreparedPromotionCandidate>;
   clearPreparedSources: () => void;
-  isSourceExcluded: (candidate: PromotionSourceCandidate) => Promise<boolean>;
+  isSourceExcluded: (
+    candidate: PromotionSourceCandidate,
+    phase: "light" | "rem" | "deep",
+  ) => Promise<boolean>;
 };
 export type DreamingSweepParams = {
   agentId?: string;

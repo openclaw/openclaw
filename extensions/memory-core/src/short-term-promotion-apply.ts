@@ -367,7 +367,11 @@ export async function applyShortTermPromotions(
     } else if (isContaminatedDreamingSnippet(rehydrated.range.snippet)) {
       reject(candidate.key, "contamination", "contamination filter after rehydration");
     } else {
-      rehydratedSelected.push({ ...candidate, ...rehydrated.range });
+      rehydratedSelected.push({
+        ...candidate,
+        path: rehydrated.sourceRelativePath,
+        ...rehydrated.range,
+      });
       plannedSources.set(candidate.key, rehydrated);
     }
   }
@@ -636,6 +640,7 @@ export async function applyShortTermPromotions(
         if (!entry) {
           continue;
         }
+        entry.path = candidate.path;
         entry.startLine = candidate.startLine;
         entry.endLine = candidate.endLine;
         entry.snippet = candidate.snippet;
