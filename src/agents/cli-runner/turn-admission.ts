@@ -28,6 +28,7 @@ import {
 } from "../embedded-agent-runner/delivery-evidence.js";
 import { isSignalTimeoutReason } from "../failover-error.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
+import { isInteractiveReplyRun } from "../run-trigger.js";
 import {
   withGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
@@ -150,7 +151,11 @@ export async function runWithCliTurn(
             (meta.terminalReply
               ? meta.terminalReply.disposition === "visible"
               : hasVisibleAgentPayload(result)));
-        recordResolvedSessionTurn(params.runId, outcome, replied ? meta.durationMs : undefined);
+        recordResolvedSessionTurn(
+          params.runId,
+          outcome,
+          replied && isInteractiveReplyRun(params) ? meta.durationMs : undefined,
+        );
         return result;
       } catch (error) {
         recordResolvedSessionTurn(

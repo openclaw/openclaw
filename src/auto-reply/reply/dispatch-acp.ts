@@ -20,7 +20,10 @@ import {
   getAdmittedRunDelegatedAuthority,
   type AdmittedRunContext,
 } from "../../agents/admitted-run-context.js";
-import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agents/agent-run-terminal-outcome.js";
+import {
+  buildAgentRunTerminalOutcomeFromLifecycleEvent,
+  classifyAgentRunTerminalOutcome,
+} from "../../agents/agent-run-terminal-outcome.js";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -40,6 +43,7 @@ import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureUuid } from "../../infra/secure-random.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
+import { recordResolvedSessionTurn } from "../../logging/session-turn-health.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
@@ -319,6 +323,11 @@ export async function tryDispatchAcpReplyCore(
     return { queuedFinal: finalQueued, counts };
   };
   const requestId = resolveAcpRequestId(params.ctx);
+  const actor = classifySessionStateActor({
+    inputProvenance: params.ctx.InputProvenance,
+    sessionEffects: params.ctx.InboundEventKind === "room_event" ? "internal" : "visible",
+  }).actorType;
+  const startedAt = Date.now();
   const existingRunId = normalizeOptionalString(params.runId);
   const auditOnly = existingRunId === undefined;
   let completionSource: ReplyDispatchRun["completionSource"] | undefined;
@@ -361,7 +370,7 @@ export async function tryDispatchAcpReplyCore(
     completionSource = notifyDispatchStart();
     auditRuntime.emitAcpLifecycleStart({
       ...auditContext,
-      startedAt: Date.now(),
+      startedAt,
       completionSource,
     });
   };
@@ -384,6 +393,18 @@ export async function tryDispatchAcpReplyCore(
           error,
         })
       : auditRuntime.emitAcpLifecycleEnd({ ...lifecycle, endFields: resolveAuditEndFields() });
+    if (terminalOutcome) {
+      const classification = classifyAgentRunTerminalOutcome(terminalOutcome);
+      const outcome =
+        classification === "success"
+          ? "completed"
+          : classification === "cancellation" || terminalOutcome.reason === "blocked"
+            ? "interrupted"
+            : "error";
+      const replied =
+        actor === "human" && !params.ctx.InternalTurnSource && delivery.hasDeliveredAnswer();
+      recordResolvedSessionTurn(auditRunId, outcome, replied ? Date.now() - startedAt : undefined);
+    }
   };
   // Hoisted so the failure path can persist the same user turn the success path
   // records: a bound ACP session must not silently diverge from the channel.
@@ -627,10 +648,7 @@ export async function tryDispatchAcpReplyCore(
       cfg: params.cfg,
       sessionKey: canonicalSessionKey,
       agentId: acpAgentId,
-      provenance: classifySessionStateActor({
-        inputProvenance: params.ctx.InputProvenance,
-        sessionEffects: params.ctx.InboundEventKind === "room_event" ? "internal" : "visible",
-      }).actorType,
+      provenance: actor,
       text: resolveAcpTurnText({
         promptText: turnPromptText,
         sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
@@ -712,9 +730,8 @@ export async function tryDispatchAcpReplyCore(
 
     await persistTranscript(delivery.getAccumulatedTranscriptText());
 
-    const result = finishAttempt(queuedFinal);
     emitAuditTerminal();
-    return result;
+    return finishAttempt(queuedFinal);
   } catch (err) {
     params.turnAdoption?.assertCurrent();
     const acpError = toAcpRuntimeError({

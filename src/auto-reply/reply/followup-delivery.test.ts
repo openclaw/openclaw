@@ -2,6 +2,12 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
+import {
+  readSessionTurnHealth,
+  recordResolvedSessionTurn,
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
 import type * as ProviderRuntime from "../../plugins/provider-runtime.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
@@ -11,6 +17,7 @@ import { captureSessionTarget } from "../../sessions/session-controller.target.j
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
+import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import {
   createAccounting,
@@ -1008,6 +1015,42 @@ describe("deliverFollowupDecision", () => {
       deliveryState.enqueue.mockReset();
     }
   });
+
+  it.each(["suppressed", "mixed", "failed-run", "fallback-veto"] as const)(
+    "settles the drained followup's sample from channel receipts: %s",
+    async (kind) => {
+      using cleanup = new DisposableStack();
+      startSessionTurnHealth();
+      cleanup.defer(stopSessionTurnHealth);
+      const runId = "drained-followup";
+      recordResolvedSessionTurn(runId, kind === "failed-run" ? "error" : "completed", 245);
+      deliveryState.routeReply.mockReset().mockResolvedValue({
+        ok: true,
+        delivered: false,
+        suppressed: true,
+        reason: "channel_transform",
+      });
+      if (kind === "mixed") {
+        deliveryState.routeReply.mockResolvedValueOnce({ ok: true, delivered: true });
+      }
+      if (kind === "fallback-veto") {
+        deliveryState.routeReply.mockResolvedValue({ ok: false, delivered: false });
+      }
+      await deliverDecision({
+        defaults: createDefaults(async () => {
+          setBlockReplyDelivery(Promise.resolve({ outcome: "channel-transform" }));
+        }),
+        runId,
+        decision: { kind: "deliver", payloads: [{ text: "first" }, { text: "second" }] },
+      });
+      expect(deliveryState.routeReply).toHaveBeenCalledTimes(2);
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: kind === "failed-run" ? 1 : 0,
+        replyLatency:
+          kind === "mixed" ? { p95Ms: 245, sampleCount: 1 } : { p95Ms: null, sampleCount: 0 },
+      });
+    },
+  );
 
   it("keeps block-status delivery out of the assistant transcript", async () => {
     deliveryState.routeReply.mockReset();

@@ -362,6 +362,7 @@ export function createFollowupRunner(
         runId: execution.execution.runId,
         runFollowup,
         onObservedReplyDelivery,
+        visibleReplySent,
       });
       // Source recovery has its own queued callback; this execution still closes once.
       terminalPayloads = delivery.kind === "source-retry" ? [] : delivery.payloads;

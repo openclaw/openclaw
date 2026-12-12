@@ -19,6 +19,7 @@ import {
 } from "../../agents/reply-completion.js";
 import { buildAgentRuntimeDeliveryPlan } from "../../agents/runtime-plan/build.js";
 import { logVerbose } from "../../globals.js";
+import { recordResolvedSessionTurn } from "../../logging/session-turn-health.js";
 import { defaultRuntime } from "../../runtime.js";
 import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
@@ -426,6 +427,7 @@ export async function deliverFollowupDecision(params: {
   runId: string;
   runFollowup: (run: FollowupRun) => Promise<void>;
   kind?: ReplyDispatchKind;
+  visibleReplySent?: boolean;
   onObservedReplyDelivery?: () => Promise<void> | void;
 }) {
   const { decision, turn, defaults, onObservedReplyDelivery } = params;
@@ -554,11 +556,16 @@ export async function deliverFollowupDecision(params: {
   const crossChannelFailures: ReplyPayload[] = [];
   const queuedPayloads: ReplyPayload[] = [];
   let pending = false;
-  const dispatchPayload = async (payload: ReplyPayload) => {
+  let terminalAnswers = 0;
+  let transformedAnswers = 0;
+  const dispatchPayload = async (payload: ReplyPayload, terminalAnswer = false) => {
     if (deliverQueuedBatch) {
       queuedPayloads.push(payload);
     } else if (fallbackDispatcher) {
       const delivery = await deliverBlockReply(() => fallbackDispatcher(payload));
+      if (terminalAnswer && delivery.outcome === "channel-transform" && !delivery.pending) {
+        transformedAnswers++;
+      }
       pending ||= delivery.pending === true || delivery.outcome === "recovery-owned";
       if (
         delivery.outcome === "delivered" &&
@@ -595,6 +602,11 @@ export async function deliverFollowupDecision(params: {
   let originReply = resolveFollowupImplicitReply(turn.queued, finalSourceId);
   const adoptQueuedProgressDraft = defaults.opts?.adoptQueuedFollowupProgressDraft;
   for (let payload of payloads) {
+    const terminalAnswer =
+      kind === "final" && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload);
+    if (terminalAnswer) {
+      terminalAnswers++;
+    }
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
       originatingChannel,
@@ -646,7 +658,7 @@ export async function deliverFollowupDecision(params: {
       payload = await prepareSpeech(payload, route);
     }
     if (route !== "origin") {
-      await dispatchPayload(payload);
+      await dispatchPayload(payload, terminalAnswer);
     } else if (isRoutableChannel(originatingChannel) && originatingTo) {
       const metadata = getReplyPayloadMetadata(payload);
       const answerReply =
@@ -680,6 +692,14 @@ export async function deliverFollowupDecision(params: {
         replyKind: kind,
         runId,
       });
+      if (
+        terminalAnswer &&
+        result.suppressed &&
+        !result.delivered &&
+        result.reason === "channel_transform"
+      ) {
+        transformedAnswers++;
+      }
       const unsettled = result.queueCustody === "held" || result.ambiguous;
       if (answerReply?.mode === "first" && (result.delivered || unsettled)) {
         originReply = undefined;
@@ -697,7 +717,7 @@ export async function deliverFollowupDecision(params: {
           `followup queue: route-reply failed: ${routeError}`,
         );
         if (sameChannelOrigin && dispatcherAvailable) {
-          await dispatchPayload(payload);
+          await dispatchPayload(payload, terminalAnswer);
         } else if (dispatcherAvailable) {
           crossChannelFailures.push(payload);
         }
@@ -716,6 +736,13 @@ export async function deliverFollowupDecision(params: {
         deliveredCrossChannelOrigin ||= crossChannelOrigin;
       }
     }
+  }
+  if (
+    !params.visibleReplySent &&
+    transformedAnswers > 0 &&
+    transformedAnswers === terminalAnswers
+  ) {
+    recordResolvedSessionTurn(runId, "interrupted");
   }
   // A delivered supplement cannot settle missing terminal content, while a
   // delivered terminal reply does settle failures of later supplements.

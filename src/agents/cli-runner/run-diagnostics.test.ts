@@ -146,6 +146,7 @@ describe("Claude CLI run diagnostics", () => {
       runId: string,
       execute: Parameters<typeof runWithCliTurn>[1],
       abortSignal?: AbortSignal,
+      source?: Partial<Parameters<typeof runWithCliTurn>[0]>,
     ) =>
       runWithCliTurn(
         {
@@ -157,6 +158,9 @@ describe("Claude CLI run diagnostics", () => {
           provider,
           runId,
           abortSignal,
+          trigger: "user",
+          messageChannel: "webchat",
+          ...source,
         },
         execute,
       );
@@ -168,6 +172,23 @@ describe("Claude CLI run diagnostics", () => {
         outcome: "completed",
         durationMs,
       });
+    it("keeps background summaries out of chat latency without hiding failures", async () => {
+      const background = { trigger: "cron", jobId: "weekly", messageChannel: "telegram" } as const;
+      await run("weekly", async () => success("weekly report", 180_000), undefined, background);
+      processed("weekly", 180_001);
+      await run(
+        "failure",
+        async () => ({ meta: { durationMs: 5, stopReason: "timeout" } }),
+        undefined,
+        background,
+      );
+      await run("chat", async () => success("reply", 35));
+      await waitForDiagnosticEventsDrained();
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: 1,
+        replyLatency: { p95Ms: 35, sampleCount: 1 },
+      });
+    });
     it("keeps a visible reply separate from a yield and a user cancellation", async () => {
       await run("visible", async () => success("done", 42));
       expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 42, sampleCount: 1 });

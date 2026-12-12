@@ -40,6 +40,7 @@ import {
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../reply-completion.js";
+import { isInteractiveReplyRun } from "../../run-trigger.js";
 import { hasPendingSessionToolHandoff } from "../../tools/session-tool-handoff.js";
 import { log } from "../logger.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
@@ -681,7 +682,7 @@ async function completeEmbeddedRun(
   recordResolvedSessionTurn(
     input.runParams.runId,
     failed ? "error" : interrupted ? "interrupted" : "completed",
-    !pending && replied ? durationMs : undefined,
+    !pending && replied && isInteractiveReplyRun(input.runParams) ? durationMs : undefined,
   );
   return {
     action: "complete",

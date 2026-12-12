@@ -9,6 +9,12 @@ import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
+  readSessionTurnHealth,
+  recordResolvedSessionTurn,
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
+import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
@@ -183,6 +189,29 @@ beforeEach(() => {
 });
 
 describe("createFollowupRunner", () => {
+  it("retains a source-delivered reply sample when the queued final is vetoed", async () => {
+    using cleanup = new DisposableStack();
+    startSessionTurnHealth();
+    cleanup.defer(stopSessionTurnHealth);
+    recordResolvedSessionTurn(turn.runId, "completed", 75);
+    state.completedSourceDelivery = true;
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "telegram";
+    turn.queued.originatingTo = "telegram:1234";
+    state.resolveDecision.mockResolvedValueOnce({ kind: "deliver", payloads: [{ text: "final" }] });
+    state.route.mockResolvedValueOnce({
+      ok: true,
+      delivered: false,
+      suppressed: true,
+      reason: "channel_transform",
+    });
+    const { deliverFollowupDecision } =
+      await vi.importActual<typeof import("./followup-delivery.js")>("./followup-delivery.js");
+    state.deliver.mockImplementationOnce(deliverFollowupDecision);
+    await createRunner()(turn.queued);
+    expect(state.route).toHaveBeenCalledOnce();
+    expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 75, sampleCount: 1 });
+  });
+
   it.each([
     { kind: "pending", failed: false, visible: false },
     { kind: "pending", failed: true, visible: false },

@@ -135,7 +135,7 @@ it.each([
       pendingQueue: { depth: 0, maxWaitMs: 0 },
     },
     values: ["0", "0", "—", "0"],
-    tones: ["ok", "ok", "ok", "ok"],
+    tones: ["ok", "ok", "empty", "ok"],
   },
   {
     kind: "aggregate only",

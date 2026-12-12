@@ -32,6 +32,12 @@ import {
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
+import {
+  readSessionTurnHealth,
+  recordResolvedSessionTurn,
+  startSessionTurnHealth,
+  stopSessionTurnHealth,
+} from "../../logging/session-turn-health.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
@@ -383,6 +389,51 @@ function mockCaptionedTts(text: string) {
 }
 
 describe("tryDispatchAcpReplyCore", () => {
+  it.each(["answer", "silent", "transform", "timeout", "cancelled", "wake"] as const)(
+    "settles ACP health from terminal outcome and answer delivery: %s",
+    async (kind) => {
+      startSessionTurnHealth();
+      onTestFinished(stopSessionTurnHealth);
+      const runId = "acp-health-" + kind;
+      const actual = await vi.importActual<typeof import("../../agents/command/acp-lifecycle.js")>(
+        "../../agents/command/acp-lifecycle.js",
+      );
+      auditMocks.emitAcpLifecycleEnd.mockImplementationOnce(actual.emitAcpLifecycleEnd);
+      if (kind === "silent" || kind === "transform") {
+        recordResolvedSessionTurn(runId, "completed", 90_000);
+      }
+      if (kind === "timeout" || kind === "cancelled") {
+        managerMocks.runTurn.mockImplementationOnce(async ({ onEvent }) => {
+          await onEvent({
+            type: "done",
+            ...(kind === "timeout" ? { stopReason: "timeout" } : { status: "cancelled" }),
+          });
+        });
+      } else {
+        mockVisibleTextTurn(kind === "silent" ? "NO_REPLY" : "actual answer");
+      }
+      const dispatcher = createReplyDispatcher({
+        transformReplyPayload: (payload) => (kind === "transform" ? null : payload),
+        deliver: async () => {},
+      });
+      await runDispatch({
+        bodyForAgent: "respond",
+        runId,
+        dispatcher,
+        ctxOverrides: kind === "wake" ? { InternalTurnSource: "heartbeat" } : undefined,
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: kind === "timeout" ? 1 : 0,
+        replyLatency:
+          kind === "answer"
+            ? { p95Ms: expect.any(Number), sampleCount: 1 }
+            : { p95Ms: null, sampleCount: 0 },
+      });
+    },
+  );
+
   it("records an accepted channel input in the canonical participant store", async () => {
     await expectAcpSessionParticipantInput(sessionKey, async () => {
       await runDispatch({ bodyForAgent: "hello", ctxOverrides: { SenderId: "participant" } });

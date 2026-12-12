@@ -78,11 +78,11 @@ export function SessionHealthSection(props: {
           <Card
             label={t("debug.overlay.replyLatency")}
             value={formatDurationHuman(props.health?.replyLatency.p95Ms, "—")}
-            tone={tone(
-              props.health ? (props.health.replyLatency.p95Ms ?? 0) : undefined,
-              30_000,
-              120_000,
-            )}
+            tone={
+              props.health?.replyLatency.sampleCount === 0
+                ? "empty"
+                : tone(props.health?.replyLatency.p95Ms ?? undefined, 30_000, 120_000)
+            }
             note={
               props.health
                 ? t("debug.overlay.latencySamples", {

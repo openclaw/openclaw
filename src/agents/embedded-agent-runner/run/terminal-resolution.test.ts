@@ -692,7 +692,7 @@ describe("terminal resolution", () => {
   );
 
   it.each(["missing", "pending", "delivered"] as const)(
-    "counts an intentional NO_REPLY only with confirmed source delivery: %s",
+    "counts an interactive intentional NO_REPLY only with confirmed source delivery: %s",
     async (sourceReplyDeliveryState) => {
       using cleanup = new DisposableStack();
       startSessionTurnHealth();
@@ -709,7 +709,7 @@ describe("terminal resolution", () => {
           runId: "silent-run",
           allowEmptyAssistantReplyAsSilent: false,
           trigger: "user",
-          inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+          inputProvenance: { kind: "external_user" },
         },
       });
 
@@ -726,6 +726,27 @@ describe("terminal resolution", () => {
       expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
     },
   );
+
+  it("samples an interactive WebChat reply but not internal or delegated summaries", async () => {
+    using cleanup = new DisposableStack();
+    startSessionTurnHealth();
+    cleanup.defer(stopSessionTurnHealth);
+    for (const [runId, source] of [
+      ["internal", { inputProvenance: { kind: "internal_system" }, messageChannel: "webchat" }],
+      ["delegated", { lane: "subagent", messageChannel: "telegram" }],
+      ["interactive", { inputProvenance: { kind: "external_user" }, messageChannel: "webchat" }],
+    ] as const) {
+      const result = await resolveTerminal({
+        ...replaySafeTextInput("visible answer"),
+        runParams: { runId, trigger: "user", ...source },
+      });
+      expectComplete(result);
+      expect(result.result.meta.terminalReply?.disposition).toBe("visible");
+      expect(readSessionTurnHealth().replyLatency.sampleCount).toBe(
+        runId === "interactive" ? 1 : 0,
+      );
+    }
+  });
 
   it.each(["child handoff", "yield"] as const)(
     "keeps an empty visible parent pending without sampling latency on %s",
