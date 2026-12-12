@@ -303,6 +303,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
       mediaMaxMb: options.mediaMaxMb,
+      authDir: options.authDir,
     });
     if (!enriched) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
