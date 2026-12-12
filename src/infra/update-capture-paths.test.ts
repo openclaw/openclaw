@@ -36,6 +36,31 @@ it.each(["oversized", "dangling symlink"])("rejects %s markers", (kind) => {
   expect(fs.readFileSync(source, "utf8")).toBe("synthetic retained bytes");
 });
 
+it.each(["capture path", "marker path"])("preserves EACCES from %s inspection", (kind) => {
+  const deniedPath = kind === "capture path" ? source : marker;
+  const denied = Object.assign(
+    new Error(`EACCES: permission denied, lstat '${deniedPath}'`),
+    { code: "EACCES", path: deniedPath },
+  );
+  const lstat = fs.lstatSync.bind(fs);
+  vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+    if (String(args[0]) === deniedPath) {
+      throw denied;
+    }
+    return lstat(...args);
+  });
+
+  let caught: unknown;
+  try {
+    assertNotUpdateCapturePath(source, stateDir);
+  } catch (error) {
+    caught = error;
+  }
+
+  expect(caught).toBe(denied);
+  expect(caught).toMatchObject({ code: "EACCES", path: deniedPath });
+});
+
 it.skipIf(process.platform === "win32")("refuses a FIFO marker without opening it", () => {
   execFileSync("mkfifo", [marker]);
   const open = vi.spyOn(fs, "openSync");
