@@ -13,6 +13,7 @@ import {
 } from "../../infra/update-channels.js";
 import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.js";
 import { devUpdateTargetFromGitTarget } from "../../infra/update-dev-target.js";
+import type { UpdateInstallKind } from "../../infra/update-install-kind.js";
 import { resolveStartupInstallStatus } from "../../infra/update-install-status.js";
 import type { StartupInstallStatus } from "../../infra/update-install-status.types.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
@@ -207,6 +208,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   wakeUpdateRunWatcher(run.runId);
   void runUpdateInBackground(run.runId, {
     root,
+    admittedInstallKind: installed.status.installKind,
     channel,
     sha,
     tag,
@@ -223,6 +225,7 @@ async function runUpdateInBackground(
   runId: string,
   options: {
     root: string;
+    admittedInstallKind: UpdateInstallKind;
     channel: UpdateChannel;
     sha?: string;
     tag?: string;
@@ -237,6 +240,7 @@ async function runUpdateInBackground(
   const outcome = await prepareUpdate({
     runId,
     runningRoot: options.root,
+    admittedInstallKind: options.admittedInstallKind,
     runningVersion: VERSION,
     channel: options.channel,
     sha: options.sha,

@@ -805,7 +805,7 @@ async function followRun(
 }
 
 async function updateWithoutGateway(
-  opts: ReleaseUpdateOptions,
+  opts: ReleaseUpdateOptions & { admittedInstallKind: UpdateInstallKind },
   deadline: ReleaseUpdateDeadline,
   beforePreparation: () => Promise<RestartConnection | null>,
   expectedChannel?: UpdateChannelExpectation,
@@ -859,6 +859,7 @@ async function updateWithoutGateway(
     outcome = await prepareUpdate({
       runId,
       runningRoot: opts.runningRoot,
+      admittedInstallKind: context?.installKind ?? opts.admittedInstallKind,
       firstDevSwitch: opts.firstDevSwitch,
       runningVersion: VERSION,
       channel,

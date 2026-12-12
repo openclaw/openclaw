@@ -53,7 +53,10 @@ import { redactSensitiveText } from "../../logging/redact.js";
 import { defaultRuntime } from "../../runtime.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withArtifactPreservingStateSnapshot } from "../../state/openclaw-state-inspection-snapshot.js";
-import { readUpdateChannelContext } from "../../update/channel-context.js";
+import {
+  readUpdateChannelContext,
+  reconcileUpdateChannelIdentity,
+} from "../../update/channel-context.js";
 import { canWriteUpdatePackage } from "../../update/package-write-access.js";
 import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { formatCliCommand } from "../command-format.js";
@@ -209,7 +212,11 @@ async function inspectUpdateStatus(
   const channelContext = root
     ? await inspect(
         "serving installation",
-        () => readUpdateChannelContext({ root, timeoutMs: remainingMs() }),
+        () =>
+          readUpdateChannelContext({
+            root,
+            timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
+          }),
         undefined,
       )
     : undefined;
@@ -225,7 +232,7 @@ async function inspectUpdateStatus(
       : null;
 
   let updateInspectionError: string | undefined;
-  const update: UpdateCheckResult = channelContext
+  let update: UpdateCheckResult = channelContext
     ? await inspect<UpdateCheckResult>(
         "installation",
         () =>
@@ -236,13 +243,18 @@ async function inspectUpdateStatus(
             fetchGit: true,
             useDetachedDevUpstream: configChannel === "dev",
             includeRegistry: true,
-            resolveRegistryChannel: ({ installKind, git }) =>
-              resolveStatusRegistryUpdateChannel({
+            resolveRegistryChannel: (identity) => {
+              const reconciled = reconcileUpdateChannelIdentity(channelContext, identity);
+              if (reconciled.error) {
+                updateInspectionError = reconciled.error;
+                return null;
+              }
+              return resolveStatusRegistryUpdateChannel({
                 configChannel,
                 currentVersion,
-                installKind,
-                git,
-              }),
+                ...reconciled.identity,
+              });
+            },
           }),
         {
           root: channelContext.root,
@@ -254,9 +266,16 @@ async function inspectUpdateStatus(
         },
       )
     : { root, installKind: "unknown" as const, packageManager: "unknown" as const };
-  if (channelContext?.installKind === "git" && (update.installKind !== "git" || !update.git)) {
-    updateInspectionError ??=
-      "The serving Git identity could not be inspected. Retry update status.";
+  if (channelContext) {
+    const reconciled = reconcileUpdateChannelIdentity(channelContext, update);
+    if (reconciled.error) {
+      updateInspectionError ??= reconciled.error;
+      update = {
+        root: channelContext.root,
+        installKind: channelContext.installKind,
+        packageManager: "unknown",
+      };
+    }
   }
   if (updateInspectionError) {
     update.error = { status: "failed", message: updateInspectionError };

@@ -33,14 +33,25 @@ import { resolvePrefix } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
 
-async function resolveUpdateGitCommonDir(root: string) {
-  if ((await resolveUpdateInstallKind(root)) !== "git") {
+async function resolveUpdateGitCommonDir(
+  root: string,
+  remainingMs?: () => number,
+  signal?: AbortSignal,
+) {
+  if (
+    (await resolveUpdateInstallKind(
+      root,
+      remainingMs ? { timeoutMs: Math.min(10_000, remainingMs()), signal } : undefined,
+    )) !== "git"
+  ) {
+    remainingMs?.();
     return undefined;
   }
   const git = await runCommandWithTimeout(
     ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
+    { timeoutMs: Math.min(10_000, remainingMs?.() ?? 10_000), ...(signal ? { signal } : {}) },
   ).catch(ignoreMissingPath);
+  remainingMs?.();
   return git?.code === 0 ? git.stdout.trim() : undefined;
 }
 
@@ -69,10 +80,14 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
 export async function resolveUpdateInstallationIdentity(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
+  remainingMs?: () => number,
+  signal?: AbortSignal,
 ): Promise<CheckoutIdentity> {
-  const dir = await resolveUpdateGitCommonDir(root);
+  const dir = await resolveUpdateGitCommonDir(root, remainingMs, signal);
   if (dir) {
-    return { gitCommonDir: await fs.realpath(dir) };
+    const gitCommonDir = await fs.realpath(dir);
+    remainingMs?.();
+    return { gitCommonDir };
   }
   const canonicalRoot = await fs.realpath(root);
   const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
@@ -87,6 +102,7 @@ export async function resolveUpdateInstallationIdentity(
   const managed =
     (release.length === 2 && release[0] !== ".." && release[1] === "openclaw") ||
     launcher === path.join(prefix, "openclaw-launcher.mjs");
+  remainingMs?.();
   return { packageRoot: managed ? path.join(prefix, "openclaw") : canonicalRoot };
 }
 
@@ -95,8 +111,15 @@ export async function updateInstallationMismatch(
   checkout: CheckoutIdentity,
   installedRoot: string,
   env: NodeJS.ProcessEnv = process.env,
+  remainingMs?: () => number,
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const installed = await resolveUpdateInstallationIdentity(installedRoot, env);
+  const installed = await resolveUpdateInstallationIdentity(
+    installedRoot,
+    env,
+    remainingMs,
+    signal,
+  );
   const matches =
     "gitCommonDir" in checkout && "gitCommonDir" in installed
       ? checkout.gitCommonDir === installed.gitCommonDir
@@ -203,6 +226,8 @@ async function inspectInstallationOwner(
   root: string,
   env: NodeJS.ProcessEnv,
   includeForeground = false,
+  remainingMs?: () => number,
+  signal?: AbortSignal,
 ) {
   const prefix = resolvePrefix(env);
   const target = await fs
@@ -213,15 +238,21 @@ async function inspectInstallationOwner(
       }
       return undefined;
     });
+  remainingMs?.();
   const installedRoots: string[] = [];
   let owner: Awaited<ReturnType<typeof readActiveGatewayLockIdentity>>;
   if (target) {
     installedRoots.push(target);
   } else {
     const command = await resolveGatewayService()
-      .readCommand(env, { requireEffective: true })
+      .readCommand(env, {
+        requireEffective: true,
+        ...(remainingMs ? { timeoutMs: remainingMs() } : {}),
+      })
       .catch(ignoreNonCleanupCommandError);
+    remainingMs?.();
     const layout = await summarizeGatewayServiceLayout(command).catch(ignoreNonCleanupCommandError);
+    remainingMs?.();
     // A unit serving another state directory does not own this update's installation slot.
     const serviceEnv = mergeGatewayServiceEnv(env, command);
     if (
@@ -235,13 +266,22 @@ async function inspectInstallationOwner(
     owner = await readActiveGatewayLockIdentity({
       env,
       requireInspection: true,
-      timeoutMs: 10_000,
+      timeoutMs: Math.min(10_000, remainingMs?.() ?? 10_000),
+      ...(signal ? { signal } : {}),
     });
+    remainingMs?.();
     if (owner) {
       const argv =
         owner.pid === process.pid
           ? process.argv
-          : readGatewayLockProcessCmdline(owner.pid, process.platform, 10_000, undefined, env);
+          : readGatewayLockProcessCmdline(
+              owner.pid,
+              process.platform,
+              Math.min(10_000, remainingMs?.() ?? 10_000),
+              undefined,
+              env,
+            );
+      remainingMs?.();
       const entry = classifyOpenClawArgv(argv ?? [], {
         requirePackageIdentity: true,
         pid: owner.pid,
@@ -253,17 +293,25 @@ async function inspectInstallationOwner(
       }
     }
   }
+  remainingMs?.();
   const servingRoot = installedRoots.at(-1);
   if (!servingRoot) {
     return undefined;
   }
-  const checkout = await resolveUpdateInstallationIdentity(root, env);
+  const checkout = await resolveUpdateInstallationIdentity(root, env, remainingMs, signal);
   for (const installedRoot of installedRoots) {
-    const mismatch = await updateInstallationMismatch(checkout, installedRoot, env);
+    const mismatch = await updateInstallationMismatch(
+      checkout,
+      installedRoot,
+      env,
+      remainingMs,
+      signal,
+    );
     if (mismatch) {
       throw new Error(mismatch);
     }
   }
+  remainingMs?.();
   return { root: servingRoot, owner };
 }
 
@@ -279,24 +327,41 @@ export function gitPinDowngradeRisk(
 export async function readGitUpdateInstallation(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
+  remainingMs?: () => number,
+  signal?: AbortSignal,
 ) {
-  const installation = await inspectInstallationOwner(root, env, true);
+  const installation = await inspectInstallationOwner(root, env, true, remainingMs, signal);
   if (!installation) {
     return undefined;
   }
   const { owner } = installation;
   if (!owner) {
-    return { root: installation.root, version: await readServingBuildVersion(installation.root) };
+    const version = await readServingBuildVersion(installation.root);
+    remainingMs?.();
+    return { root: installation.root, version };
   }
   if (owner.pid === process.pid) {
     return { root: installation.root, version: VERSION, isCurrentProcess: true as const };
   }
-  const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
+  const { confirmGatewayReachable, GATEWAY_RESTART_PROBE_TIMEOUT_MS } =
+    await import("../cli/daemon-cli/restart-health-probe.js");
   const hello = owner.port
-    ? await confirmGatewayReachable({ port: owner.port, env, allowHttpVerification: false }).catch(
-        ignoreNonCleanupCommandError,
-      )
+    ? await confirmGatewayReachable({
+        port: owner.port,
+        env,
+        allowHttpVerification: false,
+        ...(remainingMs
+          ? {
+              timeoutMs: Math.min(GATEWAY_RESTART_PROBE_TIMEOUT_MS, remainingMs()),
+              assertCurrent: () => {
+                remainingMs();
+              },
+            }
+          : {}),
+        ...(signal ? { signal } : {}),
+      }).catch(ignoreNonCleanupCommandError)
     : undefined;
+  remainingMs?.();
   return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 

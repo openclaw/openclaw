@@ -261,6 +261,7 @@ process.exit(result.status ?? 1);
           await prepareUpdate({
             runId: run.runId,
             runningRoot: checkout,
+            admittedInstallKind: "git",
             runningVersion,
             channel: "dev",
             node,
@@ -345,6 +346,7 @@ process.exit(result.status ?? 1);
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot: checkout,
+          admittedInstallKind: "git",
           runningVersion: VERSION,
           channel: "dev",
           node,
@@ -543,6 +545,7 @@ describe("package release conversion", () => {
       const outcome = await prepareUpdate({
         runId: run.runId,
         runningRoot: target.checkout,
+        admittedInstallKind: "git",
         runningVersion: "2026.11.6",
         channel: "dev",
         node,
@@ -565,6 +568,7 @@ describe("package release conversion", () => {
           await prepareUpdate({
             runId: retry.runId,
             runningRoot: target.checkout,
+            admittedInstallKind: "git",
             runningVersion: "2026.11.6",
             channel: "dev",
             node,
@@ -582,6 +586,7 @@ describe("package release conversion", () => {
           await prepareUpdate({
             runId: after.runId,
             runningRoot: target.checkout,
+            admittedInstallKind: "git",
             runningVersion: "2026.11.6",
             channel: "dev",
             node,
@@ -647,6 +652,7 @@ describe("package release conversion", () => {
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot,
+          admittedInstallKind: kind,
           runningVersion: "2026.11.21",
           channel: kind === "git" ? "dev" : "stable",
           node: kind === "git" ? node : requireNodeTool("node"),
@@ -694,6 +700,7 @@ describe("package release conversion", () => {
           await prepareUpdate({
             runId: run.runId,
             runningRoot,
+            admittedInstallKind: "package",
             runningVersion: "2026.11.6",
             channel: "stable",
             node: requireNodeTool("node"),
@@ -924,6 +931,7 @@ if (process.argv[2] !== 'install') {
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot,
+          admittedInstallKind: gitChannel ? "git" : "package",
           runningVersion,
           channel: "stable",
           requestedChannel: gitChannel,

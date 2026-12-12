@@ -360,6 +360,7 @@ async function runGatewayUpdateCheckOwned(
             return "failed";
           }
           return runCampaignUpdate({
+            admittedInstallKind: status.installKind,
             channel,
             mode: admittedTarget.kind === "git" ? "git" : status.packageManager,
             version:

@@ -522,11 +522,16 @@ it.each([
     expect(prepared).toEqual([
       expect.objectContaining({
         runningRoot: root,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: expected,
       }),
     ]);
-    expect(installationIdentity.readGitUpdateInstallation).toHaveBeenCalledWith(root, undefined);
+    expect(installationIdentity.readGitUpdateInstallation).toHaveBeenCalledWith(
+      root,
+      undefined,
+      expect.any(Function),
+    );
     expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ before: { version } }));
   },
 );

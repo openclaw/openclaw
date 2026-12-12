@@ -248,6 +248,31 @@ describe("update-cli", () => {
     expect(JSON.stringify(output)).not.toContain("identityKnown");
   });
 
+  it.each(["package", "unknown", "host", "immutable", "missing Git"] as const)(
+    "does not offer Keep after a captured Git context becomes %s",
+    async (kind) => {
+      vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
+        installKind: "git",
+        root: "/fixture/serving",
+        currentVersion: "2026.12.1",
+        installation: undefined,
+      });
+      vi.mocked(cli.resolveUpdateInstallIdentity).mockResolvedValue({
+        installKind: kind === "missing Git" ? "git" : kind,
+      });
+      setTty(true);
+      mocks.select.mockResolvedValue(CANCEL_SYMBOL);
+      await cli.updateWizardCommand();
+      const options = mocks.select.mock.lastCall?.[0].options;
+      expect(options).toBeDefined();
+      expect(options?.some(({ value }) => value === "keep")).toBe(false);
+      expect(runtime.log).toHaveBeenCalledWith(
+        expect.stringContaining("Choose a channel explicitly"),
+      );
+      expect(runUpdate).not.toHaveBeenCalled();
+    },
+  );
+
   it("uses the serving channel context for the wizard and update status", async () => {
     const context = vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
       installKind: "git",

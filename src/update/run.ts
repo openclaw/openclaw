@@ -29,6 +29,7 @@ import {
 } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
+import type { UpdateInstallKind } from "../infra/update-install-kind.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
@@ -167,6 +168,8 @@ export type UpdateRunOutcome =
 export async function prepareUpdate(params: {
   runId: string;
   runningRoot: string;
+  /** The source classification captured by the caller before admission. */
+  admittedInstallKind: UpdateInstallKind;
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
@@ -273,9 +276,10 @@ export async function prepareUpdate(params: {
           return await noTarget(error);
         }
       }
+      // A later best-effort install probe cannot discard an admitted Git serving owner.
       if (
         !params.firstDevSwitch &&
-        (target?.kind === "git" || (await detectUpdateInstall(admittedRoot)).kind === "git")
+        (target?.kind === "git" || params.admittedInstallKind === "git")
       ) {
         owner = await readGitUpdateInstallation(admittedRoot, env);
       }

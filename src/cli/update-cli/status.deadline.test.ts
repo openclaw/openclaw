@@ -3,12 +3,14 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 const mocks = {
   check: vi.fn(),
   sourceConfig: vi.fn<() => OpenClawConfig>(() => ({ gateway: { mode: "remote" } })),
-  context: vi.fn(async () => ({
-    root: "/fixture/openclaw",
-    installKind: "package",
-    currentVersion: "2026.9.1",
-    installation: undefined,
-  })),
+  context: vi.fn<typeof import("../../update/channel-context.js").readUpdateChannelContext>(
+    async () => ({
+      root: "/fixture/openclaw",
+      installKind: "package",
+      currentVersion: "2026.9.1",
+      installation: undefined,
+    }),
+  ),
   run: vi.fn(),
   list: vi.fn(async () => []),
   migrations: vi.fn(async () => []),
@@ -256,3 +258,57 @@ it.each([
     expect(mocks.writeJson.mock.lastCall?.[0].update.registry).toBeUndefined();
   },
 );
+
+it.each(["package", "unknown", "missing Git"] as const)(
+  "refuses a registry query before projecting changed %s identity",
+  async (kind) => {
+    mocks.context.mockResolvedValue({
+      root: "/fixture/serving",
+      installKind: "git",
+      currentVersion: "2026.12.1",
+      installation: undefined,
+    });
+    const queryRegistry = vi.fn();
+    mocks.check.mockImplementationOnce(async ({ resolveRegistryChannel }) => {
+      const installKind = kind === "missing Git" ? "git" : kind;
+      const channel = resolveRegistryChannel({ installKind });
+      if (channel !== null) queryRegistry(channel);
+      return {
+        root: "/fixture/serving",
+        installKind,
+        packageManager: "npm",
+        ...(channel === null ? {} : { registry: { latestVersion: "2027.1.1" } }),
+      };
+    });
+    mocks.run.mockResolvedValue({ lastRun });
+    await updateStatusCommand({ json: true });
+    expect(queryRegistry).not.toHaveBeenCalled();
+    expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({
+      currentVersion: "2026.12.1",
+      update: { root: "/fixture/serving", installKind: "git", error: { status: "failed" } },
+      channel: { value: null },
+      availability: { available: false },
+    });
+    expect(mocks.writeJson.mock.lastCall?.[0].update).not.toHaveProperty("registry");
+    expect(mocks.writeJson.mock.lastCall?.[0].update).not.toHaveProperty("git");
+  },
+);
+
+it("caps serving discovery by the requested check timeout while history has its own allowance", async () => {
+  mocks.context.mockImplementationOnce(async ({ timeoutMs }) => {
+    expect(timeoutMs).toBe(1000);
+    await delayed(undefined, timeoutMs);
+    throw new Error("Update installation inspection timed out.");
+  });
+  mocks.run.mockImplementationOnce(() => delayed({ lastRun }, 2000));
+  vi.useFakeTimers();
+  const pending = updateStatusCommand({ json: true, timeout: "1" });
+  await vi.advanceTimersByTimeAsync(2001);
+  await pending;
+  expect(mocks.check).not.toHaveBeenCalled();
+  expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({ lastRun, channel: { value: null } });
+  expect(mocks.writeJson.mock.lastCall?.[0].inspectionErrors).toContainEqual({
+    section: "serving installation",
+    message: "Update installation inspection timed out.",
+  });
+});

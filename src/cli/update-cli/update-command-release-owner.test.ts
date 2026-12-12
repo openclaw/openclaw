@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { git } from "../../agents/worktrees/git-fixture.test-support.js";
-import type * as ServiceModule from "../../daemon/service.js";
+import * as ServiceModule from "../../daemon/service.js";
 import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
 import type * as RetainedRuntimeModule from "../../infra/update-retained-runtime.js";
@@ -464,3 +464,51 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
     process.argv = argv;
   }
 });
+
+it("passes the remaining check budget to service inspection and rejects expired failure", async () => {
+  const service = ServiceModule.resolveGatewayService();
+  let expired = false;
+  const remainingMs = () => {
+    if (expired) throw new Error("Update installation inspection timed out.");
+    return 1000;
+  };
+  const readCommand = vi.fn(async () => {
+    expired = true;
+    throw new Error("service unavailable");
+  });
+  vi.spyOn(ServiceModule, "resolveGatewayService").mockReturnValue({ ...service, readCommand });
+  await expect(readGitUpdateInstallation(facts.root, process.env, remainingMs)).rejects.toThrow(
+    "inspection timed out",
+  );
+  expect(readCommand).toHaveBeenCalledWith(process.env, {
+    requireEffective: true,
+    timeoutMs: 1000,
+  });
+});
+
+it.each([1000, 30_000])(
+  "does not replace an expired live probe with an unknown-version success (%s)",
+  async (budget) => {
+    await git(facts.root, "init", "--quiet");
+    facts.gateway = false;
+    facts.liveRoot = facts.root;
+    let expired = false;
+    const remainingMs = () => {
+      if (expired) throw new Error("Update installation inspection timed out.");
+      return budget;
+    };
+    const probe = vi.spyOn(gatewayProbe, "confirmGatewayReachable").mockImplementation(async () => {
+      expired = true;
+      throw new Error("probe unavailable");
+    });
+    await expect(readGitUpdateInstallation(facts.root, process.env, remainingMs)).rejects.toThrow(
+      "inspection timed out",
+    );
+    expect(probe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timeoutMs: Math.min(budget, gatewayProbe.GATEWAY_RESTART_PROBE_TIMEOUT_MS),
+        assertCurrent: expect.any(Function),
+      }),
+    );
+  },
+);

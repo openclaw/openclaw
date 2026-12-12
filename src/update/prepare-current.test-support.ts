@@ -139,6 +139,7 @@ export function registerAlreadyCurrentUpdateTests() {
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot: checkout,
+          admittedInstallKind: "git",
           runningVersion: "2026.11.21",
           channel: "dev",
           sha,

@@ -59,6 +59,7 @@ it("refuses before staging when npm is on PATH but not beside the selected Node"
     const outcome = await prepareUpdate({
       runId: run.runId,
       runningRoot,
+      admittedInstallKind: "package",
       runningVersion: VERSION,
       channel: "stable",
       tag: path.join(root, "target.tgz"),
@@ -109,6 +110,7 @@ it("removes a published package when staging its service fails", async () => {
     const outcome = await prepareUpdate({
       runId: run.runId,
       runningRoot,
+      admittedInstallKind: "package",
       runningVersion: "2026.11.20",
       channel: "stable",
       node,
@@ -144,6 +146,7 @@ it("keeps a published release when the pending trial write reports a post-public
       await prepareUpdate({
         runId: run.runId,
         runningRoot: checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
@@ -229,6 +232,7 @@ it.each(["refused", "remaining", "exhausted"])(
       const outcome = await prepareUpdate({
         runId: run.runId,
         runningRoot: target.checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
@@ -284,6 +288,7 @@ it.each(["normal", "bare"])(
         await prepareUpdate({
           runId: run.runId,
           runningRoot: root,
+          admittedInstallKind: "unknown",
           runningVersion: VERSION,
           channel: "dev",
         }),
@@ -322,6 +327,7 @@ it("does not publish a trial when preparation outcome bookkeeping throws", async
       await prepareUpdate({
         runId: run.runId,
         runningRoot: checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
@@ -378,6 +384,7 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
   const preparing = prepareUpdate({
     runId: first.runId,
     runningRoot: checkout,
+    admittedInstallKind: "git",
     runningVersion: VERSION,
     channel: "dev",
     node,
@@ -401,6 +408,7 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
       await prepareUpdate({
         runId: second.runId,
         runningRoot: checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
@@ -438,6 +446,7 @@ it.each(["trial", "restoring"] as const)(
         await prepareUpdate({
           runId: preparingRun.runId,
           runningRoot: root,
+          admittedInstallKind: "unknown",
           runningVersion: VERSION,
           channel: "dev",
         }),
@@ -499,6 +508,7 @@ it("settles the serving trial before retiring foreign unfinished runs", async ()
             return prepareUpdate({
               runId: run.runId,
               runningRoot: checkout,
+              admittedInstallKind: "git",
               runningVersion: VERSION,
               channel: "dev",
               node,
@@ -583,6 +593,7 @@ it.each([
       await prepareUpdate({
         runId: run.runId,
         runningRoot: checkout,
+        admittedInstallKind: "git",
         runningVersion: VERSION,
         channel: "dev",
         node,
@@ -660,6 +671,7 @@ it.each([
         prepareUpdate({
           runId: run.runId,
           runningRoot,
+          admittedInstallKind: "package",
           runningVersion: VERSION,
           channel: "stable",
           node,

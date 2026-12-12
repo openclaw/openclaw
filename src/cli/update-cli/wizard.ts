@@ -8,7 +8,10 @@ import {
 } from "../../infra/update-channels.js";
 import { resolveUpdateInstallIdentity } from "../../infra/update-check.js";
 import { defaultRuntime } from "../../runtime.js";
-import { readUpdateChannelContext } from "../../update/channel-context.js";
+import {
+  readUpdateChannelContext,
+  reconcileUpdateChannelIdentity,
+} from "../../update/channel-context.js";
 import { pathExists } from "../../utils.js";
 import { reportHostOwnedUpdate } from "./host-owned.js";
 import {
@@ -42,10 +45,11 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
     readUpdateConfigFileSnapshot({ observe: false }),
   ]);
 
-  const updateStatus = await resolveUpdateInstallIdentity({
+  const freshIdentity = await resolveUpdateInstallIdentity({
     root: context.root,
     timeoutMs: timeoutMs ?? 3500,
   });
+  const { identity: updateStatus } = reconcileUpdateChannelIdentity(context, freshIdentity);
   if (updateStatus.installKind === "host") {
     reportHostOwnedUpdate(updateStatus.installOwner ?? null, {});
   }

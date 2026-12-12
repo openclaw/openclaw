@@ -424,7 +424,11 @@ it("retains package identity across release roots and forwards consent", async (
   expect(payload).toMatchObject({ ok: true });
   await vi.waitFor(() =>
     expect(prepareUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ runningRoot: install.root, acceptCapabilities: true }),
+      expect.objectContaining({
+        runningRoot: install.root,
+        admittedInstallKind: install.kind,
+        acceptCapabilities: true,
+      }),
     ),
   );
 });

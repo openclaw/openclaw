@@ -417,6 +417,7 @@ it.each([false, true])(
     const outcome = await prepareUpdate({
       runId,
       runningRoot: fixture.serving,
+      admittedInstallKind: "git",
       runningVersion: servingVersion,
       channel: "dev",
       sha: fixture.servingSha,
@@ -456,6 +457,7 @@ it.each(["current", "failed", "failed-after-edit"] as const)(
     const outcome = await prepareUpdate({
       runId,
       runningRoot: fixture.serving,
+      admittedInstallKind: "git",
       runningVersion: servingVersion,
       channel: "dev",
       requestedChannel: "dev",
@@ -623,6 +625,7 @@ it.each(["rename", "directory-sync"] as const)(
     const outcome = await prepareUpdate({
       runId,
       runningRoot: fixture.serving,
+      admittedInstallKind: "git",
       runningVersion: servingVersion,
       channel: "dev",
       sha: fixture.targetSha,
@@ -669,6 +672,7 @@ it.each([true, false])(
     const outcome = await prepareUpdate({
       runId,
       runningRoot: fixture.serving,
+      admittedInstallKind: "git",
       runningVersion: servingVersion,
       channel: "dev",
       sha: fixture.servingSha,
@@ -699,6 +703,7 @@ it("uses the admitted Git tag's serving owner when a later kind probe is inconcl
   const outcome = await prepareUpdate({
     runId,
     runningRoot: fixture.updater,
+    admittedInstallKind: "git",
     runningVersion: "2026.11.1",
     channel: "dev",
     gitPin: { tag, json: true },
@@ -710,6 +715,40 @@ it("uses the admitted Git tag's serving owner when a later kind probe is inconcl
   expect(allocate).not.toHaveBeenCalled();
   expect(await readTrial()).toBeNull();
 });
+
+it.each(["stable", "beta"] as const)(
+  "retains admitted Git owner before an implicit %s target despite weaker discovery",
+  async (channel) => {
+    const fixture = await selectedRelease();
+    const version = channel === "stable" ? servingVersion : `${servingVersion}-beta.1`;
+    await fixture.git("tag", `v${version}`, fixture.servingSha);
+    await fixture.git("push", "origin", "--tags");
+    let observed = false;
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockImplementation(async () => {
+      observed = true;
+      return { root: fixture.serving, version: targetVersion };
+    });
+    const actualDetect = installationIdentity.detectUpdateInstall;
+    vi.spyOn(installationIdentity, "detectUpdateInstall").mockImplementation(async (...args) => {
+      if (!observed) return { kind: "package" };
+      return actualDetect(...args);
+    });
+    const allocate = vi.spyOn(updateStore, "allocateStaging");
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.updater,
+      admittedInstallKind: "git",
+      runningVersion: "2026.11.1",
+      channel,
+      node,
+    });
+    expect(observed).toBe(true);
+    expect(outcome).toMatchObject({ status: "failed", reason: "downgrade-confirmation-required" });
+    expect((await getUpdateRunAsync(runId))?.before.version).toBe(targetVersion);
+    expect(allocate).not.toHaveBeenCalled();
+  },
+);
 
 it.each([null, "2026.12.1"])(
   "uses the locked serving version %s independently of loaded and artifact versions",
@@ -730,6 +769,7 @@ it.each([null, "2026.12.1"])(
     const outcome = await prepareUpdate({
       runId,
       runningRoot: fixture.updater,
+      admittedInstallKind: "git",
       runningVersion: "2099.1.1",
       channel: "stable",
       node,
@@ -757,6 +797,7 @@ it("prepares a stable correction newer than the serving legacy beta", async () =
     await prepareUpdate({
       runId,
       runningRoot: fixture.updater,
+      admittedInstallKind: "git",
       runningVersion: "2026.11.20-2",
       channel: "beta",
       node,
@@ -804,6 +845,7 @@ it.each([false, true, "older"] as const)(
       const outcome = await prepareUpdate({
         runId,
         runningRoot: fixture.updater,
+        admittedInstallKind: "git",
         runningVersion: targetVersion,
         channel,
         node,
@@ -844,6 +886,7 @@ it.each([false, true, "older"] as const)(
         await prepareUpdate({
           runId,
           runningRoot: fixture.updater,
+          admittedInstallKind: "git",
           runningVersion: targetVersion,
           channel: "stable",
           node,
@@ -942,6 +985,7 @@ it.each([
     const outcome = await prepareUpdate({
       runId,
       runningRoot: serving,
+      admittedInstallKind: "package",
       runningVersion: servingVersion,
       channel: "dev",
       firstDevSwitch: { reapplyLocalOverrides: true },
@@ -1091,6 +1135,7 @@ it.each(["unbuildable", "older-schema"] as const)(
     const outcome = await prepareUpdate({
       runId,
       runningRoot: serving,
+      admittedInstallKind: "package",
       runningVersion: servingVersion,
       channel: "dev",
       firstDevSwitch: {},
@@ -1135,6 +1180,7 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
       await prepareUpdate({
         runId,
         runningRoot: serving,
+        admittedInstallKind: "package",
         runningVersion: servingVersion,
         channel: "dev",
         firstDevSwitch: {},
@@ -1183,6 +1229,7 @@ describe("preparing the selected Git release", () => {
         await prepareUpdate({
           runId: run.runId,
           runningRoot: fixture.updater,
+          admittedInstallKind: "git",
           runningVersion: targetVersion,
           channel: "dev",
           sha: fixture.targetSha,
@@ -1306,6 +1353,7 @@ describe("preparing the selected Git release", () => {
       const run = await createUpdateRunAsync({ trigger: "cli" });
       const update = {
         runningRoot: checkout,
+        admittedInstallKind: "git" as const,
         runningVersion: targetVersion,
         channel: "dev" as const,
         node,
@@ -1491,6 +1539,7 @@ describe("preparing the selected Git release", () => {
       const result = await prepareUpdate({
         runId: run.runId,
         runningRoot: fixture[invoker],
+        admittedInstallKind: "git",
         runningVersion: invoker === "serving" ? servingVersion : targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
@@ -1567,6 +1616,7 @@ describe("preparing the selected Git release", () => {
         const result = await prepareUpdate({
           runId,
           runningRoot: updater,
+          admittedInstallKind: "git",
           runningVersion: targetVersion,
           channel: "dev",
           sha: targetSha,
@@ -1611,6 +1661,7 @@ describe("preparing the selected Git release", () => {
       await prepareUpdate({
         runId: run.runId,
         runningRoot: fixture.updater,
+        admittedInstallKind: "git",
         runningVersion: targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
@@ -1673,6 +1724,7 @@ describe("preparing the selected Git release", () => {
     const result = await prepareUpdate({
       runId: run.runId,
       runningRoot: fixture.updater,
+      admittedInstallKind: "git",
       runningVersion: targetVersion,
       channel: "dev",
       sha: fixture.targetSha,
@@ -1717,6 +1769,7 @@ describe("preparing the selected Git release", () => {
       await prepareUpdate({
         runId: run.runId,
         runningRoot: fixture.updater,
+        admittedInstallKind: "git",
         runningVersion: targetVersion,
         channel: "dev",
         sha: fixture.targetSha,
