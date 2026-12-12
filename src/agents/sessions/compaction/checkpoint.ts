@@ -16,6 +16,7 @@ import {
   compactionUserRole,
   computeFileLists,
   extractCompactionMessageText,
+  formatFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/utils.js";
 import {
   iterateSessionContextEntries,
@@ -47,6 +48,7 @@ export const CHECKPOINT_SECTIONS = [
 export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for this session now.";
 
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
+const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 // Names the tools without assuming they are top-level: a deferred tool catalog serves them too.
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
@@ -158,9 +160,11 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
     }
   }
   if (recentStart >= 0) {
+    const contentStart = recentStart + RECENT_MESSAGES_HEADING.length + 2;
+    const filesStart = summary.indexOf(`\n${FILE_OPERATIONS_HEADING}\n`, contentStart);
     let recent: CheckpointMessage | undefined;
     for (const line of summary
-      .slice(recentStart + RECENT_MESSAGES_HEADING.length + 2)
+      .slice(contentStart, filesStart < 0 ? undefined : filesStart)
       .split("\n")) {
       const start = RECENT_START.exec(line);
       if (start) {
@@ -379,6 +383,7 @@ function renderCheckpointSummary(params: {
   /** Citable messages from the previous checkpoint and new region, oldest first. */
   index: readonly CheckpointMessage[];
   historyTools: boolean;
+  fileOperations: string;
   /** Room for the whole rendered summary in the compacted request, when budgeted. */
   summaryTokenBudget?: number;
 }): string {
@@ -388,7 +393,8 @@ function renderCheckpointSummary(params: {
       ? QUOTES_MAX_TOKENS
       : params.summaryTokenBudget -
         estimateTokens(params.checkpoint) -
-        renderOverheadTokens(historyTools);
+        renderOverheadTokens(historyTools) -
+        estimateTokens(params.fileOperations);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
   let omitted = 0;
   const quoted = new Set<number>();
@@ -439,7 +445,7 @@ function renderCheckpointSummary(params: {
   if (historyTools) {
     sections.push(RECOVERY_FOOTER);
   }
-  return sections.join("\n\n");
+  return sections.join("\n\n") + params.fileOperations;
 }
 
 const EARLIER_OMITTED = "[Earlier messages omitted.]";
@@ -670,6 +676,16 @@ export async function runCheckpointCompaction(params: {
   const refs = new Set([...messages.keys(), ...previousCited]);
   const historyTools =
     params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
+  const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
+  const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
+  const fileSection = formattedFiles ? `\n\n${FILE_OPERATIONS_HEADING}${formattedFiles}` : "";
+  const overheadTokens = renderOverheadTokens(historyTools);
+  // Keep most of a constrained request for the actual checkpoint. Full lists remain in details.
+  const fileOperations =
+    preparation.summaryTokenBudget === undefined ||
+    estimateTokens(fileSection) <= (preparation.summaryTokenBudget - overheadTokens) / 4
+      ? fileSection
+      : "";
   // A smaller prepared room lowers the requested budget so a valid reply always fits.
   const budgetTokens =
     preparation.summaryTokenBudget === undefined
@@ -677,7 +693,7 @@ export async function runCheckpointCompaction(params: {
       : Math.min(
           CHECKPOINT_BUDGET_TOKENS,
           Math.floor(
-            (preparation.summaryTokenBudget - renderOverheadTokens(historyTools)) /
+            (preparation.summaryTokenBudget - overheadTokens - estimateTokens(fileOperations)) /
               CHECKPOINT_TOLERANCE,
           ),
         );
@@ -690,13 +706,13 @@ export async function runCheckpointCompaction(params: {
     budgetTokens,
   });
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
-    const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
     return {
       summary: renderCheckpointSummary({
         checkpoint,
         messages,
         index,
         historyTools,
+        fileOperations,
         summaryTokenBudget: preparation.summaryTokenBudget,
       }),
       firstKeptEntryId: preparation.firstKeptEntryId,
