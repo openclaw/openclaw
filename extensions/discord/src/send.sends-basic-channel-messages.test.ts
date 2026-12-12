@@ -619,6 +619,48 @@ it("reports a media-only upload rejected with HTTP 413", async () => {
   expect(fallback).not.toHaveProperty("files");
 });
 
+it("preserves reply text and reply link when attachment download returns HTTP 404", async () => {
+  const { send, postMock } = sendHarness(["fallback-404"]);
+  const notFound = Object.assign(new Error("Failed to fetch media: HTTP 404"), {
+    code: "http_error",
+    status: 404,
+  });
+  vi.mocked(loadWebMedia).mockRejectedValueOnce(notFound);
+  const onDeliveryResult = vi.fn();
+
+  const res = await send("Here is the queued answer", {
+    mediaUrl: "https://example.test/missing.pdf",
+    reply: { messageId: "orig-456", scope: "first" },
+    onDeliveryResult,
+    embeds: [{ title: "Attachment preview" }],
+  });
+
+  expect(res.messageId).toBe("fallback-404");
+  expect(postMock).toHaveBeenCalledTimes(1);
+  const body = requestBody(postMock, 0);
+  expectAbsent(body, "files", "components", "embeds");
+  expect(body.content).toBe(
+    "Here is the queued answer\n\n[Attachment skipped: failed to download the attachment (HTTP 404).]",
+  );
+  expect(body.message_reference).toEqual({
+    message_id: "orig-456",
+    fail_if_not_exists: false,
+  });
+  expect(onDeliveryResult.mock.calls.map(([part]) => part?.messageId)).toEqual(["fallback-404"]);
+});
+
+it("rethrows attachment HTTP 404 when there is no reply text to preserve", async () => {
+  const { send, postMock } = sendHarness();
+  const notFound = Object.assign(new Error("Failed to fetch media: HTTP 404"), {
+    code: "http_error",
+    status: 404,
+  });
+  vi.mocked(loadWebMedia).mockRejectedValueOnce(notFound);
+
+  await expect(send("", { mediaUrl: "https://example.test/missing.pdf" })).rejects.toBe(notFound);
+  expect(postMock).not.toHaveBeenCalled();
+});
+
 it("reports blocked DMs from a native Discord REST error", async () => {
   const isMessage = (request: { path?: string }) => request.path?.endsWith("/messages") === true;
   const loopback = await loopbackRest({

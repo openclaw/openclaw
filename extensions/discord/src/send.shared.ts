@@ -44,6 +44,9 @@ const DISCORD_UPLOAD_TOO_LARGE = 40005;
 const DISCORD_UPLOAD_TOO_LARGE_STATUS = 413;
 const DISCORD_UPLOAD_TOO_LARGE_NOTICE =
   "Attachment skipped: Discord rejected the file as too large.";
+const DISCORD_MEDIA_NOT_FOUND_STATUS = 404;
+const DISCORD_MEDIA_NOT_FOUND_NOTICE =
+  "Attachment skipped: failed to download the attachment (HTTP 404).";
 
 function resolveRequiredDiscordSendPermissions(channelType: number | undefined, hasMedia: boolean) {
   const permissions = isDiscordThreadChannelType(channelType)
@@ -125,10 +128,16 @@ function isDiscordUploadTooLargeError(err: unknown) {
   );
 }
 
-function buildDiscordUploadTooLargeFallbackText(text: string) {
-  return text.trim()
-    ? `${text}\n\n[${DISCORD_UPLOAD_TOO_LARGE_NOTICE}]`
-    : DISCORD_UPLOAD_TOO_LARGE_NOTICE;
+function isDiscordMediaNotFoundError(err: unknown) {
+  return (
+    err instanceof Error &&
+    (err as { code?: unknown }).code === "http_error" &&
+    (err as { status?: unknown }).status === DISCORD_MEDIA_NOT_FOUND_STATUS
+  );
+}
+
+function buildDiscordMediaFallbackText(text: string, notice: string) {
+  return text.trim() ? `${text}\n\n[${notice}]` : notice;
 }
 
 async function buildDiscordSendError(
@@ -352,12 +361,26 @@ type DiscordMediaSendParams = DiscordTextSendParams &
   };
 
 async function sendDiscordMedia(params: DiscordMediaSendParams) {
-  const media = await loadOutboundMediaFromUrl(params.mediaUrl, {
-    maxBytes: params.maxBytes,
-    mediaAccess: params.mediaAccess,
-    mediaLocalRoots: params.mediaLocalRoots,
-    mediaReadFile: params.mediaReadFile,
-  });
+  let media;
+  try {
+    media = await loadOutboundMediaFromUrl(params.mediaUrl, {
+      maxBytes: params.maxBytes,
+      mediaAccess: params.mediaAccess,
+      mediaLocalRoots: params.mediaLocalRoots,
+      mediaReadFile: params.mediaReadFile,
+    });
+  } catch (error) {
+    if (!isDiscordMediaNotFoundError(error) || !params.text.trim()) {
+      throw error;
+    }
+    // Nothing has been sent to Discord yet; preserve the reply text and native reply link.
+    return sendDiscordChunks({
+      ...params,
+      text: buildDiscordMediaFallbackText(params.text, DISCORD_MEDIA_NOT_FOUND_NOTICE),
+      components: undefined,
+      embeds: undefined,
+    });
+  }
   const resolvedFileName =
     params.filename?.trim() ||
     media.fileName ||
@@ -372,7 +395,7 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
       // The multipart request is all-or-nothing. Attachment-coupled presentation must not accompany text fallback.
       return sendDiscordChunks({
         ...params,
-        text: buildDiscordUploadTooLargeFallbackText(params.text),
+        text: buildDiscordMediaFallbackText(params.text, DISCORD_UPLOAD_TOO_LARGE_NOTICE),
         components: undefined,
         embeds: undefined,
       });
