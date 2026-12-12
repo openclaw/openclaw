@@ -1,0 +1,38 @@
+{
+  "checked_at": "2026-12-12T05:28:33.730165+00:00",
+  "pinned_revision": "c948af53728f1d9e9e4f2e015bd7e9b3472a88dd",
+  "issue": {
+    "url": "https://github.com/openclaw/openclaw/issues/134612",
+    "state": "open",
+    "updated_at": "2026-12-12T05:19:30Z",
+    "assignees": [
+      {
+        "login": "daniel-lxs",
+        "type": "User",
+        "url": "https://github.com/daniel-lxs"
+      }
+    ],
+    "comments": 2,
+    "labels": [
+      "clawsweeper:no-new-fix-pr",
+      "clawsweeper:needs-security-review",
+      "clawsweeper:source-repro",
+      "impact:security",
+      "P0",
+      "issue-rating: \ud83e\udd9e diamond lobster",
+      "impact:ux-friction"
+    ]
+  },
+  "owning_pr": {
+    "url": "https://github.com/openclaw/openclaw/pull/217533",
+    "title": "fix(exec): stop parsing sqlite3 targets in gateway exec",
+    "state": "closed",
+    "merged": true,
+    "merged_at": "2026-12-10T08:53:45Z",
+    "merged_by": "obviyus",
+    "merge_commit_sha": "0b05080f208e12e519136b906b913a1246f7b51d",
+    "head_sha": "1b2f0e1712c374618cf043e6ceec1d6016653ffc",
+    "base_sha": "448a1260063d6faae7ed7a1999e910cc88987799"
+  },
+  "execution": "Stopped before tests or fixture creation when live human assignment was confirmed; no database opened or written."
+}

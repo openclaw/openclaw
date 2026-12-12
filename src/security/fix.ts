@@ -294,7 +294,7 @@ export async function fixSecurityFootguns(opts?: {
   }
 
   return {
-    ok: errors.length === 0,
+    ok: errors.length === 0 && !actions.some((action) => action.error),
     stateDir,
     configPath,
     configWritten,
