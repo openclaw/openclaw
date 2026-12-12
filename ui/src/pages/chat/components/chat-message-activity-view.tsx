@@ -177,7 +177,10 @@ function prepareActivityGroup(
     }
   }
   const continuingExecutions = new Set<string>();
-  if (activeGroup && !visibleActivity.some((item) => item.status === "running")) {
+  if (
+    activeGroup &&
+    !visibleActivity.some((item) => item.kind !== "status" && item.status === "running")
+  ) {
     for (const group of cardGroups) {
       if (
         !group.executionCards?.some(

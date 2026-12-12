@@ -603,7 +603,17 @@ it("keeps an expanded execution's disclosure and live label between child comman
       ),
     );
     const parent = createToolCall("parent", "exec", { code: "await first(); await second();" });
-    const activity = [exec("parent", parentStatus), ...children];
+    const activity: AgentActivityItem[] = [
+      exec("parent", parentStatus),
+      ...children,
+      {
+        itemId: "fast-mode-auto:off",
+        kind: "status",
+        title: "Fast",
+        phase: "update",
+        status: "running",
+      },
+    ];
     activityRoot.render(
       [
         entryGroup(
@@ -617,6 +627,7 @@ it("keeps an expanded execution's disclosure and live label between child comman
   };
   draw("running");
   const disclosure = query("summary");
+  expect(label()).toBe("Running commands");
   draw("running", true);
   expect(query("summary")).toBe(disclosure);
   expect(label()).toBe("Running commands");
