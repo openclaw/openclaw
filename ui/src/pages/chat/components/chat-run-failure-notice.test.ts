@@ -472,6 +472,56 @@ it("stays inline when a structured notice has a title and only undisplayed detai
   expect(query("button, " + disclosureTarget)).toBeNull();
 });
 
+it.each([
+  { cause: undefined, action: { onRetryRun: vi.fn() } },
+  {
+    cause: { provider: "acme", failoverReason: "auth" },
+    action: { runFailureModelsLink: () => ({ href: "/settings/model-providers", open: vi.fn() }) },
+  },
+  {
+    cause: { provider: "acme", code: "free_tier_client_restricted" },
+    action: { onChooseRunFailureModel: vi.fn() },
+  },
+  {
+    cause: { provider: "acme", code: "harness_update_required" },
+    action: { onStartNewSession: vi.fn() },
+  },
+  { cause: { provider: "acme", failoverReason: "rate_limit" }, action: {} },
+])("keeps a retired card hidden with unavailable actions ($cause)", ({ cause, action }) => {
+  const base = failure("A failure receipt without stored presentation");
+  const item = { ...base, runError: { ...base.runError, cause } };
+  drawNotice(item, { failureActionsRunId: "run-a", ...action });
+  expect(query(".chat-run-failure--card")).not.toBeNull();
+  const retirement = { isFailureRetired: (runId: string) => runId === "run-a" };
+  for (const state of [
+    { failureActionsRunId: "run-a", ...action },
+    { runActive: true },
+    { failureActionsRunId: "run-a" },
+    { failureActionsRunId: "run-a", ...action },
+  ]) {
+    drawNotice(item, { ...retirement, ...state });
+    expect(query(".chat-run-failure-row, [role=status]")).toBeNull();
+  }
+  drawNotice(
+    { ...item, runError: { ...item.runError, runId: "run-b" } },
+    { ...retirement, failureActionsRunId: "run-b", ...action },
+  );
+  expect(query(".chat-run-failure--card")).not.toBeNull();
+});
+
+it("keeps explicitly text-only notices and non-retryable streaks in history", () => {
+  const item = failure("The reply stopped.");
+  const recovery = { isFailureRetired: () => true };
+  drawNotice({ ...item, repeatCount: 3 }, recovery);
+  expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
+  drawNotice(
+    { ...item, runError: { ...item.runError, presentation: { title: item.runError.summary } } },
+    recovery,
+  );
+  expect(part("title")?.textContent).toBe("The reply stopped.");
+  expect(query(".chat-run-failure--card, button")).toBeNull();
+});
+
 it("renders structured descriptions and only runnable, native actions", () => {
   const message = {
     role: "custom",

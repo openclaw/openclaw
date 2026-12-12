@@ -608,6 +608,22 @@ suite.define(() => {
           await rejected.getByRole("button", { name: "Discard", exact: true }).click();
           await rejected.waitFor({ state: "hidden" });
           await assertDismissed();
+          await gateway.setOnline(false);
+          await page.waitForFunction(
+            () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
+          );
+          await paragraph(page, partial).waitFor();
+          await page.screenshot({
+            path: suite.artifactDir + "/discarded-while-offline.png",
+            animations: "disabled",
+          });
+          expect(await failureRow.count()).toBe(0);
+          await assertDismissed();
+          await gateway.setOnline(true);
+          await page.waitForFunction(
+            () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+          );
+          await assertDismissed();
           await page.reload();
           await assertDismissed();
           expect(await paragraph(page, nextText).count()).toBe(0);

@@ -150,8 +150,8 @@ export function createChatPaneRunRecoveryActions(
           }
         : undefined,
     runFailureModelsLink: options.runFailureModelsLink
-      ? (runId, provider, retired) => {
-          const link = (retired || ownsFailure(runId)) && options.runFailureModelsLink?.(provider);
+      ? (runId, provider) => {
+          const link = ownsFailure(runId) && options.runFailureModelsLink?.(provider);
           return link
             ? {
                 href: link.href,

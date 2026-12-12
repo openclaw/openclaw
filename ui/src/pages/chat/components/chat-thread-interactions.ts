@@ -205,7 +205,6 @@ export type ChatThreadProps = Omit<
     runFailureModelsLink?: (
       runId: string,
       provider: string,
-      retired?: true,
     ) => ModelProviderSettingsLink | undefined;
     onRefreshRunFailure?: (runId: string) => void;
     failureActionsRunId?: string;

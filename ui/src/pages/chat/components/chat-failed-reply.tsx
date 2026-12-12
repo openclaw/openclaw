@@ -29,7 +29,6 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       ? recovery
       : undefined;
   };
-  const presentationRecovery = () => (retired() ? props.recovery : activeRecovery());
   const resetAt = () => failure().cause?.rateLimitResetAt;
   const resetPending = createMemo(() => {
     const deadline = resetAt();
@@ -53,20 +52,16 @@ export function ChatFailedReply(props: ChatNoticeProps) {
   };
   const modelsLink = createMemo(() => {
     const { runId, cause } = failure();
-    const resolveLink = presentationRecovery()?.runFailureModelsLink;
-    if (cause && resolveLink) {
-      return retired()
-        ? resolveLink(runId, cause.provider, true)
-        : resolveLink(runId, cause.provider);
-    }
-    return undefined;
+    return cause && activeRecovery()?.runFailureModelsLink?.(runId, cause.provider);
   });
-  const resolvedPresentation = createMemo(() => {
+  const resolvePresentation = (possibleRecovery: boolean) => {
     const { cause, presentation, summaryAsTitle } = failure();
     if (cause?.code === HARNESS_UPDATE_REQUIRED_CODE) {
       return (
         presentation ??
-        (presentationRecovery()?.onStartNewSession ? HARNESS_UPDATE_PRESENTATION : undefined)
+        (possibleRecovery || activeRecovery()?.onStartNewSession
+          ? HARNESS_UPDATE_PRESENTATION
+          : undefined)
       );
     }
     if (!cause) {
@@ -81,8 +76,8 @@ export function ChatFailedReply(props: ChatNoticeProps) {
         provider: provider !== cause.provider ? provider : undefined,
         model: modelName,
       },
-      openModelsAvailable: () => Boolean(modelsLink()),
-      chooseModelAvailable: Boolean(presentationRecovery()?.onChooseRunFailureModel),
+      openModelsAvailable: () => possibleRecovery || Boolean(modelsLink()),
+      chooseModelAvailable: possibleRecovery || Boolean(activeRecovery()?.onChooseRunFailureModel),
       locale: getLocale(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
@@ -107,7 +102,24 @@ export function ChatFailedReply(props: ChatNoticeProps) {
           : rendered.description,
       details: presentation?.details,
     };
-  });
+  };
+  const resolvedPresentation = createMemo(() => resolvePresentation(false));
+  const requestedRecoveries = (presentation: ReturnType<typeof resolvePresentation>) =>
+    presentation ? (presentation.recoveries ?? []) : (["retry"] as const);
+  const providerModelRecovery = () => {
+    const reason = failure().cause?.failoverReason;
+    return reason === "rate_limit" || reason === "billing";
+  };
+  const retryable = () => (props.item.repeatCount ?? 1) === 1;
+  const textOnly = () => {
+    const presentation = resolvePresentation(true);
+    return (
+      !presentation?.description &&
+      !providerModelRecovery() &&
+      resetAt() === undefined &&
+      !requestedRecoveries(presentation).some((id) => id !== "retry" || retryable())
+    );
+  };
   const feedback = () => {
     const recovery = retired() ? undefined : props.recovery;
     const agentId = recovery?.currentAgentId ?? recovery?.fullMessageAgentId;
@@ -122,7 +134,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
   };
   const actions = createMemo(() => {
     const futureReset = resetPending();
-    const recovery = presentationRecovery();
+    const recovery = activeRecovery();
     if (!recovery) {
       return [];
     }
@@ -131,22 +143,15 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     const initialRunId = notice.runId;
     const initialUpdateSummary =
       notice.cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? notice.summary : undefined;
-    const providerModelRecovery =
-      notice.cause?.failoverReason === "rate_limit" || notice.cause?.failoverReason === "billing";
+    const canRecoverWithModel = providerModelRecovery();
     const deadline = notice.cause?.rateLimitResetAt;
     const retry = () => activeRecovery()?.onRetryRun?.(initialRunId);
     const resetRetry = deadline !== undefined && Boolean(recovery.onRetryRun);
-    const presentation = resolvedPresentation();
-    const requested: readonly RunFailureRecovery[] = presentation
-      ? (presentation.recoveries ?? [])
-      : ["retry"];
+    const requested: readonly RunFailureRecovery[] = requestedRecoveries(resolvedPresentation());
     const handler = {
-      retry:
-        !providerModelRecovery && recovery.onRetryRun && (props.item.repeatCount ?? 1) === 1
-          ? retry
-          : undefined,
+      retry: !canRecoverWithModel && recovery.onRetryRun && retryable() ? retry : undefined,
       choose_model:
-        (providerModelRecovery || requested.includes("choose_model")) &&
+        (canRecoverWithModel || requested.includes("choose_model")) &&
         recovery.onChooseRunFailureModel
           ? () => activeRecovery()?.onChooseRunFailureModel?.(initialRunId)
           : undefined,
@@ -165,7 +170,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       }
     };
     add("choose_model");
-    if (providerModelRecovery && !resetRetry) {
+    if (canRecoverWithModel && !resetRetry) {
       const run = recovery.providerFailureContinue?.(notice);
       if (run) {
         admitted.push({ id: "continue", run });
@@ -208,7 +213,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     return curated && curated.length <= 240 ? curated : t("chat.recovery.failedTitle");
   };
   const description = () => {
-    if (props.recovery && !presentationRecovery()) {
+    if (props.recovery && !activeRecovery()) {
       return undefined;
     }
     const presentation = resolvedPresentation();
@@ -216,7 +221,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
   };
   return (
     <Show
-      when={!retired() || (!props.recovery?.failurePresentationPending && !description())}
+      when={!retired() || (!props.recovery?.failurePresentationPending && textOnly())}
       fallback={<span class="chat-retired-failure" hidden />}
     >
       <div
