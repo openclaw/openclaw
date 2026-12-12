@@ -12,7 +12,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRemoteCatalogUrl } from "../model-catalog/remote-config.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.types.js";
-import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
+import {
+  createPluginManifestRecordFixture,
+  createPluginMetadataSnapshotFixture,
+} from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import {
@@ -762,6 +765,78 @@ describe("legacy provider catalog retention", () => {
     );
     expect(worker).toHaveBeenCalledOnce();
     expect(worker.mock.calls[0]?.[0]).toContain("native-cli");
+  });
+
+  it("relists a CLI provider once when it signs in after a signed-out acquisition", async () => {
+    const nativeCli = { provider: "native-cli", id: "cli-model", name: "CLI" };
+    const login = {
+      type: "api_key",
+      key: "native-sign-in-marker",
+      nativeAuth: { runtime: "native-cli", mode: "oauth" },
+    } as const;
+    let signedIn = false;
+    const worker = mocks.runPreparedModelCatalogWorker;
+    worker.mockImplementation(async () => {
+      if (!signedIn) {
+        return makeCatalog([]);
+      }
+      const discovered = makeCatalog([{ ...nativeCli }], {
+        providerOutcomes: [
+          { provider: "native-cli", status: "ready", listedModelIds: [nativeCli.id] },
+        ],
+      });
+      setPreparedModelFullCatalogAuth(discovered, {
+        providerAuthLabels: new Map(),
+        authStore: { version: 1, profiles: {} },
+        authModes: { "native-cli": { source: "native", mode: "oauth" } },
+        credentials: { "native-cli": login },
+      });
+      return discovered;
+    });
+    mocks.resolveAmbientCredentials.mockImplementation(() =>
+      signedIn ? { "native-cli": login } : {},
+    );
+    const harnessMetadata = mocks.pluginMetadataSnapshot;
+    const { owners: previousOwners, index: previousIndex } = harnessMetadata;
+    const metadata = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "native", providers: ["native-cli"], cliBackends: ["native-cli"] }],
+    });
+    metadata.index.plugins[0]!.syntheticAuthRefs = ["native-cli"];
+    harnessMetadata.owners = metadata.owners;
+    harnessMetadata.index = metadata.index;
+    let owner: Awaited<ReturnType<typeof publishPreparedModelRuntimeSnapshot>> | undefined;
+    const relisted = createDeferred();
+    const stopObserving = registerPreparedModelRuntimePublicationListener(() => {
+      if (owner?.readFullModelCatalog!()?.entries.some(({ id }) => id === nativeCli.id)) {
+        relisted.resolve();
+      }
+    });
+    try {
+      const config: OpenClawConfig = {
+        agents: { entries: { pro: { model: "native-cli/cli-model" } } },
+      };
+      owner = await publishPreparedModelRuntimeSnapshot(fixture.agentInput("pro", config), {
+        catalogMode: "static",
+      });
+      const signedOut = await owner.loadFullModelCatalog!({ refresh: true, wait: true });
+      expect(signedOut.entries.map(({ id }) => id)).not.toContain(nativeCli.id);
+      worker.mockClear();
+
+      signedIn = true;
+      await owner.recheckNativeLogin!({ force: true });
+      expect(worker).toHaveBeenCalledExactlyOnceWith(["native-cli"]);
+      await relisted.promise;
+      expect(owner.readFullModelCatalog!()?.entries).toContainEqual(
+        expect.objectContaining(nativeCli),
+      );
+
+      await owner.recheckNativeLogin!({ force: true });
+      expect(worker).toHaveBeenCalledOnce();
+    } finally {
+      stopObserving();
+      harnessMetadata.owners = previousOwners;
+      harnessMetadata.index = previousIndex;
+    }
   });
 });
 
