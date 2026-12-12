@@ -508,14 +508,14 @@ describe("scenario-flow-runner", () => {
     ).rejects.toThrow("goal lacks a retained completion marker");
   });
 
-  it("checks the reply that confirms recorded completion even after an earlier DONE", async () => {
+  it.each([1030, 1070])("rejects an approval request in the DONE at %i", async (approvalAt) => {
     await expect(
       runGoalFlow({
         sessionCompletedAt: 1050,
-        deliveries: [
-          { at: 1030, text: goalDone },
-          { at: 1070, text: `${goalDone} Can you approve?` },
-        ],
+        deliveries: [1030, 1070].map((at) => ({
+          at,
+          text: at === approvalAt ? `${goalDone} Can you approve?` : goalDone,
+        })),
         continueReply: goalAcknowledgment,
       }).result,
     ).rejects.toThrow("goal followthrough replanned or asked permission");
@@ -532,6 +532,12 @@ describe("scenario-flow-runner", () => {
 
   it.each([
     { name: "automatic with a direct receipt", ...automaticGoalOrder },
+    {
+      name: "recorded completion and a separate acknowledgment without a receipt",
+      sessionCompletedAt: 1020,
+      deliveries: [{ at: 1030, text: goalDone }],
+      continueReply: goalAcknowledgment,
+    },
     {
       name: "automatic with a nested receipt",
       ...automaticGoalOrder,
