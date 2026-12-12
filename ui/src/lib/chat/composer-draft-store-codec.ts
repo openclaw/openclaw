@@ -1,4 +1,5 @@
-import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import type { StoredVideoReference } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isSessionPermissionMode } from "../protocol-validators.generated/session-input.js";
 import type {
   DurableComposerDraft,
@@ -20,15 +21,39 @@ export type StoredDurableComposerDraft = DurableComposerDraft &
     pendingDictationIds?: readonly string[];
   };
 
-function isStoredAttachment(value: unknown): value is DurableComposerDraftAttachment {
+function isStoredVideoReference(value: unknown): value is StoredVideoReference {
+  return (
+    isRecord(value) &&
+    [
+      value.sessionKey,
+      value.sessionId,
+      value.entryId,
+      value.mediaId,
+      value.targetSessionKey,
+      value.targetSessionId,
+    ].every((field) => typeof field === "string" && field.length > 0) &&
+    [value.agentId, value.rewindControlId].every(
+      (field) => field === undefined || (typeof field === "string" && field.length > 0),
+    )
+  );
+}
+
+export function isStoredAttachment(value: unknown): value is DurableComposerDraftAttachment {
   if (!value || typeof value !== "object") {
     return false;
   }
   // SAFETY: IDB data is untrusted; every consumed field is validated below.
   const attachment = value as Partial<DurableComposerDraftAttachment>;
   return (
-    attachment.blob instanceof Blob &&
     typeof attachment.mimeType === "string" &&
+    (attachment.storedVideo === undefined
+      ? attachment.blob instanceof Blob
+      : attachment.blob === undefined &&
+        isStoredVideoReference(attachment.storedVideo) &&
+        attachment.mimeType.startsWith("video/") &&
+        typeof attachment.sizeBytes === "number" &&
+        Number.isSafeInteger(attachment.sizeBytes) &&
+        attachment.sizeBytes > 0) &&
     (attachment.origin === undefined ||
       attachment.origin === "paste" ||
       attachment.origin === "file")

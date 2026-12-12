@@ -22,6 +22,7 @@ import { resolveExplicitOriginBindingTargets } from "./chat-origin-routing.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
+import { prepareChatSendStoredVideo } from "./chat-send-stored-video.js";
 import { roundedChatSendTimingMs } from "./chat-server-timing.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -56,6 +57,7 @@ export async function prepareChatSendAttachments(params: {
   let mediaPathOffloads: MediaFact[] = [];
   let explicitOriginTargetsPlugin = false;
   let prepareAttachmentsMs: number | undefined;
+  let storedVideo: Awaited<ReturnType<typeof prepareChatSendStoredVideo>> | undefined;
 
   try {
     const explicitOriginTargets = await resolveExplicitOriginBindingTargets(explicitOrigin);
@@ -68,6 +70,26 @@ export async function prepareChatSendAttachments(params: {
     }
 
     if (normalizedAttachments.length > 0) {
+      const storedSource = normalizedAttachments.find(
+        (attachment) => attachment.storedVideo,
+      )?.storedVideo;
+      if (storedSource) {
+        if (
+          request.activeSteer ||
+          request.p.queueMode === "steer" ||
+          explicitOrigin ||
+          recoveredInput
+        ) {
+          throw new Error("This message cannot reuse a stored video.");
+        }
+        storedVideo = await prepareChatSendStoredVideo({
+          source: storedSource,
+          context,
+          client: params.client ?? null,
+          admission,
+          session,
+        });
+      }
       // Refuse before parsing or persistence; device folders cannot receive staged files.
       if (
         (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
@@ -100,6 +122,7 @@ export async function prepareChatSendAttachments(params: {
                 id,
               ),
             maxBytes: resolveChatAttachmentMaxBytes(cfg),
+            reuseVideo: storedVideo?.resolve,
             log: context.logGateway,
             supportsImages: imageSupport.value ?? resolveSupportsImages,
             acceptNonImage: true,
@@ -113,7 +136,7 @@ export async function prepareChatSendAttachments(params: {
             ? parsed.message
             : stripImageMediaMarkers(parsed.message, parsed.offloadedRefs);
           offloadedRefs = parsed.offloadedRefs;
-          if (normalizedAttachments.some((a) => a.videoUploadId !== undefined)) {
+          if (storedVideo || normalizedAttachments.some((a) => a.videoUploadId !== undefined)) {
             const bytes =
               offloadedRefs.reduce((n, ref) => n + ref.sizeBytes, 0) +
               parsed.images.reduce((n, image) => n + Buffer.byteLength(image.data, "base64"), 0);
@@ -151,6 +174,7 @@ export async function prepareChatSendAttachments(params: {
       );
     }
   } catch (err) {
+    storedVideo?.release();
     const aborted =
       activeRunAbort.controller.signal.aborted &&
       (context.chatRunState.hasAbortMarker(clientRunId) ||
@@ -190,6 +214,7 @@ export async function prepareChatSendAttachments(params: {
       parsedImages,
       parsedMessage,
       prepareAttachmentsMs,
+      ...(storedVideo ? { storedVideo } : {}),
     },
   };
 }

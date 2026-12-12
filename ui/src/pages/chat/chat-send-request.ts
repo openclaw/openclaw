@@ -45,6 +45,12 @@ export async function requestChatSend(
     widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
+  if (
+    params.attachments?.some((attachment) => attachment.storedVideo) &&
+    !state.hello?.policy?.attachments?.maxStoredVideoBytes
+  ) {
+    throw new Error(t("chat.attachments.readFailed"));
+  }
   if (params.attachments?.length) {
     assertUploadsEnabled(state.uploadConfig);
   }

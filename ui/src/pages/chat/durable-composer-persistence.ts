@@ -62,11 +62,11 @@ export function captureDurableChatAttachments(
   const stored: DurableComposerDraftAttachment[] = [];
   for (const attachment of attachments) {
     const blob = getChatAttachmentBlob(attachment);
-    if (!blob) {
+    if (!blob && !attachment.storedVideo) {
       return null;
     }
     stored.push({
-      blob,
+      ...(attachment.storedVideo ? { storedVideo: attachment.storedVideo } : { blob: blob! }),
       mimeType: attachment.mimeType,
       ...(attachment.origin ? { origin: attachment.origin } : {}),
       ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
@@ -92,6 +92,12 @@ export async function hydrateDurableComposerAttachments(
         return undefined;
       }
       const annotation = readChatSelectionAnnotation(selectionAnnotation);
+      if (metadata.storedVideo) {
+        return { ...metadata, id: generateAttachmentId() };
+      }
+      if (!blob) {
+        throw new Error("Attachment bytes are unavailable.");
+      }
       const source =
         blob.type === metadata.mimeType ? blob : blob.slice(0, blob.size, metadata.mimeType);
       return {

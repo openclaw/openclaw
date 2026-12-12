@@ -34,11 +34,16 @@ export function resolveChatAttachmentMaxBytes(cfg: OpenClawConfig): number {
  * Connection-wide decoded-size ceilings; MIME and count limits depend on the
  * entrypoint and model. Images must also fit the agent-hydration cap.
  */
-export function resolveChatAttachmentPolicy(cfg: OpenClawConfig, videoUploads = false) {
+export function resolveChatAttachmentPolicy(
+  cfg: OpenClawConfig,
+  videoUploads = false,
+  storedVideoReuse = false,
+) {
   const maxBytes = Math.min(resolveChatAttachmentMaxBytes(cfg), MAX_ADVERTISED_ATTACHMENT_BYTES);
   return {
     maxBytes,
     maxImageBytes: Math.min(maxBytes, MAX_IMAGE_BYTES),
     ...(videoUploads ? { maxVideoUploadBytes: chatVideoUploadLimit(cfg) } : {}),
+    ...(storedVideoReuse ? { maxStoredVideoBytes: chatVideoUploadLimit(cfg) } : {}),
   };
 }

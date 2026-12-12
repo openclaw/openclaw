@@ -287,6 +287,7 @@ export async function buildBrowserGatewayConnectPlan({
         },
         serverCapabilities,
         caps: [
+          "session-editor-stored-video",
           "agent-kind",
           "approvals",
           "terminal-offset-seq",

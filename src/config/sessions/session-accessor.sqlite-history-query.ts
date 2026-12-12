@@ -67,7 +67,9 @@ import {
   resolveVisibleMessagePositions,
 } from "./session-accessor.sqlite-reset-window.js";
 import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
+import { parseOpaqueLeafEntry } from "./session-entry-codec.js";
 import { createTranscriptRawDeltaCursor } from "./session-transcript-raw-cursor.js";
+import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { readTranscriptPayload } from "./transcript-payload.js";
 
@@ -577,6 +579,69 @@ export function readSessionTranscriptHistoryEventByIdFromProjection(
   options: SessionTranscriptMessageByIdOptions = {},
   needsPreceding?: (event: SessionTranscriptMessageEvent) => boolean,
 ): (SessionTranscriptMessageById & { preceding?: SessionTranscriptMessageEvent }) | undefined {
+  if (options.currentOnly && options.rewindEditor) {
+    const { controlId, profileId } = options.rewindEditor;
+    const db = getActiveTranscriptKysely(projection.database);
+    const identities = db
+      .selectFrom("transcript_event_identities")
+      .select(["seq", "event_type"])
+      .where("session_id", "=", projection.resolved.sessionId);
+    const control = executeSqliteQuerySync(
+      projection.database.db,
+      identities
+        .where("event_type", "in", ["leaf", "reset"])
+        .orderBy("seq", "desc")
+        .select("event_id")
+        .limit(1),
+    ).rows[0];
+    if (control?.event_type !== "leaf" || control.event_id !== controlId) {
+      return undefined;
+    }
+    const selection = executeSqliteQuerySync(
+      projection.database.db,
+      identities
+        .where("event_type", "=", "message")
+        .where("event_id", "=", eventId)
+        .where("seq", "<", control.seq),
+    ).rows[0];
+    if (!selection) {
+      return undefined;
+    }
+    const sizes = executeSqliteQuerySync(
+      projection.database.db,
+      db
+        .selectFrom("transcript_events as event")
+        .select("event.seq")
+        .select(transcriptEventReadBytesSql("event").as("payload_bytes"))
+        .where("event.session_id", "=", projection.resolved.sessionId)
+        .where("event.seq", "in", [control.seq, selection.seq]),
+    ).rows;
+    if (
+      sizes.length !== 2 ||
+      sizes.some(
+        (row) =>
+          row.payload_bytes === null ||
+          row.payload_bytes > (row.seq === control.seq ? 4096 : options.maxBytes),
+      )
+    ) {
+      return undefined;
+    }
+    const rows = readSnapshotEventRows(projection, [control.seq, selection.seq]);
+    const controlRow = rows.find((row) => row.seq === control.seq);
+    const messageRow = rows.find((row) => row.seq === selection.seq);
+    const binding =
+      controlRow &&
+      parseOpaqueLeafEntry(parseStoredTranscriptEvent(readTranscriptPayload(controlRow)))
+        ?.editorRestore;
+    if (binding?.entryId !== eventId || binding.profileId !== profileId || !messageRow) {
+      return undefined;
+    }
+    return {
+      event: parseStoredTranscriptEvent(readTranscriptPayload(messageRow)),
+      eventSeq: selection.seq,
+      seq: selection.seq,
+    };
+  }
   const history = resolveVisibleHistoryProjection(projection);
   const resolved = resolveHistoryEventById(projection, eventId, history, options.maxBytes);
   const event: SessionTranscriptMessageById | undefined =

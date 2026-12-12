@@ -5,6 +5,7 @@ import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-bud
 import { ModelSelectionLockedError } from "../../sessions/model-overrides.js";
 import { sessionLog } from "../session-log.js";
 import { LocalWorkspaceConflictError } from "../worker-environments/local-workspace-conflict-error.js";
+import { MessageCutEditorCarryoverError } from "./session-rewind-editor-media.js";
 
 /**
  * One owner for history-mutation failure answers.
@@ -25,6 +26,7 @@ export function rejectSessionMessageCutFailure(
     return;
   }
   if (
+    error instanceof MessageCutEditorCarryoverError ||
     error instanceof LocalWorkspaceConflictError ||
     error instanceof SqliteJsonlReadBudgetExceededError
   ) {

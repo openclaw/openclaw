@@ -41,6 +41,7 @@ import {
   type SessionActorMemoryHistoryRow,
 } from "./session-actor-memory-history-navigation.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
+import { parseOpaqueLeafEntry } from "./session-entry-codec.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import {
   bootstrapRawTranscriptCursor,
@@ -132,6 +133,44 @@ export function readSessionActorMemoryProjection(
   scope: SessionActorMemoryHistoryScope,
   selection: SessionTranscriptProjectionSelection,
 ): SessionTranscriptProjectionSelectionResults[SessionTranscriptProjectionSelection["kind"]] {
+  if (
+    selection.kind === "by-id" &&
+    selection.options?.currentOnly &&
+    selection.options.rewindEditor
+  ) {
+    const { controlId, profileId } = selection.options.rewindEditor;
+    const control = window.events.findLast(
+      ({ event }) => isRecord(event) && (event.type === "leaf" || event.type === "reset"),
+    );
+    const leaf =
+      control && Buffer.byteLength(control.eventJson) <= 4096
+        ? parseOpaqueLeafEntry(control.event)
+        : undefined;
+    if (
+      !control ||
+      leaf?.id !== controlId ||
+      leaf.editorRestore?.entryId !== selection.messageId ||
+      leaf.editorRestore.profileId !== profileId
+    ) {
+      return { found: false, oversized: false };
+    }
+    const row = window.events.find(
+      ({ event, rawSeq }) =>
+        rawSeq < control.rawSeq &&
+        isRecord(event) &&
+        event.type === "message" &&
+        event.id === selection.messageId,
+    );
+    if (!row || Buffer.byteLength(row.eventJson) > selection.options.maxBytes) {
+      return { found: false, oversized: false };
+    }
+    return {
+      found: true,
+      oversized: false,
+      message: projectTranscriptEntryMessage(row.event, row.rawSeq),
+      seq: row.rawSeq,
+    };
+  }
   const navigation = createSessionActorMemoryHistoryNavigation(window);
   const { visibleHistory: history, active, tree } = navigation;
   const sessionId = window.hot.entry?.sessionId ?? "";

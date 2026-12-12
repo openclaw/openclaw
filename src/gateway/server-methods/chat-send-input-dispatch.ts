@@ -146,6 +146,7 @@ export async function handleChatSendWithStorage(
     admission,
     attachments: preparedAttachments.value,
   });
+  using storedVideo = preparedAttachments.value.storedVideo;
   const settleInterruptedPreparation = () => {
     if (activeRunAbort.controller.signal.aborted) {
       finishAbortedChatSend();
@@ -226,6 +227,7 @@ export async function handleChatSendWithStorage(
       (assertSource) => {
         admission.assertClientUploadAllowed?.();
         assertCustodyLifetimeCurrent();
+        storedVideo?.assertCurrent();
         if (commitFreshInput) {
           sessionMutationAuthorization?.assertCurrent();
         }
@@ -256,6 +258,7 @@ export async function handleChatSendWithStorage(
       mentionInbox: context.mentionInbox,
       assertOriginalInputCommit: composeSessionSourceAssertion([
         assertInputAdmissionCurrent,
+        storedVideo?.assertFilesCurrent,
         // Ordinary chat can bind a session created after request authorization.
         commitInitialInput ? sessionMutationAuthorization?.assertCurrent : undefined,
       ]),
@@ -286,6 +289,7 @@ export async function handleChatSendWithStorage(
         }
         assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
         admission.bindAcceptedInputAuthority(pendingAdmission.assertAdmittedCurrent);
+        storedVideo?.release();
       });
     const persistGatewayUserTurnTranscript = (
       ...args: Parameters<typeof persistUserTurnTranscript>
@@ -633,6 +637,7 @@ export async function handleChatSendWithStorage(
     admission.markInputAccepted(!stageInput && !commitFreshInput);
     getUserTurnTranscriptAdmissionOwner(userTurnRecorder)?.markInputAccepted();
     assertAcceptedInputCurrent ??= pendingAdmission.assertAdmittedCurrent;
+    storedVideo?.release();
     if (requestAuthority.family === "worker") {
       acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
     }

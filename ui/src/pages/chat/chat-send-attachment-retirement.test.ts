@@ -72,6 +72,51 @@ function deliveredAttachmentUrls(message: unknown): unknown[] {
   );
 }
 
+it("retires an accepted stored video without requiring local video bytes", async () => {
+  const sessionKey = "agent:main:ack-stored-video";
+  const storedVideo = {
+    sessionKey: "agent:main:video-source",
+    agentId: "main",
+    sessionId: "source",
+    entryId: "message",
+    mediaId: "original.mp4",
+    targetSessionKey: sessionKey,
+    targetSessionId: "fork",
+  };
+  const host = makeChatHost({
+    sessionKey,
+    chatMessage: "Watch the original",
+    chatAttachments: [{ id: "video", mimeType: "video/mp4", sizeBytes: 25_000_000, storedVideo }],
+    hello: {
+      policy: {
+        maxPayload: 25 * 1024 * 1024,
+        attachments: {
+          maxBytes: 19_464_192,
+          maxImageBytes: 6_291_456,
+          maxStoredVideoBytes: 40_000_000,
+        },
+      },
+    },
+    requestHandlers: {
+      "chat.send": ({ idempotencyKey }: { idempotencyKey: string }) => ({
+        runId: idempotencyKey,
+        status: "started",
+      }),
+    },
+  });
+  const stop = chatOutboxOwner(host).subscribe(host);
+  try {
+    await handleSendChat(host);
+    const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
+    expect(sends.map(([, params]) => params)).toMatchObject([{ attachments: [{ storedVideo }] }]);
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    expect(host.chatError).toBeNull();
+    expect(deliveredAttachmentUrls(host.chatMessages[0])).toEqual(["media://inbound/original.mp4"]);
+  } finally {
+    stop();
+  }
+});
+
 it.each(["visible", "inactive"])(
   "pins attachment bytes before ACK retires the %s outbox",
   async (view) => {

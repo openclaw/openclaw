@@ -21,6 +21,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import {
   isSessionPersonalBootstrapTurn,
@@ -81,6 +82,39 @@ function requesterProfile(text: string) {
 }
 
 describe("prepareChatSendUserTurn", () => {
+  it("keeps borrowed media when an approved pending message drops its attachments", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const originalBytes = await fs.readFile("ui/src/e2e/fixtures/video-poster.mp4");
+      const original = await saveMediaBuffer(originalBytes, "video/mp4", "inbound");
+      const upload = await saveMediaBuffer(Buffer.from("new upload"), "text/plain", "inbound");
+      const prepared = prepareTurn({
+        attachments: {
+          offloadedRefs: [
+            imageRef(original.id, original.path, {
+              borrowed: true,
+              kind: "video",
+              mimeType: "video/mp4",
+              label: "original.mp4",
+              sizeBytes: original.size,
+            }),
+            imageRef(upload.id, upload.path, {
+              kind: "document",
+              mimeType: "text/plain",
+              label: "upload.txt",
+              sizeBytes: upload.size,
+              sourceIndex: 1,
+            }),
+          ],
+        },
+      });
+      await prepared.readInput();
+      await prepared.discardUnreferencedMedia(
+        buildPersistedUserTurnMessage({ text: "approved caption" }),
+      );
+      await expect(fs.readFile(upload.path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(original.path)).toEqual(originalBytes);
+    }));
+
   it.each(["/new", "/stop", "/btw hello", "/model other/model", "/queue collect"])(
     "keeps participating %s input literal and removes the requesting approval device",
     (text) => {

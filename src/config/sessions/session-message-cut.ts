@@ -182,6 +182,9 @@ export async function mutateSessionHistoryInWorker(
         if (intent.mode === "fork" && candidate.result.status === "created") {
           preconditions?.assertForkVisibilityAllowed?.(candidate.result.entry.visibility);
         }
+        if (candidate.result.status === "created") {
+          preconditions?.assertEditorCurrent?.(candidate.result);
+        }
       },
       candidateKind: "session-message-cut" as const,
       onAcknowledged(candidate: SessionMessageCutCandidate) {

@@ -18,6 +18,7 @@ export type ChatAttachmentLimits = {
   maxBytes: number;
   maxImageBytes: number;
   maxBatchBytes: number;
+  maxStoredVideoBytes?: number;
 };
 
 type ChatAttachmentHelloPolicy = NonNullable<GatewayHelloOk["policy"]>;
@@ -117,7 +118,9 @@ function attachmentBytes(attachment: ChatAttachment): number {
 export function chatAttachmentBatchBytes(attachments: readonly ChatAttachment[]): number {
   return attachments.reduce(
     (total, attachment) =>
-      isPastedTextAttachment(attachment) ? total : total + attachmentBytes(attachment),
+      isPastedTextAttachment(attachment) || attachment.storedVideo
+        ? total
+        : total + attachmentBytes(attachment),
     0,
   );
 }
@@ -126,19 +129,32 @@ export function attachmentBatchRejection(
   attachments: readonly ChatAttachment[],
   policy: ChatAttachmentHelloPolicy | undefined,
 ): string | undefined {
+  const hasStoredVideo = attachments.some((attachment) => attachment.storedVideo);
+  if (hasStoredVideo && !policy?.attachments?.maxStoredVideoBytes) {
+    return t("chat.attachments.readFailed");
+  }
   const limits = resolveChatAttachmentLimits(policy);
   if (!limits) {
     return undefined;
   }
+  let inlineTotal = 0;
   let total = 0;
   const oversized = attachments.filter((attachment) => {
     const size = attachmentBytes(attachment);
-    const ceiling = attachment.mimeType.startsWith("image/")
-      ? limits.maxImageBytes
-      : limits.maxBytes;
-    if (size > ceiling || total + size > limits.maxBatchBytes) {
+    const ceiling = attachment.storedVideo
+      ? (limits.maxStoredVideoBytes ?? 0)
+      : attachment.mimeType.startsWith("image/")
+        ? limits.maxImageBytes
+        : limits.maxBytes;
+    const inlineBytes = attachment.storedVideo ? 0 : size;
+    if (
+      size > ceiling ||
+      inlineTotal + inlineBytes > limits.maxBatchBytes ||
+      (hasStoredVideo && total + size > (limits.maxStoredVideoBytes ?? 0))
+    ) {
       return true;
     }
+    inlineTotal += inlineBytes;
     total += size;
     return false;
   });

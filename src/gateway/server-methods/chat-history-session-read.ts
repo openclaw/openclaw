@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -429,6 +430,31 @@ export async function prepareChatHistorySessionRead({
     signal?.throwIfAborted();
     return {
       selectedSession,
+      retainExactSource() {
+        const initial = access?.readCurrent(selectedSession.cfg);
+        const memory = isIncognitoSessionKey(canonicalKey);
+        return () => {
+          if (!access) {
+            return;
+          }
+          const current = access.readCurrent(context.getRuntimeConfig());
+          if (
+            !current.target ||
+            current.target.entry.sessionId !== entry?.sessionId ||
+            current.target.entry.lifecycleRevision !== entry?.lifecycleRevision ||
+            current.target.entry.visibility !== entry?.visibility ||
+            current.target.entry.owner?.actor.id !== entry?.owner?.actor.id ||
+            current.target.entry.owner?.actor.type !== entry?.owner?.actor.type ||
+            (memory
+              ? !isDeepStrictEqual(current.membership, initial?.membership) ||
+                !isDeepStrictEqual(current.memberAccess, initial?.memberAccess)
+              : current.membership !== initial?.membership ||
+                current.memberAccess !== initial?.memberAccess)
+          ) {
+            throw new Error("The original conversation changed. Attach the video again.");
+          }
+        };
+      },
       get currentRecord() {
         return currentRecord;
       },

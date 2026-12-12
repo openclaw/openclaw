@@ -40,6 +40,7 @@ const opaqueLeafEntrySchema = z.object({
   appendParentId: z.union([z.string(), z.null()]).optional(),
   appendMode: z.literal("side").optional(),
   billsDisplaced: z.literal(true).optional(),
+  editorRestore: z.object({ entryId: z.string().min(1), profileId: z.string().min(1) }).optional(),
 });
 const sessionHeaderSchema = z.object({ type: z.literal("session"), id: z.string() });
 
@@ -212,6 +213,7 @@ export function parseOpaqueLeafEntry(record: unknown):
       appendParentId?: string | null;
       appendMode?: "side";
       billsDisplaced?: true;
+      editorRestore?: { entryId: string; profileId: string };
     }
   | undefined {
   const parsed = opaqueLeafEntrySchema.safeParse(record);
@@ -226,6 +228,7 @@ export function parseOpaqueLeafEntry(record: unknown):
     ...(leaf.appendParentId !== undefined ? { appendParentId: leaf.appendParentId } : {}),
     ...(leaf.appendMode === "side" ? { appendMode: leaf.appendMode } : {}),
     ...(leaf.billsDisplaced ? { billsDisplaced: true as const } : {}),
+    ...(leaf.editorRestore ? { editorRestore: leaf.editorRestore } : {}),
   };
 }
 

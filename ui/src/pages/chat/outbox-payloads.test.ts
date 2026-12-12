@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import * as payloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -31,6 +32,43 @@ it("keeps a private attachment out of IndexedDB before session metadata arrives"
   expect(host.chatQueue[0]).toMatchObject({ text: "Private unsent input", sendState: "failed" });
   expect(host.chatQueue[0]?.attachmentPayload).toBeUndefined();
 });
+
+it.each([false, true])(
+  "retains a stored-video queue reference without writing blobs (incognito: %s)",
+  async (incognito) => {
+    const key = `agent:main:dashboard:${incognito ? "incognito-" : ""}video`;
+    const host = makeChatHost({ sessionKey: key, requestHandlers: {} });
+    const attachment = {
+      id: "video",
+      mimeType: "video/mp4",
+      sizeBytes: 25_000_000,
+      storedVideo: {
+        sessionKey: key,
+        sessionId: "incarnation",
+        entryId: "message",
+        mediaId: "video.mp4",
+        targetSessionKey: key,
+        targetSessionId: "incarnation",
+        rewindControlId: "control",
+        agentId: "main",
+      },
+    };
+    const item = normalizeStoredQueueItem({
+      id: "queued-video",
+      sessionKey: key,
+      text: "Keep it",
+      createdAt: 1,
+      attachments: [attachment],
+    });
+    expect(item?.attachments).toEqual([attachment]);
+    const write = vi.spyOn(payloadStore, "writeOutboxPayload");
+    expect(await prepareOutboxPayload(host, expectDefined(item, "video queue row"))).toEqual({
+      status: "ready",
+      update: {},
+    });
+    expect(write).not.toHaveBeenCalled();
+  },
+);
 
 it("admits an ordinary queued attachment while another selected pane is private", async () => {
   const host = makeChatHost({

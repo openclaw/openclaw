@@ -297,17 +297,23 @@ export function planInPlaceSessionMessageCut(
   if (params.mode === "rewind") {
     message = reader.readEditorMessage(params.entryId);
   }
+  const controlId = reader.allocateEventId();
+  const editorRestore =
+    params.mode === "rewind" && params.rewindEditorProfileId && message
+      ? { entryId: params.entryId, profileId: params.rewindEditorProfileId }
+      : undefined;
   return {
     status: "prepared",
     leafTargetId: repointTargetId,
     leafEvent: {
       type: "leaf",
-      id: reader.allocateEventId(),
+      id: controlId,
       parentId: reader.tailEventId(),
       timestamp: new Date().toISOString(),
       targetId: repointTargetId,
       // Usage bills this control's displaced branch: before in-place cuts a retired copy did.
       billsDisplaced: true,
+      ...(editorRestore ? { editorRestore } : {}),
     },
     result: {
       status: "created",
@@ -322,6 +328,7 @@ export function planInPlaceSessionMessageCut(
         compactions.count,
       ),
       ...readMessageCutEditorFields(message),
+      ...(editorRestore ? { editorRewindControlId: controlId } : {}),
     },
   };
 }
@@ -470,7 +477,7 @@ function buildMessageCutSessionEntry(
   };
 }
 
-function readMessageCutEditorFields(message: Record<string, unknown> | undefined) {
+export function readMessageCutEditorFields(message: Record<string, unknown> | undefined) {
   if (!message) {
     return {};
   }

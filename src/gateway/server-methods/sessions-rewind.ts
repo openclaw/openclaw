@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -15,6 +18,8 @@ import {
   getSessionActorStorageBinding,
   runWithSessionActorStorage,
 } from "../../config/sessions/session-actor-storage-binding.js";
+import { readMessageCutEditorFields } from "../../config/sessions/session-message-cut-plan.js";
+import { SESSION_MESSAGE_CUT_MAX_BYTES } from "../../config/sessions/session-message-cut-read.js";
 import type { SessionMessageCutResult as MessageCutMutationResult } from "../../config/sessions/session-message-cut.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
@@ -34,9 +39,12 @@ import {
   captureSessionUpstreamLinkReadSource,
   prepareSessionUpstreamPresence,
 } from "../../sessions/session-upstream-links-runtime.js";
+import { resolveChatAttachmentFrameBudgetBytes } from "../../shared/chat-attachment-frame-budget.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
+import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
+import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import { buildDashboardSessionKey } from "../session-create-key.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { withPreparedSessionEventRow } from "../session-event-prepared-row.js";
@@ -46,6 +54,7 @@ import {
 } from "../session-request-agent.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
 import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import type { GatewaySessionEntryRead } from "../session-utils-store.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
@@ -58,7 +67,10 @@ import { createSessionMessageCutRunProjector } from "./session-active-runs.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { prepareSessionForkFilesystemRoot } from "./session-create-root.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import { resolveEditorMediaAttachments } from "./session-rewind-editor-media.js";
+import {
+  prepareMessageCutEditorReply,
+  resolveEditorMediaAttachments,
+} from "./session-rewind-editor-media.js";
 import { rejectSessionMessageCutFailure } from "./session-rewind-failure-log.js";
 import { prepareRewindRepositoryEntries } from "./session-rewind-repository-entries.js";
 import { waitForTerminalSessionRunSettlement } from "./session-run-settlement.js";
@@ -454,6 +466,73 @@ async function mutatePreparedSessionAtMessage({
         });
         return;
       }
+      let editor: ReturnType<typeof readMessageCutEditorFields> | undefined;
+      let editorReply: Awaited<ReturnType<typeof prepareMessageCutEditorReply>> | undefined;
+      const editorProfileId =
+        creation.actor?.type === "human" && creation.actor.source === "profile"
+          ? creation.actor.id
+          : undefined;
+      if (
+        action !== "switch" &&
+        client?.connect.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_STORED_VIDEO)
+      ) {
+        try {
+          const message = await readSessionMessageByIdAsync(
+            {
+              agentId: current.agentId,
+              sessionKey: current.canonicalKey,
+              sessionId: current.entry.sessionId,
+              storePath: current.storePath,
+              sessionEntry: current.entry,
+            },
+            entryId,
+            {
+              currentOnly: true,
+              maxBytes: SESSION_MESSAGE_CUT_MAX_BYTES,
+              allowResetArchiveFallback: false,
+              historyVisibility: {
+                requireVisible: true,
+                sessionStartedAt: current.entry.sessionStartedAt,
+              },
+            },
+            options.signal,
+          );
+          if (message.oversized) {
+            reject(
+              "This message is too large to carry over. Chat history has not changed.",
+              ErrorCodes.UNAVAILABLE,
+            );
+            return;
+          }
+          const selected = asOptionalRecord(message.message);
+          if (message.found && selected?.role === "user") {
+            editor = readMessageCutEditorFields(selected);
+            editorReply = await prepareMessageCutEditorReply({
+              requestId: options.req.id,
+              rewind: action === "rewind",
+              allowStoredVideo: Boolean(editorProfileId),
+              inlineSendMaxBytes: Math.min(
+                resolveChatAttachmentMaxBytes(cfg),
+                resolveChatAttachmentFrameBudgetBytes(MAX_PAYLOAD_BYTES),
+              ),
+              editor,
+              source: {
+                sessionKey: current.canonicalKey,
+                agentId: current.agentId,
+                sessionId: current.entry.sessionId,
+                entryId,
+                targetSessionKey: targetKey,
+              },
+            });
+          }
+        } catch (error) {
+          if (error instanceof SessionMutationAuthorizationChangedError) {
+            throw error;
+          }
+          rejectSessionMessageCutFailure(action, "local mutation", error, reject);
+          return;
+        }
+      }
       const forkWorkspace =
         action === "fork"
           ? await prepareSessionForkFilesystemRoot({
@@ -562,6 +641,23 @@ async function mutatePreparedSessionAtMessage({
             sourceRepositoryWorkspaceId: forkRepository?.sourceWorkspaceId,
             assertUpstreamCurrent: localGuards.assertUpstreamCurrent,
             assertForkVisibilityAllowed: localGuards.assertForkVisibilityAllowed,
+            rewindEditorProfileId:
+              action === "rewind" && editorReply?.hasStoredVideo ? editorProfileId : undefined,
+            assertEditorCurrent: (candidate) => {
+              if (!editor) {
+                return;
+              }
+              if (
+                (action === "rewind" &&
+                  editorReply?.hasStoredVideo &&
+                  !candidate.editorRewindControlId) ||
+                editor.editorText !== candidate.editorText ||
+                !isDeepStrictEqual(editor.editorAttachments, candidate.editorAttachments) ||
+                !isDeepStrictEqual(editor.editorMediaRefs, candidate.editorMediaRefs)
+              ) {
+                throw new Error("The message changed. Try again.");
+              }
+            },
           },
         );
         repositoryForkCommitted = result.status === "created";
@@ -612,8 +708,14 @@ async function mutatePreparedSessionAtMessage({
       }
       const committedResult = result;
       const complete = async () => {
+        const preparedEditorReply = editorReply?.finish(
+          committedResult.entry.sessionId,
+          "editorRewindControlId" in committedResult
+            ? committedResult.editorRewindControlId
+            : undefined,
+        );
         const editorAttachments =
-          action === "switch"
+          action === "switch" || preparedEditorReply
             ? []
             : [
                 ...("editorAttachments" in committedResult
@@ -641,13 +743,13 @@ async function mutatePreparedSessionAtMessage({
           true,
           action === "switch"
             ? {}
-            : {
+            : (preparedEditorReply ?? {
                 ...(action === "fork" ? { sessionKey: committedResult.key } : {}),
                 ...("editorText" in committedResult && committedResult.editorText
                   ? { editorText: committedResult.editorText }
                   : {}),
                 ...(editorAttachments.length > 0 ? { editorAttachments } : {}),
-              },
+              }),
           undefined,
         );
         const payload = {

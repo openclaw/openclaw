@@ -137,7 +137,11 @@ export function beginQueuedMessageEdit(
     !item ||
     !isMovableChatQueueItem(item) ||
     Boolean(item.attachmentStorageError) ||
-    Boolean(item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))) ||
+    Boolean(
+      item.attachments?.some(
+        (attachment) => !attachment.storedVideo && !getChatAttachmentDataUrl(attachment),
+      ),
+    ) ||
     item.localCommandName ||
     activeQueuedMessageEdit(host) ||
     isQueuedMessageBeingEdited(host, id)

@@ -38,7 +38,7 @@ export type ReadSessionMessagesAsyncOptions =
 
 export type SessionTranscriptMessageByIdOptions = (
   | { currentOnly?: false; maxBytes?: never }
-  | { currentOnly: true; maxBytes: number }
+  | { currentOnly: true; maxBytes: number; rewindEditor?: { controlId: string; profileId: string } }
 ) & { historyVisibility?: { sessionStartedAt?: number; requireVisible?: boolean } };
 
 export type ReadRecentSessionMessagesResult = {

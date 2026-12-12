@@ -6,6 +6,7 @@ import type { NodePermissionRequest } from "../../../../packages/gateway-protoco
 import type {
   AgentActivityItem,
   ChatSendIntent,
+  StoredVideoReference,
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { extractCanvasFromText } from "../../../../src/chat/canvas-render.js";
@@ -49,6 +50,7 @@ export type ChatSelectionAnnotation = ChatSelectionSource & {
 export type ChatAttachment = {
   id: string;
   dataUrl?: string;
+  storedVideo?: StoredVideoReference;
   previewUrl?: string;
   mimeType: string;
   origin?: "paste" | "file";
@@ -64,10 +66,9 @@ export type ChatAttachment = {
 // Shared payload contract: draft and outbox storage must not import each other's runtime.
 export type DurableComposerDraftAttachment = Omit<
   ChatAttachment,
-  "id" | "dataUrl" | "previewUrl"
-> & {
-  blob: Blob;
-};
+  "id" | "dataUrl" | "previewUrl" | "storedVideo"
+> &
+  ({ blob: Blob; storedVideo?: never } | { storedVideo: StoredVideoReference; blob?: never });
 
 export type DurableComposerDraftScope = {
   gatewayOwner: string;

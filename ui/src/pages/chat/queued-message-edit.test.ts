@@ -106,6 +106,31 @@ function peerFor(host: Host) {
   trackOutboxProjection(peer as never);
   return peer;
 }
+
+it("opens a restored video queue row for caption editing without an inline payload", () => {
+  const attachment: ChatAttachment = {
+    id: "video",
+    mimeType: "video/mp4",
+    sizeBytes: 25_000_000,
+    storedVideo: {
+      agentId: "main",
+      sessionKey: SESSION_KEY,
+      sessionId: "session",
+      entryId: "message",
+      mediaId: "original.mp4",
+      targetSessionKey: SESSION_KEY,
+      targetSessionId: "session",
+      rewindControlId: "rewind",
+    },
+  };
+  const { host } = queueHost([{ attachments: [attachment] }]);
+  expect(beginEdit(host, "queued-1")).toBe("started");
+  expect(updateEdit(host, "Adjusted caption")).toBe(true);
+  expect(activeEdit(host)).toMatchObject({
+    draftText: "Adjusted caption",
+    attachments: [attachment],
+  });
+});
 function storedOrder(host: unknown): string[] {
   return listOutboxes(host as never).flatMap(({ queue }) => queue.map((item) => item.text));
 }
