@@ -192,12 +192,16 @@ async function prepareGatewaySessionStoreReadInWorker(
   ];
   const { candidates, ...inventory } = {
     ...(
-      await prepareSessionStoreCandidatesInWorker({
-        config: params.cfg,
-        agentIds,
-        env: { ...(params.env ?? process.env) },
-        captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
-      })
+      await prepareSessionStoreCandidatesInWorker(
+        {
+          config: params.cfg,
+          agentIds,
+          env: { ...(params.env ?? process.env) },
+          captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
+        },
+        undefined,
+        params.signal,
+      )
     ).inventory!,
     ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
   };

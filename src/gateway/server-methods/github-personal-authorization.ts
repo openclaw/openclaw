@@ -1,5 +1,6 @@
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { captureResidentUserProfileAccess } from "../../state/user-profile-list.js";
@@ -35,16 +36,29 @@ type PersonalEligibility =
   | { kind: "absent" | "ineligible" };
 
 type OptionsSessionFlight = {
+  controller: AbortController;
   pending: ReturnType<typeof prepareGitHubPublicationSession>;
   readers: number;
+  retired: boolean;
+  prepared?: Awaited<ReturnType<typeof prepareGitHubPublicationSession>>;
+  released: boolean;
 };
 const optionsSessionFlights = new WeakMap<OpenClawConfig, Map<string, OptionsSessionFlight>>();
+
+function releaseFlightIfDrained(flight: OptionsSessionFlight) {
+  if (flight.released || flight.readers > 0 || !flight.prepared) {
+    return;
+  }
+  flight.released = true;
+  flight.prepared.release();
+}
 
 /** Share only pending durable preparation; each caller keeps its admitted authority. */
 async function prepareOptionsSession(
   sessionKey: string,
   agentId: string | undefined,
   assertCurrent: () => void,
+  callerSignal?: AbortSignal,
 ) {
   assertCurrent();
   const cfg = currentGitHubPublicationConfig();
@@ -60,26 +74,88 @@ async function prepareOptionsSession(
   const key = JSON.stringify([getRuntimeConfigSnapshotMetadata()?.revision, agentId, sessionKey]);
   let flight = flights.get(key);
   if (!flight) {
-    flight = {
-      pending: prepareGitHubPublicationSession(sessionKey, { agentId, cfg }).finally(() => {
-        flights.delete(key);
+    const controller = new AbortController();
+    const created: OptionsSessionFlight = {
+      controller,
+      pending: prepareGitHubPublicationSession(sessionKey, {
+        agentId,
+        cfg,
+        signal: controller.signal,
       }),
       readers: 0,
+      retired: false,
+      released: false,
     };
-    flights.set(key, flight);
+    created.pending.then(
+      (prepared) => {
+        created.prepared = prepared;
+        releaseFlightIfDrained(created);
+      },
+      () => {},
+    );
+    created.pending
+      .finally(() => {
+        if (flights.get(key) === created) {
+          flights.delete(key);
+        }
+      })
+      .catch(() => {});
+    flights.set(key, created);
+    flight = created;
   }
   const selected = flight;
   selected.readers++;
-  const session = await selected.pending;
+  const retire = (reason?: unknown) => {
+    if (selected.retired) {
+      return;
+    }
+    selected.retired = true;
+    if (flights.get(key) === selected) {
+      flights.delete(key);
+    }
+    selected.controller.abort(
+      reason ??
+        selected.controller.signal.reason ??
+        createAbortError("Options preparation retired"),
+    );
+  };
+  let departed = false;
+  const depart = (reason?: unknown) => {
+    if (departed) {
+      return;
+    }
+    departed = true;
+    if (--selected.readers === 0) {
+      retire(reason);
+    }
+    releaseFlightIfDrained(selected);
+  };
+  const onCallerAbort = () => {
+    depart(callerSignal?.reason);
+  };
+  callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  let session: Awaited<ReturnType<typeof prepareGitHubPublicationSession>>;
+  try {
+    session = await racePromiseWithAbortSignal(
+      selected.pending,
+      callerSignal,
+      (abortedSignal) =>
+        abortedSignal.reason ??
+        createAbortError("Operation aborted", { cause: abortedSignal.reason }),
+    );
+  } catch (error) {
+    depart();
+    throw error;
+  } finally {
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  }
   let active = true;
   const release = () => {
     if (!active) {
       return;
     }
     active = false;
-    if (--selected.readers === 0) {
-      session.release();
-    }
+    depart();
   };
   try {
     assertCurrent();
@@ -121,6 +197,10 @@ export async function prepareGitHubPublicationOptionsRead(
   const authority = readGatewayRequestMutationAuthority(options);
   const requestSignal = options.signal;
   const runSignal = options.client?.internal?.operatorRunAuthority?.signal;
+  const callerSignals = [signal, requestSignal, runSignal].filter(
+    (candidate): candidate is AbortSignal => candidate !== undefined,
+  );
+  const callerSignal = callerSignals.length ? AbortSignal.any(callerSignals) : undefined;
   const assertCurrent = () => {
     signal?.throwIfAborted();
     requestSignal?.throwIfAborted();
@@ -176,7 +256,7 @@ export async function prepareGitHubPublicationOptionsRead(
             "incognito",
           ],
         })
-      : await prepareOptionsSession(sessionKey, requestedAgentId, assertCurrent);
+      : await prepareOptionsSession(sessionKey, requestedAgentId, assertCurrent, callerSignal);
   let sharing: Awaited<ReturnType<typeof prepareSessionSharingRead>> | undefined;
   const release = () => {
     sharing?.release();
