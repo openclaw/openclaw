@@ -3,6 +3,10 @@ import {
   queueAgentHarnessMessage,
   type AgentHarnessAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  buildContractReplyPayloads,
+  createContractToolTerminalObserver,
+} from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -242,6 +246,77 @@ describe("Agents API completed reply settlement", () => {
       ),
     ).rejects.toThrow("conflicts with the admitted message");
   });
+
+  it.each([
+    {
+      command: `/bin/bash -lc "rg -n 'LIVE QC|silent' JOBS.md"`,
+      exitCode: 1,
+      output: "",
+      fails: false,
+    },
+    { command: "rg --pre=touch pattern notes.md", exitCode: 1, output: "", fails: true },
+    { command: "rg -n pattern missing.md", exitCode: 2, output: "missing", fails: true },
+    { command: "rm missing.txt", exitCode: 1, output: "", fails: true },
+  ])(
+    "classifies Agents API $command exiting $exitCode in a quiet cron run as failed=$fails",
+    async ({ command: commandText, exitCode, output, fails }) => {
+      const fixture = await createAttempt();
+      allowFollowup();
+      fixture.params.trigger = "cron";
+      fixture.params.observeToolTerminal = createContractToolTerminalObserver(fixture.params.runId);
+      const command: AgentsApiItem = {
+        id: "native-command",
+        type: "command_execution",
+        turn_id: completedTurn.id,
+        status: "failed",
+        command: commandText,
+        cwd: "/workspace",
+        exit_code: exitCode,
+        output,
+      };
+      const silentAnswer: AgentsApiItem = {
+        ...completedItem,
+        content: [{ type: "output_text", text: "NO_REPLY" }],
+      };
+      createSession.mockImplementationOnce((options) =>
+        completedSession(options, completedTurn, silentAnswer, {
+          items: [command, silentAnswer],
+        }),
+      );
+      readItems.mockResolvedValue([command, silentAnswer]);
+      const result = await fixture.run();
+      const payloads = buildContractReplyPayloads({
+        attempt: result,
+        runParams: {
+          sessionId: fixture.params.sessionId,
+          runId: fixture.params.runId,
+          workspaceDir: fixture.params.workspaceDir,
+          prompt: fixture.params.prompt,
+          timeoutMs: fixture.params.timeoutMs,
+          config: fixture.params.config,
+          provider: fixture.params.provider,
+          model: fixture.params.modelId,
+          trigger: "cron",
+        },
+      });
+      expect(payloads).toEqual(
+        fails ? [{ text: `⚠️ Bash failed (exit ${exitCode})`, isError: true }] : [],
+      );
+      if (fails) {
+        expect(result.lastToolError).toMatchObject({ toolName: "bash" });
+      } else {
+        expect(result.lastToolError).toBeUndefined();
+      }
+      const nativeResult = (await fixture.messages()).find(
+        (message) => isNativeCommand(message) && message.role === "toolResult",
+      );
+      expect(nativeResult).toMatchObject({
+        role: "toolResult",
+        isError: fails,
+        details: expect.objectContaining({ exitCode }),
+      });
+    },
+  );
 
   it("publishes exact committed item identities without acquiring a newer preview", async () => {
     const fixture = await createAttempt();

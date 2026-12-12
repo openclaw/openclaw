@@ -7,6 +7,7 @@ import {
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   auditNativeToolTerminalStatus,
+  isConfirmedNoMatchCodexCommand,
   itemName,
   itemStatus,
   auditNativeToolName,
@@ -57,6 +58,7 @@ export function projectCodexToolActivity(
   item: CodexThreadItem,
   phase: "start" | "result" | "history",
   meta?: string,
+  outputTextByItem?: ReadonlyMap<string, string>,
 ) {
   const name = itemName(item) ?? auditNativeToolName(item);
   // Semantic summaries are optional. Keep large recorded commands intact in the card,
@@ -69,18 +71,20 @@ export function projectCodexToolActivity(
   );
   let status =
     phase === "history"
-      ? auditNativeToolTerminalStatus(item)
+      ? auditNativeToolTerminalStatus(item, outputTextByItem)
       : item.type === "collabAgentToolCall" && item.status === "interrupted"
         ? "failed"
         : unknownItemStatus(item)
           ? "unknown"
-          : itemStatus(item);
+          : itemStatus(item, outputTextByItem);
   // Recorded terminal facts can establish an outcome without claiming current liveness.
   if (phase === "history" && status !== "blocked") {
     if (
       item.error != null ||
       item.success === false ||
-      (item.exitCode != null && item.exitCode !== 0)
+      (item.exitCode != null &&
+        item.exitCode !== 0 &&
+        !isConfirmedNoMatchCodexCommand(item, outputTextByItem))
     ) {
       status = "failed";
     } else if (status === "unknown" && (item.exitCode === 0 || item.success === true)) {
@@ -358,5 +362,5 @@ export function itemTranscriptResultText(
   }
   const result = itemToolResult(item);
   const resultText = result ? JSON.stringify(result, null, 2) : undefined;
-  return resultText ?? itemStatus(item);
+  return resultText ?? itemStatus(item, outputTextByItem);
 }

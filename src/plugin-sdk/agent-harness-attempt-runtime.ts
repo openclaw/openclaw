@@ -572,5 +572,6 @@ export {
   truncateNativeToolTranscriptText,
 } from "../agents/harness/projection-tool-output.js";
 export { makeZeroUsageSnapshot } from "../agents/usage.js";
+export { isConfirmedNoMatchShellSearch } from "../agents/tool-mutation.js";
 export { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 export { racePromiseWithAbortSignal } from "../infra/abort-signal.js";

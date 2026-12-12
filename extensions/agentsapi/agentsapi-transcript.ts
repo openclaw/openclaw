@@ -78,7 +78,7 @@ export async function recordAgentsApiNativeToolTranscript(
     return false;
   }
   const id = `agentsapi:${sessionId}:${turnId}:${item.id}`;
-  const outcome = agentsApiNativeToolOutcome(item, options.enclosingStatus);
+  const outcome = agentsApiNativeToolOutcome(item, options.enclosingStatus, options.capturedOutput);
   const output = agentsApiNativeToolOutput(item, options.capturedOutput);
   const details = agentsApiNativeToolDetails(
     sessionId,
