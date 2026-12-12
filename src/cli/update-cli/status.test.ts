@@ -745,6 +745,76 @@ it("separates validated import notices from current warnings without changing re
   await expectStatus(expectedWarnings.slice(1), []);
 });
 
+it("labels historical compaction failures with receipt date and version even when failedAt is recorded", async () => {
+  const stateDir = process.env.OPENCLAW_STATE_DIR!;
+  const mainTarget = {
+    agentId: "main",
+    storePath: path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
+    sqlitePath: path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+  };
+  const otherTarget = {
+    agentId: "other",
+    storePath: path.join(stateDir, "agents", "other", "sessions", "sessions.json"),
+    sqlitePath: path.join(stateDir, "agents", "other", "agent", "openclaw-agent.sqlite"),
+  };
+  const baseNow = Date.now();
+  const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow);
+  const older = createMigration(process.env, [mainTarget]);
+  older.manifest.openClawVersion = "2026.8.1";
+  older.manifest.startedAt = "2026-08-31T12:00:00.000Z";
+  older.manifest.completedAt = "2026-08-31T12:01:00.000Z";
+  older.manifest.failedAt = older.manifest.completedAt;
+  updateMigration(
+    older,
+    mainTarget,
+    [
+      {
+        code: "sqlite_compact_failed",
+        message: "SQLite database compact failed: database is locked",
+      },
+    ],
+    { validationBeforeArchive: "passed" },
+  );
+  nowSpy.mockReturnValue(baseNow + 1_000);
+  const newer = createMigration(process.env, [otherTarget]);
+  newer.manifest.openClawVersion = VERSION;
+  newer.manifest.startedAt = "2026-12-11T19:00:00.000Z";
+  newer.manifest.completedAt = "2026-12-11T19:01:00.000Z";
+  newer.manifest.failedAt = newer.manifest.completedAt;
+  updateMigration(
+    newer,
+    otherTarget,
+    [{ code: "sqlite_compact_failed", message: "SQLite database compact failed: disk full" }],
+    { validationBeforeArchive: "passed" },
+  );
+  const olderBytes = await fs.readFile(older.manifestPath);
+  const newerBytes = await fs.readFile(newer.manifestPath);
+
+  const result = await jsonStatus();
+  expect(result.migrationWarnings).toEqual([
+    expect.stringContaining(`${otherTarget.storePath}: [sqlite_compact_failed]`),
+    expect.stringContaining(`${mainTarget.storePath}: [sqlite_compact_failed]`),
+  ]);
+  const [newerWarning, olderWarning] = result.migrationWarnings ?? [];
+  expect(olderWarning).toContain("Historical");
+  expect(olderWarning).toContain("2026-08-31T12:01:00.000Z");
+  expect(olderWarning).toContain("2026.8.1");
+  expect(olderWarning).toContain("not confirmed resolved");
+  expect(olderWarning).toContain("database is locked");
+  expect(newerWarning).not.toContain("Historical");
+  expect(newerWarning).toContain("2026-12-11T19:01:00.000Z");
+  expect(newerWarning).toContain(VERSION);
+  expect(newerWarning).toContain("disk full");
+
+  const output = await textStatus();
+  expect(output).toContain("Warning:");
+  expect(output).toContain("2026-08-31T12:01:00.000Z");
+  expect(output).toContain("2026.8.1");
+  expect(output).toContain("disk full");
+  expect(await fs.readFile(older.manifestPath)).toEqual(olderBytes);
+  expect(await fs.readFile(newer.manifestPath)).toEqual(newerBytes);
+});
+
 it("preserves readable history when reconciliation is refused", async () => {
   const now = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(now - 25 * 60 * 60_000);
