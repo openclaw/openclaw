@@ -7,7 +7,7 @@ function resolvePlatforms(
   claimedPlatform: string,
   pairedPlatform: string,
   deviceFamily: string,
-  overrides: Parameters<typeof resolvePinnedClientMetadata>[0] = {},
+  overrides: Parameters<typeof resolvePinnedClientMetadata>[0],
 ) {
   return resolvePinnedClientMetadata({
     clientId: "node-host",
