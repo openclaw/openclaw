@@ -7,7 +7,6 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { slackPlugin } from "../../../channel-plugin-api.js";
-import { slackInboundLog } from "../inbound-log.js";
 import { prepareSlackMessage } from "./prepare.js";
 import {
   createInboundSlackTestContext,
@@ -67,7 +66,7 @@ async function prepareBoundRoomMessage(
   ctx.allowFrom = ["U1"];
   ctx.resolveChannelName = async () => ({ name: "coding", type: "channel" });
   ctx.resolveUserName = async () => ({ name: "Sender" });
-  const info = vi.spyOn(slackInboundLog, "info").mockImplementation(() => undefined);
+  const info = vi.spyOn(ctx.logger, "info").mockImplementation(() => undefined);
   const result = await prepareSlackMessage({
     ctx,
     account: createSlackTestAccount({ allowBots: true }),
@@ -93,8 +92,8 @@ it.each([
 
   expect(result).toBeNull();
   expect(info).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining(`reason=${reason} `),
     expect.objectContaining({ reason }),
+    "Slack inbound event rejected during preparation",
   );
   expect(ensureReady).not.toHaveBeenCalled();
 });
@@ -112,8 +111,8 @@ it("reports an unavailable configured session after admitting the message", asyn
 
   expect(result).toBeNull();
   expect(info).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining("reason=configured-binding-unavailable "),
     expect.objectContaining({ reason: "configured-binding-unavailable" }),
+    "Slack inbound event rejected during preparation",
   );
   expect(ensureReady).toHaveBeenCalledTimes(1);
 });

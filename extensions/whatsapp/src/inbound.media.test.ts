@@ -338,10 +338,14 @@ async function expectFailureDiagnostics(
 describe("web inbound media saves with extension", () => {
   async function startMediaCase(mediaMaxMb?: number, whatsappConfig: Record<string, unknown> = {}) {
     const onMessage = vi.fn();
+    let pendingWorkCount = 0;
     const listener = await monitorWebInbox({
       cfg: { channels: { whatsapp: { allowFrom: ["*"], ...whatsappConfig } } },
       verbose: false,
       onMessage,
+      onPendingWorkChanged: (count) => {
+        pendingWorkCount = count;
+      },
       accountId: "default",
       authDir: path.join(HOME, "wa-auth"),
       ...(mediaMaxMb === undefined ? {} : { mediaMaxMb }),
@@ -355,7 +359,9 @@ describe("web inbound media saves with extension", () => {
           { key: { id, fromMe: false, remoteJid }, message, messageTimestamp: 1_700_000_000 },
         ],
       });
-    return { onMessage, send };
+    const waitForDrained = () =>
+      vi.waitFor(() => expect(pendingWorkCount).toBe(0), { interval: 1, timeout: 5_000 });
+    return { onMessage, send, waitForDrained };
   }
 
   beforeEach(() => {
@@ -449,10 +455,10 @@ describe("web inbound media saves with extension", () => {
     const groups = { "registered@g.us": {} };
 
     it("does not download or store media from a group outside the groups allowlist", async () => {
-      const { onMessage, send } = await startMediaCase(undefined, { groups });
+      const { onMessage, send, waitForDrained } = await startMediaCase(undefined, { groups });
 
       send("excluded-img", imageMessage(), "excluded@g.us");
-      await inboundWork.waitForDrained();
+      await waitForDrained();
 
       expect(downloadMediaMessageMock).not.toHaveBeenCalled();
       expect(saveMediaStreamSpy).not.toHaveBeenCalled();
@@ -460,12 +466,12 @@ describe("web inbound media saves with extension", () => {
     });
 
     it("keeps the normal-mode warning, once per group, when rejecting before media", async () => {
-      const { send } = await startMediaCase(undefined, { groups });
+      const { send, waitForDrained } = await startMediaCase(undefined, { groups });
       const warning = "WhatsApp group warned@g.us not in channels.whatsapp.groups";
 
       send("warned-1", imageMessage(), "warned@g.us");
       send("warned-2", imageMessage(), "warned@g.us");
-      await inboundWork.waitForDrained();
+      await waitForDrained();
       await waitForLogContent(warning, AbortSignal.timeout(5_000));
       await waitForLogTick(50);
 
@@ -475,7 +481,7 @@ describe("web inbound media saves with extension", () => {
     });
 
     it("does not download quoted media from a group outside the groups allowlist", async () => {
-      const { onMessage, send } = await startMediaCase(undefined, { groups });
+      const { onMessage, send, waitForDrained } = await startMediaCase(undefined, { groups });
 
       send(
         "excluded-quote",
@@ -486,7 +492,7 @@ describe("web inbound media saves with extension", () => {
         }),
         "excluded@g.us",
       );
-      await inboundWork.waitForDrained();
+      await waitForDrained();
 
       expect(downloadMediaMessageMock).not.toHaveBeenCalled();
       expect(saveMediaStreamSpy).not.toHaveBeenCalled();

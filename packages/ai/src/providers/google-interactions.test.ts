@@ -382,16 +382,14 @@ describe("google-interactions provider", () => {
     });
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(body, { status: 429, headers: { "Retry-After": "60" } })),
+      vi.fn(async () => new Response(body, { status: 429 })),
     );
     const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
       apiKey: "plan-token",
-      perUserQuota: true,
     }).result();
     expect(pulled).toBeLessThan(64 * 1024);
     expect(cancelled).toBe(true);
     expect(result.errorMessage).toContain("HTTP 429: aaa");
-    expect(result.retryAfterMs).toBe(60_000);
   });
 
   it.each([

@@ -133,8 +133,10 @@ it.skipIf(process.platform === "win32")(
     );
     const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
     try {
-      expect(parse("npm:@fixture/recovery")).toBe(false);
-      expect(parse("./npm:@fixture/recovery")).toBe(true);
+      expect(resolvePluginInstallInvalidConfigPolicy(parse("npm:@fixture/recovery"))).toBe("deny");
+      expect(resolvePluginInstallInvalidConfigPolicy(parse("./npm:@fixture/recovery"))).toBe(
+        "allow-plugin-recovery",
+      );
     } finally {
       cwd.mockRestore();
     }
