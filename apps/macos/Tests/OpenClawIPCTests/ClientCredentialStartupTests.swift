@@ -1,7 +1,10 @@
+import Darwin
 import Foundation
-import OpenClawNativeState
+import SQLite3
 import Testing
 @testable import OpenClaw
+@testable import OpenClawKit
+@testable import OpenClawNativeState
 
 @MainActor
 struct ClientCredentialStartupTests {
@@ -136,6 +139,113 @@ struct ClientCredentialStartupTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
     }
 
+    @Test func `startup waits out state maintenance and admits unchanged credentials`() async throws {
+        let root = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let socket = OpenClawClientCredentialStore.SocketCredentials(
+            path: "~/fixture.sock", token: "synthetic-retained", updatedAtMs: 7)
+        let seeded = try OpenClawClientCredentialStore(rootURL: root)
+        _ = try seeded.createSocketCredentials(socket)
+        seeded.close()
+        let maintenance = try Self.holdStateMaintenance(root: root)
+        defer { try? FileManager.default.removeItem(at: maintenance) }
+        let clock = ManualTestClock()
+        let startup = Task { @MainActor in
+            try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: root, clock: clock)
+            // Admission installs the process-wide app owner. Observe its route and close it before this
+            // task suspends again, so parallel suites never resolve credentials through this fixture.
+            defer { DeviceCredentialAccess.close() }
+            return DeviceCredentialAccess.owns(root: root)
+        }
+        await clock.waitForSleep(after: 0)
+        #expect(!DeviceCredentialAccess.owns(root: root))
+        clock.advance(by: ClientCredentialStartup.maintenanceRetryInterval)
+        await clock.waitForSleep(after: 1)
+        #expect(!DeviceCredentialAccess.owns(root: root))
+
+        try FileManager.default.removeItem(at: maintenance)
+        clock.advance(by: ClientCredentialStartup.maintenanceRetryInterval)
+        #expect(try await startup.value)
+        #expect(clock.sleepRegistrations == 2)
+        let stored = try DeviceCredentialAccess.executeOffline(
+            root: root, operation: ClientCredentialOperation(kind: .socketRead)).socket
+        #expect(stored == socket)
+    }
+
+    @Test func `maintenance outlasting the bounded wait stays distinct from credential recovery`() async throws {
+        let root = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let maintenance = try Self.holdStateMaintenance(root: root)
+        defer { try? FileManager.default.removeItem(at: maintenance) }
+        let clock = ManualTestClock()
+        let startup = Task { @MainActor in
+            try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: root, clock: clock)
+        }
+        for registered in 0..<UInt64(ClientCredentialStartup.maintenanceRetryLimit) {
+            await clock.waitForSleep(after: registered)
+            clock.advance(by: ClientCredentialStartup.maintenanceRetryInterval)
+        }
+        do {
+            try await startup.value
+            Issue.record("Expired maintenance wait was reported as admitted")
+        } catch let error as OpenClawNativeStateError {
+            #expect(error.code == .busy)
+            // Background launches print this and exit, so it must name the next step, not a wait.
+            let alert = AppDelegate.credentialStartupAlert(for: error, installedService: nil)
+            #expect(alert.title == "OpenClaw state maintenance is still running")
+            #expect(alert.message.contains("Reopen OpenClaw"))
+            #expect(!alert.message.contains("doctor --fix"))
+        }
+        #expect(clock.sleepRegistrations == UInt64(ClientCredentialStartup.maintenanceRetryLimit))
+        #expect(!DeviceCredentialAccess.owns(root: root))
+
+        let cancelClock = ManualTestClock()
+        let cancelled = Task { @MainActor in
+            try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: root, clock: cancelClock)
+        }
+        await cancelClock.waitForSleep(after: 0)
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(!DeviceCredentialAccess.owns(root: root))
+    }
+
+    @Test func `unrelated credential failures still report recovery without waiting`() async throws {
+        let root = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // A real store left by a newer build: admission must refuse it at once, not wait.
+        try OpenClawClientCredentialStore(rootURL: root).close()
+        var handle: OpaquePointer?
+        try #require(sqlite3_open(OpenClawClientCredentialStore.databaseURL(rootURL: root).path, &handle) == SQLITE_OK)
+        defer { sqlite3_close(handle) }
+        try #require(sqlite3_exec(handle, "PRAGMA user_version=99", nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(handle)
+        handle = nil
+        let clock = ManualTestClock()
+        do {
+            try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: root, clock: clock)
+            Issue.record("An unsupported credential store was admitted")
+        } catch {
+            #expect((error as? OpenClawNativeStateError)?.message.contains("schema version 99") == true)
+            let recovery = AppDelegate.credentialStartupAlert(for: error, installedService: nil)
+            #expect(recovery.title == "OpenClaw client credentials need recovery")
+        }
+        #expect(clock.sleepRegistrations == 0)
+        #expect(!DeviceCredentialAccess.owns(root: root))
+    }
+
+    /// The owner record a live CLI writes while it holds offline state maintenance.
+    private static func holdStateMaintenance(root: URL) throws -> URL {
+        let owner = try OpenClawNativeStateAdmission.processOwnerURL(
+            databaseURL: root.appendingPathComponent("state/openclaw.sqlite"), uid: getuid())
+        try FileManager.default.createDirectory(
+            at: owner.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: [
+            "pid": getpid(), "createdAt": "2026-12-08T00:00:00.000Z",
+            "configPath": root.appendingPathComponent("openclaw.json").path, "role": "sqlite-maintenance",
+        ]).write(to: owner)
+        return owner
+    }
+
     @Test func `Gateway replacement failure retains its update error`() {
         let failure = StaleGatewayServiceReplacement.Failure(message: "The replacement Gateway did not start.")
         let alert = AppDelegate.credentialStartupAlert(for: failure, installedService: nil)
@@ -167,8 +277,10 @@ struct ClientCredentialStartupTests {
     func `app-owned service keeps generic recovery when replacement is ineligible`(paused: Bool) {
         let root = AppProfile.current.stateDirectoryURL().appendingPathComponent("runtime/old")
         let installed = GatewayLaunchAgentManager.InstalledServiceCLI(
-            prefix: [root.appendingPathComponent("bin/bun").path,
-                     root.appendingPathComponent("lib/node_modules/openclaw/openclaw.mjs").path],
+            prefix: [
+                root.appendingPathComponent("bin/bun").path,
+                root.appendingPathComponent("lib/node_modules/openclaw/openclaw.mjs").path,
+            ],
             sqliteLibrary: nil)
         #expect(installed.usesAppManagedCLI)
         #expect(!StaleGatewayServiceReplacement.admits(
