@@ -342,4 +342,21 @@ describe("createAcpToolCallProjection", () => {
       ...pair("call-pending", "exec", { command: "pwd" }),
     ]);
   });
+  it("starts envelopes for unexposed tools immediately with the generic projection", async () => {
+    const { emit, observe } = setup(new Map([["openclaw_read", "read"]]));
+
+    await observe("call-unexposed-live", {
+      status: "in_progress",
+      rawInput: { ServerName: "openclaw", ToolName: "exec", Arguments: { command: "ls" } },
+    });
+
+    expect(
+      emit.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.stream === "tool" && event.data.phase === "start")
+        .map((event) => [event.data.name, event.data.args]),
+    ).toEqual([
+      ["execute", { ServerName: "openclaw", ToolName: "exec", Arguments: { command: "ls" } }],
+    ]);
+  });
 });

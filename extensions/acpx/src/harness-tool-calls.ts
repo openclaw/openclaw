@@ -148,7 +148,7 @@ export function createAcpToolCallProjection(params: {
           (event.kind ?? call.transportKind) === "execute" &&
           rawInput?.ServerName === "openclaw"
         ) {
-          call.envelope = true;
+          call.envelope = !(typeof rawInput.ToolName === "string" && rawInput.ToolName.trim());
         }
         const unwrapped = unwrap(event, rawInput, call);
         if (unwrapped && (!call.unwrapped || call.name === unwrapped.name)) {
