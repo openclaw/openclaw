@@ -12,6 +12,8 @@ import type {
   GatewayRequestContext,
 } from "../../../src/gateway/server-methods/types.js";
 import { uiCommandHandlers } from "../../../src/gateway/server-methods/ui-command.js";
+import { createGatewayRequestContext } from "../../../src/gateway/server-request-context.js";
+import { makeContextParams } from "../../../src/gateway/server-request-context.test-support.js";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
 import {
   captureUiProof,
@@ -175,6 +177,7 @@ suite.define(() => {
     );
     const deliveries: Promise<void>[] = [];
     const context = {
+      ...createGatewayRequestContext(makeContextParams()),
       getRuntimeConfig: () => ({}),
       getClientConnIds: (filter?: (client: GatewayClient) => boolean) =>
         new Set(
@@ -198,7 +201,19 @@ suite.define(() => {
                   await expectDefined(
                     uiCommandHandlers["ui.command.result"],
                     "ui.command.result",
-                  )({ params: report.params, client: browser.client, respond, context } as never);
+                  )({
+                    req: {
+                      type: "req",
+                      id: report.id,
+                      method: "ui.command.result",
+                      params: report.params,
+                    },
+                    params: report.params,
+                    client: browser.client,
+                    isWebchatConnect: () => false,
+                    respond,
+                    context,
+                  });
                   expect(respond).toHaveBeenCalledWith(true, { ok: true });
                 }
               })(),
@@ -213,7 +228,14 @@ suite.define(() => {
         await expectDefined(
           uiCommandHandlers["ui.command"],
           "ui.command",
-        )({ params, respond, context } as never);
+        )({
+          req: { type: "req", id: "screen-requester-routing", method: "ui.command", params },
+          params,
+          client: null,
+          isWebchatConnect: () => false,
+          respond,
+          context,
+        });
         if (!validateUiCommandParams(params)) {
           throw new Error("Screen tool emitted an invalid UI command");
         }

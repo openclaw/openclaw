@@ -4,7 +4,10 @@ import {
   isAgentRunDirectAbortReason,
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
-import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
+import {
+  matchesSessionTranscriptAddress,
+  sameSessionTranscriptStorePath,
+} from "../config/sessions/transcript-store-identity.js";
 import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
 import type { PluginJsonValue } from "../plugins/host-hook-json.js";
 import { AsyncContext } from "../shared/async-context.js";
@@ -263,10 +266,12 @@ export function withExecRequestInvocation<T>(
       identity.sessionKey === undefined ||
       identity.sessionId === undefined ||
       identity.storePath === undefined ||
-      (identity.agentId === outer.identity.agentId &&
-        identity.sessionKey === outer.identity.sessionKey &&
-        identity.sessionId === outer.identity.sessionId &&
-        sameSessionTranscriptStorePath(identity.storePath, outer.identity.storePath)))
+      matchesSessionTranscriptAddress(outer.identity, {
+        agentId: identity.agentId,
+        sessionKey: identity.sessionKey,
+        sessionId: identity.sessionId,
+        storePath: identity.storePath,
+      }))
   ) {
     return invoke();
   }

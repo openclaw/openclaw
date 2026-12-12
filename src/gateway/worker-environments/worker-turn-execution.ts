@@ -7,9 +7,11 @@ import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-cont
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
+import { resolveEmbeddedAttemptMemoryAudience } from "../../agents/embedded-agent-runner/run/attempt-memory-audience.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
+import { assertAgentHarnessRunAdmission } from "../../agents/embedded-agent-runner/run/session-bootstrap.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
@@ -21,6 +23,7 @@ import {
   getExecRequestAccessLossLineage,
   type ExecRequestWorkerTarget,
 } from "../../infra/exec-request-context.js";
+import { resolveLoadedMemoryProviderKind } from "../../plugins/memory-state.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
@@ -346,7 +349,30 @@ export async function executeWorkerTurn(
       }
     };
     let githubGrant: Awaited<ReturnType<typeof bindWorkerGitHubTurn>>;
+    let releaseMemoryAudience: (() => void) | undefined;
     try {
+      const admittedTurn = { ...turn, admittedRunContext, sessionTarget: transcriptTarget };
+      const needsMemoryAdmission =
+        !turn.memoryAudience &&
+        turn.sessionPersistence !== "detached" &&
+        runPrepared(() => resolveLoadedMemoryProviderKind(turn.config)) === "native";
+      const sessionAdmission = needsMemoryAdmission
+        ? await runPrepared(() => assertAgentHarnessRunAdmission(admittedTurn))
+        : undefined;
+      if (needsMemoryAdmission && !sessionAdmission) {
+        throw new Error("Cloud worker memory audience requires its admitted session entry");
+      }
+      const audience = await runPrepared(() =>
+        resolveEmbeddedAttemptMemoryAudience({
+          run: admittedTurn,
+          agentId: transcriptTarget.agentId,
+          sessionKey: transcriptTarget.sessionKey,
+          sessionId: transcriptTarget.sessionId,
+          admission: sessionAdmission,
+          assertCallerCurrent: assertActive,
+        }),
+      );
+      releaseMemoryAudience = audience.release;
       const isAuthorized = () => {
         try {
           assertActive();
@@ -408,6 +434,7 @@ export async function executeWorkerTurn(
                 const prepared = await createOpenClawCodingToolsInternalAsync(
                   {
                     ...turn,
+                    memoryAudience: audience.memoryAudience,
                     agentId: placement.agentId,
                     conversationCapabilityProfile: capabilityProfile,
                     preparedModelRuntime: preparedRuntime.snapshot,
@@ -777,10 +804,17 @@ export async function executeWorkerTurn(
         startedAt,
       });
     } finally {
-      await githubGrant?.revoke();
-      await toolRuntime?.close();
-      stopWatchingClaim();
-      stopWatchingRun();
+      try {
+        await githubGrant?.revoke();
+      } finally {
+        try {
+          await toolRuntime?.close();
+        } finally {
+          releaseMemoryAudience?.();
+          stopWatchingClaim();
+          stopWatchingRun();
+        }
+      }
     }
   });
 }
