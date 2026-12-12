@@ -166,6 +166,8 @@ const enRoles = {
     assignFailed: "Couldn’t confirm the role assignment for {name}.",
     deleteTitle: "Delete {role}?",
     deleteMoveTo: "Move its people to",
+    deleteLast: "At least one role must remain. Create another role before deleting this one.",
+    deleteChooseReplacement: "Choose a replacement role",
     deleteMappings: "{count} GitHub mappings point at this role. They move too.",
     deleteConfirm: "Move people and delete",
     cancel: "Cancel",

@@ -3,6 +3,10 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
+import type {
+  GatewayOperatorRoleDefinition,
+  GatewayOperatorRolesConfig,
+} from "../../../src/config/types.gateway.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { configSnapshot } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -23,38 +27,44 @@ const pageOptions = {
 
 const HASH = "roles-hash-1";
 
+type RolesConfig = { gateway: { roles: GatewayOperatorRolesConfig } };
+
 function rolesConfig() {
+  const definitions: Record<
+    "administrator" | "operator" | "collaborator" | "reviewer",
+    GatewayOperatorRoleDefinition
+  > = {
+    administrator: {
+      sessions: { others: "write" },
+      agents: "*",
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+    },
+    operator: {
+      sessions: { others: "write" },
+      agents: "*",
+      scopes: ["operator.read", "operator.write", "operator.approvals"],
+    },
+    collaborator: {
+      sessions: { others: "invited", maxInvitedAccess: "send" },
+      sandbox: "required",
+      agents: ["main"],
+      scopes: ["operator.sessions.read", "operator.sessions.write"],
+    },
+    reviewer: {
+      sessions: { others: "view" },
+      agents: ["main"],
+      scopes: ["operator.sessions.read"],
+    },
+  };
   return {
     gateway: {
       roles: {
         default: "operator",
         assignments: { byGithubLogin: { octocat: "collaborator" } },
-        definitions: {
-          administrator: {
-            sessions: { others: "write" },
-            agents: "*",
-            scopes: ["operator.admin", "operator.read", "operator.write"],
-          },
-          operator: {
-            sessions: { others: "write" },
-            agents: "*",
-            scopes: ["operator.read", "operator.write", "operator.approvals"],
-          },
-          collaborator: {
-            sessions: { others: "invited", maxInvitedAccess: "send" },
-            sandbox: "required",
-            agents: ["main"],
-            scopes: ["operator.sessions.read", "operator.sessions.write"],
-          },
-          reviewer: {
-            sessions: { others: "view" },
-            agents: ["main"],
-            scopes: ["operator.sessions.read"],
-          },
-        },
+        definitions,
       },
     },
-  };
+  } satisfies RolesConfig;
 }
 
 function profile(id: string, displayName: string, effectiveRole: string, roleSource: string) {
@@ -88,7 +98,7 @@ async function openRoles(
   scopes?: string[],
   search = "",
   options: {
-    config?: ReturnType<typeof rolesConfig>;
+    config?: RolesConfig;
     selfProfileId?: string;
     usersList?: unknown;
   } = {},
@@ -381,7 +391,7 @@ suite.define(() => {
       const config = rolesConfig();
       const { default: _default, ...roles } = config.gateway.roles;
       const gateway = await openRoles(page, undefined, "", {
-        config: { gateway: { roles: roles as typeof config.gateway.roles } },
+        config: { gateway: { roles } },
         selfProfileId: "p-dev",
       });
       await page.getByLabel("Role for people without one").selectOption("operator");
@@ -419,7 +429,7 @@ suite.define(() => {
       const config = rolesConfig();
       const { default: _default, ...roles } = config.gateway.roles;
       const gateway = await openRoles(page, undefined, "", {
-        config: { gateway: { roles: roles as typeof config.gateway.roles } },
+        config: { gateway: { roles } },
         selfProfileId: "p-dev",
       });
       await page.getByLabel("Role for people without one").selectOption("operator");
@@ -465,12 +475,58 @@ suite.define(() => {
     });
   });
 
+  it("explains why the only unused role cannot be deleted", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const { collaborator, reviewer, operator } = rolesConfig().gateway.roles.definitions;
+      const config = { gateway: { roles: { definitions: { collaborator } } } };
+      const gateway = await openRoles(page, undefined, "?role=collaborator", {
+        config,
+        usersList: { profiles: [] },
+      });
+      await page.getByRole("button", { name: "Delete", exact: true }).click();
+      const dialog = page.locator(".roles-dialog");
+      const submit = dialog.getByRole("button", { name: "Delete", exact: true });
+      await dialog.getByText("Nobody has this role.", { exact: true }).waitFor();
+      expect(await submit.isDisabled()).toBe(true);
+      expect(await dialog.textContent()).toContain(
+        "At least one role must remain. Create another role before deleting this one.",
+      );
+      expect(await dialog.getByRole("combobox").count()).toBe(0);
+
+      const refresh = async (
+        definitions: GatewayOperatorRolesConfig["definitions"],
+        hash: string,
+      ) => {
+        const next = { gateway: { roles: { definitions } } };
+        await gateway.setMethodResponse("config.get", {
+          ...configSnapshot(next, hash),
+          appliedConfigHash: hash,
+          sourceConfig: next,
+        });
+        await gateway.emitGatewayEvent("config.changed", { hash });
+      };
+      await refresh({ collaborator, reviewer }, "roles-hash-2");
+      const replacement = dialog.getByRole("combobox");
+      await replacement.waitFor();
+      expect(await replacement.inputValue()).toBe("");
+      expect(await submit.isDisabled()).toBe(true);
+      await replacement.selectOption("reviewer");
+      await expect.poll(() => submit.isDisabled()).toBe(false);
+      await refresh({ collaborator, operator }, "roles-hash-3");
+      await replacement.locator('option[value="operator"]').waitFor({ state: "attached" });
+      await expect.poll(() => replacement.inputValue()).toBe("");
+      expect(await submit.isDisabled()).toBe(true);
+      await replacement.selectOption("operator");
+      await expect.poll(() => submit.isDisabled()).toBe(false);
+    });
+  });
+
   it("moves saved assignments off a deleted role before roles are turned on", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const config = rolesConfig();
       const { default: _default, ...roles } = config.gateway.roles;
       const gateway = await openRoles(page, undefined, "?role=collaborator", {
-        config: { gateway: { roles: roles as typeof config.gateway.roles } },
+        config: { gateway: { roles } },
         // Without a default role, a saved assignment is not yet anyone's effective role.
         usersList: {
           profiles: [
