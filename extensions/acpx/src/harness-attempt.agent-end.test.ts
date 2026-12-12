@@ -574,7 +574,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
   ])("asks for approval under %s", async (_label, overrides) => {
     const { decision, requestApproval } = await answerPermission(overrides);
     expect(requestApproval).toHaveBeenCalledTimes(1);
-    expect(decision).toEqual({ outcome: "allow_once" });
+    expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
   });
 });
 
