@@ -4,7 +4,11 @@ import { createPublicationActionFixture, createPublicationActionInvoker, publica
 import { randomUUID } from "node:crypto";
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
-import { SessionGitHubActionResultSchema } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import {
+  GitHubPublicationAddAssigneeSchema,
+  SessionGitHubActionResultSchema,
+  SessionGitHubPullRequestInspectResultSchema,
+} from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -758,6 +762,48 @@ describe("actions on the imported original PR", () => {
       "repos/example/repository/pulls/7/merge",
     ]);
     expect(loadSessionEntryReadOnly(f.scope)?.worktree).toEqual(worktree);
+  });
+
+  it("lets a full-write maintainer inspect and land an explicit Dependabot PR", async () => {
+    const f = await fixture(false, false, false);
+    const author = { id: 999, login: "dependabot[bot]", type: "Bot" };
+    const nonBotAuthor = { ...author, type: "User" };
+    f.state.user = nonBotAuthor;
+    f.state.head.repo = f.base;
+    f.state.draft = false;
+
+    await expect(f.invoke("admin", { action: "inspect", pullRequestUrl: url })).rejects.toThrow(
+      "The PR could not be verified as yours",
+    );
+    expect(Value.Check(GitHubPublicationAddAssigneeSchema.properties.assignee, author.login)).toBe(
+      false,
+    );
+
+    f.state.user = author;
+    await expect(
+      f.invoke("guest", { action: "inspect", pullRequestUrl: url }, undefined, { raw: true }),
+    ).rejects.toThrow(/scope|permission/iu);
+    const inspected = await f.invoke("admin", { action: "inspect_pr", pullRequestUrl: url });
+    expect(Value.Check(SessionGitHubPullRequestInspectResultSchema, inspected.details)).toBe(true);
+    expect(inspected.details).toMatchObject({
+      author: { accountId: author.id, login: author.login },
+    });
+    const observed = await f.invoke("admin", { action: "inspect", pullRequestUrl: url });
+    expect(observed.details).toMatchObject({ headCommit, state: "open" });
+    expect(f.writes).toEqual([]);
+
+    const merged = await f.invoke("admin", {
+      action: "merge",
+      pullRequestUrl: url,
+      mergeMethod: "squash",
+      expectedHeadCommit: headCommit,
+    });
+    expect(merged.details).toMatchObject({ state: "merged" });
+    expect(f.writes).toHaveLength(1);
+    expect(f.writes[0]).toMatchObject({
+      endpoint: "repos/example/repository/pulls/7/merge",
+      input: { sha: headCommit, merge_method: "squash", commit_title: "Original title" },
+    });
   });
 
   type Fixture = Awaited<ReturnType<typeof fixture>>;

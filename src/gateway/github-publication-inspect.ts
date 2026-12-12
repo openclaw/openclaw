@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import {
+  GITHUB_PULL_REQUEST_AUTHOR_LOGIN_PATTERN,
   GITHUB_PULL_REQUEST_LOGIN_PATTERN,
   type SessionGitHubActionParams,
   type SessionGitHubPullRequestInspectResult,
@@ -45,9 +46,14 @@ const unavailable = () =>
   );
 const commitPattern = /^[a-f0-9]{40}$/u;
 const loginPattern = new RegExp(GITHUB_PULL_REQUEST_LOGIN_PATTERN, "u");
+const authorLoginPattern = new RegExp(GITHUB_PULL_REQUEST_AUTHOR_LOGIN_PATTERN, "u");
 
 function isGitHubLogin(value: string): boolean {
   return loginPattern.test(value);
+}
+
+function isGitHubPullRequestAuthor(login: string, type: unknown): boolean {
+  return isGitHubLogin(login) || (type === "Bot" && authorLoginPattern.test(login));
 }
 
 function isRepositoryName(value: string): boolean {
@@ -366,7 +372,7 @@ export async function readOwnGitHubPullRequest(params: {
     !isRecord(pr.user) ||
     typeof pr.user.id !== "number" ||
     typeof pr.user.login !== "string" ||
-    !isGitHubLogin(pr.user.login) ||
+    !isGitHubPullRequestAuthor(pr.user.login, pr.user.type) ||
     pr.number !== target.number ||
     pr.html_url !== `https://${host}/${baseRepository.name}/pull/${target.number}` ||
     (pr.state !== "open" && pr.state !== "closed") ||
