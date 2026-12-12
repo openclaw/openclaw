@@ -479,11 +479,14 @@ database is not qualified to release its native resources (such as Bun on Window
 dedicated workers too, because their cleanup relies on worker exit.
 
 Hosted endpoints share one thread and one failure boundary. Their work runs in turn, so a
-long transcript read delays other hosted work until it finishes. A failed, cancelled or
-timed-out hosted task replaces the whole shared host: every hosted endpoint's in-flight work
-fails with an explicit error, and the next request starts a new host. Neither profile is a
-memory cap or OOM guarantee. One-shot CLI commands outside the Gateway, such as
-`openclaw agent --local`, use the shared host the same way, whatever this setting is.
+long transcript read delays other hosted work until it finishes. If a usage refresh finds
+that a transcript is missing, the refresh fails and other work continues. When a failure,
+cancellation or timeout requires terminating a worker, the whole shared host is replaced.
+All hosted work in progress fails with an explicit error, and the next request starts a
+new host.
+
+Neither profile is a memory cap or OOM guarantee. One-shot CLI commands outside the Gateway,
+such as `openclaw agent --local`, use the shared host the same way, whatever this setting is.
 
 ### Lean startup
 

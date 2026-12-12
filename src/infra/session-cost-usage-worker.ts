@@ -1,6 +1,5 @@
 import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import {
   isSessionArchiveDecodeError,
@@ -81,8 +80,8 @@ import type {
   UsageCostWorkerDatabase,
   UsageCostWorkerHostEffects,
   UsageCostWorkerInput,
+  UsageCostWorkerOutcome,
   UsageCostWorkerReply,
-  UsageCostWorkerResult,
 } from "./session-cost-usage-worker.types.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -99,7 +98,7 @@ export async function executeUsageCostWorker(
   channel: WorkerTaskChannel,
   control: WorkerTaskControl,
   readDatabase: ReadDatabase,
-): Promise<UsageCostWorkerResult> {
+): Promise<UsageCostWorkerOutcome> {
   const checkProgress = () => {
     control.throwIfCancelled();
     const { used_heap_size, heap_size_limit } = getHeapStatistics();
@@ -377,7 +376,7 @@ export async function executeUsageCostWorker(
 
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
   if (requestedFiles.length !== (operation.sessionFiles?.length ?? 0)) {
-    throw new WorkerTaskError("Chat history for the requested usage is unavailable", "unavailable");
+    return { kind: "missing-transcript" };
   }
   const sources = operation.sessionFiles
     ? []

@@ -216,6 +216,12 @@ export async function withSessionCostUsageWorkerDatabases<T>(
         }
         signal.throwIfAborted();
         assertCurrent();
+        if (reply.value.kind === "missing-transcript") {
+          throw new WorkerTaskError(
+            "Chat history for the requested usage is unavailable",
+            "unavailable",
+          );
+        }
         return reply.value;
       } catch (error) {
         if (dispatched && !executionSettled) {
