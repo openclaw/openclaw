@@ -48,6 +48,7 @@ import type {
 } from "./session-accessor.sqlite-branches.js";
 import type {
   LatestTranscriptAssistantText,
+  TranscriptAppendRefusal,
   TranscriptEvent,
   SessionTranscriptStats,
   SessionTranscriptRawDeltaResult,
@@ -63,6 +64,8 @@ import type {
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import type { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import type { listSessionPendingInputReceipts } from "./session-accessor.sqlite-pending-input-receipts.js";
+import type { CustomMessageReport } from "./session-accessor.sqlite-transcript-reports.types.js";
+import type { TranscriptReportWorkerTarget } from "./session-accessor.sqlite-transcript-reports.worker.js";
 import type { SessionTranscriptWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
@@ -297,6 +300,21 @@ type TrajectoryEventsWorkerInput = {
   scope: SqliteTrajectoryRuntimeReadScope;
 };
 
+export type SessionTranscriptReportReadInput = Pick<
+  TranscriptReportWorkerTarget,
+  "resolved" | "fence"
+> & {
+  kind: "transcript-report";
+  database: { agentId: string; path: string };
+  env: NodeJS.ProcessEnv;
+  customTypes: readonly string[];
+};
+
+export type SessionTranscriptReportReadResult = Result<
+  CustomMessageReport | undefined,
+  TranscriptAppendRefusal
+>;
+
 export type SessionHistoryWorkerInput =
   | {
       kind: "transcript-facts-discover";
@@ -330,6 +348,7 @@ export type SessionHistoryWorkerInput =
   | SessionArchivedEvictionCandidatesWorkerInput
   | SessionArchivePruningWorkerInput
   | SessionPendingArchivesWorkerInput
+  | SessionTranscriptReportReadInput
   | SessionTranscriptInventoryWorkerInput
   | SessionColdMetadataWorkerInput
   | SessionColdStorageInventoryWorkerInput
@@ -507,6 +526,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "session-title-fields": { kind: "session-title-fields"; fields: SessionTitleFields };
     "session-search-titles": { kind: "session-search-titles"; titles: (string | undefined)[] };
     "transcript-watermark": { kind: "transcript-watermark"; watermark: SessionTranscriptWatermark };
+    "transcript-report": { kind: "transcript-report"; result: SessionTranscriptReportReadResult };
     "transcript-stats": { kind: "transcript-stats"; stats: SessionTranscriptStats };
     "transcript-message-presence": { kind: "transcript-message-presence"; present: boolean };
     "transcript-anchors": { kind: "transcript-anchors"; facts: SessionTranscriptAnchorFacts };
@@ -676,6 +696,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readTitleFields: SessionHistoryReader<"session-title-fields", "fields">;
     readSearchTitles: CancellableSessionHistoryReader<"session-search-titles", "titles">;
     readWatermark: SessionHistoryReader<"transcript-watermark", "watermark">;
+    readLatestReport: SessionHistoryReader<"transcript-report", "result">;
     readStats: SessionHistoryReader<"transcript-stats", "stats">;
     readActivitySummarySource: SessionHistoryReader<"session-activity-summary-source", "source">;
     readEntryPresence: (scope: SessionRowPresenceWorkerInput["scope"]) => Promise<boolean>;

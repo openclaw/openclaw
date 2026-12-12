@@ -58,6 +58,7 @@ import {
 import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { parseTranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
 import { applyAssistantDeliveryDirectives } from "./transcript-assistant-delivery.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
@@ -415,20 +416,89 @@ export async function readLatestSessionTranscriptReport(
   customTypes: readonly string[],
 ): Promise<Result<CustomMessageReport | undefined, TranscriptAppendRefusal>> {
   const selectedTypes = [...customTypes];
-  return withReportWorker(scope, async (operation, assertCurrent, _publish, requireColdRestore) => {
-    const prepared = await operation.execute({
-      type: "prepare",
-      input: { kind: "custom", customTypes: selectedTypes },
+  const assertCaller = captureOwnedTranscriptWriteAssertion(scope);
+  const authority = { assertCurrent: assertCaller, authorize: assertCaller };
+  const namespace = captureSessionActorStorageOwner(scope, authority);
+  const selected = namespace
+    ? { ...scope, agentId: namespace.agentId, storePath: namespace.path }
+    : scope;
+  const inherited = withOwnedSessionTranscriptWriterFence(selected);
+  const target = {
+    ...inherited,
+    env: captureSessionTranscriptStorageEnvironment(inherited.env ?? process.env),
+    ...(scope.expectedOwner ? { expectedOwner: { ...scope.expectedOwner } } : {}),
+    ...(scope.expectedWriterRunId !== undefined
+      ? { expectedWriterRunId: scope.expectedWriterRunId }
+      : {}),
+    ...(scope.expectedLifecycleRevision !== undefined
+      ? { expectedLifecycleRevision: scope.expectedLifecycleRevision }
+      : {}),
+  };
+  assertSqliteTranscriptWriteIdentity(target);
+  const assertCurrent = captureOwnedTranscriptWriteAssertion(target);
+  assertCurrent();
+  let result: Result<CustomMessageReport | undefined, TranscriptAppendRefusal>;
+  if (namespace) {
+    const readAuthority = { assertCurrent, authorize: assertCurrent };
+    const read = await withSessionActorStorage(
+      target,
+      { authority: readAuthority, lifetime: { assertCurrent, assertReadable: assertCurrent } },
+      async (
+        binding,
+      ): Promise<Result<CustomMessageReport | undefined, TranscriptAppendRefusal>> => {
+        const prepared = await binding.actor.storage.read(
+          {
+            type: "session.report.prepare",
+            input: {
+              scope: { ...target, agentId: binding.agentId, storePath: binding.path },
+              selection: { kind: "custom", customTypes: selectedTypes },
+            },
+          },
+          binding.authority,
+        );
+        return prepared.ok ? ok(prepared.value.facts.latest) : prepared;
+      },
+    );
+    result =
+      read ??
+      err(
+        resolveTranscriptAppendRefusal(
+          undefined,
+          {
+            agentId: namespace.agentId,
+            sessionId: target.sessionId,
+            sessionKey: target.sessionKey ?? "",
+          },
+          target,
+        )!,
+      );
+  } else {
+    const resolved = captureLifecycleDatabaseScope({
+      ...(await prepareSqliteScope(target)),
+      sessionId: target.sessionId,
     });
     assertCurrent();
-    if (!prepared.ok) {
-      return prepared;
-    }
-    if (prepared.value === "cold") {
-      return requireColdRestore();
-    }
-    return ok(prepared.value.latest);
-  });
+    const { env: _env, ...workerResolved } = resolved;
+    result = await withSessionHistoryWorkerDatabase(toDatabaseOptions(resolved), async (reader) => {
+      const read = await reader.readLatestReport({
+        env: target.env,
+        resolved: workerResolved,
+        fence: {
+          expectedLifecycleRevision: target.expectedLifecycleRevision,
+          expectedWriterRunId: target.expectedWriterRunId,
+          expectedOwner: target.expectedOwner,
+        },
+        customTypes: selectedTypes,
+      });
+      reader.assertCurrent();
+      return read;
+    });
+  }
+  assertCurrent();
+  if (!result.ok && target.expectedWriterRunId !== undefined) {
+    throw new SessionTranscriptWriterClaimReboundError(result.error);
+  }
+  return result;
 }
 
 /** Selects and appends one report against the same authoritative branch revision. */
