@@ -86,6 +86,8 @@ export type GitHubPublicationRequesterV2 = Readonly<{
    * revocation applies to the next request, and a started request may finish.
    */
   assertCurrent: () => void;
+  /** Cancellation only. Public SDK contract; internal callers use assertCurrent. */
+  assertInvocationCurrent: () => void;
   /** Live requests only; a stored requester cannot recreate repository admission. */
   prepareDispatchCredential?(input: {
     sessionId: string;
@@ -638,10 +640,13 @@ export async function admitGitHubPublicationRequester(
     }
 
     const signal = AbortSignal.any(signals);
-    const assertCurrent = () => {
+    const assertInvocationCurrent = () => {
       if (signal.aborted) {
         throw new GitHubPublicationRequesterUnavailableError();
       }
+    };
+    const assertCurrent = () => {
+      assertInvocationCurrent();
       for (const fence of fences) {
         let entry;
         try {
@@ -664,6 +669,7 @@ export async function admitGitHubPublicationRequester(
       }),
       signal,
       assertCurrent,
+      assertInvocationCurrent,
       ...(options
         ? {
             prepareDispatchCredential: (input: {

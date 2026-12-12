@@ -660,6 +660,8 @@ describe("shared GitHub publication requester authority", () => {
     });
     expect(await request(f, "started-before-revocation")).toMatchObject(published);
     expect(f.guest.assertCurrent).not.toThrow();
+    // The public SDK method stays cancellation-only.
+    expect(f.guest.assertInvocationCurrent).not.toThrow();
     await expect(guestRequester(f)).rejects.toThrow(GatewayOperatorAccessDeniedError);
     expect(f.publishedTitles).toEqual(["started-before-revocation"]);
   });
