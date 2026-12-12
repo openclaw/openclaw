@@ -567,6 +567,7 @@ async function readWindowsTaskCommand(
       })) &&
       (deadline === undefined || performance.now() < deadline)
     ) {
+      options?.onScheduledTask?.({ taskName: resolveTaskName(env), probe: { status: "missing" } });
       return null;
     }
   }
