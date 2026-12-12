@@ -619,6 +619,13 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         }
       }
     }
+    const loading =
+      directToolEndpoint || isCodexResponsesOAuth(connection.startupPreparedAuth)
+        ? "direct"
+        : resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {
+            connectionClass: connection.appServer.connectionClass,
+            nativeToolSurfaceEnabled,
+          });
     const toolBridge = createCodexDynamicToolBridge({
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
       tools: toolsWithScopedMcp,
@@ -629,13 +636,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       signal: runAbortController.signal,
       computerContextEpoch,
       functionToolsOnly: isCodexResponsesOAuth(connection.startupPreparedAuth),
-      loading:
-        directToolEndpoint || isCodexResponsesOAuth(connection.startupPreparedAuth)
-          ? "direct"
-          : resolveCodexDynamicToolsLoadingForRuntime(pluginConfig, effectiveRuntimeModelId, {
-              connectionClass: connection.appServer.connectionClass,
-              nativeToolSurfaceEnabled,
-            }),
+      loading,
       directToolNames: resolveCodexDynamicToolDirectNames(
         params,
         registeredWithScopedMcp,
@@ -643,6 +644,24 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       ),
       hookContext,
     });
+    const binding = mutable.startupBinding;
+    if (
+      !nativeSpecs &&
+      binding?.dynamicToolsFingerprint &&
+      binding.connectionScope !== "supervision" &&
+      !binding.pendingSupervisionBranch &&
+      params.providerReviewAcknowledgment
+    ) {
+      const { phase, review } = params.providerReviewAcknowledgment.read();
+      if (phase === "pending" && review.nativeThreadId === binding.threadId) {
+        const { matchReviewedAskUser } = await import("./reviewed-ask-user.js");
+        toolBridge.specs = matchReviewedAskUser(
+          toolBridge.specs,
+          binding.dynamicToolsFingerprint,
+          loading === "searchable",
+        );
+      }
+    }
     const captureCronCreatorToolAllowlist = async () => {
       await captureFinalCodexCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
