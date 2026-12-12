@@ -1,6 +1,5 @@
 import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import {
   isSessionArchiveDecodeError,
@@ -12,6 +11,7 @@ import {
 } from "../config/sessions/legacy-sqlite-marker.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { encodeOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
+import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   readSessionCostUsageRollupPageInDatabase,
@@ -376,9 +376,8 @@ export async function executeUsageCostWorker(
     : [];
 
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
-  if (requestedFiles.length !== (operation.sessionFiles?.length ?? 0)) {
-    throw new WorkerTaskError("Chat history for the requested usage is unavailable", "unavailable");
-  }
+  const missingSessionFiles =
+    operation.sessionFiles?.filter((_, index) => !selectedFiles[index]) ?? [];
   const sources = operation.sessionFiles
     ? []
     : await listUsageCountedTranscriptSources(location.agentId, {
@@ -696,6 +695,17 @@ export async function executeUsageCostWorker(
               checkProgress,
             });
     } catch (error) {
+      if (
+        file.kind === "jsonl" &&
+        error instanceof Error &&
+        "path" in error &&
+        error.path === sourcePath &&
+        hasErrnoCode(error, "ENOENT")
+      ) {
+        missingSessionFiles.push(sourcePath);
+        retainedArchiveKeys.add(filePath);
+        continue;
+      }
       // Rescanning bytes that cannot be decoded cannot succeed; the rest of the batch commits.
       if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {
         throw error;
@@ -831,13 +841,17 @@ export async function executeUsageCostWorker(
         })),
       }
     : {};
-  if (remaining.length === 0 && deferredSources.length === 0) {
-    return { kind: "refresh", changed, ...unreadableFiles };
-  }
-  return {
-    kind: "refresh",
+  const result = {
+    kind: "refresh" as const,
     changed,
     ...unreadableFiles,
+    ...(missingSessionFiles.length ? { missingSessionFiles } : {}),
+  };
+  if (remaining.length === 0 && deferredSources.length === 0) {
+    return result;
+  }
+  return {
+    ...result,
     // Keep every requested alias pending even when scanning deduplicated physical keys.
     remainingFiles: [
       ...(operation.sessionFiles

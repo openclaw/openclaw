@@ -20,6 +20,17 @@ import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 
 const USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY = 32;
 
+async function runTranscriptStatTasks<T>(tasks: Array<() => Promise<T>>): Promise<T[]> {
+  const { results, hasError, firstError } = await runTasksWithConcurrency({
+    tasks,
+    limit: USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY,
+  });
+  if (hasError) {
+    throw firstError;
+  }
+  return results;
+}
+
 export type UsageCostCollectionAccess = {
   env?: NodeJS.ProcessEnv;
   listSqliteMetadataStores: (storePath: string) => readonly string[];
@@ -128,13 +139,7 @@ async function listUsageCountedTranscriptFileSources(
         return ignoreMissingPath(error);
       }
     });
-  const { firstError, hasError, results } = await runTasksWithConcurrency({
-    tasks,
-    limit: USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY,
-  });
-  if (hasError) {
-    throw firstError;
-  }
+  const results = await runTranscriptStatTasks(tasks);
   return results.filter((file): file is UsageCostJsonlSource => Boolean(file));
 }
 
@@ -281,8 +286,8 @@ async function resolveUsageCostTranscriptSource(
       mtimeMs: stats.mtimeMs,
       stats,
     };
-  } catch {
-    return undefined;
+  } catch (error) {
+    return ignoreMissingPath(error);
   }
 }
 
@@ -309,11 +314,7 @@ async function resolveUsageCostTranscriptSources(
     }
     return () => resolveUsageCostTranscriptSource(sessionFile, access);
   });
-  const { results } = await runTasksWithConcurrency({
-    tasks,
-    limit: USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY,
-  });
-  return results;
+  return runTranscriptStatTasks(tasks);
 }
 
 export async function resolveUsageCostTranscriptFiles(
@@ -329,8 +330,8 @@ export async function resolveUsageCostTranscriptPaths(
   sessionFiles: readonly string[],
   access: UsageCostCollectionAccess,
 ): Promise<Array<string | undefined>> {
-  const { results, hasError, firstError } = await runTasksWithConcurrency({
-    tasks: sessionFiles.map((sessionFile) => async () => {
+  return runTranscriptStatTasks(
+    sessionFiles.map((sessionFile) => async () => {
       const marker = parseSqliteSessionFileMarker(sessionFile);
       if (marker) {
         const storePath = access.resolveSqliteStorePath(marker.agentId, marker.storePath);
@@ -339,10 +340,5 @@ export async function resolveUsageCostTranscriptPaths(
       const source = await resolveUsageCostTranscriptSource(sessionFile, access);
       return source && resolveUsageCostTranscriptSourcePath(source);
     }),
-    limit: USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY,
-  });
-  if (hasError) {
-    throw firstError;
-  }
-  return results;
+  );
 }
