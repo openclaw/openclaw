@@ -21,6 +21,7 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
+import { isInProcessDelegatedSessionRun } from "./in-process-session-run.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
   authorizeGatewaySessionCreation,
@@ -464,6 +465,7 @@ export function authorizeIncognitoSessionTarget(params: {
 }
 
 export async function authorizeResolvedSessionMutationAsync(params: {
+  agentRequest?: unknown;
   cfg: OpenClawConfig;
   client: GatewayClient | null;
   sessionKey: string;
@@ -500,7 +502,20 @@ export async function authorizeResolvedSessionMutationAsync(params: {
           members.flatMap((member) => (member.access ? [[member.identityId, member.access]] : [])),
         ),
       },
-      { policy: sharing.policy, aliases: profiles.readCurrent().profile?.aliases ?? new Set() },
+      {
+        policy: sharing.policy,
+        aliases: profiles.readCurrent().profile?.aliases ?? new Set(),
+        // Recheck the host binding against the canonical live row. A serialized request
+        // cannot carry the WeakMap identity of a delegated agent turn.
+        delegatedRun:
+          target !== null &&
+          isInProcessDelegatedSessionRun(
+            "agent",
+            params.agentRequest,
+            params.client?.internal?.operatorRunAuthority,
+            target,
+          ),
+      },
     );
   });
 }
@@ -515,6 +530,7 @@ export function authorizePreparedSessionMutation(
     authorizesAgentRun?: boolean;
     /** Exact sealed route from an admitted turn, never a wire-supplied flag. */
     retainedReply?: "admitted-source" | "owned-child";
+    delegatedRun?: boolean;
   },
 ): ErrorShape | null {
   const authorizesAgentRun = prepared.authorizesAgentRun !== false;
@@ -560,7 +576,7 @@ export function authorizePreparedSessionMutation(
     (id) => facts.memberAccess?.[id],
   );
   if (
-    prepared.retainedReply !== undefined &&
+    (prepared.retainedReply !== undefined || prepared.delegatedRun === true) &&
     !member.present &&
     (!("access" in target.entry) || target.entry.access === undefined) &&
     resolveSessionVisibility(target.entry) === "shared"

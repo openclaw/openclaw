@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import { deriveSessionOrigin } from "../config/sessions/metadata.js";
+import {
+  projectSessionSharingEntry,
+  sessionSharingEntriesEqual,
+} from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import {
+  resolveAdmittedTelegramParentRoute,
   resolveTelegramSessionGroup,
   type TelegramSessionGroupEntry,
 } from "./session-channel-group.js";
@@ -47,6 +52,28 @@ function ingressGroup(topic?: number) {
 }
 
 describe("Telegram channel-created group ownership", () => {
+  it("keeps the group route through the same access projection used for a followup", () => {
+    const { sessionKey, entry } = ingressGroup(42);
+    const current = { ...entry, updatedAt: 1, lifecycleRevision: undefined };
+    const projected = projectSessionSharingEntry(current);
+    expect(
+      resolveAdmittedTelegramParentRoute(sessionKey, projected, current.sessionId)?.groupId,
+    ).toBe(groupId);
+    expect(resolveTelegramSessionGroup(sessionKey, projected)).toBeUndefined();
+    const changed = { ...current, delivery: ingressGroup(43).delivery };
+    expect(sessionSharingEntriesEqual(current, changed, "session-access")).toBe(false);
+    expect(
+      resolveAdmittedTelegramParentRoute(
+        sessionKey,
+        projectSessionSharingEntry(changed),
+        current.sessionId,
+      ),
+    ).toBeUndefined();
+    expect(
+      projectSessionSharingEntry({ ...current, createdVia: undefined }).delivery,
+    ).toBeUndefined();
+  });
+
   it.each([undefined, 1, 42])(
     "recognizes normal ingress without a native channel ID for topic %s",
     (topic) => {
@@ -79,5 +106,24 @@ describe("Telegram channel-created group ownership", () => {
       }),
     ).toBeUndefined();
     expect(resolveTelegramSessionGroup(sessionKey.replace(":42", ":43"), entry)).toBeUndefined();
+  });
+
+  it("binds a revisionless ingress route only to the admitted parent instance", () => {
+    const { sessionKey, conversationId, entry, delivery } = ingressGroup(4);
+    const reserved = { ...entry, lifecycleRevision: undefined };
+    expect(resolveTelegramSessionGroup(sessionKey, reserved)).toBeUndefined();
+    const read = (candidate: TelegramSessionGroupEntry) =>
+      resolveAdmittedTelegramParentRoute(sessionKey, candidate, "parent");
+    expect(read(reserved)).toEqual({ accountId, groupId, conversationId });
+    expect(read({ ...reserved, sessionId: "rotated" })).toBeUndefined();
+    expect(read({ ...reserved, archivedAt: 123 })).toBeUndefined();
+    expect(read({ ...reserved, incognito: true })).toBeUndefined();
+    expect(read({ ...reserved, visibility: "draft" })).toBeUndefined();
+    expect(
+      read({ ...reserved, delivery: { ...delivery, origin: { ...delivery.origin, threadId: 5 } } }),
+    ).toBeUndefined();
+    expect(
+      resolveAdmittedTelegramParentRoute(sessionKey.replace(":4", ":5"), reserved, "parent"),
+    ).toBeUndefined();
   });
 });

@@ -20,9 +20,26 @@ export function resolveTelegramSessionGroup(
   sessionKey: string,
   entry: TelegramSessionGroupEntry,
 ): { accountId: string; groupId: string; conversationId: string } | undefined {
+  return entry.lifecycleRevision?.trim() ? resolveTelegramGroupRoute(sessionKey, entry) : undefined;
+}
+
+// Channel ingress can reserve a session ID without a lifecycle revision.
+// Only the host that already admitted this exact physical parent may use this
+// route check. It does not authorize a member, a sibling or a session lookup.
+export function resolveAdmittedTelegramParentRoute(
+  sessionKey: string,
+  entry: TelegramSessionGroupEntry,
+  admittedSessionId: string,
+) {
+  if (!admittedSessionId.trim() || entry.sessionId !== admittedSessionId) {
+    return undefined;
+  }
+  return resolveTelegramGroupRoute(sessionKey, entry);
+}
+
+function resolveTelegramGroupRoute(sessionKey: string, entry: TelegramSessionGroupEntry) {
   if (
     !entry.sessionId?.trim() ||
-    !entry.lifecycleRevision?.trim() ||
     entry.archivedAt !== undefined ||
     entry.createdVia !== "channel" ||
     ("access" in entry && entry.access !== undefined) ||

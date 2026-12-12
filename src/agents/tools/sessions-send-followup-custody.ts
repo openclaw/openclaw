@@ -1,7 +1,7 @@
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveGatewayOperatorRoleActor } from "../../gateway/operator-role-policy.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
-import { resolveTelegramSessionGroup } from "../../gateway/session-channel-group.js";
+import { resolveAdmittedTelegramParentRoute } from "../../gateway/session-channel-group.js";
 import {
   authorizePreparedSessionMutation,
   wasSessionSendAdmitted,
@@ -70,7 +70,7 @@ function captureFollowupRequester(caller: GatewayToolCallerIdentity) {
       ) {
         return false;
       }
-      const group = resolveTelegramSessionGroup(target.canonicalKey, entry);
+      const group = resolveAdmittedTelegramParentRoute(target.canonicalKey, entry, sessionId);
       return Boolean(
         group &&
         group.accountId === accountId &&

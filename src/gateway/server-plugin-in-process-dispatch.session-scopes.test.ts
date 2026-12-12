@@ -457,24 +457,42 @@ async function createHostedCreation(
           ...(isChild && { continuation: { kind: "child", sessionKey: parentKey, authority } }),
         },
       );
+      const principal = {
+        ...client,
+        internal: {
+          ...client.internal,
+          syntheticClient: true,
+          operatorRoleActor: { kind: "operator", profileId },
+          operatorRunAuthority: authority,
+        },
+      } as const;
       const admission = await authorizeGatewayRequestPreDispatch({
         method: "agent",
         requestParams,
-        client: {
-          ...client,
-          internal: {
-            ...client.internal,
-            syntheticClient: true,
-            operatorRoleActor: { kind: "operator", profileId },
-            operatorRunAuthority: authority,
-          },
-        },
+        client: principal,
         context,
         methodRegistry: context.getGatewayMethodRegistry!(),
       });
       try {
         if (!admission.error) {
           admission.sessionMutationAuthorization?.assertCurrent();
+          const { authorizeAgentTurnSession } =
+            await import("./agent-turn/agent-turn-source-admission.js");
+          const recheck = (agentRequest: unknown) =>
+            authorizeAgentTurnSession({
+              cfg,
+              principal,
+              sessionKey: childKey,
+              agentId: "main",
+              entry: target,
+              agentRequest,
+            });
+          await expect(recheck(requestParams)).resolves.toBeNull();
+          if (kind === "controlled") {
+            await expect(recheck({ ...requestParams })).resolves.toMatchObject({
+              code: expect.stringMatching(/^(FORBIDDEN|INVALID_REQUEST)$/u),
+            });
+          }
         }
         return admission.error;
       } finally {
