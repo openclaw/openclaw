@@ -80,3 +80,16 @@ it.skipIf(process.platform === "win32")("keeps a configured Antigravity command"
   expect(agent).toMatchObject({ installation: "installed" });
   expect(agent).not.toHaveProperty("signInCommand");
 });
+
+it.skipIf(process.platform === "win32")("uses vibe-acp unless the operator replaces it", () => {
+  const dir = hostPath({ "vibe-acp": agyBody, custom: agyBody });
+  expect(createAcpxAgentRegistry({}).inspect("vibe")?.launch).toEqual({
+    kind: "installed",
+    argv: [path.join(dir, "vibe-acp")],
+  });
+  const config = { agents: { vibe: { command: "custom", args: ["--acp"] } } };
+  expect(createAcpxAgentRegistry(config).inspect("vibe")?.launch).toEqual({
+    kind: "installed",
+    argv: [path.join(dir, "custom"), "--acp"],
+  });
+});

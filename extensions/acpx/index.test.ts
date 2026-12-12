@@ -174,6 +174,7 @@ describe("acpx plugin", () => {
       "copilot",
       "grok",
       "qodercli",
+      "vibe-acp",
       "agy_acp_server.par",
       "agy_acp_server.exe",
     ]) {
@@ -231,6 +232,13 @@ describe("acpx plugin", () => {
           enabled: true,
         },
         {
+          id: "vibe",
+          name: "Mistral Vibe",
+          runtimeId: "acp-vibe",
+          installation: "installed",
+          enabled: true,
+        },
+        {
           id: "qoder",
           name: "Qoder",
           runtimeId: "acp-qoder",
@@ -281,6 +289,7 @@ describe("acpx plugin", () => {
         kilocode: false,
         copilot: false,
         "grok-build": false,
+        vibe: false,
         qoder: false,
         antigravity: false,
       },
@@ -316,6 +325,9 @@ describe("acpx plugin", () => {
       getHarness("antigravity").loadModelCatalog(catalogInput(undefined, config)),
     ).resolves.toEqual({ entries: [] });
     expect(createAcpRuntime).not.toHaveBeenCalled();
+    await expect(
+      getHarness("vibe").loadModelCatalog(catalogInput(undefined, config)),
+    ).resolves.toEqual({ entries: [] });
     expect(config.acp?.allowedAgents).toEqual(["codex"]);
     expect(createServiceMock).not.toHaveBeenCalled();
   });
@@ -324,6 +336,7 @@ describe("acpx plugin", () => {
     { agent: "opencode", provider: "acp-opencode", lifecycle: "enabled", image: true },
     { agent: "opencode", provider: "acp-opencode", lifecycle: "disposed", image: true },
     { agent: "grok-build", provider: "acp-grok-build", lifecycle: "enabled", image: false },
+    { agent: "vibe", provider: "acp-vibe", lifecycle: "enabled", image: false },
     { agent: "qoder", provider: "acp-qoder", lifecycle: "enabled", image: false },
     { agent: "antigravity", provider: "acp-antigravity", lifecycle: "enabled", image: true },
     { agent: "antigravity", provider: "acp-antigravity", lifecycle: "disposed", image: true },

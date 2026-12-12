@@ -33,7 +33,7 @@ export function listAcpxNativeAgents(
   agents: readonly NativeAgentDescriptor[],
 ): AcpxNativeAgentStatus[] {
   const config = resolveAcpxPluginConfig({ rawConfig });
-  const registry = createAgentRegistry({ overrides: config.agents });
+  const registry = createAgentRegistry({ overrides: withNativeCliLaunches(config.agents) });
   const enabled = AcpxNativeAgentsSchema.parse(rawConfig?.nativeAgents);
   return agents.map((agent): AcpxNativeAgentStatus => {
     // A configured command replaces the agent's own CLI launch.

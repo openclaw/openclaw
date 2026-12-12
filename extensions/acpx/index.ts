@@ -241,7 +241,7 @@ const plugin = {
     const currentConfig = () => api.runtime.config.current().plugins?.entries?.acpx?.config;
     const registry = createAgentRegistry();
     const nativeAgents = ACPX_NATIVE_AGENT_IDS.map((agentId) => {
-      const agent = registry.inspect(agentId);
+      const agent = agentId === "vibe" ? { name: "Mistral Vibe" } : registry.inspect(agentId);
       if (!agent) {
         throw new Error(`Unknown ACP harness: ${agentId}`);
       }

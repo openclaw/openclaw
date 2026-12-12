@@ -62,6 +62,18 @@ const NATIVE_TOOL_REQUIREMENTS = {
     "image_generate",
   ],
   pi: LOCAL_TOOL_REQUIREMENTS,
+  vibe: [
+    ...LOCAL_TOOL_REQUIREMENTS,
+    "process",
+    "web_fetch",
+    "web_search",
+    "skills_read",
+    "sessions_spawn",
+    "sessions_send",
+    "sessions_list",
+    "subagents",
+    "ask_user",
+  ],
   kilocode: [
     ...LOCAL_TOOL_REQUIREMENTS,
     "apply_patch",
