@@ -12,6 +12,12 @@ import {
   resolveGoogleGenerativeAiSdkHttpOptions,
 } from "./src/google-api-base-url.js";
 
+// @google/genai merges these defaults by exact key before appending them to HTTP headers.
+const SDK_HEADER_NAMES = new Map([
+  ["content-type", "Content-Type"],
+  ["user-agent", "User-Agent"],
+]);
+
 export function resolveGoogleGenerationSdkHttpOptions(
   provider: ModelProviderConfig | undefined,
   capability: "audio" | "video",
@@ -24,9 +30,16 @@ export function resolveGoogleGenerationSdkHttpOptions(
     api: "google-generative-ai",
     capability,
     providerHeaders: provider?.headers,
-    request: sanitizeConfiguredModelProviderRequest({ headers: provider?.request?.headers }),
+    request: sanitizeConfiguredModelProviderRequest({
+      headers: provider?.request?.headers,
+      auth: provider?.request?.auth,
+    }),
   });
-  return { ...options, headers: Object.fromEntries(headers) };
+  const sdkHeaders: Record<string, string> = {};
+  for (const [name, value] of headers) {
+    sdkHeaders[SDK_HEADER_NAMES.get(name) ?? name] = value;
+  }
+  return { ...options, headers: sdkHeaders };
 }
 
 export function resolveTrustedGoogleGenerativeAiBaseUrl(baseUrl?: string): string {

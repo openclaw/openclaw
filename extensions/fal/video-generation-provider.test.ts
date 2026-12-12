@@ -205,6 +205,29 @@ describe("fal video generation provider", () => {
     fetchGuardMock.mockReset();
   });
 
+  it("keeps relay headers off upstream queue URLs", async () => {
+    mockCompletedFalVideoJob();
+    const headers = { "X-Tenant": "studio", Authorization: "Bearer relay" };
+    const fal = { baseUrl: "https://relay.example", models: [], headers };
+    await generateVideo({ cfg: { models: { providers: { fal } } } });
+    const sent = (i: number) => new Headers(requireFetchGuardCall(i).init?.headers);
+    expect(sent(1).get("x-tenant")).toBe("studio");
+    expect(sent(1).get("authorization")).toBe("Bearer relay");
+    for (const upstream of [sent(2), sent(3)]) {
+      expect(upstream.has("x-tenant")).toBe(false);
+      expect(upstream.get("authorization")).toBe("Key fal-key");
+    }
+  });
+
+  it("rejects an invalid relay before submitting a queue job", async () => {
+    mockFalProviderRuntime();
+    const fal = { baseUrl: "relay.example", models: [], headers: { "X-Tenant": "studio" } };
+    await expect(generateVideo({ cfg: { models: { providers: { fal } } } })).rejects.toThrow(
+      /invalid URL/i,
+    );
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       shape: "top-level video",

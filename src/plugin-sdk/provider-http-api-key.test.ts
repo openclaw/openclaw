@@ -17,8 +17,13 @@ describe("provider API-key HTTP request policy", () => {
   });
 
   it.each([true, false])("assembles Bearer headers with JSON mode %s", async (jsonContentType) => {
+    const together = {
+      baseUrl: "https://relay.example",
+      models: [],
+      headers: { "X-Tenant": "studio" },
+    };
     const policy = await resolveProviderApiKeyHttpRequestConfig({
-      req: {},
+      req: { cfg: { models: { providers: { together } } } },
       provider: "together",
       missingApiKeyMessage: "Together API key missing",
       baseUrl: "https://provider.example.test/custom/",
@@ -32,6 +37,7 @@ describe("provider API-key HTTP request policy", () => {
     expect(policy.headers.get("authorization")).toBe("Bearer synthetic-provider-key");
     expect(policy.headers.get("content-type")).toBe(jsonContentType ? "application/json" : null);
     expect(policy.headers.get("x-vendor-version")).toBe("2026-01-01");
+    expect(policy.headers.has("x-tenant")).toBe(false);
   });
 
   it("preserves explicit request headers and private-network policy", async () => {

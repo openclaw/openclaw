@@ -70,6 +70,7 @@ export function buildXaiImageGenerationProvider(): ImageGenerationProvider {
   return createOpenAiCompatibleImageGenerationProvider({
     ...metadata,
     defaultBaseUrl: XAI_BASE_URL,
+    useConfiguredRequest: "headers",
     resolveAllowPrivateNetwork: ({ providerConfig }) =>
       providerConfig?.request?.allowPrivateNetwork === true,
     defaultTimeoutMs: XAI_IMAGE_DEFAULT_TIMEOUT_MS,

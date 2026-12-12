@@ -387,10 +387,12 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
     async generateVideo(req) {
       const model = normalizeOptionalString(req.model) || DEFAULT_FAL_VIDEO_MODEL;
       validateFalVideoReferenceInputs(req, model);
-      const { baseUrl, headers, dispatcherPolicy } = await resolveFalHttpRequestConfig({
-        req,
-        capability: "video",
-      });
+      const { baseUrl, headers, authHeaders, dispatcherPolicy } = await resolveFalHttpRequestConfig(
+        {
+          req,
+          capability: "video",
+        },
+      );
       const fetchFalJson = async (params: {
         url: string;
         init?: RequestInit;
@@ -410,14 +412,11 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         }
       };
       const requestBody = buildFalVideoRequestBody(req, model);
-      const queueUrl = URL.parse(baseUrl);
-      let queueBaseUrl = baseUrl.replace(/\/$/, "");
-      if (!queueUrl) {
-        queueBaseUrl = DEFAULT_FAL_QUEUE_BASE_URL;
-      } else if (queueUrl.hostname === "fal.run") {
+      const queueUrl = new URL(baseUrl);
+      if (queueUrl.hostname === "fal.run") {
         queueUrl.hostname = "queue.fal.run";
-        queueBaseUrl = queueUrl.toString().replace(/\/$/, "");
       }
+      const queueBaseUrl = queueUrl.toString().replace(/\/$/, "");
       const submitted = readFalQueueResponse(
         await fetchFalJson({
           url: `${queueBaseUrl}/${model}`,
@@ -436,6 +435,13 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
       if (!statusUrl || !responseUrl) {
         throw new Error("fal video generation response missing queue URLs");
       }
+      const queueHeaders = (url: string) => {
+        const origin = URL.parse(url)?.origin;
+        if (origin === queueUrl.origin) {
+          return headers;
+        }
+        return origin === DEFAULT_FAL_QUEUE_BASE_URL ? authHeaders : undefined;
+      };
       const operationTimeoutMs = resolvePositiveTimerTimeoutMs(
         req.timeoutMs,
         DEFAULT_OPERATION_TIMEOUT_MS,
@@ -455,7 +461,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         const statusPayload = readFalQueueResponse(
           await fetchFalJson({
             url: statusUrl,
-            init: { method: "GET", headers },
+            init: { method: "GET", headers: queueHeaders(statusUrl) },
             timeoutMs: requestTimeoutMs,
             auditContext: "fal-video-status",
             errorContext: "fal video status request failed",
@@ -470,7 +476,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
           completedResult = readFalCompletedQueueResult(
             await fetchFalJson({
               url: responseUrl,
-              init: { method: "GET", headers },
+              init: { method: "GET", headers: queueHeaders(responseUrl) },
               timeoutMs: resolveFalQueueRemainingMs(
                 operationDeadline,
                 lastStatus,

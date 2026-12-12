@@ -1,5 +1,9 @@
+import type { IncomingHttpHeaders } from "node:http";
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveGoogleGenerationApiKey } from "./generation-auth.js";
+import { googleMusicGenerationProvider } from "./music-generation-provider.js";
+import { googleVideoGenerationProvider } from "./video-generation-provider.js";
 
 const PLAN_PROFILE = "google:plan-account";
 const KEY_PROFILE = "google:gemini-key";
@@ -37,6 +41,42 @@ describe("Google generation credentials", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it.each(["music", "video"])("replaces SDK header defaults on %s requests", async (kind) => {
+    const received: IncomingHttpHeaders[] = [];
+    const headers = {
+      "content-type": "application/json; charset=utf-8",
+      "user-agent": "studio",
+      "x-tenant": "studio",
+    };
+    await withServer(
+      (req, res) => {
+        req.resume();
+        received.push(req.headers);
+        res.writeHead(400).end("request captured");
+      },
+      async (baseUrl) => {
+        const google = {
+          baseUrl,
+          models: [],
+          headers: { ...headers, Authorization: "Bearer default" },
+          request: { auth: { mode: "authorization-bearer" as const, token: "override" } },
+        };
+        const req = {
+          ...request({ [KEY_PROFILE]: keyCredential() }),
+          cfg: { models: { providers: { google } } },
+          provider: "google",
+          prompt: "ocean",
+        };
+        const result =
+          kind === "music"
+            ? googleMusicGenerationProvider.generateMusic({ ...req, model: "lyria" })
+            : googleVideoGenerationProvider.generateVideo({ ...req, model: "veo" });
+        await expect(result).rejects.toThrow("request captured");
+      },
+    );
+    expect(received).toMatchObject([{ ...headers, authorization: "Bearer override" }]);
   });
 
   it.each(["image-generation", "music-generation", "video-generation"] as const)(

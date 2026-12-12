@@ -34,9 +34,14 @@ export async function resolveProviderApiKeyHttpRequestConfig(
   if (!auth.apiKey) {
     throw new Error(missingApiKeyMessage);
   }
+  const provider = req.cfg?.models?.providers?.[http.provider];
+  const endpoint = http.baseUrl?.trim() || http.defaultBaseUrl;
   return resolveProviderHttpRequestConfig({
     ...http,
-    providerHeaders: req.cfg?.models?.providers?.[http.provider]?.headers,
+    providerHeaders:
+      !provider?.baseUrl || URL.parse(provider.baseUrl)?.origin === URL.parse(endpoint)?.origin
+        ? provider?.headers
+        : undefined,
     transport: "http",
     defaultHeaders: {
       Authorization: `Bearer ${auth.apiKey}`,

@@ -64,7 +64,7 @@ export type OpenAiCompatibleImageProviderOptions = {
     req: ImageGenerationRequest;
     providerConfig?: ModelProviderConfig;
   }) => boolean | undefined;
-  useConfiguredRequest?: boolean;
+  useConfiguredRequest?: boolean | "headers";
   defaultTimeoutMs?: number;
   resolveCount?: (params: {
     req: ImageGenerationRequest;
@@ -154,11 +154,11 @@ export function createOpenAiCompatibleImageGenerationProvider(
         req,
         providerConfig,
       });
-      const overrides = providerConfig?.request;
+      const overrides = options.useConfiguredRequest ? providerConfig?.request : undefined;
       const configuredRequest = sanitizeConfiguredModelProviderRequest(
-        options.useConfiguredRequest
-          ? overrides
-          : { headers: overrides?.headers, auth: overrides?.auth },
+        options.useConfiguredRequest === "headers"
+          ? { headers: overrides?.headers, auth: overrides?.auth }
+          : overrides,
       );
       const {
         baseUrl,
@@ -169,7 +169,7 @@ export function createOpenAiCompatibleImageGenerationProvider(
         baseUrl: resolvedBaseUrl,
         defaultBaseUrl: options.defaultBaseUrl,
         allowPrivateNetwork,
-        providerHeaders: providerConfig?.headers,
+        providerHeaders: options.useConfiguredRequest ? providerConfig?.headers : undefined,
         request: configuredRequest,
         defaultHeaders: {
           Authorization: `Bearer ${auth.apiKey}`,
