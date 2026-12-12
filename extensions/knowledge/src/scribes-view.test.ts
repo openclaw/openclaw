@@ -679,17 +679,18 @@ function reviewHistory(runs: unknown[], history?: Record<string, unknown[]>) {
 
 it("keeps a transcript failure in the tally and row when a new run succeeds", async () => {
   const runs = [{ ...childRun(), summary: "Scribe status: no_change" }];
-  const { job, render, calls } = reviewHistory(runs, {
+  const { job, render, calls, invoke } = reviewHistory(runs, {
     [reviewAt]: [statusLine("failed", "could not read")],
   });
   const view = await render();
   expect(statusText(view)).toContain("Failing · Recent runs: 1 of 1 failed");
   expect(view.querySelector(".scribe-run")?.textContent).toContain("could not read");
   expect(calls.filter(([method]) => method === "cron.runs")).toHaveLength(1);
+  invoke.mockResolvedValue({ items: [], nextBefore: null });
   runs.unshift(childRun(nextReview));
   job.state = { ...job.state, lastRunAtMs: nextReview };
   const newer = await render();
-  expect(statusText(newer)).toMatch(/^On.*1 of 2 recent runs failed/);
+  expect(statusText(newer)).toMatch(/^On.*No saves found for this run.*1 of 2 recent runs failed/);
   expect(newer.querySelectorAll(".scribe-run")[1]?.textContent).toContain("could not read");
   runs.pop();
   job.state = { ...job.state, lastRunStatus: "error" };
