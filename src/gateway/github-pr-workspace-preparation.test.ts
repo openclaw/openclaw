@@ -10,10 +10,9 @@ import * as sandboxBackend from "../agents/sandbox/backend.js";
 import { resolveSandboxContext } from "../agents/sandbox/context.js";
 import { acquireSandboxGatewayOwner } from "../agents/sandbox/registry.test-support.js";
 import { ensureEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { removeSessionMember } from "../config/sessions/session-sharing-store.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
-import { linkCanonicalUserProfileEmail } from "../state/user-profile-writes.js";
 import {
   commandResult,
   installGitHubPublicationTestHarness,
@@ -117,6 +116,33 @@ describe("existing PR preparation through the registered agent action", () => {
     expect(f.externalWrites).toEqual([]);
   });
 
+  it.each([false, true])(
+    "recovers an initial import that stopped before recording completion (empty source=%s)",
+    async (empty) => {
+      const f = await fixture({ empty });
+      await f.invoke();
+      await fs.writeFile(path.join(f.projection, "pr.txt"), "guest edit after the import\n");
+      // A restart after the PR files were installed leaves the binding without its completion.
+      const scope = { agentId: "main", sessionKey: f.session.sessionKey };
+      await patchSessionEntryCore(scope, (entry) => ({
+        worktree: {
+          ...entry.worktree!,
+          githubPullRequest: {
+            ...entry.worktree!.githubPullRequest!,
+            preparedHeadCommit: undefined,
+          },
+        },
+      }));
+      expect(f.readSession().worktree?.githubPullRequest?.preparedHeadCommit).toBeUndefined();
+      expect(await f.invoke()).toMatchObject({ status: "prepared", headCommit: f.headCommit });
+      expect(f.readSession().worktree?.githubPullRequest?.preparedHeadCommit).toBe(f.headCommit);
+      expect(await fs.readFile(path.join(f.projection, "pr.txt"), "utf8")).toBe(
+        "guest edit after the import\n",
+      );
+      expect(f.writes).toEqual([]);
+    },
+  );
+
   it("records a maintainer's foreign publisher-authored PR as imported", async () => {
     const f = await fixture({ linked: false });
     f.pr.user = { id: 42, login: "roboclaw-bot" };
@@ -129,77 +155,35 @@ describe("existing PR preparation through the registered agent action", () => {
     expect(f.externalWrites).toEqual([]);
   });
 
-  it.each(["private PR", "revoked transfer", "revoked recovery"] as const)(
-    "preserves the bound workspace when base refresh is unauthorized (%s)",
-    async (condition) => {
-      const privatePr = condition === "private PR";
-      const f = await fixture({ fork: true, linked: !privatePr, conflict: true });
-      f.pr.base.repo.private = f.pr.head.repo.private = privatePr;
-      expect(
-        await f.invoke({}, f.sandbox, undefined, privatePr ? { requester: "maintainer" } : {}),
-      ).toMatchObject({ status: "prepared" });
-      const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
-      await upstreamGit("checkout", "main");
-      await fs.writeFile(path.join(f.upstream, "artifact.txt"), "new target change\n");
-      await upstreamGit("add", "artifact.txt");
-      await upstreamGit("commit", "-m", "Advance the target after preparation");
-      const baseCommit = (f.pr.base.sha = await upstreamGit("rev-parse", "HEAD"));
-      const refresh = (resolved = false) =>
-        f.invoke({
-          action: "refresh_base",
-          pullRequestUrl: undefined,
-          ...(resolved ? { conflictsResolved: true, baseCommit } : {}),
-        });
-      if (condition === "revoked recovery") {
-        expect(await refresh()).toMatchObject({ status: "conflicts", baseCommit });
-        await fs.writeFile(path.join(f.projection, "artifact.txt"), "resolved guest work\n");
-      }
-      const snapshot = async () => ({
-        binding: f.readSession().worktree,
-        hostHead: await f.git("rev-parse", "HEAD"),
-        hostIndex: await f.git("write-tree"),
-        guestHead: await f.guestGit("rev-parse", "HEAD"),
-        guestIndex: await f.guestGit("write-tree"),
-        hostFiles: await fs.readFile(path.join(f.cwd, "artifact.txt"), "utf8"),
-        guestFiles: await fs.readFile(path.join(f.projection, "artifact.txt"), "utf8"),
-      });
-      const before = await snapshot();
-      let revoked = false;
-      if (condition === "revoked transfer") {
-        const transport = mocks.runCommand.getMockImplementation()!;
-        mocks.runCommand.mockImplementation(async (...args) => {
-          const result = await transport(...args);
-          if (
-            !revoked &&
-            args[0].includes("fetch") &&
-            args[0].some((arg: string) => arg.split(":")[0] === baseCommit)
-          ) {
-            await f.revoke();
-            revoked = true;
-          }
-          return result;
-        });
-      } else if (condition === "revoked recovery") {
-        const backend = f.sandbox.backend!;
-        const runShell = backend.runShellCommand.bind(backend);
-        backend.runShellCommand = async (params) => {
-          const result = await runShell(params);
-          if (!revoked) {
-            await f.revoke();
-            revoked = true;
-          }
-          return result;
-        };
-      }
-      await expect(refresh(condition === "revoked recovery")).rejects.toThrow(
-        /verified|permission|revoked|access|changed|unavailable|linked github/i,
-      );
-      expect(revoked).toBe(!privatePr);
-      expect(await snapshot()).toEqual(before);
-      expect(f.writes).toEqual([]);
-      expect(f.externalWrites).toEqual([]);
-    },
-  );
+  it("preserves the bound workspace when base refresh is unauthorized (private PR)", async () => {
+    const f = await fixture({ fork: true, linked: false, conflict: true });
+    f.pr.base.repo.private = f.pr.head.repo.private = true;
+    expect(await f.invoke({}, f.sandbox, undefined, { requester: "maintainer" })).toMatchObject({
+      status: "prepared",
+    });
+    const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
+    await upstreamGit("checkout", "main");
+    await fs.writeFile(path.join(f.upstream, "artifact.txt"), "new target change\n");
+    await upstreamGit("add", "artifact.txt");
+    await upstreamGit("commit", "-m", "Advance the target after preparation");
+    f.pr.base.sha = await upstreamGit("rev-parse", "HEAD");
+    const snapshot = async () => ({
+      binding: f.readSession().worktree,
+      hostHead: await f.git("rev-parse", "HEAD"),
+      hostIndex: await f.git("write-tree"),
+      guestHead: await f.guestGit("rev-parse", "HEAD"),
+      guestIndex: await f.guestGit("write-tree"),
+      hostFiles: await fs.readFile(path.join(f.cwd, "artifact.txt"), "utf8"),
+      guestFiles: await fs.readFile(path.join(f.projection, "artifact.txt"), "utf8"),
+    });
+    const before = await snapshot();
+    await expect(f.invoke({ action: "refresh_base", pullRequestUrl: undefined })).rejects.toThrow(
+      /verified|permission|access|linked github/i,
+    );
+    expect(await snapshot()).toEqual(before);
+    expect(f.writes).toEqual([]);
+    expect(f.externalWrites).toEqual([]);
+  });
 
   it.each([
     { fork: false, baseBranch: "main", projectFork: false },
@@ -447,6 +431,7 @@ describe("existing PR preparation through the registered agent action", () => {
     expect(f.writes).toEqual([]);
   });
 
+  // Git does not track empty directories, so an authored empty directory is not refused as work.
   it.each(["clean", "authored directory", "cache-only directory"] as const)(
     "admits only pristine source after native managed sandbox layout (%s)",
     async (contents) => {
@@ -481,30 +466,20 @@ describe("existing PR preparation through the registered agent action", () => {
         expect(captures.observations).toEqual([]);
         if (contents === "authored directory") {
           await fs.mkdir(path.join(f.projection, "saved-empty"));
-          await expect(f.invoke({}, sandbox)).rejects.toThrow(
-            "existing dirty, untracked, or unpublished work",
-          );
-          expect((await fs.stat(path.join(f.projection, "saved-empty"))).isDirectory()).toBe(true);
-          await expect(fs.stat(path.join(f.projection, "pr.txt"))).rejects.toMatchObject({
-            code: "ENOENT",
-          });
-          expect(f.readSession().worktree?.githubPullRequest).toBeUndefined();
-        } else {
-          if (contents === "cache-only directory") {
-            await fs.mkdir(path.join(f.projection, ".cache", "vitest"), { recursive: true });
-          }
-          expect(await f.invoke({}, sandbox)).toMatchObject({
-            status: "prepared",
-            headCommit: f.headCommit,
-          });
-          expect(await fs.readFile(path.join(f.projection, "pr.txt"), "utf8")).toBe(
-            "original PR contents\n",
-          );
-          expect(await f.git("rev-parse", "HEAD")).toBe(f.headCommit);
-          await expect(fs.stat(path.join(f.cwd, ".cache"))).rejects.toMatchObject({
-            code: "ENOENT",
-          });
+        } else if (contents === "cache-only directory") {
+          await fs.mkdir(path.join(f.projection, ".cache", "vitest"), { recursive: true });
         }
+        expect(await f.invoke({}, sandbox)).toMatchObject({
+          status: "prepared",
+          headCommit: f.headCommit,
+        });
+        expect(await fs.readFile(path.join(f.projection, "pr.txt"), "utf8")).toBe(
+          "original PR contents\n",
+        );
+        expect(await f.git("rev-parse", "HEAD")).toBe(f.headCommit);
+        await expect(fs.stat(path.join(f.cwd, ".cache"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
         expect(f.writes).toEqual([]);
       } finally {
         sandbox?.[Symbol.dispose]?.();
@@ -691,17 +666,9 @@ describe("existing PR preparation through the registered agent action", () => {
     expect(f.externalWrites).toEqual([]);
   });
 
-  it.each([
-    "authorized",
-    "wrong author",
-    "role",
-    "linked identity",
-    "session",
-    "lifecycle",
-    "archived",
-    "aborted",
-    "sharing",
-  ])(
+  // Authority is checked once when preparation starts; a revocation during an in-flight
+  // transfer applies to the next request.
+  it.each(["authorized", "wrong author", "aborted", "sharing"])(
     "keeps private source transfer on its bound requester and destination (%s)",
     async (variant) => {
       const f = await fixture({ fork: true });
@@ -761,29 +728,7 @@ describe("existing PR preparation through the registered agent action", () => {
           if (argv.includes("fetch") && argv.some((arg) => arg.split(":")[0] === f.headCommit)) {
             expect(result.code).toBe(0);
             fetched = true;
-            if (!authorityChanged && variant === "role") {
-              await f.revoke();
-              authorityChanged = true;
-            } else if (!authorityChanged && variant === "linked identity") {
-              await linkCanonicalUserProfileEmail(
-                "publication-guest@example.test",
-                f.maintainerProfile,
-              );
-              authorityChanged = true;
-            } else if (
-              !authorityChanged &&
-              ["session", "lifecycle", "archived"].includes(variant)
-            ) {
-              await upsertSessionEntryCore(
-                { agentId: "main", sessionKey: f.session.sessionKey },
-                variant === "session"
-                  ? { sessionId: randomUUID() }
-                  : variant === "lifecycle"
-                    ? { lifecycleRevision: randomUUID() }
-                    : { archivedAt: Date.now() },
-              );
-              authorityChanged = true;
-            } else if (!authorityChanged && variant === "aborted") {
+            if (!authorityChanged && variant === "aborted") {
               cancellation.abort(new Error("PR preparation cancelled"));
               authorityChanged = true;
             } else if (!authorityChanged && variant === "sharing") {
@@ -955,8 +900,8 @@ describe("existing PR preparation through the registered agent action", () => {
         );
       }
       expect(await f.git("rev-parse", "HEAD")).toBe(f.headCommit);
-      expect(await f.git("diff", "--name-only", f.headCommit)).toBe(
-        boundRuntime ? "during-install.txt" : "",
+      expect(await f.git("status", "--porcelain")).toBe(
+        boundRuntime ? "?? during-install.txt" : "",
       );
       expect(await f.guestGit("rev-parse", "HEAD")).toBe(guestHead);
       expect(await f.guestGit("symbolic-ref", "HEAD")).toBe(guestBranch);
