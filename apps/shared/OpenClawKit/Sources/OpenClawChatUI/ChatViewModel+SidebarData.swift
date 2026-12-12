@@ -10,7 +10,10 @@ extension OpenClawChatViewModel {
             if let sidebarData {
                 sidebarData.replaceConversationRows(newValue, agentID: self.currentSessionSnapshot().deliveryAgentID)
             } else {
+                let samePositions = self.sessionRosterIndex != nil &&
+                    self.legacySessions.elementsEqual(newValue) { $0.key == $1.key && $0.agentId == $1.agentId }
                 self.legacySessions = newValue
+                if !samePositions { self.sessionRosterIndex = nil }
                 self.syncContextUsageFraction()
                 self.syncActiveSessionMetadata()
             }
@@ -38,6 +41,7 @@ extension OpenClawChatViewModel {
         owner.replaceConversationRows(self.legacySessions, agentID: self.currentSessionSnapshot().deliveryAgentID)
         self.sidebarData = owner
         self.legacySessions = []
+        self.sessionRosterIndex = nil
         self.swarmRowIDs = owner.receive(self.legacySwarmSessions, read: owner.beginRead())
         self.legacySwarmSessions = []
         owner.onChange = { [weak self] in
