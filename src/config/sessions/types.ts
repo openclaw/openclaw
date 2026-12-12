@@ -233,6 +233,8 @@ export type {
 
 type SessionEntryCore = SessionEntryProvenance &
   Pick<SessionRow, "permissionMode" | "sandboxMode" | "nativeRuntimeConsent" | "sessionRoot"> & {
+    /** Host-recorded explicit Full access consent; bound to one session incarnation. */
+    fullAccessConsentSessionId?: string;
     /** Collaboration mode. Missing legacy values are equivalent to "shared". */
     visibility?: NonNullable<SessionRow["visibility"]>;
     /**
@@ -410,6 +412,8 @@ type SessionEntryCore = SessionEntryProvenance &
     delegatedToolPolicy?: {
       requesterSessionKey: string;
       targetAgentId: string;
+      allow?: string[][];
+      requesterAllow?: string[];
       deny: string[];
       /** The immediate parent’s effective deny snapshot, separately from revocation fallback. */
       requesterDeny: string[];
@@ -608,6 +612,7 @@ type SessionEntryCore = SessionEntryProvenance &
       /** Successful prewarms since the last human turn. */
       pings: number;
     };
+    promptCacheExpiresAt?: number;
     cliSessionIds?: Record<string, string>;
     cliSessionBindings?: Record<string, CliSessionBinding>;
     /** Initialization fence for seeding canonical ACP metadata; cleared after creation. */

@@ -40,6 +40,7 @@ const RUNTIME_VALUE_OPTIONS = new Set([
   "--title",
   "--disable-warning",
   "--disable-proto",
+  "--dns-result-order",
   "--cpu-prof-name",
   "--max-old-space-size",
   "--max-semi-space-size",

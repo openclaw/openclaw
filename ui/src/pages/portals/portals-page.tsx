@@ -10,8 +10,9 @@ import {
   latest,
   onCleanup,
   onSettled,
+  useContext,
 } from "solid-js";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
+import { ShellLayoutBoundary, ShellLayoutProvider } from "../../app/shell-layout-traits-solid.tsx";
 import type { PortalPanelToggleDetail } from "../../components/panel-toggle-contract.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
@@ -22,7 +23,9 @@ import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { registerPortalsEnglish } from "../../i18n/locales/en-portals.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { registerPortalsSidebarSource } from "../../lib/portals-sidebar-source.ts";
 import {
+  findClosedPermanentPortal,
   permanentPortalKey,
   portalPinKey,
   portalSidebarEntry,
@@ -49,6 +52,7 @@ const owners = new WeakMap<HTMLElement, PortalsModel>();
 
 function PortalsPageContent(props: PortalsPageProps, host: PortalsPageElement) {
   const model = createPortals(useApplication(), () => host);
+  onSettled(() => (host.embedded ? undefined : registerPortalsSidebarSource(model)));
   owners.set(host, model);
   onCleanup(() => owners.delete(host));
   return (
@@ -616,6 +620,8 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
       throw new Error(current.environmentFailure.message);
     }
   });
+  const layout = useContext(ShellLayoutProvider);
+  const sidebarLists = () => layout?.sidebarAlongsidePage === true;
   const selectedPortal = createMemo(() =>
     state().portals.find(
       (portal) =>
@@ -629,12 +635,7 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
     }
     const closed = state().closedPermanent;
     const routePortalId = props.model.presentation().routePortalId;
-    return (
-      closed.find(
-        (entry) =>
-          permanentPortalKey(entry.name) === routePortalId || `p${entry.port}` === routePortalId,
-      ) ?? (routePortalId ? undefined : closed[0])
-    );
+    return routePortalId ? findClosedPermanentPortal(closed, routePortalId) : closed[0];
   });
   const application = useApplication();
   // The Portals page URL owns its selection and expanded state, so rail pins, links and Back
@@ -646,6 +647,15 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
   const expanded = () => props.model.presentation().expanded;
   const pinned = (portal: PortalSummary) =>
     state().sidebarEntries.includes(portalSidebarEntry(portalPinKey(portal)));
+  const headerPortal = () => (sidebarLists() ? (selectedPortal() ?? selectedClosed()) : undefined);
+  const headerSubtitle = () => {
+    const portal = headerPortal();
+    if (!portal) {
+      return undefined;
+    }
+    const port = t("portalsPage.portLabel", { port: String(portal.port) });
+    return portal.description ? `${port} · ${portal.description}` : port;
+  };
   return (
     <Show
       when={state().pendingEnvironmentId && (!state().connected || state().canReadPortalState)}
@@ -658,7 +668,10 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
               <Show when={!expanded()}>
                 <HubPageHeader
                   active="portals"
-                  docsUrl="https://docs.openclaw.ai/gateway/portals"
+                  wide={Boolean(headerPortal())}
+                  title={headerPortal()?.title}
+                  subtitle={headerSubtitle()}
+                  docsUrl={headerPortal() ? undefined : "https://docs.openclaw.ai/gateway/portals"}
                 />
               </Show>
               <PortalReadiness model={props.model} readReady={readReady}>
@@ -666,8 +679,13 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                   when={selectedPortal() || selectedClosed()}
                   fallback={<EmptyState model={props.model} />}
                 >
-                  <section class={["portals-layout", { "portals-layout--expanded": expanded() }]}>
-                    <Show when={!expanded()}>
+                  <section
+                    class={[
+                      sidebarLists() && !expanded() ? "portals-opened" : "portals-layout",
+                      { "portals-layout--expanded": expanded() },
+                    ]}
+                  >
+                    <Show when={!expanded() && !sidebarLists()}>
                       <aside class="portals-rail" aria-label={t("portalsPage.listLabel")}>
                         <For each={state().portals} keyed={(portal) => portal.id}>
                           {(portal) => (

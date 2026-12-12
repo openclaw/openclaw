@@ -284,6 +284,10 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
   return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
 }
 
+export function queuedContextLabel(index: number) {
+  return `Queued #${index + 1} context:`;
+}
+
 function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["currentInboundContext"] {
   const contexts = items.flatMap((item, index) =>
     item.currentInboundContext ? [{ context: item.currentInboundContext, index }] : [],
@@ -296,7 +300,7 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
       const value = assessed
         ? (context.participationAssessed?.text ?? context.text)
         : context[field];
-      return value ? [`Queued #${index + 1} context:\n${value}`] : [];
+      return value ? [`${queuedContextLabel(index)}\n${value}`] : [];
     });
     return blocks.length > 0 ? blocks.join("\n\n") : undefined;
   };
@@ -316,7 +320,7 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
           participationAssessed: {
             text: renderField("text", true)!,
             fragments: contexts.flatMap(({ context, index }) => [
-              { kind: "runtime-instruction" as const, text: `Queued #${index + 1} context:` },
+              { kind: "runtime-instruction" as const, text: queuedContextLabel(index) },
               ...(context.participationAssessed?.fragments ??
                 context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]),
             ]),
@@ -325,7 +329,7 @@ function collectCurrentInboundContext(items: FollowupRun[]): FollowupRun["curren
       : {}),
     fragments: contexts.flatMap(({ context, index }) => {
       const fragments: RuntimeContextFragment[] = [
-        { kind: "runtime-instruction", text: `Queued #${index + 1} context:` },
+        { kind: "runtime-instruction", text: queuedContextLabel(index) },
       ];
       return fragments.concat(
         context.fragments ?? [{ kind: "conversation-data", text: context.text }],
@@ -368,6 +372,12 @@ function collectReplyDisposition(
       },
       {
         ownsCompletion: deliver?.ownsCompletion,
+        onYielded: deliver?.onYielded
+          ? (runId: string) =>
+              Promise.all(
+                [...terminalRecipients, deliver].map(async (source) => source.onYielded?.(runId)),
+              )
+          : undefined,
         createSourceRetry: deliver?.createSourceRetry,
       },
     ),

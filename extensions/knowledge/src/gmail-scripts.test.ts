@@ -106,6 +106,11 @@ const mail = (id: string, message: Record<string, unknown>) => ({
 const htmlPart = (text: string) => ({ mimeType: "text/html", body: { data: b64(text) } });
 const badPlain = undecodable.payload.parts[0]!;
 const badHtml = { ...badPlain, mimeType: "text/html" };
+const blankPlain = {
+  mimeType: "text/plain",
+  headers: [{ name: "Content-Type", value: "text/plain; charset=UTF-8" }],
+  body: { data: b64(" ") },
+};
 const alternative = (...parts: unknown[]) => ({ mimeType: "multipart/alternative", parts });
 
 it.each([
@@ -130,6 +135,18 @@ it.each([
     name: "skip supplied text containing embedded NULs",
     supplied: "H\0i\0",
     payload: alternative(badPlain, htmlPart("<p>Readable full body</p>")),
+    expected: "Readable full body",
+  },
+  {
+    name: "HTML over unreadable supplied text when every part decodes",
+    supplied: "Total: \ufffd\ufffd",
+    payload: alternative(blankPlain, htmlPart("<p>Readable full body</p>")),
+    expected: "Readable full body",
+  },
+  {
+    name: "skip supplied NULs when every part decodes",
+    supplied: "H\0i\0",
+    payload: alternative(blankPlain, htmlPart("<p>Readable full body</p>")),
     expected: "Readable full body",
   },
   {

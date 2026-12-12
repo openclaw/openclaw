@@ -23,7 +23,8 @@ extension OpenClawChatViewModel {
     }
 
     public var canSend: Bool {
-        !self.usesWebConversation &&
+        if self.usesSuggestionComposer { return self.canSubmitSuggestion }
+        return !self.usesWebConversation &&
             !isSubmittingDraft &&
             !isSending &&
             self.composerPreparationAllowsSend &&
@@ -41,7 +42,7 @@ extension OpenClawChatViewModel {
     }
 
     var canChooseSendMode: Bool {
-        self.hasBlockingRunActivity && self.canSend &&
+        !self.usesSuggestionComposer && self.hasBlockingRunActivity && self.canSend &&
             !Self.isSlashCommandDraft(self.input.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
@@ -97,6 +98,7 @@ extension OpenClawChatViewModel {
     @discardableResult
     public func send(queueMode: OpenClawChatQueueMode? = nil) -> Task<Void, Never>? {
         guard !self.usesWebConversation else { return nil }
+        if self.usesSuggestionComposer { return self.submitSuggestion() }
         // Reserve the accepted draft before scheduling work so initial route
         // hydration cannot retire its owner before asynchronous validation starts.
         guard let draft = captureSendDraft(queueMode: queueMode) else { return nil }
@@ -978,6 +980,6 @@ extension OpenClawChatViewModel {
             transcriptEcho: draft.outgoingMessageText,
             submittedRevision: draft.composerRevision,
             sessionKey: draft.composerSessionKey)
-        self.consumeReplyTarget(draft.replyTarget)
+        self.consumeReplyTarget(draft.replyTarget, sessionKey: draft.composerSessionKey)
     }
 }

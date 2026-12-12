@@ -1523,6 +1523,64 @@ describe("updateNpmInstalledPlugins", () => {
     }
   });
 
+  it.each(["missing", "installed", "optional", "hoisted"] as const)(
+    "repairs only missing required dependencies on a same-version update: %s",
+    async (dependencyState) => {
+      const projectRoot = makeTrackedTempDir("openclaw-plugin-update-deps", tempDirs);
+      const installPath = createInstalledPackageDir("@acme/demo", "1.2.3", {
+        installPath: path.join(
+          projectRoot,
+          dependencyState === "hoisted" ? "node_modules/@acme" : "extensions",
+          "demo",
+        ),
+      });
+      writeJson(path.join(installPath, "package.json"), {
+        name: "@acme/demo",
+        version: "1.2.3",
+        dependencies: { "demo-dependency": "1.0.0" },
+        ...(dependencyState === "optional"
+          ? { optionalDependencies: { "demo-dependency": "1.0.0" } }
+          : {}),
+      });
+      const dependencyPath = path.join(
+        dependencyState === "hoisted" ? projectRoot : installPath,
+        "node_modules/demo-dependency/package.json",
+      );
+      const installDependency = () => {
+        fs.mkdirSync(path.dirname(dependencyPath), { recursive: true });
+        writeJson(dependencyPath, { name: "demo-dependency", version: "1.0.0" });
+      };
+      if (dependencyState === "installed" || dependencyState === "hoisted") {
+        installDependency();
+      }
+      mockNpmViewMetadata({ name: "@acme/demo", version: "1.2.3", integrity: "sha512-same" });
+      const config = createNpmInstallConfig("demo", "@acme/demo", installPath, {
+        resolvedName: "@acme/demo",
+        resolvedVersion: "1.2.3",
+        resolvedSpec: "@acme/demo@1.2.3",
+        integrity: "sha512-same",
+      });
+      installPluginFromNpmSpecMock.mockImplementation(async () => {
+        expect(dependencyState).toBe("missing");
+        installDependency();
+        return createSuccessfulNpmUpdateResult({
+          pluginId: "demo",
+          targetDir: installPath,
+          version: "1.2.3",
+        });
+      });
+
+      const result = await updatePlugin(config, "demo");
+
+      expect(result.outcomes[0]).toMatchObject({ status: "unchanged", currentVersion: "1.2.3" });
+      expect(fs.existsSync(dependencyPath)).toBe(dependencyState !== "optional");
+      if (dependencyState !== "missing") {
+        expect(result.changed).toBe(false);
+        expect(result.config).toEqual(config);
+      }
+    },
+  );
+
   it("repairs every copied stale dependencies host for unchanged npm plugins without reinstalling them", async () => {
     const dependencyField = "dependencies";
     const stateDir = makeTrackedTempDir("openclaw-plugin-update-legacy", tempDirs);

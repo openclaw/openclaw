@@ -399,7 +399,7 @@ describe("shared worktree receipt observation", () => {
     };
     const coordinator = sharedPublicationCoordinator();
     const observe = () =>
-      coordinator.latestShared(identity, undefined, undefined, () => selected.readCurrent());
+      coordinator.latestShared(identity, undefined, () => selected.readCurrent());
     expect(await observe()).toBeNull();
     selected.release();
     await expect(observe()).rejects.toThrow("session lifecycle changed");
@@ -425,7 +425,7 @@ describe("shared worktree receipt observation", () => {
       }
     });
     const observe = () =>
-      coordinator.latestShared(identity, undefined, undefined, () => selected.readCurrent());
+      coordinator.latestShared(identity, undefined, () => selected.readCurrent());
     const burst = Promise.allSettled(Array.from({ length: 150 }, observe));
     let fresh: ReturnType<typeof observe> | undefined;
     let retired: ReturnType<typeof observe> | undefined;
@@ -751,14 +751,14 @@ describe("shared worktree receipt observation", () => {
 });
 
 describe("shared repository receipt observation", () => {
-  it("reads durable effect facts after a new coordinator starts without confirmation, replay, or credential work", async () => {
+  it("reads a durable publishing receipt after a new coordinator starts without confirmation, replay, or credential work", async () => {
     const workspace = await sharedRepositoryWorkspace();
     const row = insertRepositoryReceipt(workspace);
     const execution = claimRepositoryGitHubPublicationFixture(row, "old-instance", {
       assertCustody: () => {},
       assertCurrent: () => {},
     });
-    execution.recordEffect("push", { headCommit: OLD_HEAD });
+    execution.recordPush(OLD_HEAD);
     const coordinator = sharedPublicationCoordinator();
     const before = readRepositoryGitHubPublicationFixture(row.request_id);
     prohibitPublicationWork();
@@ -768,7 +768,6 @@ describe("shared repository receipt observation", () => {
       result: {
         requestId: row.request_id,
         status: "publishing",
-        effect: { kind: "push", status: "observed", headCommit: OLD_HEAD },
       },
     });
     expect(await coordinator.sharedStatus(session, row.request_id)).toEqual(

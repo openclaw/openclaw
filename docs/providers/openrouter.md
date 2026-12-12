@@ -177,6 +177,8 @@ See [Parallel on OpenRouter](https://parallel.ai/blog/decisions-openrouter),
 [OpenRouter Decisions adapters](https://openrouter.ai/docs/guides/community/multimodal-decisions#what-each-endpoint-accepts)
 for the upstream contracts.
 
+<a id="typed-decisions-with-jev" />
+
 ### Jev
 
 Select Jev as the [decision model](/concepts/decision-models), using your existing

@@ -192,6 +192,57 @@ describe("memory index", () => {
     },
   );
 
+  it("rebuilds changed fallback weights before the first semantic search", async () => {
+    const local = { modelPath: "pinned-local.gguf" };
+    providerFixture.localWeightsSha256 = "a".repeat(64);
+    await publish({ provider: "local", model: "local-embed", local, cacheEnabled: false });
+    providerFixture.localWeightsSha256 = "b".repeat(64);
+    const manager = await getFreshManager(
+      createCfg({
+        provider: "openai",
+        model: "mock-embed",
+        fallback: "local",
+        local,
+        cacheEnabled: false,
+      }),
+    );
+    expect(await manager.search("alphasignal")).toContainEqual(
+      expect.objectContaining({
+        path: "memory/2026-01-12.md",
+        vectorScore: expect.closeTo(1, 5),
+        textScore: 0,
+      }),
+    );
+    expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+  });
+
+  it("uses the current weights when an indexed model is restored during a rebuild", async () => {
+    const cfg = { provider: "local" as const, model: "local-embed", cacheEnabled: false };
+    const original = "a".repeat(64);
+    providerFixture.localWeightsSha256 = original;
+    await publish(cfg);
+    const indexedBatches = providerFixture.embedBatchCalls;
+    const changed = new AbortController();
+    providerFixture.localWeightsSha256 = "b".repeat(64);
+    providerFixture.localWeightsChanged = changed.signal;
+    providerFixture.beforeEmbedBatch = async () => {
+      providerFixture.beforeEmbedBatch = null;
+      providerFixture.localWeightsSha256 = original;
+      providerFixture.localWeightsChanged = undefined;
+      changed.abort();
+      changed.signal.throwIfAborted();
+    };
+    const manager = await getFreshManager(createCfg(cfg));
+    expectAlpha(await manager.search("alphasignal"));
+    const status = manager.status();
+    expect(status).toMatchObject({
+      provider: "local",
+      custom: { indexIdentity: { status: "valid" } },
+    });
+    expect(status.lastSyncError).toBeUndefined();
+    expect(providerFixture.embedBatchCalls).toBe(indexedBatches);
+  });
+
   it("keeps probing the configured provider when the published index matches it", async () => {
     const params = { fallback: "fallback-provider" } as const;
     await publish(params);

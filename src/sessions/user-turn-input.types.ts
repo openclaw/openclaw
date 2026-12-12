@@ -109,6 +109,7 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
     channel?: string;
     conversationRef?: string;
     messageId?: string;
+    messageIds?: readonly string[];
     replyToId?: string;
     threadId?: string;
   };
