@@ -20,13 +20,19 @@ describe("redactedCaptureHeaders", () => {
       Authorization: "Bearer live-token",
       COOKIE: "session=abc",
       "X-Api-Key": "sk-live",
+      "CF-AIG-Authorization": "Bearer synthetic-cloudflare-token",
+      "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
       "content-type": "application/json",
+      "x-request-id": "synthetic-request-id",
     });
     expect(redacted).toEqual({
       Authorization: "[REDACTED]",
       COOKIE: "[REDACTED]",
       "X-Api-Key": "[REDACTED]",
+      "CF-AIG-Authorization": "[REDACTED]",
+      "Ocp-Apim-Subscription-Key": "[REDACTED]",
       "content-type": "application/json",
+      "x-request-id": "synthetic-request-id",
     });
   });
 
@@ -36,6 +42,28 @@ describe("redactedCaptureHeaders", () => {
     registerSecretValueForRedaction("super-secret-value");
     const redacted = redactedCaptureHeaders({ "x-trace-note": "ctx super-secret-value end" });
     expect(redacted?.["x-trace-note"]).not.toContain("super-secret-value");
+  });
+
+  it("redacts reflected provider gateway credentials without caller-declared names", () => {
+    const { headers, contentType, redactHeaderValues } = prepareCaptureRequestHeaders({
+      "cf-aig-authorization": "Bearer synthetic-cloudflare-token",
+      "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
+      "content-type": "application/json",
+      "x-request-id": "synthetic-request-id",
+    });
+    expect(headers).toEqual({
+      "cf-aig-authorization": "[REDACTED]",
+      "Ocp-Apim-Subscription-Key": "[REDACTED]",
+      "content-type": "application/json",
+      "x-request-id": "synthetic-request-id",
+    });
+    expect(contentType).toBe("application/json");
+    expect(
+      redactCaptureText(
+        "echo Bearer synthetic-cloudflare-token synthetic-subscription-key",
+        redactHeaderValues,
+      ),
+    ).toBe("echo *** ***");
   });
 
   it("redacts caller-declared sensitive header names regardless of case", () => {
