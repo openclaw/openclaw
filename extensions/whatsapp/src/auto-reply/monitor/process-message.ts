@@ -347,7 +347,6 @@ export async function processMessage(params: {
       ...(commandAuthorized !== undefined ? { authorized: commandAuthorized } : {}),
     },
     groupHistory: visibleGroupHistory,
-    groupHistoryLimit: params.groupHistoryLimit,
     groupMemberRoster: params.groupMemberNames.get(params.groupHistoryKey),
     groupSystemPrompt: conversationSystemPrompt,
     msg: params.msg,

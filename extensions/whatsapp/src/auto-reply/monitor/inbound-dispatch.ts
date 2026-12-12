@@ -176,7 +176,6 @@ export async function prepareWhatsAppInboundContext(params: {
   combinedBody: string;
   command?: BuildChannelInboundEventContextParams["command"];
   groupHistory?: GroupHistoryEntry[];
-  groupHistoryLimit?: number;
   groupMemberRoster?: Map<string, string>;
   groupSystemPrompt?: string;
   msg: AdmittedWebInboundMessage;
@@ -300,12 +299,6 @@ export async function prepareWhatsAppInboundContext(params: {
       inboundHistory,
       rawBody: params.rawBody ?? params.msg.payload.body,
       commandBody: params.command?.body ?? params.msg.payload.body,
-    },
-    sessionTranscript: {
-      historyLimit:
-        conversationKind === "group"
-          ? (params.groupHistoryLimit ?? params.groupHistory?.length ?? 0)
-          : 0,
     },
     access: mentions || commands ? { mentions, commands } : undefined,
     command: params.command,

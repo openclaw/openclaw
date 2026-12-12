@@ -4,9 +4,11 @@ import {
   asOptionalObjectRecord,
   isStringArray,
 } from "@openclaw/normalization-core/record-coerce";
+import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   extractAssistantPhaseText,
   extractFirstTextBlock,
+  isSilentAssistantTranscriptMessage,
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../../shared/chat-message-content.js";
@@ -23,6 +25,13 @@ import {
   MAX_VISIBLE_MESSAGE_MAX_BYTES,
   MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
 } from "./session-accessor.sqlite-visible-cursor.js";
+import { TranscriptAnswerMatcher } from "./transcript-answer-matcher.js";
+import type { SessionRecentConversationTurn } from "./transcript-recent-text.types.js";
+
+export type {
+  SessionRecentConversationText,
+  SessionRecentConversationTurn,
+} from "./transcript-recent-text.types.js";
 
 function readPreferredUpstreamUserText(message: {
   __openclaw?: unknown;
@@ -33,23 +42,6 @@ function readPreferredUpstreamUserText(message: {
   }
   return meta?.mirrorOrigin ? null : undefined;
 }
-
-export type SessionRecentConversationText = {
-  id?: string;
-  role: "user" | "assistant";
-  text: string;
-  timestamp?: number;
-  sourceChannel?: string;
-};
-
-/** Internal channel-history evidence, not part of the Plugin SDK text projection. */
-export type SessionRecentConversationTurn = SessionRecentConversationText & {
-  messageId?: string;
-  messageIds?: string[];
-  isCompletedAnswer?: true;
-  runId?: string;
-  steerTargetRunId?: string;
-};
 
 export type ReadRecentSessionConversationTextOptions = {
   beforeTimestampMs?: number;
@@ -73,6 +65,7 @@ export type ReadRecentSessionConversationTurnOptions = ReadRecentSessionConversa
 
 type ExtractedRecentConversationText = {
   deliveryOnly: boolean;
+  sourceReplyMirror?: ReturnType<typeof readTerminalSourceReplyDeliveryMirror>;
   entry: SessionRecentConversationTurn;
 };
 
@@ -99,13 +92,20 @@ function extractRecentConversationText(
     deliveryMirror.kind === CRON_DIRECT_DELIVERY_CONTEXT_KIND;
   const transcriptOnlyAssistant =
     message.role === "assistant" && isTranscriptOnlyOpenClawAssistantMessage(message);
+  const sourceReplyMirror =
+    transcriptOnlyAssistant && options.includeMessageToolSourceReplies
+      ? readTerminalSourceReplyDeliveryMirror(message)
+      : undefined;
   const deliveryOnly =
-    transcriptOnlyAssistant &&
-    (includeCronDirectDeliveryContext ||
-      Boolean(
-        options.includeMessageToolSourceReplies && readTerminalSourceReplyDeliveryMirror(message),
-      ));
+    transcriptOnlyAssistant && (includeCronDirectDeliveryContext || Boolean(sourceReplyMirror));
   if (transcriptOnlyAssistant && !deliveryOnly) {
+    return undefined;
+  }
+  if (
+    options.includeTurnIdentity &&
+    message.role === "assistant" &&
+    isSilentAssistantTranscriptMessage(message)
+  ) {
     return undefined;
   }
   const upstreamUserText =
@@ -136,8 +136,9 @@ function extractRecentConversationText(
   };
   if (options.includeTurnIdentity) {
     const metadata = asOptionalRecord(message["__openclaw"]);
-    if (typeof metadata?.runId === "string" && metadata.runId.trim()) {
-      entry.runId = metadata.runId;
+    const runId = readSessionTranscriptRunId(message);
+    if (runId) {
+      entry.runId = runId;
     }
     if (
       message.role === "user" &&
@@ -156,8 +157,9 @@ function extractRecentConversationText(
     // Native narration can stop too; only a terminal mirror or final reply proves completion.
     if (
       message.role === "assistant" &&
-      (readTerminalSourceReplyDeliveryMirror(message) ||
+      (sourceReplyMirror ||
         (message.stopReason === "stop" &&
+          message.endTurn !== false &&
           !message.errorMessage &&
           resolveAssistantMessagePhase(message) !== "commentary" &&
           message.openclawStreamFallback === undefined &&
@@ -167,7 +169,7 @@ function extractRecentConversationText(
       entry.isCompletedAnswer = true;
     }
   }
-  return { deliveryOnly, entry };
+  return { deliveryOnly, entry, sourceReplyMirror };
 }
 
 /** Select recent text inside the caller's single transcript snapshot. */
@@ -185,12 +187,15 @@ export function readRecentTranscriptConversationText(
       : undefined;
   // Reuse the transcript reader's physical-message ceiling. Missing candidates
   // retain their platform context instead of turning this into an unbounded scan.
-  const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
   let remainingBytes = MAX_VISIBLE_MESSAGE_MAX_BYTES;
   const recent: ExtractedRecentConversationText[] = [];
+  const answers =
+    options.includeTurnIdentity && !options.role ? new TranscriptAnswerMatcher() : undefined;
+  let visibleMessages = 0;
+  const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
   scan: for (
     let offset = 0;
-    offset < maxMessages && (pending ? pending.size > 0 : recent.length < limit);
+    offset < maxMessages && (pending ? pending.size > 0 : visibleMessages < limit);
     offset += pageSize
   ) {
     const page = readPage({
@@ -206,38 +211,48 @@ export function readRecentTranscriptConversationText(
     for (const event of events.toReversed()) {
       // Candidates that never reached this session (other people's channel
       // messages) would otherwise scan the whole bounded tail on every turn.
-      const timestamp = asFiniteNumber(
-        asOptionalRecord(asOptionalRecord(event.event)?.message)?.timestamp,
-      );
-      if (
-        pending &&
-        options.minTimestampMs !== undefined &&
+      const message = asOptionalRecord(asOptionalRecord(event.event)?.message);
+      const timestamp = asFiniteNumber(message?.timestamp);
+      const tooOld =
         timestamp !== undefined &&
-        timestamp < options.minTimestampMs
-      ) {
+        options.minTimestampMs !== undefined &&
+        timestamp < options.minTimestampMs;
+      if (pending && tooOld) {
         break scan;
       }
-      const extracted = extractRecentConversationText(event.event, options);
-      if (
-        extracted &&
-        (options.beforeTimestampMs === undefined ||
-          extracted.entry.timestamp === undefined ||
-          extracted.entry.timestamp < options.beforeTimestampMs) &&
-        (options.minTimestampMs === undefined ||
-          extracted.entry.timestamp === undefined ||
-          extracted.entry.timestamp >= options.minTimestampMs)
+      const inWindow =
+        !tooOld &&
+        (timestamp === undefined ||
+          options.beforeTimestampMs === undefined ||
+          timestamp < options.beforeTimestampMs);
+      const extracted = inWindow ? extractRecentConversationText(event.event, options) : undefined;
+      const entry = extracted?.entry;
+      if (answers && message?.role === "user") {
+        answers.consumeUser(entry, message.idempotencyKey);
+      } else if (extracted?.sourceReplyMirror) {
+        answers?.recordDelivery(extracted.sourceReplyMirror.sourceTurnId, extracted.entry.runId);
+      } else if (entry?.isCompletedAnswer) {
+        answers?.recordTextReply(entry.runId);
+      } else if (
+        inWindow &&
+        options.includeMessageToolSourceReplies &&
+        message?.role === "toolResult"
       ) {
-        // Preserve intervening user rows: they prevent unrelated later answers
-        // from suppressing an earlier unanswered candidate.
+        answers?.recordMessageToolResult(message);
+      }
+      if (extracted) {
         recent.push(extracted);
+        if (extracted.entry.text && !extracted.entry.isAnswered) {
+          visibleMessages++;
+        }
         if (pending && extracted.entry.messageId) {
           for (const id of extracted.entry.messageIds ?? [extracted.entry.messageId]) {
             pending.delete(id);
           }
         }
-        if (pending ? pending.size === 0 : recent.length >= limit) {
-          break;
-        }
+      }
+      if (pending ? pending.size === 0 : visibleMessages >= limit) {
+        break scan;
       }
     }
     if (pending) {

@@ -191,8 +191,8 @@ async function withLocalSource(
       const input = await persistUserTurnTranscript({
         ...scope,
         sessionEntry,
-        logicalTurnId: sourceTurnId,
         input: {
+          idempotencyKey: sourceTurnId,
           text: request.body,
           timestamp: 1,
           transport: { channel: "discord", messageId: request.messageId },

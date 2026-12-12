@@ -39,11 +39,16 @@ it.each([false, true])(
         updateMode: "none",
         messages: messages.map((message) => ({ message })),
       });
-    const user = (text: string, messageId: string) =>
+    const user = (text: string, messageId: string, idempotencyKey?: string) =>
       persistUserTurnTranscript({
         ...scope,
         sessionEntry,
-        input: { text, timestamp: Date.now(), transport: { channel: "discord", messageId } },
+        input: {
+          text,
+          timestamp: Date.now(),
+          idempotencyKey,
+          transport: { channel: "discord", messageId },
+        },
       });
     const ctx: FinalizedMsgContext = {
       Body: "What do you think of it?",
@@ -78,7 +83,7 @@ it.each([false, true])(
     ] as const;
     for (const [index, [question, answer]] of exchanges.entries()) {
       const toolCallId = `send-${index}`;
-      await user(question, toolCallId);
+      await user(question, toolCallId, `source-turn-${index}`);
       await append({
         role: "assistant",
         stopReason: "toolUse",

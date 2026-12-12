@@ -2612,6 +2612,7 @@ src/config/sessions/transcript-navigation-fields.ts
 src/config/sessions/transcript-snapshot.ts
 src/config/sessions/transcript-tree.ts
 src/shared/chat-message-content.ts
+src/shared/message-tool-delivery.ts
 src/shared/model-fallback-notice.ts
 src/shared/transcript-only-openclaw-assistant.ts
 src/shared/transcript-payload-ownership.ts
@@ -3065,6 +3066,7 @@ src/config/sessions/session-entry-patch.ts
 src/config/sessions/session-lifecycle-worker-publication.ts
 src/config/sessions/session-native-binding.ts
 src/plugin-state/plugin-state-publication.ts
+src/config/sessions/transcript-answer-matcher.ts
 src/config/sessions/transcript-recent-text.ts
 src/state/startup-metadata-live-read.worker.ts
 src/state/state-domain-publication.ts
