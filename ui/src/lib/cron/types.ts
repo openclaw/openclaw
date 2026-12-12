@@ -157,6 +157,7 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   // Neutral outcome of the last action, e.g. a queued run.
   cronNotice: string | null;
   cronForm: CronFormState;
+  cronFormEdited: boolean;
   // True while the create panel owns the detail pane; job selection (editing)
   // always wins over it when deriving the visible panel.
   cronCreateOpen: boolean;
