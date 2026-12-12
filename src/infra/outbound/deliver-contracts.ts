@@ -283,7 +283,7 @@ export type InternalDeliverOutboundPayloadsParams = Omit<
   "deliveryQueueOwner"
 > & {
   deliveryQueueOwner?: QueuedDeliveryOwner;
-  onDeliveryBatch?: (confirmed: boolean) => void;
+  onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
   cronRunReceipt?: CronRunDeliveryReceipt;
   /** Host-captured session generation retained independently by this delivery intent. */
   sessionGeneration?: ChatRef;

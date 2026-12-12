@@ -1,4 +1,5 @@
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import type { runSessionNavigationAction } from "../lib/sessions/session-menu-navigation.ts";
 import {
@@ -65,10 +66,104 @@ export function createNestedSession(
   });
 }
 
+function canPreviewSidebarPromotion(
+  organizer: SessionOrganizer,
+  session: SidebarRecentSession,
+): boolean {
+  const grouping = organizer.deps.effectiveSessionsGrouping();
+  if (
+    organizer.deps.sidebarSnapshot ||
+    (grouping !== "category" && grouping !== "none") ||
+    !session.isChild ||
+    !session.sessionId ||
+    session.archived ||
+    session.sidebarRoot ||
+    organizer.isPersonalSessionPin(session.key) ||
+    !organizer.deps.isUngroupedPromotion(session)
+  ) {
+    return false;
+  }
+  const matches = (row: Pick<SidebarRecentSession, "key" | "sessionId">) =>
+    row.key === session.key && row.sessionId === session.sessionId;
+  if (!organizer.deps.selectedAgentSessionResult()?.sessions.some(matches)) {
+    return false;
+  }
+  const rows = organizer.deps.selectedAgentSessionRows(organizer.deps.getSessionNavigationState());
+  const destination = organizer.deps
+    .zonedVisibleSections(rows)
+    .sections.find((section) => section.id === "ungrouped");
+  return Boolean(
+    destination &&
+    destination.visibleRowCount > 0 &&
+    destination.totalRowCount < destination.visibleLimit &&
+    organizer.deps.sessionProjection
+      .visibleTree(destination.rows, organizer.deps)
+      .some((row) => row.isChild && matches(row)),
+  );
+}
+
+async function promoteFromMenu(
+  organizer: SessionOrganizer,
+  session: SidebarRecentSession,
+  scope: SidebarSessionMutationScope,
+  promote: typeof import("./session-organizer-archive.runtime.ts").promoteSession,
+  trigger?: HTMLElement | null,
+) {
+  const preview = canPreviewSidebarPromotion(organizer, session);
+  const doc = trigger?.ownerDocument;
+  if (!preview || !trigger || !doc || doc.activeElement !== trigger) {
+    return promote(organizer.deps, session, scope, preview);
+  }
+  const lifetime = new AbortController();
+  const cancel = () => lifetime.abort();
+  for (const event of ["pointerdown", "keydown", "focusin"]) {
+    listen(doc, event, cancel, { capture: true, signal: lifetime.signal });
+  }
+  const control = trigger.matches("[data-sidebar-session-menu]") ? "menu" : "link";
+  let replacement: HTMLElement | undefined;
+  let refused = false;
+  const restore = () => {
+    if (
+      refused &&
+      replacement?.isConnected &&
+      !lifetime.signal.aborted &&
+      !trigger.isConnected &&
+      doc.activeElement === doc.body &&
+      organizer.deps.sessionData.isSessionMutationScopeCurrent(scope)
+    ) {
+      replacement.focus({ preventScroll: true });
+    }
+  };
+  const mounted: NonNullable<SessionOrganizer["restorePromotionFocus"]> = (row, controls) => {
+    if (row.isChild && row.key === session.key && row.sessionId === session.sessionId) {
+      replacement = controls[control];
+      restore();
+    }
+  };
+  organizer.restorePromotionFocus = mounted;
+  try {
+    await promote(organizer.deps, session, scope, true, () => {
+      refused = true;
+      restore();
+    });
+    if (refused && !lifetime.signal.aborted && doc.defaultView) {
+      await new Promise<void>((resolve) => {
+        doc.defaultView?.requestAnimationFrame(() => resolve());
+      });
+    }
+  } finally {
+    cancel();
+    if (organizer.restorePromotionFocus === mounted) {
+      delete organizer.restorePromotionFocus;
+    }
+  }
+}
+
 export async function runSessionAction(
   organizer: SessionOrganizer,
   session: SidebarRecentSession,
   action: SidebarSessionAction,
+  trigger?: HTMLElement | null,
 ): Promise<unknown> {
   switch (action.kind) {
     case "rename":
@@ -97,7 +192,9 @@ export async function runSessionAction(
       );
     }
     case "move-to-top-level":
-      return organizer.promoteSession(session);
+      return organizer.runOperation((operations, scope) =>
+        promoteFromMenu(organizer, session, scope, operations.promoteSession, trigger),
+      );
     case "move-to-group":
       return organizer.assignSessionCategory(
         session,

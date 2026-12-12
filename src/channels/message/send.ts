@@ -372,7 +372,7 @@ export async function sendDurableMessageBatchCore(
   queueContext?: DeliveryQueueStateContext,
   sessionGeneration?: ChatRef,
   admittedReasoning?: true,
-  onDeliveryBatch?: (confirmed: boolean) => void,
+  onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void,
   cronRunReceipt?: CronRunDeliveryReceipt,
 ): Promise<DurableMessageBatchSendResult> {
   return await sendMessageBatch(

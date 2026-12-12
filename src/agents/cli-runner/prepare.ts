@@ -70,6 +70,7 @@ import {
   cliBackendSupportsExactToolAvailability,
   resolveCliBackendConfig,
 } from "../cli-backends.js";
+import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
 import { hashCliSessionText, resolveCliSessionReuse } from "../cli-session.js";
 import {
   claudeCliSessionTranscriptHasContent,
@@ -84,6 +85,7 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
+import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
@@ -351,12 +353,28 @@ async function prepareCliRunContextWithinReadFence(
   });
   params = toolPolicy.params;
   const { runtimeToolsAllowPolicy, managedNativeTools } = toolPolicy;
-  const internalParams = params as RunCliAgentPrepareParams;
   const nodeClaudePlacement = detectNodeClaudePlacement({
     backendId: backendResolved.id,
     execHost: params.sessionEntry?.execHost,
     execNode: params.sessionEntry?.execNode,
   });
+  const sideQuestionDisablesNativeTools =
+    isSideQuestion && backendResolved.sideQuestionToolMode === "disabled";
+  await assertAgentHarnessExecutionEnvironment(
+    cliRuntimeExecutionMetadata(backendResolved, {
+      nativeTools: params.cliToolAvailability?.native,
+      toolsDisabled: sideQuestionDisablesNativeTools,
+      nodePlacement: nodeClaudePlacement,
+    }),
+    {
+      ...params,
+      agentId: workspaceResolution.agentId,
+      sandboxSessionKey: policySessionKey,
+      sandboxAgentId: policyAgentId,
+      permissionMode: params.sessionEntry?.permissionMode,
+    },
+  );
+  const internalParams = params as RunCliAgentPrepareParams;
   params.assertCurrent?.();
   params.abortSignal?.throwIfAborted();
   if (nodeClaudePlacement && params.cliToolAvailability) {
@@ -376,8 +394,6 @@ async function prepareCliRunContextWithinReadFence(
       `CLI backend "${backendResolved.id}" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
   }
-  const sideQuestionDisablesNativeTools =
-    isSideQuestion && backendResolved.sideQuestionToolMode === "disabled";
   const requestedNoNativeTools = params.cliToolAvailability?.native.length === 0;
   if (
     params.disableTools === true &&
@@ -800,6 +816,9 @@ async function prepareCliRunContextWithinReadFence(
         context: mcpContextBase,
         runtimeToolsAllowPolicy,
         defaultMediatedToolNames: hostOwnedTools,
+        resources: callerToolAuthorityResources,
+        policySessionKey,
+        policyAgentId,
         scope: {
           cfg: runConfig,
           ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
@@ -811,7 +830,7 @@ async function prepareCliRunContextWithinReadFence(
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
         resolveScopedTools: resolveMcpLoopbackScopedTools,
       })
-    : { params, tools: [], grantAudience: undefined };
+    : { params, tools: [], grantAudience: undefined, preparedSandbox: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
     mcpProjection.params,
     managedNativeTools,
@@ -982,6 +1001,7 @@ async function prepareCliRunContextWithinReadFence(
       {
         ...projection,
         sessionEventSourcePolicy,
+        preparedSandbox: mcpProjection.preparedSandbox,
         runtimeOwnerToken: runtime.ownerToken,
         bindQuestionAnswerAuthority: (assertActive) =>
           bindQuestionAnswerAuthorityForSession(projection.context.sessionKey, assertActive),

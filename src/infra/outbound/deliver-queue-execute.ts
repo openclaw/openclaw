@@ -132,6 +132,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         owner,
         queuePolicy,
         preserveBatch: Boolean(reusableProducerClaimId),
+        onPostSendMarkerError: (error) => params.onDeliveryBatch?.(false, error),
       },
       params.deliveryQueueStateContext,
     );
@@ -512,6 +513,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
                 if (queuePolicy === "required") {
                   throw err;
                 }
+                params.onDeliveryBatch?.(Boolean(batchDecision.proof), err);
                 log.warn(
                   hasSendEvidence
                     ? `failed to ack queued delivery ${queueId}; preserved unknown-after-send state: ${formatErrorMessage(err)}`
