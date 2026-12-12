@@ -21,6 +21,7 @@ import {
   oauthSuccessHtml,
   throwIfOAuthLoginAborted,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asFiniteNumberInRange,
@@ -28,11 +29,16 @@ import {
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sleep } from "openclaw/plugin-sdk/text-utility-runtime";
+import {
+  KILOCODE_OAUTH_CLIENT_ID,
+  KILOCODE_OAUTH_DEVICE_URL,
+  KILOCODE_OAUTH_ISSUER,
+  KILOCODE_OAUTH_SCOPE,
+  KILOCODE_OAUTH_TOKEN_URL,
+} from "./oauth-registration.js";
 
-export const KILOCODE_OAUTH_CLIENT_ID = "https://uts.kiloapps.io/oauth/clients/openclaw";
-export const KILOCODE_OAUTH_ISSUER = "https://uts.kiloapps.io";
-const TOKEN_URL = "https://uts.kiloapps.io/token";
-const DEVICE_AUTHORIZATION_URL = "https://uts.kiloapps.io/device_authorization";
+export { KILOCODE_OAUTH_CLIENT_ID, KILOCODE_OAUTH_ISSUER };
+
 const REVOKE_URL = "https://uts.kiloapps.io/revoke";
 const AUTHORIZE_URL = "https://uts.kiloapps.io/authorize";
 const DEVICE_VERIFICATION_URL = "https://uts.kiloapps.io/device";
@@ -40,7 +46,6 @@ const PROFILE_URL = "https://ai-gateway.kilo.ai/api/v1/profile";
 const ACCOUNT_MANAGEMENT_URL = "https://uts.kiloapps.io/signin/apps";
 const INFERENCE_SCOPE = "kilo-gateway:inference";
 const PROFILE_SCOPE = "kilo-gateway:profile.read";
-const REQUESTED_SCOPE = `${INFERENCE_SCOPE} ${PROFILE_SCOPE}`;
 const GATEWAY_AUDIENCE = "kilo-gateway";
 const RESOURCE = "https://ai-gateway.kilo.ai";
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -166,24 +171,29 @@ function decodeInferenceIdentity(
 }
 
 function resolveRetryAfterSeconds(headers: Headers): number | undefined {
-  const raw = headers.get("retry-after")?.trim();
-  if (!raw) {
-    return undefined;
-  }
-  const seconds = asFiniteNumberInRange(Number(raw), { min: 0, max: MAX_TIMER_TIMEOUT_MS / 1000 });
+  const seconds = parseRetryAfterHeaderSeconds(headers.get("retry-after"));
   return seconds === undefined ? undefined : Math.ceil(seconds);
 }
 
 function resolveRetryAfterMs(headers: Headers): number {
-  const raw = headers.get("retry-after")?.trim();
-  if (!raw) {
-    return DEFAULT_RETRY_WAIT_MS;
-  }
-  const seconds = asFiniteNumberInRange(Number(raw), { min: 0, max: MAX_TIMER_TIMEOUT_MS / 1000 });
+  const seconds = resolveRetryAfterSeconds(headers);
   if (seconds === undefined) {
     return DEFAULT_RETRY_WAIT_MS;
   }
-  return Math.min(Math.ceil(seconds * 1000), RETRY_WAIT_CAP_MS);
+  return Math.min(seconds * 1000, RETRY_WAIT_CAP_MS);
+}
+
+function rateLimitedRefreshError(retryAfterSeconds: number): Error {
+  return createOAuthRefreshError(
+    `Kilo Gateway token refresh is rate limited. Wait ${retryAfterSeconds} seconds before retrying.`,
+    {
+      version: 1,
+      phase: "token-response",
+      outcome: "unchanged",
+      recovery: { kind: "later", evidence: "documented-nonconsuming-rejection" },
+      status: 429,
+    },
+  );
 }
 
 async function utsJsonRequest(params: {
@@ -411,10 +421,9 @@ async function finishLogin(
       accountId: formatKilocodeAccountId(jwtIdentity.subject, jwtIdentity.organizationId),
     };
   }
-  return {
-    ...rest,
-    profileName: "oauth",
-  };
+  throw new Error(
+    "Kilo Gateway sign-in did not return a readable account identity. Sign in again.",
+  );
 }
 
 async function postTokenForm(params: {
@@ -424,7 +433,7 @@ async function postTokenForm(params: {
   dispatched?: { value: boolean };
 }): Promise<HttpResult> {
   return await utsJsonRequest({
-    url: TOKEN_URL,
+    url: KILOCODE_OAUTH_TOKEN_URL,
     method: "POST",
     form: { client_id: KILOCODE_OAUTH_CLIENT_ID, ...params.form },
     signal: params.signal,
@@ -473,7 +482,7 @@ async function loginLoopback(
     response_type: "code",
     client_id: KILOCODE_OAUTH_CLIENT_ID,
     redirect_uri: redirectUrl,
-    scope: REQUESTED_SCOPE,
+    scope: KILOCODE_OAUTH_SCOPE,
     resource: RESOURCE,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -646,9 +655,9 @@ async function loginDeviceCode(
 ): Promise<KilocodeOAuthLogin> {
   assertCurrent();
   const issued = await utsJsonRequest({
-    url: DEVICE_AUTHORIZATION_URL,
+    url: KILOCODE_OAUTH_DEVICE_URL,
     method: "POST",
-    form: { client_id: KILOCODE_OAUTH_CLIENT_ID, scope: REQUESTED_SCOPE },
+    form: { client_id: KILOCODE_OAUTH_CLIENT_ID, scope: KILOCODE_OAUTH_SCOPE },
     signal: ctx.signal,
     assertCurrent,
     auditContext: "kilocode.oauth.device_authorization",
@@ -780,7 +789,7 @@ function assertStoredRegistration(credential: OAuthCredential): void {
   if (
     credential.clientId !== KILOCODE_OAUTH_CLIENT_ID ||
     (credential.issuer !== undefined && credential.issuer !== KILOCODE_OAUTH_ISSUER) ||
-    (credential.tokenEndpoint !== undefined && credential.tokenEndpoint !== TOKEN_URL)
+    (credential.tokenEndpoint !== undefined && credential.tokenEndpoint !== KILOCODE_OAUTH_TOKEN_URL)
   ) {
     throw createOAuthRefreshError("Kilo Gateway sign-in is no longer valid. Sign in again.", {
       version: 1,
@@ -902,6 +911,12 @@ export async function refreshKilocodeOAuthCredential(
     first.status === 429 &&
     readNonBlankString(first.record?.error) === "temporarily_unavailable"
   ) {
+    if (
+      first.retryAfterSeconds !== undefined &&
+      first.retryAfterSeconds * 1000 > RETRY_WAIT_CAP_MS
+    ) {
+      throw rateLimitedRefreshError(first.retryAfterSeconds);
+    }
     await sleep(first.retryAfterMs);
     const secondDispatch = { value: false };
     const second = await dispatch(secondDispatch);
@@ -912,6 +927,12 @@ export async function refreshKilocodeOAuthCredential(
       second.status === 429 &&
       readNonBlankString(second.record?.error) === "temporarily_unavailable"
     ) {
+      if (
+        second.retryAfterSeconds !== undefined &&
+        second.retryAfterSeconds * 1000 > RETRY_WAIT_CAP_MS
+      ) {
+        throw rateLimitedRefreshError(second.retryAfterSeconds);
+      }
       await sleep(second.retryAfterMs);
       throw createOAuthRefreshError("Kilo Gateway token refresh is temporarily unavailable.", {
         version: 1,

@@ -426,19 +426,15 @@ describe("loopback login", () => {
     expectDocumentedOAuthCredential(profileResult.profiles[0]!.credential);
   });
 
-  it("uses the OAuth-only fallback slot when the profile read fails and the access token is opaque", async () => {
-    mockLoopbackServer();
+  it("rejects sign-in when the profile read fails and the access token is opaque", async () => {
+    const server = mockLoopbackServer();
     reply(issuedTokens());
     reply({ error: "temporarily_unavailable" }, 503);
     const { ctx } = authContext();
-    const login = await loginKilocodeOAuth(ctx);
-    expect(login.access).toBe("inference-access");
-    expect(login.profileName).toBe("oauth");
-    expect(login.profileName).not.toBe("default");
-    expect(login).not.toHaveProperty("profileId");
-    expect(login.accountId).toBeUndefined();
-    expect(login).not.toHaveProperty("organizationId");
-    expect(login).not.toHaveProperty("profileAccess");
+    await expect(loginKilocodeOAuth(ctx)).rejects.toThrow(
+      /did not return a readable account identity/u,
+    );
+    expect(server.close).toHaveBeenCalled();
   });
 
   it("uses Personal and a fallback label when profile name and email are null", async () => {
@@ -754,6 +750,37 @@ describe("refresh", () => {
     expect(unrotated).toMatchObject({
       oauthRefreshOutcome: { phase: "after-token-response", outcome: "unknown" },
     });
+  });
+
+  it("does not retry early when a numeric Retry-After exceeds the refresh budget", async () => {
+    reply({ error: "temporarily_unavailable" }, 429, { "Retry-After": "90" });
+    const error = await refreshKilocodeOAuthCredential(storedCredential()).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/rate limited\. Wait 90 seconds/u);
+    expect(error).toMatchObject({
+      oauthRefreshOutcome: { phase: "token-response", outcome: "unchanged", status: 429 },
+    });
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry early when an HTTP-date Retry-After exceeds the refresh budget", async () => {
+    const retryAt = new Date(Date.now() + 120_000).toUTCString();
+    reply({ error: "temporarily_unavailable" }, 429, { "Retry-After": retryAt });
+    const error = await refreshKilocodeOAuthCredential(storedCredential()).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/rate limited\. Wait 120 seconds/u);
+    expect(error).toMatchObject({
+      oauthRefreshOutcome: { phase: "token-response", outcome: "unchanged", status: 429 },
+    });
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
   });
 
   it("honors Retry-After once and reports a second structured 429 as unchanged", async () => {

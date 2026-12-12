@@ -17,16 +17,17 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { applyKilocodeConfig, KILOCODE_DEFAULT_MODEL_REF } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+import {
+  KILOCODE_OAUTH_CLIENT_ID,
+  KILOCODE_OAUTH_DEVICE_URL,
+  KILOCODE_OAUTH_ISSUER,
+  KILOCODE_OAUTH_SCOPE,
+  KILOCODE_OAUTH_TOKEN_URL,
+} from "./oauth-registration.js";
 import { buildKilocodeProvider, buildKilocodeProviderWithDiscovery } from "./provider-catalog.js";
 
 const PROVIDER_ID = "kilocode";
 const loadOAuth = createLazyRuntimeModule(() => import("./oauth.js"));
-
-const KILOCODE_OAUTH_CLIENT_ID = "https://uts.kiloapps.io/oauth/clients/openclaw";
-const KILOCODE_OAUTH_ISSUER = "https://uts.kiloapps.io";
-const KILOCODE_OAUTH_TOKEN_URL = "https://uts.kiloapps.io/token";
-const KILOCODE_OAUTH_DEVICE_URL = "https://uts.kiloapps.io/device_authorization";
-const KILOCODE_OAUTH_SCOPE = "kilo-gateway:inference kilo-gateway:profile.read";
 
 function normalizeKilocodeStopAfterCaller(
   value: unknown,
