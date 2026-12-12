@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawKit
 import Testing
+import UserNotifications
 import WebKit
 @testable import OpenClaw
 
@@ -17,6 +18,68 @@ private final class DeviceSettingsDocumentLoadObserver: NSObject, WKScriptMessag
 
 @MainActor
 struct IOSDeviceSettingsBridgeTests {
+    @Test(.testWaitLimit)
+    func `notification action retains its authorization without changing registration effects`() async throws {
+        let center = UNUserNotificationCenter.current()
+        _ = try await center.requestAuthorization(options: [.provisional])
+        let status = await center.notificationSettings().authorizationStatus
+        try #require(status == .authorized || status == .provisional || status == .ephemeral)
+        let defaults = UserDefaults.standard
+        let keys = [
+            NotificationServingPreference.storageKey,
+            PushEnrollmentConsent.disclosureAcceptedKey,
+            "camera.enabled",
+        ]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                defaults.set(value, forKey: key)
+            }
+        }
+        PushEnrollmentConsent.markDisclosureAccepted()
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let appearance = AppAppearanceModel()
+        let enabled = try await IOSDeviceSettingsActions.set(
+            .notificationsEnabled,
+            value: .boolean(true),
+            appModel: model,
+            appearanceModel: appearance,
+            confirm: { _ in true },
+            isCurrent: { true })
+        #expect(enabled.notificationStatus == status)
+        #expect(!enabled.registrationChanged)
+        #expect(NotificationServingPreference.isEnabled())
+        let retired = try await IOSDeviceSettingsActions.set(
+            .notificationsEnabled,
+            value: .boolean(false),
+            appModel: model,
+            appearanceModel: appearance,
+            confirm: { _ in true },
+            isCurrent: { false })
+        #expect(retired.notificationStatus == nil)
+        #expect(!retired.registrationChanged)
+        #expect(NotificationServingPreference.isEnabled())
+        let disabled = try await IOSDeviceSettingsActions.set(
+            .notificationsEnabled,
+            value: .boolean(false),
+            appModel: model,
+            appearanceModel: appearance,
+            confirm: { _ in true },
+            isCurrent: { true })
+        #expect(disabled.notificationStatus == nil)
+        #expect(!disabled.registrationChanged)
+        #expect(!NotificationServingPreference.isEnabled())
+        let camera = try await IOSDeviceSettingsActions.set(
+            .cameraEnabled,
+            value: .boolean(false),
+            appModel: model,
+            appearanceModel: appearance,
+            confirm: { _ in true },
+            isCurrent: { true })
+        #expect(camera.registrationChanged)
+        #expect(camera.notificationStatus == nil)
+    }
+
     @Test(.testWaitLimit)
     func `native bridge refreshes when Talk reply chime availability changes`() async {
         let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)

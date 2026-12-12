@@ -35,7 +35,7 @@ it.each(["form", "validation"] as const)(
     } else {
       const { buildAddMcpServerPatch } = await import("../lib/config/mcp-servers.ts");
       expect(buildAddMcpServerPatch({ docs: {} }, "docs", {})).toEqual({
-        error: "An MCP server named “docs” already exists.",
+        error: "An MCP server named “docs” already exists. Choose an unused name.",
       });
       expect(manager.t("mcpServers.configUnavailable")).toBe(
         "Couldn’t confirm the MCP server change.",

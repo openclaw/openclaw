@@ -159,7 +159,7 @@ it("keeps an ordinary app leaf in a one-frame stack when there is no app caller"
 
 it("keeps live kernel evidence when sampled stacks exhaust the shared report budget", () => {
   const evidence = ` kernel=${JSON.stringify([{ state: "D", wchan: "filemap_fault", stack: "x".repeat(1_300) }])}`;
-  native.kernel.mockReturnValue({ take: () => ({ kernelSummary: evidence }), stop: vi.fn() });
+  native.kernel.mockReturnValue({ take: () => evidence, stop: vi.fn() });
   const { result } = capture(profile(0, "x".repeat(230)));
   expect(result).toContain(evidence);
   expect(result).toContain("reportTruncated=true");
@@ -423,7 +423,7 @@ it("caps oversized windows and disables failed capture without failing the sampl
 it.each(["unsupported", "failed"])("preserves kernel evidence when CPU capture is %s", (kind) => {
   const evidence = ' kernel=[{"at":1100,"state":"S","wchan":"futex_wait","syscall":"202"}]';
   native.kernel.mockReturnValue({
-    take: (stall: unknown) => ({ kernelSummary: stall ? evidence : "" }),
+    take: (stall: unknown) => (stall ? evidence : ""),
     stop: vi.fn(),
   });
   native.versions.node = kind === "unsupported" ? "24.22.1" : "26.6.0";
@@ -451,6 +451,31 @@ it.each(["runtime", "profiler", "worker"])(
     expect(native.start).not.toHaveBeenCalled();
   },
 );
+
+it("retains a bounded span of timely interrupted samples until the stall report", () => {
+  native.versions.node = "24.23.0";
+  native.kernel.mockReturnValue({ take: () => "", isCurrentBeat: () => true, stop: vi.fn() });
+  const { sampleAt, elapse } = fixture();
+  const captureStack = Object.getOwnPropertyDescriptor(
+    globalThis,
+    Symbol.for("openclaw.stallFlightRecorder.capture"),
+  )?.value as (requestedAt: number, beat: number) => unknown;
+
+  elapse(1_000);
+  captureStack(999, 1);
+  elapse(2_000);
+  captureStack(2_999, 1);
+  elapse(2_000);
+  captureStack(4_999, 1);
+  elapse(13_000);
+  captureStack(17_999, 1);
+  elapse(2_000);
+  captureStack(10_000, 1);
+
+  const report = sampleAt(20_000, { startedAt: 3_001, endedAt: 18_500 });
+  expect(report).toContain("samples=2 sampleMode=interrupt");
+  expect(sampleAt(20_000, { startedAt: 0, endedAt: 20_000 })).toBeUndefined();
+});
 
 it.skipIf(Boolean(process.versions.bun) || Number(process.versions.node.split(".")[0]) >= 26)(
   "reports the interrupted Node 24 CPU owner without running queued microtasks",

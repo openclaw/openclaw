@@ -228,6 +228,12 @@ final class RootSearchModel {
     private(set) var plugins: [RootSearchPage] = []
     private var isOffline = false
     private var retryNonce = 0
+    private var isMessageRetry = false
+    private let debounce: @Sendable () async throws -> Void
+
+    init(debounce: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(250)) }) {
+        self.debounce = debounce
+    }
 
     var normalizedQuery: String {
         Self.serverQuery(self.query)
@@ -256,6 +262,7 @@ final class RootSearchModel {
     func retryMessages() {
         guard self.messagePhase == .failed else { return }
         self.messagePhase = .loading
+        self.isMessageRetry = true
         self.retryNonce += 1
     }
 
@@ -265,6 +272,7 @@ final class RootSearchModel {
     }
 
     private func resetServerResults() {
+        self.isMessageRetry = false
         self.archived = []
         self.messages = []
         let phase: Phase = self.asksServer ? .loading : .idle
@@ -275,10 +283,12 @@ final class RootSearchModel {
     typealias Request = @Sendable (OpenClawChatGatewayRequest) async throws -> Data
 
     func runServerSearch(appModel: NodeAppModel) async {
-        guard self.asksServer else { return }
+        guard self.asksServer, !Task.isCancelled else { return }
+        let searchID = self.serverSearchID
         let agentID = appModel.chatDeliveryAgentId
         let session = appModel.operatorSession
         let route = await session.currentRoute()
+        guard searchID == self.serverSearchID else { return }
         await self.runServerSearch(agentID: agentID) { request in
             guard let route else { throw CancellationError() }
             return try await session.request(request, ifCurrentRoute: route)
@@ -286,15 +296,18 @@ final class RootSearchModel {
     }
 
     func runServerSearch(agentID: String?, request: Request) async {
-        guard self.asksServer else { return }
+        guard self.asksServer, !Task.isCancelled else { return }
         let query = self.normalizedQuery
         let searchID = self.serverSearchID
-        // Typing pauses before the server is asked; each keystroke cancels the previous wait.
-        do {
-            try await Task.sleep(for: .milliseconds(250))
-        } catch {
-            return
+        // Coalesce typing, but a retry explicitly asks for the same message search now.
+        if !self.isMessageRetry {
+            do {
+                try await self.debounce()
+            } catch {
+                return
+            }
         }
+        guard !Task.isCancelled, searchID == self.serverSearchID else { return }
         async let transcript: Void = self.searchTranscripts(
             query: query,
             agentID: agentID,

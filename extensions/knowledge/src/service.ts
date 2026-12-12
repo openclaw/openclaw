@@ -8,8 +8,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
-import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
-import { attachWorkspaceFile } from "./attachment-file.js";
+import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
@@ -40,6 +39,8 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
+import { NOTHING_SAVED } from "./remember-contract.js";
+import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -64,11 +65,13 @@ type StoreHandlers = Omit<
   | "agent_query"
   | "agent_action"
   | "maintenance_status"
+  | "scribe_preflight"
 >;
 const WRITE_TOOLS = new Set([
   "knowledge_remember",
   "knowledge_finish_conversation",
   "knowledge_memory_import_progress",
+  "knowledge_scribe_checkpoint",
   "knowledge_relink",
   "knowledge_edit_body",
   "knowledge_extract_section",
@@ -288,11 +291,12 @@ export function createKnowledgeService(
       recent: call("recent", false, () => ({ items: [], upperSequence: 0, nextBefore: null })),
       attach: call("attach", true),
       attach_file: (input, context) =>
-        use(context, "write", (runtime, access) =>
-          attachWorkspaceFile(input, context, access.assertCurrent, (chunk) =>
+        use(context, "write", async (runtime, access) => {
+          const { attachWorkspaceFile } = await import("./attachment-file.js");
+          return attachWorkspaceFile(input, context, access.assertCurrent, (chunk) =>
             runtime.client.call("attach", access, chunk),
-          ),
-        ),
+          );
+        }),
       attachment: call("attachment"),
       evidence_read: call("evidenceRead"),
       // Inside a host pre-compaction flush, a missing requestId is derived from
@@ -320,11 +324,26 @@ export function createKnowledgeService(
         }
         const request = rememberRequest(input, context);
         try {
-          return await call("remember", true)(request, context);
+          return await use(context, "write", async (runtime, access) => {
+            const authoredExcerpt =
+              typeof input.attribution === "string" ||
+              input.items.some((item) => item.origin === "user_belief")
+                ? (context.tool.resolveUserMessageExcerpt?.(input.excerpt) ?? null)
+                : undefined;
+            return runtime.client.call("remember", access, {
+              ...request,
+              authoredExcerpt,
+              workspace:
+                typeof input.attribution !== "string" && "filePath" in input.attribution
+                  ? attachmentWorkspace(context.tool)
+                  : undefined,
+            });
+          });
         } catch (error) {
           if (
             input.requestId !== undefined ||
             !(error instanceof Error) ||
+            error.message.startsWith(NOTHING_SAVED) ||
             context.signal?.aborted
           ) {
             throw error;
@@ -509,6 +528,12 @@ export function createKnowledgeService(
         }
         return result;
       },
+      scribe_checkpoint: (input, context) =>
+        context.source !== "tool"
+          ? Promise.reject(chatOnly())
+          : use(context, input.operation === "read" ? "read" : "progress", (runtime, access) =>
+              runtime.client.call("scribeCheckpoint", access, input),
+            ),
       relink: (input, context) =>
         input.dryRun
           ? context.source !== "tool"
@@ -742,5 +767,34 @@ export function createKnowledgeService(
     agent_query: proxy("query"),
     agent_action: proxy("action"),
     maintenance_status,
+    scribe_preflight: async (input, context) => {
+      if (context.source !== "session-action") {
+        throw operatorOnly();
+      }
+      if (
+        !stores.agents().includes(input.agent) ||
+        context.action.client?.allowsAgent?.(input.agent) === false
+      ) {
+        throw new Error("Scribe tool checks are unavailable for this agent.");
+      }
+      const required = scribeById(input.scribe)?.requiredTools;
+      if (!required) {
+        throw new Error("Unknown Scribe preflight.");
+      }
+      const target = { agentId: input.agent };
+      const reports = await Promise.all([
+        api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core }),
+        api.runtime.agent.explainToolAvailability({
+          ...target,
+          toolNames: required.knowledge,
+          pluginId: "knowledge",
+        }),
+      ]);
+      return {
+        missing: reports.flatMap((report) =>
+          report.tools.filter((tool) => !tool.available).map((tool) => tool.name),
+        ),
+      };
+    },
   };
 }
