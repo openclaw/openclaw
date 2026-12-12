@@ -5,7 +5,10 @@ import type {
   PluginWebFetchProviderEntry,
   WebFetchProviderToolDefinition,
 } from "../plugins/types.js";
-import { resolvePluginWebFetchProviders } from "../plugins/web-fetch-providers.runtime.js";
+import {
+  resolvePluginWebFetchProviders,
+  resolvePluginWebFetchProvidersAsync,
+} from "../plugins/web-fetch-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
 import {
@@ -62,9 +65,9 @@ export function listWebFetchProviders(params?: {
   });
 }
 
-export function resolveWebFetchDefinition(
+export async function resolveWebFetchDefinition(
   options?: ResolveWebFetchDefinitionParams,
-): WebFetchDefinitionResolution {
+): Promise<WebFetchDefinitionResolution> {
   /** Auto-detects a web_fetch provider after explicit selections have been resolved. */
   function resolveAutoWebFetchProviderId(): string {
     const config = options?.config;
@@ -91,7 +94,7 @@ export function resolveWebFetchDefinition(
   const runtimeWebFetch =
     options?.runtimeWebFetch ?? getActiveRuntimeWebToolsMetadataFromState()?.fetch;
   const providers = sortPluginEntriesForAutoDetect(
-    resolvePluginWebFetchProviders({
+    await resolvePluginWebFetchProvidersAsync({
       config: options?.config,
       ...(options?.sandboxed ? { sandboxed: true } : {}),
     }),
