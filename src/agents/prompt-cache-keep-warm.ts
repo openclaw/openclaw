@@ -404,7 +404,13 @@ function readWarmPrefix(usage: NormalizedUsage | undefined, promptTokens: number
 }
 
 type SlotOutcome =
-  | { ok: false; error: unknown; cancelled: boolean }
+  | {
+      ok: false;
+      error: unknown;
+      cancelled: boolean;
+      /** A summary was refused because the session's requests use a switch view. */
+      switchView?: true;
+    }
   | {
       ok: true;
       usage: NormalizedUsage | undefined;
@@ -440,7 +446,12 @@ async function summarizeIdleSession(params: {
   if (
     mayUseSwitchView(manager.buildSessionContext().messages, `${model.provider}/${model.model}`)
   ) {
-    return { ok: false, error: "the history uses a switch view", cancelled: true };
+    return {
+      ok: false,
+      error: "the history uses a switch view",
+      cancelled: true,
+      switchView: true,
+    };
   }
   const pin = await readSessionForkPin(manager, source, model, signal);
   const pathEntries = manager.getBranch();
@@ -706,7 +717,7 @@ async function processCandidate(
   }
   // A summary still held for another model is the switched route's view prefix: this route
   // keeps pinging, and summarizes only once that summary is gone.
-  const summarize =
+  let summarize =
     series.pings >= IDLE_COMPACTION_PINGS && !(held && !heldForSelected)
       ? series.compaction
       : undefined;
@@ -736,7 +747,40 @@ async function processCandidate(
     return undefined;
   }
   const startedAt = Date.now();
-  const outcome: SlotOutcome = summarize
+  const ping = (): Promise<SlotOutcome> =>
+    runSessionFork(
+      {
+        config: cfg,
+        source,
+        prompt: PREWARM_PROMPT,
+        tools: [],
+        runId: `prompt-cache-keep-warm-${randomUUID()}`,
+        owner: "core:prompt-cache-keep-warm",
+        model,
+        workspaceDir: prepared.workspaceDir,
+        requester,
+        timeoutMs: PING_TIMEOUT_MS,
+        cachePrewarm: true,
+        sourceTarget: target,
+        abortSignal: signal,
+        // A late wake must not pay to write a cache that already expired.
+        assertCallerCurrent: () => {
+          if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
+            throw new Error("Prompt cache keep-warm reached the cache expiry before sending.");
+          }
+        },
+      },
+      async (settled) =>
+        settled.ok
+          ? {
+              ok: true as const,
+              usage:
+                settled.result.meta.agentMeta?.lastCallUsage ??
+                settled.result.meta.agentMeta?.usage,
+            }
+          : settled,
+    );
+  let outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
         source,
@@ -748,38 +792,12 @@ async function processCandidate(
         expiresAt,
         signal,
       })
-    : await runSessionFork(
-        {
-          config: cfg,
-          source,
-          prompt: PREWARM_PROMPT,
-          tools: [],
-          runId: `prompt-cache-keep-warm-${randomUUID()}`,
-          owner: "core:prompt-cache-keep-warm",
-          model,
-          workspaceDir: prepared.workspaceDir,
-          requester,
-          timeoutMs: PING_TIMEOUT_MS,
-          cachePrewarm: true,
-          sourceTarget: target,
-          abortSignal: signal,
-          // A late wake must not pay to write a cache that already expired.
-          assertCallerCurrent: () => {
-            if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
-              throw new Error("Prompt cache keep-warm reached the cache expiry before sending.");
-            }
-          },
-        },
-        async (settled) =>
-          settled.ok
-            ? {
-                ok: true as const,
-                usage:
-                  settled.result.meta.agentMeta?.lastCallUsage ??
-                  settled.result.meta.agentMeta?.usage,
-              }
-            : settled,
-      );
+    : await ping();
+  // The full source can show a switch view the bounded plan missed: ping instead.
+  if (summarize && !outcome.ok && outcome.switchView) {
+    summarize = undefined;
+    outcome = await ping();
+  }
   if (!outcome.ok) {
     if (!outcome.cancelled) {
       state.providerBackoffUntil.set(series.route.provider, Date.now() + PROVIDER_BACKOFF_MS);

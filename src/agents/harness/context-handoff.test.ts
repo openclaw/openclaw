@@ -87,6 +87,16 @@ it("says when every turn is included, and gives no ids or call without the tool"
   expect(toolless.pointer).toMatch(
     /Older turns are not readable from this runtime\. Ask the user if you need an omitted detail\.$/,
   );
+  // With only transcript search, the pointer sends the model there before the user.
+  const searchOnly = selectHandoff({
+    items: many,
+    maxBytes: 4_000,
+    pointer: { ...pointer, historyTool: false, searchTool: true },
+  });
+  expect(searchOnly.pointer).not.toContain("sessions_history");
+  expect(searchOnly.pointer).toMatch(
+    /Find an omitted detail with sessions_search\(\{ query: "<words>", sessionKey: "agent:main:test" \}\) before asking the user\.$/,
+  );
 });
 
 it("omits an oversized summary whole and names it in the pointer", () => {

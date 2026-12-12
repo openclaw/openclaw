@@ -384,6 +384,7 @@ export async function prepareEmbeddedAttemptHistory(
         pointer: () => ({
           sessionKey,
           historyTool: capabilityToolNames.has("sessions_history"),
+          searchTool: capabilityToolNames.has("sessions_search"),
         }),
         checkpoint,
         entryId: (message) => {

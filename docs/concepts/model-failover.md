@@ -672,7 +672,7 @@ When a direct API model (the embedded runner) takes over a conversation, by an e
 - The current request is always sent whole and once. On a fallback, a tool call that already ran for it stays in the view with its result, so the new model does not repeat it.
 - On the new model's later turns the view stays byte-identical, and new turns are appended after it, so its prompt cache keeps working. Keep-warm pings rebuild the same view, so they warm that prefix.
 - A tool result longer than 4,000 characters stays in the view as a short stub. When `sessions_history` is available, the stub names its message id for lookup; otherwise it says to re-run a read-only tool or ask the user.
-- The first line is a pointer: the previous model, the session key, how many messages are included, the ids of up to 8 of the newest left-out messages, and how to look them up with `sessions_history`. When `sessions_history` is not available, the pointer says that older turns cannot be read and to ask the user.
+- The first line is a pointer: the previous model, the session key, how many messages are included, the ids of up to 8 of the newest left-out messages, and how to look them up with `sessions_history`. When `sessions_history` is not available, the pointer suggests `sessions_search` if the run has it, and otherwise says that older turns cannot be read and to ask the user.
 - Native harness threads (such as Codex), CLI backends and custom context engines keep their own history handling.
 
 The full transcript stays in the session.

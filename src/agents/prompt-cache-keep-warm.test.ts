@@ -540,13 +540,14 @@ describe("keep-warm eligibility", () => {
       earlier: "anthropic",
       slot: "ping",
     },
-    // The same, when that answer lies before the bounded suffix the plan reads.
+    // The same, when that answer lies before the bounded suffix the plan reads: the summary
+    // refuses on the full source and the slot pings instead.
     {
       name: "a large session another model answered before the planning window",
       promptTokens: 160_000,
       pings: 2,
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
-      slot: "none",
+      slot: "ping",
     },
     // Turning idle summaries off retires another model's summary too.
     {
