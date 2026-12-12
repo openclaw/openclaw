@@ -381,9 +381,13 @@ it("keeps temporary native inspections from hardlinking rehearsal companions", a
   });
 });
 
-it.each(["state root", "temporary placement", "publication root"] as const)(
+it.each([
+  ["state root", [0, 0]],
+  ["temporary placement", [1, 1]],
+  ["publication root", [0, null]],
+] as const)(
   "keeps native admission in its selected %s within one cache",
-  async (change) => {
+  async (change, persistedCaptureIndexes) => {
     await withOpenClawTestState({ label: "native-admission-storage" }, async (state) => {
       const runtimeTemp = state.path("capture-temp");
       fs.mkdirSync(runtimeTemp);
@@ -438,9 +442,15 @@ it.each(["state root", "temporary placement", "publication root"] as const)(
           for (const [index, { roots }] of scopes.entries()) {
             const persisted = await readPersistedInstalledPluginIndex({ stateDir: roots.stateDir });
             const receipt = Object.values(persisted?.plugins[0]?.sourceAdmissions ?? {})[0];
-            const expected =
-              change === "publication root" ? capturedPaths[index] : capturedPaths[1];
-            expect(receipt?.nativeArtifacts[fixture.filename]?.capturedPath).toBe(expected);
+            // Only captures owned by the publication state directory become durable.
+            const expectedIndex = persistedCaptureIndexes[index];
+            if (expectedIndex === null) {
+              expect(receipt).toBeUndefined();
+            } else {
+              expect(receipt?.nativeArtifacts[fixture.filename]?.capturedPath).toBe(
+                capturedPaths[expectedIndex],
+              );
+            }
           }
           expectBytes(capturedPaths[0]!, fixture.bytes);
         } finally {
