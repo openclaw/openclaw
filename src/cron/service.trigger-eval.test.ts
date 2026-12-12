@@ -542,6 +542,33 @@ describe("cron trigger evaluation", () => {
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
   });
 
+  it.each(["expression", "timezone", "second edit"] as const)(
+    "preserves run-once completion only for one cron expression edit (%s)",
+    async (edit) => {
+      const original = { kind: "cron", expr: "* * * * * *", tz: "UTC", staggerMs: 0 } as const;
+      const pending = await pendingWatcher({ schedule: original });
+      const schedule = {
+        ...original,
+        expr: "*/2 * * * * *",
+        tz: edit === "timezone" ? "Europe/Paris" : original.tz,
+      };
+      await pending.h.cron.update(pending.jobId, { schedule });
+      if (edit === "second edit") {
+        schedule.expr = "*/3 * * * * *";
+        await pending.h.cron.update(pending.jobId, { schedule });
+      }
+      await finishWatcherRun({ ...pending, recover: false });
+      const job = pending.h.cron.getJob(pending.jobId)!;
+      expect(job.schedule).toEqual(schedule);
+      expect(job.enabled).toBe(edit !== "expression");
+      if (edit === "expression") {
+        expect(job.state.nextRunAtMs).toBeUndefined();
+      } else {
+        expect(job.state.nextRunAtMs).toEqual(expect.any(Number));
+      }
+    },
+  );
+
   it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
     const operatorSource = {
       version: 1,
