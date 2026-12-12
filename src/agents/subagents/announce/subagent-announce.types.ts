@@ -47,6 +47,8 @@ export type SubagentAnnounceFlowParams = Omit<
   continuationLineageMissing?: boolean;
   /** Durable bracket-election retry obligation: only election resolution may clear it. */
   hasPendingContinuationElection?: boolean;
+  /** Invoked solely when coordinateSubagentContinuation resolves the election. */
+  onContinuationElectionResolved?: () => void;
   traceparent?: string;
   onBeforeDeleteChildSession?: () => boolean | Promise<boolean>;
   resolveGatewayContext?: GatewayContextResolver;

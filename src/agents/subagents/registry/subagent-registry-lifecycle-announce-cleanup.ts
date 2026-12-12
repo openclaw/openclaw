@@ -245,7 +245,10 @@ export const startSubagentAnnounceCleanupFlow = (
     }
     return childSessionEffectsAllowed();
   };
-  if (entry.expectsCompletionMessage === false || skipRequesterDelivery) {
+  if (
+    (entry.expectsCompletionMessage === false || skipRequesterDelivery) &&
+    !hasUnresolvedContinuationElection(entry)
+  ) {
     runCleanup(async () => {
       // This driver is detached. Yield once so synchronous successor
       // registration can invalidate it before sessions.delete is submitted.
@@ -349,7 +352,10 @@ export const startSubagentAnnounceCleanupFlow = (
   let latestDeliveryError = getDeliveryLastError(entry);
   let committedDeliveryOwner: SubagentRunRecord | undefined;
   let waitForRequesterDelivery: (() => Promise<void> | undefined) | undefined;
-  const finalizeAnnounceCleanup = async (announceOutcome: SubagentAnnounceFlowOutcome) => {
+  const finalizeAnnounceCleanup = async (
+    announceOutcome: SubagentAnnounceFlowOutcome,
+    continuationElectionResolved = false,
+  ) => {
     assertPersistenceCurrent();
     if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
       await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
@@ -405,6 +411,7 @@ export const startSubagentAnnounceCleanupFlow = (
       }),
       cleanupGeneration,
       stateContext,
+      { continuationElectionResolved },
     );
   };
 
@@ -539,6 +546,7 @@ export const startSubagentAnnounceCleanupFlow = (
   };
   runCleanup(async (releasePreparation) => {
     assertCurrent();
+    let continuationElectionResolved = false;
     let announceOutcome: SubagentAnnounceFlowOutcome = hasUnresolvedContinuationElection(entry)
       ? "election_unresolved"
       : "undelivered";
@@ -590,6 +598,9 @@ export const startSubagentAnnounceCleanupFlow = (
             ...(hasUnresolvedContinuationElection(entry)
               ? { hasPendingContinuationElection: true }
               : {}),
+            onContinuationElectionResolved: () => {
+              continuationElectionResolved = true;
+            },
             signal: deadline.signal,
             onAccepted: releasePreparation,
             // Delivery expiry bounds admission; the requester owns its execution budget.
@@ -616,7 +627,7 @@ export const startSubagentAnnounceCleanupFlow = (
       }
     }
     assertPersistenceCurrent();
-    await finalizeAnnounceCleanup(announceOutcome);
+    await finalizeAnnounceCleanup(announceOutcome, continuationElectionResolved);
   });
   return true;
 };
