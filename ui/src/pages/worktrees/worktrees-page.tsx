@@ -14,6 +14,7 @@ import { iconButtonClass, IconButton } from "../../components/solid/icon-button.
 import { Icon, sessionIcon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
+import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { SettingsPage, SettingsRow, SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { copyToClipboard } from "../../lib/clipboard.ts";
@@ -545,11 +546,12 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                 <Show
                   when={records().length > 0}
                   fallback={
-                    <div class="sessions-empty" role="status" aria-live="polite">
-                      <div class="sessions-empty__message">
-                        <Icon name="gitBranch" />
-                        <span>{t("worktrees.empty")}</span>
-                      </div>
+                    <div class="sessions-empty sessions-empty--page">
+                      <PanelEmptyState
+                        icon={<Icon name="gitBranch" />}
+                        heading={t("worktrees.empty")}
+                        description=""
+                      />
                     </div>
                   }
                 >

@@ -858,6 +858,12 @@ a.worktree-row__owner:focus-visible {
   height: 16px;
 }
 
+.sessions-empty--page {
+  place-items: center;
+  min-height: min(60vh, 520px);
+  padding: 0;
+}
+
 .session-row--skeleton::after {
   display: none;
 }

@@ -817,21 +817,9 @@
 }
 
 .usage-empty-state {
-  justify-items: start;
-}
-
-.usage-empty-state__title {
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--text-strong);
-}
-
-.usage-empty-state__subtitle {
-  max-width: 640px;
-}
-
-.usage-empty-state__actions {
-  margin-top: 4px;
+  display: grid;
+  place-items: center;
+  min-height: min(60vh, 520px);
 }
 
 .usage-spin {

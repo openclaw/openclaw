@@ -693,7 +693,7 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}meetings`);
       const view = page.locator("openclaw-meetings-page");
-      await view.getByRole("heading", { name: "No meetings yet." }).waitFor();
+      await view.getByRole("status").getByText("No meetings yet.", { exact: true }).waitFor();
       expect(
         await view.getByRole("link", { name: "Set up meeting transcripts" }).getAttribute("href"),
       ).toBe("https://docs.openclaw.ai/cli/transcripts");
@@ -705,6 +705,6 @@ suite.define(() => {
       expect(await view.getByRole("alert").textContent()).toContain(
         "Meetings temporarily unavailable",
       );
-      await expectAbsent(view.getByRole("heading", { name: "No meetings yet." }));
+      await expectAbsent(view.getByRole("status").getByText("No meetings yet.", { exact: true }));
     }));
 });

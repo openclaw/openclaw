@@ -7,6 +7,7 @@ import type { PanelRefreshStatus } from "../../components/panel-refresh-status-s
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { PanelRefreshStatus as PanelRefreshStatusView } from "../../components/solid/panel-refresh-status.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { projectAgentSelection } from "../../lib/reactive/application.ts";
@@ -68,38 +69,41 @@ export function UsageEmptyState(props: {
 }) {
   const disabled = () => props.loading || props.refreshing;
   return (
-    <section class="settings-group usage-panel usage-empty-state">
-      <div class="usage-empty-state__title">{t("usage.empty.title")}</div>
-      <div class="card-sub usage-empty-state__subtitle">{t("usage.empty.subtitle")}</div>
-      <div class="usage-empty-state__actions">
-        {/* Keep keyboard focus on the retained action while its request is pending. */}
-        <button
-          class="btn primary"
-          style={{ position: "relative" }}
-          aria-disabled={disabled() ? "true" : undefined}
-          aria-busy={props.refreshing ? "true" : undefined}
-          onClick={() => {
-            if (!disabled()) {
-              props.onRefresh();
-            }
-          }}
-        >
-          {t("common.refresh")}
-          {props.refreshing ? (
-            <Icon
-              name="refresh"
-              class="usage-spin"
-              style={{
-                position: "absolute",
-                "inset-inline-start": "calc(100% + 6px)",
-                width: "14px",
-                height: "14px",
-              }}
-            />
-          ) : undefined}
-        </button>
-      </div>
-    </section>
+    <div class="usage-empty-state">
+      <PanelEmptyState
+        icon={<Icon name="usage" />}
+        heading={t("usage.empty.title")}
+        description={t("usage.empty.subtitle")}
+        action={
+          // Keep keyboard focus on the retained action while its request is pending.
+          <button
+            class="btn primary btn--sm"
+            style={{ position: "relative" }}
+            aria-disabled={disabled() ? "true" : undefined}
+            aria-busy={props.refreshing ? "true" : undefined}
+            onClick={() => {
+              if (!disabled()) {
+                props.onRefresh();
+              }
+            }}
+          >
+            {t("common.refresh")}
+            {props.refreshing ? (
+              <Icon
+                name="refresh"
+                class="usage-spin"
+                style={{
+                  position: "absolute",
+                  "inset-inline-start": "calc(100% + 6px)",
+                  width: "14px",
+                  height: "14px",
+                }}
+              />
+            ) : undefined}
+          </button>
+        }
+      />
+    </div>
   );
 }
 
