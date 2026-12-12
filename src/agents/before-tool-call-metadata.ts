@@ -21,7 +21,12 @@ type BeforeToolCallMetadata = {
 };
 
 export type BeforeToolCallMetadataScope = {
-  entries: WeakMap<symbol, BeforeToolCallMetadata> | undefined;
+  entries:
+    | {
+        get: (marker: symbol) => BeforeToolCallMetadata | undefined;
+        set: (marker: symbol, metadata: BeforeToolCallMetadata) => void;
+      }
+    | undefined;
 };
 
 // Symbols survive spreads and plugin views without projecting host context.
