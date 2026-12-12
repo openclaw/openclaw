@@ -672,6 +672,87 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests).toHaveLength(3);
   });
 
+  it("replays the original Persistent clock on a wake after sessions_yield and a rejected follow-up", async () => {
+    const requestModel = { ...astra, id: "gpt-6.3-astra" };
+    const tools = [functionTool("sessions_yield")];
+    const messages: Context["messages"] = [userMessage("wait for the command", 1)];
+    const options = () => ({
+      persistentReasoning: { started: false },
+      onPayload: (payload: Record<string, unknown>) => ({ ...payload, store: true }),
+    });
+    const deadline = {
+      type: "reasoning_deadline",
+      id: "rd_yield",
+      reason: "activated",
+      deadline: "2026-12-08T14:00:00Z",
+    };
+    const reminder = {
+      type: "current_time_reminder",
+      id: "ctr_yield",
+      current_time: "2026-12-07T14:00:00Z",
+    };
+    const reasoning = {
+      type: "reasoning",
+      id: "rs_yield",
+      summary: [],
+      encrypted_content: "opaque",
+    };
+    const tool = { ...wireCall("pause", "sessions_yield"), status: "completed" };
+    const output = [deadline, reminder, reasoning, tool];
+    sseState.outcomes.push(
+      sdkEvents(
+        ...output.flatMap((item, index) => [
+          outputItem("added", item === tool ? { ...tool, arguments: "" } : item, index),
+          outputItem("done", item, index),
+        ]),
+        completedResponse("resp_pause", output),
+      ),
+      Object.assign(new Error("rejected"), { status: 400, code: "invalid_value" }),
+      sdkUncitedCompletion("resp_followup", "acknowledged"),
+    );
+    const paused = await run({ messages, tools }, options(), requestModel);
+    expect(paused.stopReason, paused.errorMessage).toBe("toolUse");
+    const call = paused.content.find((item) => item.type === "toolCall");
+    if (!call) {
+      throw new Error("Missing sessions_yield call");
+    }
+    messages.push(
+      paused,
+      {
+        role: "toolResult",
+        toolName: call.name,
+        toolCallId: call.id,
+        content: [{ type: "text", text: '{"status":"yielded"}' }],
+        isError: false,
+        timestamp: 2,
+      },
+      userMessage("command completed", 3),
+    );
+    cleanupSessionResources();
+    const rejected = await run({ messages, tools }, options(), requestModel);
+    expect(rejected.stopReason).toBe("error");
+    messages.push(rejected, userMessage("new instructions", 4));
+    const reply = await run({ messages, tools }, options(), requestModel);
+    expect(reply.stopReason, reply.errorMessage).toBe("stop");
+    expect(sseState.requests).toHaveLength(3);
+    for (const request of sseState.requests.slice(1)) {
+      expect(request).not.toHaveProperty("previous_response_id");
+      expect(request.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
+      const input = request.input;
+      if (!Array.isArray(input)) {
+        throw new Error("Expected full history");
+      }
+      expect(input.slice(1, 6)).toMatchObject([
+        deadline,
+        reminder,
+        { type: "reasoning", encrypted_content: "opaque" },
+        { type: "function_call", name: "sessions_yield" },
+        { type: "function_call_output" },
+      ]);
+      expect(input.filter((item) => item.type === "configuration_update")).toHaveLength(0);
+    }
+  });
+
   it("does not start a second Persistent deadline on an automatic retry", async () => {
     const persistentModel = { ...astra, id: "gpt-6.3-astra" };
     const messages = [userMessage("Check progress")];

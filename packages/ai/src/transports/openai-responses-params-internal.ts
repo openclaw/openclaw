@@ -140,8 +140,7 @@ export function buildOpenAIResponsesParams(
       options?.persistentReasoning &&
       !options.persistentReasoning.started &&
       options[PROVIDER_STATE_SCOPE] &&
-      context.messages.at(-1)?.role === "user" &&
-      context.messages.findLast((message) => message.role === "assistant")?.stopReason === "stop",
+      context.messages.at(-1)?.role === "user",
     ),
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,
