@@ -1,4 +1,4 @@
-import type { prepareGitHubPublicationRequesterV2 as PrepareGitHubPublicationRequester } from "../gateway/github-publication-requester.js";
+import type { GitHubPublicationRequestOptions } from "../gateway/github-publication-requester.js";
 import type { preparePersonalGitHubSessionActionV2 as PreparePersonalGitHubSessionAction } from "../gateway/server-methods/github-personal-authorization.js";
 
 export { addGatewayClientOptions, callGatewayFromCli } from "../cli/gateway-rpc.js";
@@ -62,10 +62,11 @@ export type { PersonalGitHubSessionActionV2 } from "../gateway/github-personal-p
 
 /** Prepare a host-owned requester from this handler's admitted Gateway authority. */
 export async function prepareGitHubPublicationRequesterV2(
-  ...args: Parameters<typeof PrepareGitHubPublicationRequester>
-): ReturnType<typeof PrepareGitHubPublicationRequester> {
+  options: GitHubPublicationRequestOptions,
+  session: { agentId: string; sessionKey: string },
+) {
   const runtime = await import("../gateway/github-publication-requester.js");
-  return runtime.prepareGitHubPublicationRequesterV2(...args);
+  return runtime.admitGitHubPublicationRequester(session, { request: options });
 }
 
 /** Prepare personal publication authority and release it when the handler settles. */

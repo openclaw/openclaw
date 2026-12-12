@@ -38,6 +38,7 @@ export function storeRunContext(
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };
+  context.projectMemoryBudget = undefined;
   context.transcriptContinuation = undefined;
   context.reactivelyRefreshedAccounts = undefined;
   context.registeredAt ??= Date.now();
