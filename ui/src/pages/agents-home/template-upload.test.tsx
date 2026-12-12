@@ -187,18 +187,20 @@ describe("TemplateUpload", () => {
     expect(slot.querySelector("button")).toBeNull();
   });
 
-  it("retries opening the saved chat without applying the archive again", async () => {
+  it.each([false, true])("retries only chat (late reply %s)", async (pending) => {
     gateway.plan.mockResolvedValue(plan);
     gateway.apply.mockResolvedValue({
-      status: "complete",
+      status: pending ? "partial" : "complete",
+      error: pending
+        ? { code: "template_greeting_pending", message: "Your agent was added." }
+        : undefined,
       agentId: "example-2",
       sessionKey: "agent:example-2:welcome",
     });
-    gateway.refreshList
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(
-        makeBootRoster({ agents: [{ id: "example-2", name: "Example briefing 2" }] }),
-      );
+    if (!pending) gateway.refreshList.mockResolvedValueOnce(null);
+    gateway.refreshList.mockResolvedValueOnce(
+      makeBootRoster({ agents: [{ id: "example-2", name: "Example briefing 2" }] }),
+    );
     const view = mountUpload();
     view.choose();
     await waitFor(() =>
@@ -207,7 +209,9 @@ describe("TemplateUpload", () => {
     view.button("Import").click();
     await waitFor(() =>
       expect(view.getByRole("alert").textContent).toBe(
-        "The agent was added, but its chat didn’t open. Select Retry opening chat.",
+        pending
+          ? "Your agent was added."
+          : "The agent was added, but its chat didn’t open. Select Retry opening chat.",
       ),
     );
     expect(gateway.navigate).not.toHaveBeenCalled();

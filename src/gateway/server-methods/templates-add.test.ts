@@ -13,6 +13,7 @@ import { TemplateGatewayConsentError } from "../../templates/gateway-plugin-cons
 import { TemplateSkillConsentError } from "../../templates/gateway-skill-consent.js";
 import { TemplateProjectError } from "../../templates/project.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import * as onboarding from "./agents-onboarding.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
 import { templatesAddHandlers } from "./templates-add.js";
 import type { RespondFn } from "./types.js";
@@ -179,6 +180,25 @@ it.each(["plan", "apply"] as const)(
     expect(operation === "plan" ? planAdd : applyAdd).not.toHaveBeenCalled();
   },
 );
+
+it("reports a late greeting only after the reviewed installer finishes", async () => {
+  const opening = vi
+    .spyOn(onboarding, "startAgentOnboardingConversation")
+    .mockResolvedValueOnce("greeting-pending");
+  try {
+    const reply = await applyThrough(async (input) => {
+      if (input.mode === "chat") throw new Error("Expected a reviewed import");
+      await input.onAgentReady!({ agentId, sessionKey: "agent:workflow-operator:main" });
+    });
+    expect(reply[0]?.[1]).toMatchObject({
+      agentId,
+      status: "partial",
+      error: { code: "template_greeting_pending" },
+    });
+  } finally {
+    opening.mockRestore();
+  }
+});
 
 it("plans from the persisted roster, not a stale Gateway cache", async () => {
   readPolicy.mockResolvedValue(onDisk);

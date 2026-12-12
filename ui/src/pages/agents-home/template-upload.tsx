@@ -227,6 +227,9 @@ export function TemplateUpload() {
           await openChat({ agentId: result.agentId, sessionKey: result.sessionKey });
         } else {
           setReview(null);
+          if (result.error?.code === "template_greeting_pending" && result.sessionKey) {
+            setFailedChat({ agentId: result.agentId, sessionKey: result.sessionKey });
+          }
           setMessage(result.error?.message ?? t("templatesCatalog.incompleteImport"));
         }
       }

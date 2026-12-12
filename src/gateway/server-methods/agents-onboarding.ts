@@ -365,7 +365,7 @@ export async function startAgentOnboardingConversation(
   onStarted?: () => void,
   /** Chat-based Template Add only: the opening turn has sent its first model request. */
   onModelRequested?: () => void,
-): Promise<void> {
+): Promise<void | "greeting-pending"> {
   const releaseAuthorization = options.sessionMutationAuthorization?.retain?.();
   using _ = { [Symbol.dispose]: () => releaseAuthorization?.() };
   let response: Parameters<GatewayRequestHandlerOptions["respond"]> | undefined;
@@ -446,6 +446,9 @@ export async function startAgentOnboardingConversation(
             : 120_000,
         }),
       );
+      if (!terminal && !setup && response?.[0]) {
+        return "greeting-pending";
+      }
       if (terminal?.status !== "ok" || terminal.terminalReply?.disposition !== "visible") {
         throw new Error(
           `Template opening did not produce a visible greeting: ${terminal?.error ?? terminal?.status ?? "timed out waiting for chat completion"}. The agent and conversation were kept.`,
