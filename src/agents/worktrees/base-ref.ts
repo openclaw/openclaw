@@ -22,7 +22,7 @@ import { startWorktreeWait } from "./allocation.js";
 import { fetchRemoteDefault } from "./base-fetch.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { estimateWorktreeGitBytes } from "./capacity.js";
-import { withWorktreeGitConfig } from "./checkout-git-config.js";
+import { withWorktreeGitConfig, worktreeHasGitlinks } from "./checkout-git-config.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { commandError, listGitWorktrees, requireGit, requireGitPath, runGit } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
@@ -641,6 +641,11 @@ async function fastForwardLocalDefault(
             sparse.stdout.trim() === "true"
           ) {
             throw new LocalDefaultBusyError();
+          }
+          if (await worktreeHasGitlinks(git, repoRoot, options)) {
+            throw new LocalDefaultBusyError(
+              "Local default retained: this checkout contains submodules. Update it through your normal Git workflow; the child uses the fetched base.",
+            );
           }
           const dirty = await git.run(
             repoRoot,
