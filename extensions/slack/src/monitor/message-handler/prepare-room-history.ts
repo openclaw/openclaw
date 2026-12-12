@@ -191,7 +191,7 @@ export function createSlackHistoryMediaResolver(params: {
       attachments,
       client: eventScope?.client ?? ctx.app.client,
       token: ctx.botToken,
-      maxBytes: Math.min(ctx.mediaMaxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
+      maxBytes: Math.min(ctx.mediaLimit.maxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
       readIdleTimeoutMs: SLACK_HISTORY_MEDIA_IDLE_TIMEOUT_MS,
       totalTimeoutMs: SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS,
       assertCurrent,
