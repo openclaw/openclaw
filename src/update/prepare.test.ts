@@ -98,6 +98,21 @@ describe("release preparation", () => {
 
   registerGitBuildContextTests();
 
+  it("fetches a pinned commit beyond a shallow checkout without its history", async () => {
+    const { source } = await repository();
+    const git = async (cwd: string, ...args: string[]) =>
+      (await exec("git", ["-C", cwd, ...args])).stdout.trim();
+    await git(source, "commit", "--allow-empty", "-m", "target");
+    const sha = await git(source, "rev-parse", "HEAD");
+    await git(source, "commit", "--allow-empty", "-m", "tip");
+    const checkout = path.join(root, "shallow");
+    await git(root, "clone", "--no-local", "--depth=1", source, checkout);
+
+    const target = await resolveTarget({ kind: "git", channel: "dev", checkout, sha });
+    expect(target).toMatchObject({ sha });
+    expect(await git(checkout, "rev-list", sha)).toBe(sha);
+  });
+
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     // Installers bootstrap pnpm only for their own build; the update must provision it again.
     const target = await repository();

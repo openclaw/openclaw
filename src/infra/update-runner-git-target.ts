@@ -459,6 +459,7 @@ export async function fetchGitUpdateTarget(params: {
   const refreshedRemotes: string[] = [];
   let devSource: (GitFetchTarget & { revision?: string }) | null = null;
   const result = (ok: boolean) => ({ ok, refreshedRemotes, ...(devSource ? { devSource } : {}) });
+  let missingSha: string | undefined;
   if (channel === "dev" && devTarget?.mode === "detached" && isFullGitObjectId(devTarget.ref)) {
     // A pinned commit needs no remote freshness. Avoid promised-object hydration
     // when Git supports it; candidate/transfer owners still verify its contents.
@@ -489,6 +490,8 @@ export async function fetchGitUpdateTarget(params: {
             kind: "recoverable-maintenance",
             message: `Could not inspect the cached target; continuing remote discovery. ${cached.stderrTail ?? ""}`,
           };
+        } else if (cached.stdoutTail?.trim() === `${devTarget.ref} missing`) {
+          missingSha = devTarget.ref.toLowerCase();
         }
         return { interrupted, available };
       },
@@ -554,21 +557,18 @@ export async function fetchGitUpdateTarget(params: {
     return result(false);
   }
   const negatives = (exclusions?.stdoutTail ?? "").split("\n").filter((ref) => ref.startsWith("^"));
+  const shallow = missingSha && (await readGit("rev-parse", "--is-shallow-repository"));
+  if (shallow === null) {
+    return result(false);
+  }
   for (const fetchRemote of fetchRemotes) {
     if (fetchRemote === ".") {
       continue;
     }
-    const options = work(
-      authority ? name : `${name}:${fetchRemote}`,
-      "fetch",
-      fetchRemote,
-      devSource ? "--no-prune" : "--prune",
-      "--no-tags",
-      "--no-prune-tags",
-      // Keep configured refs literal; an option-shaped source could fetch all branches.
-      ...(devSource ? ["--no-recurse-submodules", "--", devSource.mergeRef, ...negatives] : []),
-    );
-    const fetchOutcome = await runClassifiedGitStep(options, (fetch) => {
+    const fetchName = authority ? name : `${name}:${fetchRemote}`;
+    const options = (prune: "--prune" | "--no-prune", ...args: string[]) =>
+      work(fetchName, "fetch", fetchRemote, prune, "--no-tags", "--no-prune-tags", ...args);
+    const classify = (fetch: UpdateStepResult) => {
       const interrupted =
         fetch.termination === "signal" || fetch.exitCode === 130 || fetch.exitCode === 143;
       const fetchedSuccessfully = fetch.exitCode === 0 && !isFailedUpdateStep(fetch);
@@ -586,7 +586,29 @@ export async function fetchGitUpdateTarget(params: {
         };
       }
       return { interrupted, fetchedSuccessfully };
-    });
+    };
+    if (missingSha && shallow === "true") {
+      const pinned = await runClassifiedGitStep(
+        options(
+          "--no-prune",
+          "--depth=1",
+          "--no-write-fetch-head",
+          "--no-recurse-submodules",
+          "--",
+          missingSha,
+        ),
+        classify,
+      );
+      if (pinned.interrupted || pinned.fetchedSuccessfully) {
+        return result(!pinned.interrupted);
+      }
+    }
+    const fetchOutcome = await runClassifiedGitStep(
+      devSource
+        ? options("--no-prune", "--no-recurse-submodules", "--", devSource.mergeRef, ...negatives)
+        : options("--prune"),
+      classify,
+    );
     if (fetchOutcome.interrupted || (!fetchOutcome.fetchedSuccessfully && authority)) {
       return result(false);
     }
