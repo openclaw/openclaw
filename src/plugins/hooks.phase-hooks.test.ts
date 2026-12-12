@@ -621,7 +621,7 @@ describe("before_prompt_build dispatch", () => {
           handler: () => ({ appendContext: "Other context" }),
         },
       ],
-      { logger: { error } },
+      { logger: { error, warn: vi.fn() } },
     );
     try {
       const budget = new ProjectMemoryBudget();
