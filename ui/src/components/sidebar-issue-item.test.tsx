@@ -80,7 +80,7 @@ describe("renderSidebarMentionItem", () => {
   function renderMention(overrides: Partial<Parameters<typeof SidebarMentionItem>[0]> = {}) {
     const params = {
       mention,
-      context: { basePath: "/team" },
+      context: { basePath: "/team", gateway: updateRunHarness(vi.fn()).gateway },
       dismissing: false,
       canDismiss: true,
       onDismiss: vi.fn(),
@@ -90,6 +90,24 @@ describe("renderSidebarMentionItem", () => {
     render(() => <SidebarMentionItem {...params} />);
     return params;
   }
+
+  it("opens the plugin page carried by the notification", () => {
+    const pluginPage = { pluginId: "notes", id: "detail", params: { record: "garden & pond" } };
+    const { onNavigate } = renderMention({ mention: { ...mention, pluginPage } });
+    find("summary")!.click();
+    const link = find("a[href]")!;
+    expect(link.getAttribute("href")).toBe(
+      "/team/plugin?plugin=notes&id=detail&p.record=garden+%26+pond",
+    );
+    link.click();
+    expect(onNavigate).toHaveBeenCalledWith(
+      "plugin",
+      expect.objectContaining({
+        pathname: "/team/plugin",
+        search: "?plugin=notes&id=detail&p.record=garden+%26+pond",
+      }),
+    );
+  });
 
   it("expands the thread-titled mention and delegates opening and manual dismissal separately", async () => {
     vi.useFakeTimers({ now: mention.createdAt + 5 * 60_000 });

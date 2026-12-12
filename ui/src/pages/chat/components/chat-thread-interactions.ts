@@ -90,6 +90,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSubagent"
       | "onOpenSubagents"
       | "onRetryQueuedMessage"
+      | "onDiscardQueuedMessage"
       | "onSteerNow"
       | "onRewindMessage"
       | "onFocusComposer"
@@ -193,6 +194,11 @@ export type ChatThreadProps = Omit<
     startupLabel?: string;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
+    retryTimer?: {
+      runId?: string;
+      schedule: (runId: string, resetAt: number, retry: () => void) => void;
+      cancel: () => void;
+    };
     onChooseRunFailureModel?: (runId: string) => void;
     providerFailureContinue?: (notice: RunFailureNotice) => (() => void) | undefined;
     onStartNewSession?: (runId: string, harnessUpdateSummary?: string) => void;
@@ -630,10 +636,13 @@ export function handleTranscriptContextMenu(
     return;
   }
   const contentCopy = resolveChatContextCopy(target);
-  const selection = window.getSelection();
-  const selectedText = selectionIntersectsElement(selection, bubble ?? target)
-    ? (selectedRenderedMathParts(selection)?.join("") ?? selection.toString())
-    : "";
+  const readSelectedText = () => {
+    const selection = window.getSelection();
+    return selectionIntersectsElement(selection, bubble ?? target)
+      ? (selectedRenderedMathParts(selection)?.join("") ?? selection.toString())
+      : "";
+  };
+  const selectedText = readSelectedText();
   // The menu and footer consume the same target, including attachment-only replies.
   const replyTarget = bubble?.messageActions?.replyTarget;
   const entryId = bubble?.dataset.entryId?.trim() ?? "";
@@ -662,7 +671,7 @@ export function handleTranscriptContextMenu(
   event.stopPropagation();
   removeReplyContextMenu();
   const actions: ThreadMenuAction[] = [];
-  const appendCopyAction = (label: string, text: string) => {
+  const appendCopyAction = (label: string, text: string, resolveText?: () => string) => {
     if (!text) {
       return;
     }
@@ -670,16 +679,19 @@ export function handleTranscriptContextMenu(
       label,
       tooltip: label,
       onClick: (copyEvent, labelElement) => {
-        void handleCopyButton(copyEvent, text, label, { label: labelElement }).then((copied) => {
-          if (copied && activeReplyContextMenu?.element === menu) {
-            removeReplyContextMenu(props.paneId);
-          }
-        });
+        const copyText = resolveText?.() || text;
+        void handleCopyButton(copyEvent, copyText, label, { label: labelElement }).then(
+          (copied) => {
+            if (copied && activeReplyContextMenu?.element === menu) {
+              removeReplyContextMenu(props.paneId);
+            }
+          },
+        );
       },
     });
   };
   if (selectedText) {
-    appendCopyAction(t("chat.messages.copySelection"), selectedText);
+    appendCopyAction(t("chat.messages.copySelection"), selectedText, readSelectedText);
   }
   if (contentCopy) {
     appendCopyAction(contentCopy.label, contentCopy.text);

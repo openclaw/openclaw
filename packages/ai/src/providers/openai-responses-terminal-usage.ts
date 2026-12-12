@@ -159,11 +159,6 @@ function mapResponsesTerminalStopReason(
   }
 }
 
-/**
- * Resolve the terminal stop reason, including the two overrides every Responses path shares: a
- * content-filtered turn is a provider error rather than a truncated answer, and a turn that
- * produced tool calls reports `toolUse` instead of a plain stop.
- */
 export function resolveResponsesTerminalStopReason(params: {
   status: OpenAI.Responses.ResponseStatus | undefined;
   terminalEventType?: "response.completed" | "response.incomplete";
@@ -177,6 +172,12 @@ export function resolveResponsesTerminalStopReason(params: {
     (params.terminalEventType === "response.incomplete" ? "incomplete" : undefined);
   if (status === "incomplete" && params.incompleteReason === "content_filter") {
     return { stopReason: "error", errorMessage: "Provider incomplete_reason: content_filter" };
+  }
+  if (status === "incomplete" && params.incompleteReason === "reasoning_deadline_exceeded") {
+    return {
+      stopReason: "error",
+      errorMessage: "This turn reached its reasoning deadline. Start a new turn to continue.",
+    };
   }
   const stopReason = mapResponsesTerminalStopReason(status);
   if (stopReason === "stop" && params.hasToolCall) {

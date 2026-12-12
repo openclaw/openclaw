@@ -6,7 +6,7 @@ import { hasErrnoCode } from "./errno.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 
-const SQLITE_HEADER_PROBE_BATCH_SIZE = 4096;
+export const SQLITE_HEADER_PROBE_BATCH_SIZE = 4096;
 const SQLITE_HEADER_PROBE_TIMEOUT_MS = 10_000;
 const log = createSubsystemLogger("backup");
 
@@ -14,6 +14,7 @@ function probeSqliteHeaderBatch(
   workerArgv: string[],
   batch: string[],
   results: Map<string, boolean>,
+  onBatch?: (count: number) => void,
 ): void {
   // Closing a raw descriptor could release another connection's POSIX locks
   // on the same inode. Bound each child’s work while preserving that isolation.
@@ -28,8 +29,8 @@ function probeSqliteHeaderBatch(
     // Splitting keeps each deadline, so only a path that cannot answer alone fails.
     if (hasErrnoCode(result.error, "ETIMEDOUT") && batch.length > 1) {
       const middle = Math.ceil(batch.length / 2);
-      probeSqliteHeaderBatch(workerArgv, batch.slice(0, middle), results);
-      probeSqliteHeaderBatch(workerArgv, batch.slice(middle), results);
+      probeSqliteHeaderBatch(workerArgv, batch.slice(0, middle), results, onBatch);
+      probeSqliteHeaderBatch(workerArgv, batch.slice(middle), results, onBatch);
       return;
     }
     throw result.error;
@@ -60,10 +61,14 @@ function probeSqliteHeaderBatch(
   for (let index = 0; index < batch.length; index++) {
     results.set(batch[index]!, answers[index]!);
   }
+  onBatch?.(batch.length);
 }
 
 /** Probe discovery batches without disturbing live SQLite file locks. */
-export function probeSqliteDatabaseHeaders(pathnames: Iterable<string>): Map<string, boolean> {
+export function probeSqliteDatabaseHeaders(
+  pathnames: Iterable<string>,
+  onBatch?: (count: number) => void,
+): Map<string, boolean> {
   const paths = [...new Set(pathnames)];
   if (paths.length === 0) {
     return new Map();
@@ -78,6 +83,7 @@ export function probeSqliteDatabaseHeaders(pathnames: Iterable<string>): Map<str
         workerArgv,
         paths.slice(start, start + SQLITE_HEADER_PROBE_BATCH_SIZE),
         results,
+        onBatch,
       );
     }
     return results;

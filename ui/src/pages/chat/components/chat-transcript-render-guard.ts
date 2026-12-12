@@ -115,6 +115,7 @@ export function transcriptContextDependencies(
   props: Pick<
     ChatThreadProps,
     | "onRetryRun"
+    | "retryTimer"
     | "onChooseRunFailureModel"
     | "providerFailureContinue"
     | "onStartNewSession"
@@ -138,6 +139,7 @@ export function transcriptContextDependencies(
         ? [presented, props.sessionKey, props.currentAgentId, props.fullMessageAgentId]
         : []),
       props.onRetryRun,
+      item.runError?.cause?.rateLimitResetAt !== undefined ? props.retryTimer : undefined,
       item.runError ? props.onChooseRunFailureModel : undefined,
       item.runError ? props.providerFailureContinue : undefined,
       props.onStartNewSession,

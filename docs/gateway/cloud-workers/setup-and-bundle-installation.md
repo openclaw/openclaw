@@ -63,6 +63,8 @@ When a configured cloud node profile supports OpenClaw worker turns, the Gateway
 
 Shutdown cancels queued warmup and drains construction already started. Gateways without configured cloud node profiles do no background artifact preparation. Profiles added after startup use ordinary first-dispatch preparation until the next restart.
 
+The Gateway removes temporary worker bundle trees in child processes. This keeps its shared filesystem pool available for session reads and writes during bulk cleanup.
+
 The worker bundle and its standalone GitHub launcher include the pinned Windows permission-inspection helper and the package metadata needed for fallback inspection. These assets are covered by the same archive manifest and content verification.
 
 Portable bundles include the bundled QuickJS Code Mode executor and its WebAssembly assets. You can select `executor: "quickjs"` without installing a plugin on the cloud device. Explicit plugin denials still apply. External executor plugins require local execution. See [Code Mode executors](/tools/code-mode/executors).

@@ -477,10 +477,6 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "conversation-delivery", ...input }),
     (value) => value.record,
   ),
-  readGoalOperationReceipt: reader(
-    (input) => ({ kind: "goal-operation-receipt", ...input }),
-    (value) => value.result,
-  ),
   readEntryResult: reader(
     (input) => ({ kind: "session-entry-read", ...input }),
     (value) => ({

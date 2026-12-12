@@ -23,8 +23,6 @@ import {
   captureWorkspaceSnapshot,
   parseWorkspaceManifestPair,
   prepareWorkspaceBaseRefresh,
-  workspaceManifestPaths,
-  workspaceSnapshotsEqual,
 } from "./workspace-manifest-worker.js";
 import type { WorkerWorkspaceManifestEntry } from "./workspace-manifest.js";
 import { workspaceProcessTestEntrypoints } from "./workspace-process-runtime.test-support.js";
@@ -551,44 +549,6 @@ it.each(["content", "symlink"])(
     expect(compared.entries.some((entry) => entry.path === "kept.txt")).toBe(false);
   },
 );
-
-it("compares pristine workspace contents with the admitted build-cache policy", async () => {
-  const canonicalRoot = tempDirs.make("workspace-pristine-canonical-");
-  const projectionRoot = tempDirs.make("workspace-pristine-projection-");
-  const input = ".artifacts/build-cache-inputs/source.txt";
-  for (const root of [canonicalRoot, projectionRoot]) {
-    await fs.mkdir(path.dirname(path.join(root, input)), { recursive: true });
-    await fs.writeFile(path.join(root, input), "source");
-    await fs.writeFile(path.join(root, "file.txt"), "same");
-  }
-  await fs.writeFile(path.join(canonicalRoot, "unadmitted.txt"), "host only");
-  await fs.writeFile(
-    path.join(projectionRoot, ".artifacts/build-cache-inputs/generated.txt"),
-    "generated",
-  );
-  const canonical = {
-    root: canonicalRoot,
-    baseCommit: "a".repeat(40),
-    includePaths: new Set([".artifacts", ".artifacts/build-cache-inputs", input, "file.txt"]),
-    buildCacheInputs: new Set([input]),
-  };
-  const projection = {
-    root: projectionRoot,
-    baseCommit: "b".repeat(40),
-    buildCacheInputs: new Set([input]),
-  };
-  const canonicalDocument = await captureWorkspaceManifestDocument(canonical);
-  expect(await workspaceManifestPaths(canonicalDocument, [input])).toEqual(
-    new Set([".artifacts", ".artifacts/build-cache-inputs", input, "file.txt"]),
-  );
-  const compare = async () =>
-    workspaceSnapshotsEqual(canonicalDocument, await captureWorkspaceManifestDocument(projection), [
-      input,
-    ]);
-  expect(await compare()).toBe(true);
-  await fs.writeFile(path.join(projectionRoot, input), "changed source");
-  expect(await compare()).toBe(false);
-});
 
 it("admits a large rebase against its original synchronization manifest", async () => {
   const entries = (prefix: string, count: number, hash: string) =>

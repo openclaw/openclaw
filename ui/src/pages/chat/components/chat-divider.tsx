@@ -38,6 +38,7 @@ export type ChatNoticeProps = {
       | "onFocusComposer"
       | "runActive"
       | "onRetryRun"
+      | "retryTimer"
       | "onChooseRunFailureModel"
       | "providerFailureContinue"
       | "onStartNewSession"

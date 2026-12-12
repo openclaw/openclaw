@@ -158,12 +158,12 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
       check();
       return operation();
     },
-    client: { call: async () => ({ text: `index of ${vaultId}` }) },
   };
   // Mirrors the Stores members the hook uses: the binding stays, the physical store changes.
   const stub = {
     async ensure() {},
     grantFor: () => undefined,
+    recallRead: async () => ({ text: `index of ${vaultId}` }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
       return {
         kind: "ready",
@@ -203,6 +203,9 @@ it("a grant revoked while the store opens never releases the pinned private inde
   const ctx = hookContext(f, { memoryAudience: f.conversation }),
     asOf = Date.now();
   expect(await readMemoryIndex(stores, ctx, asOf)).toContain("Private page title");
+  const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
+  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toContain("Private page title");
+  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow("timed out");
   // Revoke exactly while the next index read opens its store.
   const open = stores.open.bind(stores);
   stores.open = async (...args) => {
@@ -215,6 +218,7 @@ it("a grant revoked while the store opens never releases the pinned private inde
     return open(...args);
   };
   expect(await readMemoryIndex(stores, ctx, asOf)).toBe("");
+  expect(await readMemoryIndex(stores, cacheOnly, asOf)).toBe("");
 });
 
 it("omits the index for conversation, missing and sandboxed audiences and revoked callers", async () => {

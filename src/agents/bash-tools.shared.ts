@@ -105,8 +105,7 @@ export function chunkString(input: string) {
   return chunks;
 }
 
-/** Truncates long labels in the middle while preserving UTF-16 boundaries. */
-export function truncateMiddle(str: string, max: number) {
+function truncateMiddle(str: string, max: number) {
   if (str.length <= max) {
     return str;
   }

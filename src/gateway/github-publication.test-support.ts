@@ -32,7 +32,7 @@ import {
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { currentGitHubPublicationConfig } from "./github-publication-availability.js";
 import {
-  prepareGitHubPublicationRequesterV2,
+  admitGitHubPublicationRequester,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import { createGitHubPublicationRuntime as createRuntime } from "./github-publication-runtime.js";
@@ -46,7 +46,6 @@ import {
 const mocks = vi.hoisted(() => ({
   matchesIdentity: vi.fn(),
   prepareIdentity: vi.fn(),
-  prepareRepositoryIntegration: vi.fn(),
   runCommand: vi.fn(),
   findWorktree: vi.fn(),
   readWorktree: vi.fn(),
@@ -177,8 +176,8 @@ export async function createSystemGitHubPublicationRequesterFixture(
   assertCurrent?: () => void,
 ) {
   const { createSyntheticPluginRuntimeClient } = await import("./server-plugin-runtime-client.js");
-  const captured = await prepareGitHubPublicationRequesterV2(
-    {
+  const captured = await admitGitHubPublicationRequester(session, {
+    request: {
       client: createSyntheticPluginRuntimeClient({
         operatorRoleActor: { kind: "system" },
         scopes: ["operator.admin"],
@@ -188,8 +187,7 @@ export async function createSystemGitHubPublicationRequesterFixture(
         ? { sessionMutationAuthorization: { assertCurrent, assertTargetCurrent: assertCurrent } }
         : {}),
     },
-    session,
-  );
+  });
   onTestFinished(captured.release);
   return captured;
 }
@@ -245,7 +243,6 @@ export function createTestGitHubPublicationRuntime({
   ...params
 }: PublicationFixtureOptions<Parameters<typeof createRuntime>[0]>) {
   const runtime = createRuntime({
-    prepareRepositoryIntegration: mocks.prepareRepositoryIntegration,
     ...params,
     getCommittedRuntimeConfig,
   });
@@ -263,7 +260,6 @@ export function createTestGitHubPublicationCoordinator(
 ) {
   return withSystemRequesterFixture(
     createCoordinator({
-      prepareRepositoryIntegration: mocks.prepareRepositoryIntegration,
       ...params,
       getCommittedRuntimeConfig,
     }),

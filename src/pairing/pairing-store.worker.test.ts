@@ -5,13 +5,24 @@ import type { SQLInputValue } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { getBundledChannelPlugin } from "../channels/plugins/bundled.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { generateUniqueCode } from "./pairing-store-model.js";
 import {
+  approveChannelPairingCode,
   readChannelAllowFromStoreSync,
   resolveChannelPairingRequestId,
   type PairingRequest,
@@ -57,6 +68,162 @@ function fixture(
 function sql(query: string, ...values: SQLInputValue[]) {
   database.db.prepare(query).run(...values);
 }
+function pairingRegistry(channel: string, normalizeAllowEntry?: (entry: string) => string) {
+  return createTestRegistry([
+    {
+      pluginId: channel,
+      source: "test",
+      plugin: {
+        ...createChannelTestPluginBase({ id: channel }),
+        ...(normalizeAllowEntry ? { pairing: { idLabel: "peer", normalizeAllowEntry } } : {}),
+      },
+    },
+  ]);
+}
+
+it("keeps the request-scoped adapter on the first approval attempt", async () => {
+  const channel = "pairing-scoped";
+  const f = fixture(channel, [request("alice")]);
+  const original = captureActivePluginRegistrySnapshot();
+  setActivePluginRegistry(pairingRegistry(channel, (entry) => `root-${entry}`));
+  try {
+    await expect(
+      withPluginRuntimeRegistryScope(
+        pairingRegistry(channel, (entry) => `scoped-${entry}`),
+        () => f.approve({ pairingAdapter: undefined }),
+      ),
+    ).resolves.toMatchObject({ id: "alice" });
+    expect(f.read()).toMatchObject({ requests: [], allowFrom: { alpha: ["scoped-alice"] } });
+  } finally {
+    restoreActivePluginRegistrySnapshot(original);
+  }
+});
+
+it.each(["channel", "explicit-adapter"] as const)(
+  "captures the original %s before replacement",
+  async (change) => {
+    const channel = "pairing-captured";
+    const f = fixture(channel, [request("alice")]);
+    const original = captureActivePluginRegistrySnapshot();
+    const previous = createOwnedTestInstance(channel);
+    const reached = createDeferredCore();
+    const retiredNormalize = previous.wrap((entry: string) => entry);
+    const options: Parameters<typeof approveChannelPairingCode>[0] = {
+      channel,
+      env,
+      accountId: "alpha",
+      code: "ABCDEFGH",
+    };
+    const normalizeAllowEntry = (entry: string) => {
+      if (change === "explicit-adapter") {
+        options.pairingAdapter = undefined;
+      }
+      reached.resolve();
+      return retiredNormalize(entry);
+    };
+    if (change === "explicit-adapter") {
+      options.pairingAdapter = { idLabel: "peer", normalizeAllowEntry };
+    }
+    setActivePluginRegistry(pairingRegistry(channel, normalizeAllowEntry));
+    const release = previous.reserveReplacement();
+    previous.quiesce();
+    const pending = approveChannelPairingCode(options);
+    void pending.catch(() => {});
+    try {
+      await reached.promise;
+      options.channel = "pairing-other";
+      setActivePluginRegistry(
+        createTestRegistry([
+          ...pairingRegistry(channel, (entry) => `original-${entry}`).channels,
+          ...pairingRegistry("pairing-other", (entry) => `other-${entry}`).channels,
+        ]),
+      );
+      release();
+      if (change === "channel") {
+        await expect(pending).resolves.toMatchObject({ id: "alice" });
+        expect(f.read()).toMatchObject({ requests: [], allowFrom: { alpha: ["original-alice"] } });
+      } else {
+        const failure: unknown = await pending.then(
+          () => null,
+          (error: unknown) => error,
+        );
+        expect(f.read()).toEqual(f.before);
+        expect(failure).toEqual(
+          expect.objectContaining({ name: "PluginInstanceUnavailableError" }),
+        );
+      }
+    } finally {
+      release();
+      await pending.catch(() => {});
+      restoreActivePluginRegistrySnapshot(original);
+    }
+  },
+);
+
+it.each(["replaced", "restored", "removed", "no-pairing"] as const)(
+  "preserves pairing state after replacement is %s",
+  async (outcome) => {
+    const channel = outcome === "removed" ? "telegram" : "pairing-replacement";
+    if (outcome === "removed") {
+      expect(getBundledChannelPlugin(channel)?.pairing).toBeDefined();
+    }
+    const f = fixture(channel, [request("alice")]);
+    const original = captureActivePluginRegistrySnapshot();
+    const previous = createOwnedTestInstance(channel);
+    const reached = createDeferredCore();
+    const retiredNormalize = previous.wrap((entry: string) => entry);
+    const first = pairingRegistry(channel, (entry) => {
+      reached.resolve();
+      return retiredNormalize(entry);
+    });
+    setActivePluginRegistry(first);
+    const release = previous.reserveReplacement();
+    previous.quiesce();
+    const pending = withPluginRuntimeRegistryScope(first, () =>
+      f.approve({ pairingAdapter: undefined }),
+    );
+    void pending.catch(() => {});
+    try {
+      await reached.promise;
+      expect(f.read()).toEqual(f.before);
+      if (outcome === "restored") {
+        previous.resume();
+      } else {
+        setActivePluginRegistry(
+          outcome === "removed"
+            ? createTestRegistry()
+            : pairingRegistry(
+                channel,
+                outcome === "replaced" ? (entry) => `current-${entry}` : undefined,
+              ),
+        );
+      }
+      release();
+      if (outcome === "replaced" || outcome === "restored") {
+        await expect(pending).resolves.toMatchObject({ id: "alice" });
+        expect(f.read()).toMatchObject({
+          requests: [],
+          allowFrom: { alpha: [outcome === "replaced" ? "current-alice" : "alice"] },
+        });
+      } else {
+        const failure: unknown = await pending.then(
+          () => null,
+          (error: unknown) => error,
+        );
+        expect(f.read()).toEqual(f.before);
+        expect(failure).toEqual(
+          expect.objectContaining({
+            message: expect.stringMatching(/pairing.*unavailable|does not support pairing/i),
+          }),
+        );
+      }
+    } finally {
+      release();
+      await pending.catch(() => {});
+      restoreActivePluginRegistrySnapshot(original);
+    }
+  },
+);
 
 it("skips malformed persisted requests and ignores stale account metadata", async () => {
   const f = fixture("malformed");

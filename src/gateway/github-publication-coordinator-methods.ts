@@ -186,7 +186,10 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       if (
         existing.request_digest !== requestDigest ||
         existing.worktree_id !== worktree.id ||
-        existing.branch !== owner.publicationBranch
+        // A finished request returns its receipt even if a first publication renamed its branch.
+        (existing.status !== "published" &&
+          existing.status !== "failed" &&
+          existing.branch !== owner.publicationBranch)
       ) {
         throw new Error("GitHub publication idempotency key was reused.");
       }

@@ -57,6 +57,7 @@ export type ModelFallbackResultClassification =
       code?: string;
       rawError?: string;
       rateLimitRetriesExhausted?: number;
+      rateLimitResetAt?: number;
       preserveResultOnExhaustion?: boolean;
       preserveResultPriority?: number;
     }

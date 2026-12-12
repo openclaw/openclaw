@@ -1,3 +1,8 @@
+import {
+  extensionForMime,
+  getFileExtension,
+  normalizeMimeType,
+} from "openclaw/plugin-sdk/media-mime";
 import type {
   AudioTranscriptionConfigContext,
   AudioTranscriptionRequest,
@@ -15,12 +20,136 @@ import {
   requireApiKey,
   resolveApiKeyForProvider,
 } from "openclaw/plugin-sdk/provider-auth-runtime";
-import { providerOperationRetryConfig } from "openclaw/plugin-sdk/provider-http";
+import {
+  postJsonResponse,
+  providerOperationRetryConfig,
+  resolveProviderHttpRequestConfig,
+} from "openclaw/plugin-sdk/provider-http";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { classifyOpenAIBaseUrl, OPENAI_API_BASE_URL } from "./base-url.js";
 import { OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL } from "./default-models.js";
 
+const RESPONSES_AUDIO_MODEL = "gpt-6.3-astra";
+
+function usesResponsesAudio(model?: string) {
+  return model?.trim().replace(/^(?:openai\/)+/iu, "") === RESPONSES_AUDIO_MODEL;
+}
+
+function unsupportedAudioEndpoint(endpoint: ReturnType<typeof classifyOpenAIBaseUrl>) {
+  return endpoint !== "unresolved" && endpoint !== "platform"
+    ? new Error("Astra audio requires the OpenAI Platform endpoint.")
+    : undefined;
+}
+
+const audioTypes = new Map([
+  [".wav", "audio/wav"],
+  [".mp3", "audio/mpeg"],
+  [".m4a", "audio/mp4"],
+  [".ogg", "audio/ogg"],
+  [".webm", "audio/webm"],
+]);
+
+async function transcribeWithResponses(params: AudioTranscriptionRequest, model: string) {
+  const apiKey = params.auth?.kind === "api-key" ? params.auth.apiKey : params.apiKey;
+  if (params.auth?.kind === "none" || !apiKey.trim()) {
+    throw new Error("Select an OpenAI API-key profile to transcribe audio with Astra.");
+  }
+  const mime = normalizeMimeType(params.mime);
+  const extension =
+    !mime || mime === "application/octet-stream"
+      ? getFileExtension(params.fileName)
+      : mime.startsWith("audio/") && extensionForMime(mime);
+  const type = extension && audioTypes.get(extension);
+  if (!type) {
+    throw new Error("Unsupported Astra audio format. Use WAV, MP3, M4A, OGG, or audio WebM.");
+  }
+  const prefix = `data:${type};base64,`;
+  if (prefix.length + 4 * Math.ceil(params.buffer.length / 3) > 50 * 1024 * 1024) {
+    throw new Error("Astra inline audio exceeds 50 MiB. Send a shorter recording.");
+  }
+  const { baseUrl, headers, allowPrivateNetwork, dispatcherPolicy } =
+    resolveProviderHttpRequestConfig({
+      defaultBaseUrl: OPENAI_API_BASE_URL,
+      headers: params.headers,
+      request: params.request,
+      defaultHeaders: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      provider: "openai",
+      api: "openai-responses",
+      capability: "audio",
+      transport: "media-understanding",
+    });
+  const language = params.language?.trim();
+  const text = [
+    "Transcribe the recording verbatim. Return only the transcript, or an empty string if there is no speech.",
+    language && language !== "auto" && `Language: ${language}`,
+    params.prompt?.trim() && `Spelling and context: ${params.prompt.trim()}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const payload = await postJsonResponse({
+    url: `${baseUrl}/responses`,
+    headers,
+    allowPrivateNetwork,
+    dispatcherPolicy,
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+    fetchFn: params.fetchFn ?? fetch,
+    body: {
+      model,
+      store: false,
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_audio", audio_url: prefix + params.buffer.toString("base64") },
+            { type: "input_text", text },
+          ],
+        },
+      ],
+    },
+    objectResponse: true,
+    errorLabel: "Audio transcription failed",
+    errorOptions: { requestHeaders: headers },
+    readOptions: { requestHeaders: headers },
+  });
+  const incomplete =
+    "Astra did not return a complete transcript. Try a shorter recording or select openai/gpt-transcribe.";
+  if (payload.status !== "completed" || !Array.isArray(payload.output)) {
+    throw new Error(incomplete);
+  }
+  const parts: string[] = [];
+  for (const item of payload.output) {
+    if (!isRecord(item) || item.type !== "message") {
+      continue;
+    }
+    if (item.status !== "completed" || !Array.isArray(item.content)) {
+      throw new Error(incomplete);
+    }
+    for (const part of item.content) {
+      if (!isRecord(part) || part.type !== "output_text" || typeof part.text !== "string") {
+        throw new Error(incomplete);
+      }
+      parts.push(part.text);
+    }
+  }
+  if (!parts.length) {
+    throw new Error(incomplete);
+  }
+  return { model, text: parts.join("").trim() };
+}
+
 export async function transcribeOpenAiAudio(params: AudioTranscriptionRequest) {
   const model = params.model?.trim() || OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL;
+  if (usesResponsesAudio(model)) {
+    const error = unsupportedAudioEndpoint(classifyOpenAIBaseUrl(params.baseUrl));
+    if (error) {
+      throw error;
+    }
+    return transcribeWithResponses(params, RESPONSES_AUDIO_MODEL);
+  }
   return await transcribeOpenAiCompatibleAudio({
     ...params,
     language: params.language?.trim() === "auto" ? undefined : params.language,
@@ -43,6 +172,11 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
   const endpointKind = classifyOpenAIBaseUrl(context.baseUrl);
   const nativeEndpoint =
     endpointKind === "unresolved" || endpointKind === "platform" || endpointKind === "chatgpt";
+  const responses = usesResponsesAudio(context.model);
+  const endpointError = responses && unsupportedAudioEndpoint(endpointKind);
+  if (endpointError) {
+    return { ok: false as const, error: endpointError };
+  }
   // Audio's authored provider key owns billing before ambient profiles. This request-local
   // projection preserves that order without changing the agent's text-inference configuration.
   const cfg =
@@ -77,9 +211,14 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
   try {
     auth = await resolveApiKeyForProvider({
       ...params,
-      modelApi: context.profile || explicitSubscription ? undefined : "openai-audio-transcriptions",
+      modelApi: responses
+        ? "openai-responses"
+        : context.profile || explicitSubscription
+          ? undefined
+          : "openai-audio-transcriptions",
     }).catch((error: unknown) => {
       if (
+        responses ||
         context.profile ||
         hasConfiguredKey ||
         !nativeEndpoint ||
@@ -93,6 +232,9 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
     });
     credential = requireApiKey(auth, "openai");
     if (auth.mode !== "api-key") {
+      if (responses) {
+        throw new Error("Select an OpenAI API-key profile to transcribe audio with Astra.");
+      }
       if (auth.mode !== "oauth" && auth.mode !== "token") {
         throw new Error("OpenAI audio transcription requires an API key or OAuth profile.");
       }

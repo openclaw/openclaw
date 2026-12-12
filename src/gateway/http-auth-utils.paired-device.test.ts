@@ -197,6 +197,7 @@ async function completeBrowserToken(
     },
     isControlUi: true,
     isBrowserOperatorUi: true,
+    isNativeAppUi: false,
     isWebchat: true,
     trustedProxyAuthOk: false,
     sessionUsesSharedGatewayAuth: false,

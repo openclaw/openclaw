@@ -222,7 +222,7 @@ async function readChanges() {
 
 describe("/learn through the command registry", () => {
   it.each([
-    ["/learn", "Save the reusable workflow from what we just did as a skill."],
+    ["/learn", "From what we just did, learn what would help you handle similar work next time."],
     [
       '/learn Read notes/incident.md and save the "deploy" workflow.',
       'Read notes/incident.md and save the "deploy" workflow.',

@@ -509,7 +509,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                     installBlockedReason={page().accessBlockedReason(
                       page().state.result?.mutationAllowed,
                     )}
-                    onInstall={() => void page().installCatalogEntry(catalogId())}
+                    onInstall={(detail) => void page().installCatalogEntry(catalogId(), detail)}
                     busy={Boolean(page().state.busy[`install:${catalogId()}`])}
                     installProgress={page()
                       .consent.read()
@@ -555,7 +555,8 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
                       pathname: pathForPluginCatalogEntry(id, page().context.basePath),
                     });
                   }}
-                  onInstall={(id) => void page().installCatalogEntry(id)}
+                  client={page().gateway.client}
+                  onInstall={(id, detail) => void page().installCatalogEntry(id, detail)}
                   onRetryInstall={(id) => void page().consent.retryInstall(`install:${id}`)}
                   onSignIn={
                     canCallGatewayMethod(page().gateway.snapshot, "mcp.authLogin", "operator.admin")

@@ -23,7 +23,7 @@ export type AcpLoadedSessionRecord =
   | undefined;
 export type ResetAwareSessionStore = Omit<AcpSessionStore, "load"> & {
   load: (sessionKey: string) => Promise<AcpLoadedSessionRecord>;
-  markFresh: (sessionKey: string) => void;
+  markFresh: (sessionKey: string, invalidatedAcpSessionId?: string) => void;
   isFresh: (sessionKey: string) => boolean;
   loadForClose: (sessionKey: string) => Promise<AcpLoadedSessionRecord>;
 };
@@ -68,9 +68,17 @@ export type AcpxGeneration = {
   awaitPriorWrites: boolean;
   records: Map<string, NonNullable<AcpLoadedSessionRecord>>;
   closeCompleted: boolean;
+  provisionalOwner?: object;
   delegate?: BaseAcpxRuntime;
   nativeTools?: boolean;
 };
+export function recordBelongsToBackendSession(
+  record: AcpSessionRecord,
+  backendSessionId: string | undefined,
+): boolean {
+  return record.acpSessionId === backendSessionId;
+}
+
 export function captureGenerationRecord(
   generation: AcpxGeneration,
   record: NonNullable<AcpLoadedSessionRecord>,
@@ -90,6 +98,7 @@ export type GenerationHandle = OpenClawRuntimeHandle & { [acpxGenerationKey]?: A
 export const acpxOperationScope = new AsyncLocalStorage<{
   generation: AcpxGeneration;
   closeRecord?: AcpLoadedSessionRecord;
+  onRecordSaved?: (record: AcpSessionRecord) => void;
 }>();
 
 export function readRecordAgentCommand(
@@ -128,6 +137,9 @@ export function selectCurrentSessionLease(params: {
   return selected;
 }
 
+const MAX_RESET_MARKS = 1024;
+const RESET_MARK_TTL_MS = 60 * 60_000;
+
 export function createResetAwareSessionStore(
   baseStore: AcpSessionStore,
   params?: {
@@ -137,7 +149,18 @@ export function createResetAwareSessionStore(
     wrapperRoot?: string;
   },
 ): ResetAwareSessionStore {
-  const freshSessionKeys = new Set<string>();
+  const freshSessionKeys = new Map<
+    string,
+    { markedAtMs: number; invalidatedAcpSessionId?: string }
+  >();
+  function freshMark(key: string) {
+    const mark = freshSessionKeys.get(key);
+    if (mark && Date.now() - mark.markedAtMs > RESET_MARK_TTL_MS) {
+      freshSessionKeys.delete(key);
+      return undefined;
+    }
+    return mark;
+  }
   const stateQueue = new KeyedAsyncQueue();
   const pendingWrites = new Map<string, Set<Promise<void>>>();
 
@@ -150,19 +173,45 @@ export function createResetAwareSessionStore(
       ) {
         return scope.closeRecord;
       }
-      const resource = scope?.generation.resource ?? sessionId.trim();
-      const pending = pendingWrites.get(sessionId.trim());
-      if (pending && (scope?.generation.awaitPriorWrites || freshSessionKeys.has(resource))) {
+      const normalized = sessionId.trim();
+      const resource = scope?.generation.resource ?? normalized;
+      const pending = pendingWrites.get(normalized);
+      if (pending && (scope?.generation.awaitPriorWrites || freshMark(resource))) {
         await Promise.allSettled(pending);
       }
       if (scope?.generation.retired) {
         return undefined;
       }
-      const normalized = sessionId.trim();
-      if (normalized && freshSessionKeys.has(normalized)) {
+      const freshSince = freshMark(normalized);
+      const record = await baseStore.load(sessionId);
+      const currentMark = freshMark(normalized);
+      if (scope?.generation.retired || (currentMark && currentMark !== freshSince)) {
         return undefined;
       }
-      const record = await baseStore.load(sessionId);
+      if (freshSince) {
+        if (
+          !record ||
+          record.closed !== false ||
+          record.acpx?.reset_on_next_ensure === true ||
+          record.acpxRecordId !== normalized ||
+          (record.name !== undefined && record.name !== normalized) ||
+          !record.acpSessionId ||
+          recordBelongsToBackendSession(record, freshSince.invalidatedAcpSessionId)
+        ) {
+          return undefined;
+        }
+        const createdAtMs = Date.parse(record.createdAt);
+        if (
+          !(freshSince.invalidatedAcpSessionId
+            ? createdAtMs >= freshSince.markedAtMs
+            : createdAtMs > freshSince.markedAtMs)
+        ) {
+          return undefined;
+        }
+        if (currentMark === freshSince) {
+          freshSessionKeys.delete(normalized);
+        }
+      }
       if (scope && record) {
         captureGenerationRecord(scope.generation, record);
       }
@@ -193,6 +242,8 @@ export function createResetAwareSessionStore(
       // Different oneshot records can share a logical session key. Only writes
       // to the same physical record conflict, including terminal reset markers.
       const resource = record.acpxRecordId;
+      const sessionName = record.name;
+      const freshSince = sessionName && freshMark(sessionName);
       const retiredCloseRecord =
         scope?.generation.retired && record.closed && record.acpx?.reset_on_next_ensure === true
           ? scope.closeRecord
@@ -208,7 +259,7 @@ export function createResetAwareSessionStore(
           if (
             !persisted ||
             persisted.acpxRecordId !== retiredCloseRecord.acpxRecordId ||
-            persisted.acpSessionId !== retiredCloseRecord.acpSessionId ||
+            !recordBelongsToBackendSession(persisted, retiredCloseRecord.acpSessionId) ||
             persisted.createdAt !== retiredCloseRecord.createdAt
           ) {
             return;
@@ -218,7 +269,6 @@ export function createResetAwareSessionStore(
         }
         let recordToSave = record;
         const launch = params?.launchScope?.getStore();
-        const sessionName = record.name;
         const agentCommand = readRecordAgentCommand(record);
         const leasedCommand = launch?.leasedCommand ?? agentCommand;
         const leaseIdentity = launch ?? readAcpxProcessLeaseIdentity(leasedCommand);
@@ -278,8 +328,14 @@ export function createResetAwareSessionStore(
         await baseStore.save(recordToSave);
         if (scope && !scope.generation.retired) {
           scope.generation.awaitPriorWrites = false;
+          scope.onRecordSaved?.(recordToSave);
         }
-        if (sessionName && !scope?.generation.retired) {
+        if (
+          sessionName &&
+          freshSince &&
+          !scope?.generation.retired &&
+          freshSessionKeys.get(sessionName) === freshSince
+        ) {
           freshSessionKeys.delete(sessionName);
         }
       };
@@ -304,11 +360,22 @@ export function createResetAwareSessionStore(
     },
     // Snapshot cleanup without joining a blocked writer or consulting fresh-name markers.
     loadForClose: (sessionKey) => baseStore.load(sessionKey),
-    isFresh: (sessionKey) => freshSessionKeys.has(sessionKey),
-    markFresh(sessionKey: string): void {
+    isFresh: (sessionKey) => Boolean(freshMark(sessionKey.trim())),
+    markFresh(sessionKey, invalidatedAcpSessionId) {
       const normalized = sessionKey.trim();
-      if (normalized) {
-        freshSessionKeys.add(normalized);
+      if (!normalized) {
+        return;
+      }
+      const markedAtMs = Date.now();
+      freshSessionKeys.delete(normalized);
+      freshSessionKeys.set(normalized, { markedAtMs, invalidatedAcpSessionId });
+      for (const [key, mark] of freshSessionKeys) {
+        if (
+          freshSessionKeys.size > MAX_RESET_MARKS ||
+          markedAtMs - mark.markedAtMs > RESET_MARK_TTL_MS
+        ) {
+          freshSessionKeys.delete(key);
+        }
       }
     },
   };

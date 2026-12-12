@@ -12,6 +12,7 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { createClaudeUserInput } from "./cli-input-message.js";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
@@ -248,36 +249,6 @@ async function handleRequest(
   throw new Error("Unknown Claude CLI hook callback.");
 }
 
-function createUserInput(
-  context: CliBackendExecuteContext,
-  text: string,
-  uuid: string,
-  hostGenerated = false,
-  images: readonly CliBackendInputImage[] = [],
-) {
-  return {
-    type: "user",
-    message: {
-      role: "user",
-      content: images.length
-        ? [
-            // Anthropic rejects empty text blocks; an image-only input sends just the images.
-            ...(text ? [{ type: "text", text }] : []),
-            ...images.map(({ data, mimeType }) => ({
-              type: "image",
-              source: { type: "base64", media_type: mimeType, data },
-            })),
-          ]
-        : text,
-    },
-    parent_tool_use_id: null,
-    uuid,
-    // Claude saves synthetic input as a meta row: the model reads it, history never shows it.
-    ...(hostGenerated ? { isSynthetic: true } : {}),
-    ...(context.sessionId ? { session_id: context.sessionId } : {}),
-  };
-}
-
 function rejectInjectedInputs(turn: ClaudeCliTurn, error: Error) {
   for (const input of turn.injectedInputs.values()) {
     input.started.reject(error);
@@ -310,7 +281,13 @@ async function injectInput(
     turn.injectedInputs.set(uuid, { text, started, promptContext: options?.promptContext });
     turn.submittedInputUuids.add(uuid);
     written = session.transport.send(
-      createUserInput(turn.context, text, uuid, options?.promptOrigin === "host", options?.images),
+      createClaudeUserInput({
+        text,
+        uuid,
+        hostGenerated: options?.promptOrigin === "host",
+        images: options?.images,
+        sessionId: turn.context.sessionId,
+      }),
     );
     // Host admission cleanup may await after the synchronous write.
     void written.catch(() => {});
@@ -825,9 +802,15 @@ export async function* executeClaudeCli(
         },
       });
       const hostGenerated = context.promptOrigin === "host";
-      const images = context.promptContext?.forkInputImages;
+      const images = context.images ?? context.promptContext?.forkInputImages;
       await transport.send(
-        createUserInput(context, context.prompt, turn.inputUuid, hostGenerated, images),
+        createClaudeUserInput({
+          text: context.prompt,
+          uuid: turn.inputUuid,
+          hostGenerated,
+          images,
+          sessionId: context.sessionId,
+        }),
       );
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),

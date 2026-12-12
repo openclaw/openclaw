@@ -73,7 +73,7 @@ import {
   updateQueuedMessageEdit,
 } from "./queued-message-edit.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
-import { handleAbortChat, hasAbortableSessionRun, isChatStopCommand } from "./run-lifecycle.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 import { handleChatScroll, resetChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { cacheChatAvatarSource } from "./session-message-cache.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
@@ -348,9 +348,7 @@ export function createPageState(
   };
   state.handleSendChat = (messageOverride, options, submissionAction) => {
     const message = messageOverride ?? state.chatMessage;
-    const isCommand =
-      parseSlashCommand(message) !== null ||
-      (isChatStopCommand(message) && hasAbortableSessionRun(state));
+    const isCommand = parseSlashCommand(message) !== null;
     const onOutboxAdmitted = promptComposerNotifications(
       context,
       {

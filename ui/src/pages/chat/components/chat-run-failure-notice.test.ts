@@ -171,13 +171,14 @@ it("offers same-route continuation when the reset elapses without sending anythi
     },
     { ...recovery, failureActionsRunId: "run-a" },
   );
-  expect(part("retry")).toBeNull();
+  expect(part("retry")?.textContent).toBe("Try again");
   await vi.advanceTimersByTimeAsync(1_000);
   expect(part("retry")?.textContent).toBe("Continue");
   expect(handleSendChat).not.toHaveBeenCalled();
   retry();
   expect(handleSendChat).toHaveBeenCalledExactlyOnceWith(
     "Continue from where you stopped. Check which actions already completed before retrying anything.",
+    { recoveryRunId: "run-a" },
   );
 });
 

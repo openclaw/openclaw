@@ -38,10 +38,10 @@ import {
 } from "./github-publication-coordinator-methods.js";
 import {
   matchesGitHubPublicationIdentityRow,
-  projectGitHubPublicationResult as projectReceipt,
+  projectGitHubPublicationResult,
 } from "./github-publication-receipt.js";
 import { insertRepositoryGitHubPublicationAsync } from "./github-publication-request-async.js";
-import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
+import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 import type { PublicationSessionIdentity as SessionIdentity } from "./github-publication-session.types.js";
 import { bindGitHubPublicationSourceLifetime } from "./github-publication-source.js";
 import {
@@ -53,10 +53,7 @@ import {
   reopenRepositoryGitHubPublicationAsync,
 } from "./github-publication-store-async.js";
 import { createRepositoryGitHubPublicationExecution } from "./github-repository-publication-execution.js";
-import {
-  createRepositoryGitHubPublicationRecovery,
-  type GitHubRepositoryPublicationRecoveryBackoff,
-} from "./github-repository-publication-recovery.js";
+import { createRepositoryGitHubPublicationRecovery } from "./github-repository-publication-recovery.js";
 import {
   readPendingRepositoryGitHubPublication,
   repositoryGitHubPublicationDigest,
@@ -78,20 +75,14 @@ import type {
 export function createRepositoryGitHubPublicationCoordinator(params: {
   placements: WorkerSessionPlacementStore;
   environments?: RepositoryDiskPublicationSource["environments"];
-  prepareRepositoryIntegration?: import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   assertCurrent: () => void;
   signal: AbortSignal;
-  recovery?: GitHubRepositoryPublicationRecoveryBackoff;
 }) {
   const { placements, getCommittedRuntimeConfig } = params;
-  const projectGitHubPublicationResult = (row: RepositoryGitHubPublicationRow) => {
-    const result = projectReceipt(row);
-    return params.recovery?.describe(result) ?? result;
-  };
   const prepareSource = async (
-    requester: Pick<GitHubPublicationRequesterPolicyV2, "prepareSource">,
-    selector: Parameters<GitHubPublicationRequesterPolicyV2["prepareSource"]>[0],
+    requester: Pick<GitHubPublicationRequesterV2, "prepareSource">,
+    selector: Parameters<GitHubPublicationRequesterV2["prepareSource"]>[0],
   ) => {
     const source = await requester.prepareSource(selector);
     try {
@@ -121,7 +112,6 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     prepareSource,
     getCommittedRuntimeConfig,
     assertCurrent: params.assertCurrent,
-    prepareIntegration: params.prepareRepositoryIntegration,
     disk: params.environments && { placements, environments: params.environments },
   });
   const makeRow = async (input: {
@@ -136,7 +126,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     requesterAuthorityJson: string | null;
     origin?: GitHubPublicationOrigin;
   }): Promise<RepositoryGitHubPublicationRow> => {
-    const { head: previous } = await readRepositoryGitHubPublicationBranchAsync({
+    const previous = await readRepositoryGitHubPublicationBranchAsync({
       workspaceId: input.workspace.workspaceId,
       branch: input.workspace.branch,
       pushRepository: input.target.pushRepository,
@@ -197,7 +187,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
   };
   const bindIdleCheckpoint = async (
     row: RepositoryGitHubPublicationRow,
-    requester: Pick<GitHubPublicationRequesterPolicyV2, "assertCurrent" | "prepareSource">,
+    requester: Pick<GitHubPublicationRequesterV2, "assertCurrent" | "prepareSource">,
     assertReservation: () => void,
   ) => {
     const assertCurrent = () => {
@@ -458,7 +448,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
         async (assertCustody) =>
           await execute(row, {
             assertCustody,
-            assertCurrent: input.requester.assertInvocationCurrent,
+            assertCurrent: input.requester.assertCurrent,
             requester: input.requester,
           }),
       );
@@ -549,12 +539,10 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
     ...createRepositoryGitHubPublicationRecovery({
       placements,
       disk: params.environments && { placements, environments: params.environments },
-      recovery: params.recovery,
       getCommittedRuntimeConfig,
       assertCurrent: params.assertCurrent,
       beginSharedRequest,
-      execute: (row, assertCustody, recoveryResult, captureOnly) =>
-        execute(row, { assertCustody, recoveryResult, captureOnly }),
+      execute: (row, assertCustody, captureOnly) => execute(row, { assertCustody, captureOnly }),
     }),
     preparePersonalStatus,
     async personalStatusAsync(

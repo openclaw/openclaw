@@ -1,7 +1,6 @@
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { t } from "../../i18n/index.ts";
 import { normalizeChatModelProviderId } from "../../lib/chat/model-ref.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import type { ModelProviderSettingsLink } from "../model-providers/settings-link.ts";
@@ -46,6 +45,7 @@ export function createChatPaneRunRecoveryActions(
   options: {
     canSend: boolean;
     canRetry?: boolean;
+    cancelRetry?: () => void;
     isCurrent: () => boolean;
     latestFailedRunId: () => string | undefined;
     canContinue?: () => boolean;
@@ -65,6 +65,7 @@ export function createChatPaneRunRecoveryActions(
   | "onRefreshRunFailure"
 > {
   const sessionKey = state.sessionKey;
+  const retryModel = options.readConfirmedModel?.();
   const isCurrentSession = () =>
     options.isCurrent() && state.sessionKey === sessionKey && state.connected;
   const ownsFailure = (runId: string) =>
@@ -73,9 +74,11 @@ export function createChatPaneRunRecoveryActions(
     state.chatStream == null &&
     options.latestFailedRunId() === runId;
   const canAct = (runId: string) => ownsFailure(runId) && !state.chatSending;
-  const sendContinuation = () => {
-    // Continue with existing history rather than replaying a prompt whose tools ran.
-    void state.handleSendChat(t("chat.recovery.continuePrompt"));
+  const continuation =
+    "Continue from where you stopped. Check which actions already completed before retrying anything.";
+  const sendContinuation = (runId: string) => {
+    options.cancelRetry?.();
+    void state.handleSendChat(continuation, { recoveryRunId: runId });
   };
   const canContinueProviderFailure = ({ runId, cause }: RunFailureNotice) => {
     if (
@@ -113,7 +116,7 @@ export function createChatPaneRunRecoveryActions(
             canContinueProviderFailure(notice)
               ? () => {
                   if (canAct(notice.runId) && canContinueProviderFailure(notice)) {
-                    sendContinuation();
+                    sendContinuation(notice.runId);
                   }
                 }
               : undefined
@@ -128,8 +131,13 @@ export function createChatPaneRunRecoveryActions(
     onRetryRun:
       options.canSend && options.canRetry !== false
         ? (runId) => {
-            if (canAct(runId)) {
-              sendContinuation();
+            const model = options.readConfirmedModel?.();
+            if (
+              canAct(runId) &&
+              model?.modelProvider === retryModel?.modelProvider &&
+              model?.model === retryModel?.model
+            ) {
+              sendContinuation(runId);
             }
           }
         : undefined,

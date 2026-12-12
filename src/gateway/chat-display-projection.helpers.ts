@@ -285,7 +285,7 @@ export function asRoleContentMessage(message: Record<string, unknown>): RoleCont
   };
 }
 
-export function isEmptyTextOnlyContent(content: unknown): boolean {
+function isEmptyTextOnlyContent(content: unknown): boolean {
   if (typeof content === "string") {
     return content.trim().length === 0;
   }
@@ -361,10 +361,7 @@ export function isProjectedForwardedMessage(message: Record<string, unknown>): b
   return message.role === "assistant" && hasForwardedMessageProvenance(message);
 }
 
-/** Legacy peer delivery failure notices were persisted without `display: false`. */
-export function isLegacySessionsSendFailureNoticeMessage(
-  message: Record<string, unknown>,
-): boolean {
+function isLegacySessionsSendFailureNoticeMessage(message: Record<string, unknown>): boolean {
   if (message.role !== "user" && message.role !== "assistant") {
     return false;
   }

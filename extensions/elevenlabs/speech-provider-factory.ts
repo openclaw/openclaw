@@ -22,6 +22,7 @@ import {
   asFiniteNumberInRange,
   asOptionalRecord,
   asSafeIntegerInRange,
+  filterStringRecord,
   normalizeOptionalString as trimToUndefined,
   normalizeLowercaseStringOrEmpty,
   parseBooleanValue,
@@ -210,7 +211,7 @@ function normalizeElevenLabsProviderConfig(rawConfig: Record<string, unknown>) {
       path: "tts.providers.elevenlabs.apiKey",
     }),
     baseUrl: normalizeElevenLabsBaseUrl(trimToUndefined(raw?.baseUrl)),
-    voiceId: trimToUndefined(raw?.voiceId) ?? DEFAULT_ELEVENLABS_VOICE_ID,
+    voiceId: trimToUndefined(raw?.voiceId),
     modelId:
       normalizeElevenLabsTtsModelId(trimToUndefined(raw?.modelId)) ?? DEFAULT_ELEVENLABS_MODEL_ID,
     seed: normalizeElevenLabsSeed(raw?.seed),
@@ -258,7 +259,7 @@ function resolveElevenLabsTtsRequest(
     text: req.text,
     apiKey,
     baseUrl: config.baseUrl,
-    voiceId: trimToUndefined(overrides.voiceId) ?? config.voiceId,
+    voiceId: trimToUndefined(overrides.voiceId) ?? config.voiceId ?? DEFAULT_ELEVENLABS_VOICE_ID,
     modelId: normalizeElevenLabsTtsModelId(trimToUndefined(overrides.modelId)) ?? config.modelId,
     outputFormat: options.outputFormat,
     seed: normalizeElevenLabsSeed(overrides.seed) ?? config.seed,
@@ -384,6 +385,7 @@ export function buildElevenLabsSpeechProvider({
           : { baseUrl: normalizeElevenLabsBaseUrl(trimToUndefined(talkProviderConfig.baseUrl)) }),
         ...definedSettings({
           voiceId: trimToUndefined(talkProviderConfig.voiceId),
+          voiceAliases: filterStringRecord(talkProviderConfig.voiceAliases),
           modelId: normalizeElevenLabsTtsModelId(trimToUndefined(talkProviderConfig.modelId)),
           outputFormat: trimToUndefined(talkProviderConfig.outputFormat),
           seed: normalizeElevenLabsSeed(talkProviderConfig.seed),

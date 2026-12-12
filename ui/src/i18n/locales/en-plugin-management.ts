@@ -529,6 +529,10 @@ const enPluginManagement = {
     viewInstallStatusNamed: "View status of {name} installation",
     installing: "Installing…",
     installNamed: "Install {name}",
+    installDictation:
+      "Install switches chat dictation to {provider}, replacing your current choice.",
+    installDictationDownload:
+      "Install downloads the model and runtime, activates them, and switches chat dictation to {provider}, replacing your current choice.",
     connectToChange: "Reconnect to change plugins.",
     adminRequired:
       "This browser doesn’t have admin access. Reconnect with admin access to change plugins.",

@@ -477,6 +477,7 @@ describe("failed run recovery actions", () => {
       click?.();
       expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(
         "Continue from where you stopped. Check which actions already completed before retrying anything.",
+        { recoveryRunId: "run-a" },
       );
     },
   );
@@ -578,6 +579,39 @@ describe("failed run recovery actions", () => {
     expect(openModels).toHaveBeenCalledExactlyOnceWith();
     expect(refresh).toHaveBeenCalledExactlyOnceWith();
     expect(start).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it("rejects a retained retry after its provider changes", () => {
+    const state = {
+      sessionKey: "session-a",
+      connected: true,
+      chatRunId: null,
+      chatSending: false,
+      handleSendChat: vi.fn(async () => {}),
+    };
+    let modelProvider = "original-provider";
+    const options = {
+      canSend: true,
+      isCurrent: () => true,
+      latestFailedRunId: () => "run-a",
+      readConfirmedModel: () => ({ modelProvider, model: "same-model-id" }),
+      cancelRetry: vi.fn(),
+      onStartNewSession: vi.fn(),
+    };
+    const actions = createChatPaneRunRecoveryActions(state, options);
+    modelProvider = "replacement-provider";
+    actions.onRetryRun?.("run-a");
+    expect(options.cancelRetry).not.toHaveBeenCalled();
+    expect(state.handleSendChat).not.toHaveBeenCalled();
+    actions.onStartNewSession?.("run-a", "Recover in a new session");
+    expect(options.onStartNewSession).toHaveBeenCalledExactlyOnceWith("Recover in a new session");
+    modelProvider = "original-provider";
+    actions.onRetryRun?.("run-a");
+    expect(options.cancelRetry).toHaveBeenCalledOnce();
+    expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(
+      "Continue from where you stopped. Check which actions already completed before retrying anything.",
+      { recoveryRunId: "run-a" },
+    );
   });
 
   it("does not expose actions without their capabilities", () => {

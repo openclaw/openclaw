@@ -1,3 +1,6 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
@@ -6,14 +9,16 @@ import { createSqliteWorkerTransferCollector } from "../infra/sqlite-worker-tran
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { createOwnedWorkerTaskPool, WorkerTaskError } from "../infra/worker-task-pool.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
+import { legacyPluginDirectoryNames } from "./plugin-model-catalog-legacy-source.js";
 import type {
   PersistedPluginModelCatalog,
   PluginModelCatalogReadInput,
   PluginModelCatalogReadResult,
+  PluginModelCatalogReadTask,
 } from "./plugin-model-catalog-read.types.js";
 
 type CatalogReadPool = ReturnType<
-  typeof createOwnedWorkerTaskPool<PluginModelCatalogReadInput, PluginModelCatalogReadResult>
+  typeof createOwnedWorkerTaskPool<PluginModelCatalogReadTask, PluginModelCatalogReadResult>
 >;
 
 class PluginModelCatalogInputError extends WorkerTaskError {
@@ -47,7 +52,7 @@ function catalogReadPool(): CatalogReadPool {
   const key = source.moduleUrl.href;
   let pool = pools.get(key);
   if (!pool) {
-    pool = createOwnedWorkerTaskPool<PluginModelCatalogReadInput, PluginModelCatalogReadResult>(
+    pool = createOwnedWorkerTaskPool<PluginModelCatalogReadTask, PluginModelCatalogReadResult>(
       {
         workerUrl: source.moduleUrl,
         workerOptions: { workerData: { pluginCatalogRead: true } },
@@ -100,7 +105,24 @@ export async function readPluginModelCatalogsInWorker(
       throw error;
     });
   if (result) {
-    throw new Error(result.error);
+    throw new Error("error" in result ? result.error : "Unexpected legacy catalog read result");
   }
   return catalogs;
+}
+
+export async function readLegacyPluginModelCatalogWarning(
+  agentDir: string,
+): Promise<string | undefined> {
+  const entries = await readdir(join(agentDir, "plugins"), { withFileTypes: true }).catch(
+    ignoreMissingPath,
+  );
+  const directories = legacyPluginDirectoryNames(entries ?? []);
+  if (directories.length === 0) {
+    return undefined;
+  }
+  const result = await catalogReadPool().run({ legacyAgentDir: agentDir, directories }, {});
+  if (!result || "error" in result) {
+    throw new Error(result?.error ?? "Legacy catalog inspection returned no result");
+  }
+  return result.legacyWarning;
 }

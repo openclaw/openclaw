@@ -178,7 +178,7 @@ it.each([
         v: 2,
         runId: "fixture-trial",
         phase: fixture.phase,
-        target: "/candidate/openclaw",
+        target: path.join(state, "checkout", "openclaw"),
         previous: selected,
         version: "9999.0.1",
         buildId: "candidate-build",
@@ -187,6 +187,7 @@ it.each([
       }
     : null;
   if (trial) {
+    await fs.mkdir(path.join(trial.target, ".git"), { recursive: true });
     await fs.writeFile(path.join(prefix, "releases", ".trial"), JSON.stringify(trial));
   }
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(cli);
@@ -230,7 +231,8 @@ it.each([
     expect(result.releaseStatus.notice).toContain("openclaw --profile work update");
   }
   if (fixture.phase) {
-    expectOutput("Release trial", "9999.0.1", fixture.phase);
+    expectOutput("Release trial", "9999.0.1 · Git build of", fixture.phase);
+    expect(result.releaseStatus.trialCheckout).toBe(await fs.realpath(trial!.target));
     expect(JSON.parse(await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8"))).toEqual(
       trial,
     );

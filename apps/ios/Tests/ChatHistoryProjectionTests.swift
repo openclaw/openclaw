@@ -250,6 +250,28 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(answer.workRunID, "route")
     }
 
+    func testNestedToolsGroupWithTheReplyAfterAProjectMove() async throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let wire = try CommandStretchFixture.openAI.history(finished: true)
+        let history = await OpenClawChatViewModel.decodeMessages(wire)
+        let request = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Move and check")], timestamp: 1,
+            idempotencyKey: "move:user")
+        let move = OpenClawChatMessage(
+            role: "custom", content: [], timestamp: 2, details: .init(["projectName": "Juniper"]),
+            customType: "openclaw.project-move")
+        model.replaceMessages([request, move] + history.dropFirst())
+
+        let transcript = self.checked(self.inputs(model))
+        guard case let .completedWork(work)? = transcript.rows.dropFirst(2).first else {
+            return XCTFail("Expected one disclosure after the project move")
+        }
+        let answer = try XCTUnwrap(history.last)
+        XCTAssertEqual(transcript.rows.map(\.id), [request.id, move.id, work.id, answer.id])
+        XCTAssertEqual(transcript.toolItems(in: work.messages, live: []).count, 8)
+    }
+
     func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "nested-tool-stretches", withExtension: "json"))
         let wire = try JSONDecoder().decode([AnyCodable].self, from: Data(contentsOf: url))

@@ -56,7 +56,7 @@ describe("buildAgentSystemPrompt", () => {
   ])("keeps verified permission recovery guidance in the shared prompt %#", (params) => {
     const prompt = renderPrompt(params);
     expect(prompt).toContain(
-      "Permission blocks: state what was blocked and why; give the smallest verified remediation (exact UI path/config key and who can apply it), preferring scoped access over disabling safeguards. Never invent settings or bypass restrictions.",
+      "Permission blocks: say what was blocked and why, give the smallest verified fix (exact UI path or config key, and who can apply it), and continue with work that is not blocked. Do not invent settings or bypass the restriction.",
     );
     expect(prompt.match(/Permission blocks:/g)).toHaveLength(1);
   });
@@ -160,7 +160,7 @@ describe("buildAgentSystemPrompt", () => {
       "points can't-do claims at session capabilities and the docs index",
       { toolNames: ["read", "session_status", "web_fetch"] },
       [
-        "session limits, not OpenClaw's",
+        "this session's limit, not OpenClaw's",
         "`session_status` with `capabilities=true`",
         "https://docs.openclaw.ai/llms.txt",
       ],
@@ -172,22 +172,22 @@ describe("buildAgentSystemPrompt", () => {
         toolNames: ["read", "session_status"],
         sandboxInfo: { enabled: true },
       },
-      ["check `session_status` with `capabilities=true`, then the local docs first."],
+      ["check `session_status` with `capabilities=true`, then the local docs."],
       ["llms.txt"],
     ],
     [
       "acknowledges unavailable capability and docs routes in a sandbox without web tools",
       { toolNames: ["read"], sandboxInfo: { enabled: true } },
       [
-        "session limits, not OpenClaw's",
+        "this session's limit, not OpenClaw's",
         "what could not be checked",
         "Docs: https://docs.openclaw.ai",
-        "docs could not be checked and mark recall unverified",
+        "say the docs could not be checked and mark recall as unverified",
       ],
       [
         "capabilities=true",
         "llms.txt",
-        "docs mirror first when web exists",
+        "read the docs mirror first when a web tool exists",
         "inspect GitHub source",
       ],
     ],
@@ -198,7 +198,7 @@ describe("buildAgentSystemPrompt", () => {
         capabilityToolNames: ["web_fetch"],
         sandboxInfo: { enabled: true },
       },
-      ["Docs: https://docs.openclaw.ai", "docs mirror first when web exists"],
+      ["Docs: https://docs.openclaw.ai", "read the docs mirror first when a web tool exists"],
       ["mark recalled behavior as unverified"],
     ],
     [
@@ -233,7 +233,7 @@ describe("buildAgentSystemPrompt", () => {
         "## Provider Dynamic\n\nDynamic guidance.",
         "## Tool Call Style\nProvider-specific tool call guidance.",
       ],
-      ["Approval-pending:"],
+      ["## Exec Approvals"],
     ],
     [
       "sanitizes runtime cwd before rendering directory roles",
@@ -345,7 +345,7 @@ describe("buildAgentSystemPrompt", () => {
         toolNames: ["tool_search"],
         capabilityToolNames: ["exec", "process", "gateway"],
       },
-      ["Approval-pending:", "process(poll", "Config read: `gateway`"],
+      ["## Exec Approvals", "process(poll", "Read config with `gateway`"],
       ["docs first via `read`"],
     ],
     [
@@ -373,16 +373,16 @@ describe("buildAgentSystemPrompt", () => {
           enabled: true,
         },
       },
-      ["Sandbox blocks ACP spawn"],
+      ["The sandbox blocks ACP spawn"],
       ["ACP needs agentId", 'sessions_spawn(runtime:"acp", thread:true)'],
     ],
     [
       "keeps update and delegated controls distinct when both tools are present",
       { toolNames: ["openclaw", "gateway"] },
       [
-        "For this Gateway's config writes, channels, plugins, agents, or models/providers: use `openclaw`",
-        "`gateway` update.run only for built-in-updater installs",
-        "`update.cleanup` (`dryRun` previews; deletes rollback copies, so require an explicit request)",
+        "This Gateway's config writes, channels, plugins, agents, and models/providers go through `openclaw`.",
+        "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`",
+        "which deletes rollback copies (`dryRun` previews)",
       ],
       ["models/providers, updates: ask `openclaw`"],
     ],
@@ -407,11 +407,11 @@ describe("buildAgentSystemPrompt", () => {
       },
       [
         "Working directory: /workspace",
-        "User can toggle with /elevated on|off|ask.",
+        "you or the user can send /elevated on|off|ask.",
         "(runtime constraints)",
         "Current elevated level: full (",
       ],
-      ["## Directory Roles", "User can toggle with /elevated on|off|ask|full."],
+      ["## Directory Roles", "you or the user can send /elevated on|off|ask|full."],
     ],
   ])("%s", expectPromptCase);
   it("preserves Workshop guidance for deferred Code Mode tools", async () => {
@@ -424,9 +424,17 @@ describe("buildAgentSystemPrompt", () => {
   });
   it("conditions routine promotion on the available automation actions", () => {
     expect(renderPrompt({ toolNames: ["automations"] })).toContain(
-      "exposes list/add/run/remove, on the same job's 3rd request:",
+      "exposes list/add/run/remove: on the 3rd request for the same job,",
     );
     expect(renderPrompt({ toolNames: ["read"] })).not.toContain("3rd request");
+  });
+
+  it("repeats the exec wait rule only when the exec description is deferred", () => {
+    const waitRule = "Waiting on a command: end the turn if its exit wakes you";
+    expect(renderPrompt({ toolNames: ["exec", "process"] })).not.toContain(waitRule);
+    expect(
+      renderPrompt({ toolNames: ["tool_search"], capabilityToolNames: ["exec", "process"] }),
+    ).toContain(`${waitRule}, else use exec awaitResults=true or process(poll, timeout=<ms>).`);
   });
 
   it("routes browser sidebar requests through the exposed screen tool", () => {
@@ -436,7 +444,7 @@ describe("buildAgentSystemPrompt", () => {
     const withScreen = renderPrompt({ toolNames: ["screen"] });
 
     expect(withoutScreen).not.toContain('action="browser_show"');
-    expect(withScreen).toContain("web/app turn may drive UI");
+    expect(withScreen).toContain("only on web or app turns, never on messaging turns");
     const presentation = withScreen.split("## UI Presentation\n")[1]?.split("\n## ")[0] ?? "";
     expect(presentation).toContain("Control UI panels: `screen`");
     expect(withScreen.indexOf("## UI Presentation")).toBeGreaterThan(
@@ -461,7 +469,9 @@ describe("buildAgentSystemPrompt", () => {
       expect(presentation(prompt).includes("Use `show_widget`")).toBe(
         callable.includes("show_widget"),
       );
-      expect(prompt.includes("web/app turn may drive UI")).toBe(callable.includes("screen"));
+      expect(prompt.includes("drive the Control UI only on web or app turns")).toBe(
+        callable.includes("screen"),
+      );
     }
     expect(prompts[0]).toContain("- screen: Drive operator web UI");
   });
@@ -681,7 +691,7 @@ describe("buildAgentSystemPrompt", () => {
     expect(prompt).toContain("Group/channel:");
     expect(prompt).toContain("current source is default target");
     expect(prompt).not.toContain("## Silent Replies");
-    expect(prompt).not.toContain("Only that whole reply is silent.");
+    expect(prompt).not.toContain("is silent: text after a leading");
     expect(prompt).not.toContain("`send`: `target` + `message`.");
   });
 
@@ -723,7 +733,7 @@ describe("buildAgentSystemPrompt", () => {
       "## Conversation Context",
       "## Reactions",
       "## Voice (TTS)",
-      "native card/buttons first",
+      "rely on the native card or buttons",
       "## Authorized Senders",
     ]) {
       expect(prompt.lastIndexOf(section), section).toBeGreaterThan(boundary);
@@ -735,8 +745,8 @@ describe("buildAgentSystemPrompt", () => {
     });
     expect(otherOwnerPrompt).toContain("Allowlisted senders: +456");
     expect(otherOwnerPrompt).not.toContain("Allowlisted senders: +123");
-    expect(manualApprovalPrompt).toContain("send exact `/approve`");
-    expect(manualApprovalPrompt).not.toContain("native card/buttons first");
+    expect(manualApprovalPrompt).toContain("send the exact `/approve`");
+    expect(manualApprovalPrompt).not.toContain("rely on the native card or buttons");
     for (const variant of [otherOwnerPrompt, manualApprovalPrompt]) {
       expect(variant.slice(0, variant.indexOf(SYSTEM_PROMPT_CACHE_BOUNDARY))).toBe(
         prompt.slice(0, boundary),
@@ -791,7 +801,7 @@ describe("watched sessions prompt surfaces", () => {
         "- agent:main:telegram:group:alpha — Family group",
         "- agent:main:telegram:group:beta",
         '(+1 more: sessions_list kinds=["group"].)',
-        "before claiming no access",
+        "Before saying you cannot access another chat",
       ],
     ],
     [
@@ -872,7 +882,7 @@ describe("system prompt memory and runtime cache boundary", () => {
       params: { toolNames: ["read"] },
       update: { toolNames: ["read", "process", "sessions_spawn"] },
       first: "- read: Read files",
-      next: "Before input: process log;",
+      next: "Before sending input to a background command,",
     },
   ])(
     "keeps changing $name after the cached project context",
@@ -921,13 +931,13 @@ describe("system prompt memory and runtime cache boundary", () => {
       [["## Execution Bias"], ["Discord ACP default:"]],
       [
         [
-          "never claim binding or route through local subagent/PTY",
+          "claim no binding. Never use a local subagent or PTY for it.",
           "Discord ACP default:",
           'ACP thread: only `sessions_spawn(runtime:"acp", thread:true)`',
         ],
       ],
       [
-        ["never claim binding or route through local subagent/PTY"],
+        ["claim no binding. Never use a local subagent or PTY for it."],
         ["Discord ACP default:", "ACP thread:"],
       ],
     ],
@@ -969,15 +979,15 @@ describe("system prompt memory and runtime cache boundary", () => {
       [["## Execution Bias"], ["Current elevated level:"]],
       [
         [
-          "Subagents stay sandboxed without elevated/host access;",
-          "User can toggle with /elevated on|off|ask|full.",
+          "Subagents stay sandboxed, without elevated or host access.",
+          "you or the user can send /elevated on|off|ask|full.",
           "Current elevated level: ask",
         ],
       ],
       [
         [
-          "Subagents stay sandboxed without elevated/host access;",
-          "User can toggle with /elevated on|off|ask|full.",
+          "Subagents stay sandboxed, without elevated or host access.",
+          "you or the user can send /elevated on|off|ask|full.",
           "Current elevated level: full",
         ],
       ],

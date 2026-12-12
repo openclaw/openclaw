@@ -1,5 +1,4 @@
-import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import {
   describeRunFailureRecovery,
   HARNESS_UPDATE_PRESENTATION,
@@ -11,7 +10,7 @@ import {
 } from "../../../../../src/shared/run-failure-notice.js";
 import { formatWebUiIconErrorText } from "../../../components/error-presentation.ts";
 import { getLocale, t } from "../../../lib/reactive/i18n.ts";
-import { createInterval } from "../../../lib/reactive/timers.ts";
+import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { ChatRunFailureNotice, type ChatRunFailureAction } from "./chat-run-failure-notice.tsx";
 
@@ -31,20 +30,26 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       : undefined;
   };
   const presentationRecovery = () => (retired() ? props.recovery : activeRecovery());
-  const [resetTick, advanceResetTick] = createSignal(0);
-  // Reevaluate the current action at the deadline without sending a continuation.
-  createInterval(
-    () => advanceResetTick((tick) => tick + 1),
-    () => {
-      resetTick();
-      const resetAt = failure().cause?.rateLimitResetAt;
-      if (resetAt === undefined || !activeRecovery()?.providerFailureContinue) {
-        return undefined;
-      }
-      const remaining = resetAt - Date.now();
-      return remaining > 0 ? Math.min(MAX_TIMER_TIMEOUT_MS, Math.ceil(remaining)) : undefined;
-    },
+  const resetAt = () => failure().cause?.rateLimitResetAt;
+  const resetPending = createMemo(() => {
+    const deadline = resetAt();
+    return (
+      deadline !== undefined &&
+      Boolean(activeRecovery()) &&
+      deadline > Date.now() &&
+      deadline > readVisibleTime(1_000)
+    );
+  });
+  const retryTime = createMemo(() =>
+    new Date(resetAt() ?? 0).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
   );
+  const waiting = () => {
+    const timer = activeRecovery()?.retryTimer;
+    const deadline = resetAt();
+    return timer?.runId === failure().runId && deadline !== undefined
+      ? { resetAt: deadline, time: retryTime(), cancel: timer.cancel }
+      : undefined;
+  };
   const modelsLink = createMemo(() => {
     const { runId, cause } = failure();
     const resolveLink = presentationRecovery()?.runFailureModelsLink;
@@ -56,7 +61,6 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     return undefined;
   });
   const resolvedPresentation = createMemo(() => {
-    resetTick();
     const { cause, presentation, summaryAsTitle } = failure();
     if (cause?.code === HARNESS_UPDATE_REQUIRED_CODE) {
       return (
@@ -116,7 +120,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       : undefined;
   };
   const actions = createMemo(() => {
-    resetTick();
+    const futureReset = resetPending();
     const recovery = presentationRecovery();
     if (!recovery) {
       return [];
@@ -169,6 +173,19 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     if (link) {
       admitted.push({ id: "open_models", href: link.href, run: () => modelsLink()?.open() });
     }
+    const deadline = notice.cause?.rateLimitResetAt;
+    if (deadline !== undefined && recovery.onRetryRun && (futureReset || !handler.continue)) {
+      const run = () => activeRecovery()?.onRetryRun?.(initialRunId);
+      const timer = recovery.retryTimer;
+      if (futureReset && timer) {
+        admitted.push({
+          id: "schedule_retry",
+          label: t("chat.recovery.tryAt", { time: retryTime() }),
+          run: () => timer.schedule(initialRunId, deadline, run),
+        });
+      }
+      admitted.push({ id: "retry", run });
+    }
     return admitted;
   });
   const title = () => {
@@ -205,6 +222,7 @@ export function ChatFailedReply(props: ChatNoticeProps) {
           title={title()}
           description={description()}
           actions={actions()}
+          waiting={waiting()}
           onFocusComposer={props.recovery?.onFocusComposer}
         />
       </div>

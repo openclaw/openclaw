@@ -9,7 +9,7 @@ import type {
 } from "../plugins/types.js";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 
-export { AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
+export { ACPX_STALE_HANDLE, AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
 export type { AcpRuntimeErrorCode } from "../acp/runtime/errors.js";
 export {
   getAcpRuntimeBackend,

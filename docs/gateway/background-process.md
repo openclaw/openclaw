@@ -222,9 +222,9 @@ existing restart and suspension behavior.
 so while the proxy is enabled every service runs as an ordinary background process and
 keeps its proxy access; no grant or binding is persisted. A
 [managed GitHub identity](/gateway/config-tools/github-identity) remains available to
-durable commands: its direct credential and Git author environment are bound at launch.
-Running commands retain that token without refresh, so a very long process can outlive a
-short-lived credential.
+durable commands. OpenClaw sets the credential and Git author environment at launch.
+On Linux and macOS, `gh` and `git` invoked through `PATH` automatically pick up credential
+refreshes while the command runs. The command's own `$GH_TOKEN` keeps its launch value.
 
 Stdout and stderr append to a per-process log under
 `$OPENCLAW_STATE_DIR/processes/`. A small ownership row in the
@@ -319,8 +319,10 @@ unverified PID. Retry `process kill` when process inspection is available again.
 After a host exec command exits normally, OpenClaw releases its process owner
 before it reports completion. The owner exits without signalling the processes
 that the command left running (shell backgrounding with `&`, `nohup`, `setsid`,
-or a daemon), and the tool result lists them. Timeout, cancellation, request Stop,
-`process kill` and a failed launch still stop the whole process tree. Scopes that
+or a daemon), and the tool result lists them. Stopping the active request also
+stops tracked children of its ordinary commands, even after the launcher exits.
+Normal turn completion leaves them running. Timeout, cancellation, `process kill`
+and a failed launch still stop the whole process tree. Scopes that
 require full cleanup (the local TUI shell and managed workers) also still stop
 everything when the command exits. To continue ordinary work across turns, let the
 long-running command yield a handle with `yieldMs` and use `process` to collect its

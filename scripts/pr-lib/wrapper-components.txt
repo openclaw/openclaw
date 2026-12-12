@@ -1117,6 +1117,7 @@ src/infra/device-identity-store-options.ts
 src/infra/device-identity-store.ts
 src/infra/device-identity.ts
 src/infra/dotenv-global-core.ts
+src/infra/dotenv-global-paths.ts
 src/infra/dotenv-global.ts
 src/infra/dotenv.ts
 src/infra/ed25519-signature.ts
@@ -2715,6 +2716,7 @@ packages/ai/src/api-registry.ts
 packages/ai/src/env-api-keys.ts
 packages/ai/src/host.ts
 packages/ai/src/internal/default-runtime.ts
+packages/ai/src/internal/openai-responses-payload-policy.ts
 packages/ai/src/internal/retry-after.ts
 packages/ai/src/internal/runtime.ts
 packages/ai/src/internal/shared.ts
@@ -2741,6 +2743,8 @@ packages/ai/src/transports/model-transport-debug.ts
 packages/ai/src/transports/model-transport-url.ts
 packages/ai/src/transports/openai-reasoning-compat.ts
 packages/ai/src/transports/openai-responses-contracts.ts
+packages/ai/src/transports/openai-responses-endpoint.ts
+packages/ai/src/transports/openai-responses-payload-policy.ts
 packages/ai/src/transports/openai-responses-service-tier.ts
 packages/ai/src/transports/openai-responses-stream-errors.ts
 packages/ai/src/transports/transport-stream-shared.ts
