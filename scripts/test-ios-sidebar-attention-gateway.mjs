@@ -497,7 +497,9 @@ wss.on("connection", (ws) => {
         break;
       case "chat.history": {
         const sessionKey = params.sessionKey ?? mainKey;
-        const history = Object.hasOwn(histories, sessionKey) ? histories[sessionKey] : histories[mainKey];
+        const history = Object.hasOwn(histories, sessionKey)
+          ? histories[sessionKey]
+          : histories[mainKey];
         reply({
           sessionKey,
           sessionId: history.sessionId,
