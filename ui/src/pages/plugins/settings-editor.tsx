@@ -121,7 +121,7 @@ function PluginSettingsRow(props: FieldProps) {
                 props.field.value === undefined ||
                 (props.field.isRequired && props.field.schema.default === undefined),
             },
-            ...(props.onAskSetting ? [{ id: "ask", label: t("pluginsPage.editor.ask") }] : []),
+            ...(props.onAskSetting ? [{ id: "ask", label: t("pluginsPage.askYourAgent") }] : []),
           ]}
           onSelect={(item) => {
             if (item.id === "reset" && !props.field.disabled) {

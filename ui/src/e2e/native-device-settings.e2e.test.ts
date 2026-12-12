@@ -386,15 +386,15 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}settings`);
         const list = page.locator(".settings-embed-list");
-        const custodian = list.locator('a[href="/custodian"]');
-        await custodian.waitFor();
+        await list.getByRole("link", { name: "This iPhone", exact: true }).waitFor();
+        expect(await list.locator('a[href="/custodian"]').count()).toBe(0);
         // Retain the targets picked before a group and a row within another group disappear.
         const device = await list
           .getByRole("link", { name: "This iPhone", exact: true })
           .elementHandle();
         const talk = await list.locator('a[href="/settings/talk"]').elementHandle();
         await gateway.setMethodDelay("connect", null);
-        await custodian.waitFor({ state: "detached" });
+        await gateway.waitForRequest("connect");
 
         const attachedRoute = (link: Element) =>
           link.isConnected ? link.getAttribute("href") : null;

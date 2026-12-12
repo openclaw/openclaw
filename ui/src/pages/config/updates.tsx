@@ -783,8 +783,8 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       }
       onClick={() => props.onDiagnoseFailure(props.update.diagnosableUpdateFailureId!)}
     >
-      <Icon name="wandSparkles" />
-      {t("updates.history.now.askOpenClaw")}
+      <Icon name="fileText" />
+      {t("updates.history.now.viewLogs")}
     </button>
   );
 

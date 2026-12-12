@@ -4,7 +4,6 @@ import type { ApplicationContext } from "../app/context-types.ts";
 import type { ExecApprovalDecision } from "../app/exec-approval.ts";
 import type { MentionsCapability } from "../app/mentions.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
-import { isCustodianPanelAvailable } from "../app/panel-availability.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
@@ -26,7 +25,6 @@ import { createApprovalDecisionPresentation } from "./approval-decision-presenta
 import { registerModalSurface } from "./overlay-registry.ts";
 import "../styles/sidebar-menus.css";
 import "../styles/sidebar-issues.css";
-import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import type { SidebarAttentionDismissal } from "./sidebar-attention-dismissals.ts";
 import {
   sidebarInboxEntryMatchesTab,
@@ -110,27 +108,6 @@ export async function openSidebarAttentionItem(
       if (item.action.kind === "openClawIdRecovery") {
         context.sidebarAttention.refreshOpenClawId();
       }
-    }
-    return;
-  }
-  try {
-    const { custodianAlertStore } = await retryControlUiImport(
-      () => import("../pages/custodian/custodian-alert-store.ts"),
-    );
-    if (!isCurrent()) {
-      return;
-    }
-    custodianAlertStore.present(item.action.alert);
-    if (isCustodianPanelAvailable(context.gateway)) {
-      window.dispatchEvent(
-        new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: true } }),
-      );
-    } else {
-      (onNavigate ?? context.navigate)("custodian");
-    }
-  } catch (error) {
-    if (isCurrent()) {
-      showToast({ message: formatUiError(error), severity: "error" });
     }
   }
 }

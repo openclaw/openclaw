@@ -123,7 +123,6 @@ describe("cold command palette input custody", () => {
     async (action) => {
       const palette = () =>
         Object.assign(document.createElement("openclaw-command-palette"), {
-          custodianAvailable: false,
           desktopAvailable: false,
           isOpen: false,
           openPalette: vi.fn<CommandPaletteElement["openPalette"]>(),

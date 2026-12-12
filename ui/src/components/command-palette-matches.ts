@@ -61,7 +61,6 @@ export function createPaletteResults() {
         catalog(s),
         Boolean(s.onSlashCommand),
         s.desktopAvailable,
-        s.custodianAvailable,
         s.primaryModelSearch,
         s.mode,
       ] as const,
@@ -71,7 +70,6 @@ export function createPaletteResults() {
       catalogItems,
       includeSlashCommands,
       desktopAvailable,
-      custodianAvailable,
       primaryModelSearch,
       mode,
     ]) =>
@@ -83,7 +81,6 @@ export function createPaletteResults() {
             catalogItems,
             includeSlashCommands,
             desktopAvailable,
-            custodianAvailable,
             primaryModelSearch,
           }),
   );

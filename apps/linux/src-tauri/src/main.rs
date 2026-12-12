@@ -152,7 +152,7 @@ fn open_external_browser(app: &AppHandle, url: &Url) {
 
 fn is_active_onboarding_url(url: &Url) -> bool {
     let path = url.path().trim_end_matches('/');
-    let query_key = if path.ends_with("/settings/model-setup") {
+    let query_key = if path.ends_with("/settings/model-setup") || path.ends_with("/settings/model-providers") {
         "firstRun"
     } else if path.ends_with("/custodian") {
         "onboarding"
@@ -637,7 +637,7 @@ impl NavigationState {
             // Setup owns inference before chat; preserve Gateway base paths and fragment auth.
             // Saved first-run links may use either marker; new links use explicit.
             let (path, key, value) = if self.automatic_setup {
-                (["custodian"].as_slice(), "onboarding", "1")
+                (["settings", "model-providers"].as_slice(), "firstRun", "1")
             } else {
                 (
                     ["settings", "model-setup"].as_slice(),
@@ -2905,15 +2905,15 @@ mod navigation_tests {
     }
 
     #[test]
-    fn automatic_first_run_opens_custodian_once_preserving_dashboard_auth() {
+    fn automatic_first_run_opens_models_once_preserving_dashboard_auth() {
         let mut navigation = NavigationState::default();
         navigation.mark_onboarding_pending();
         navigation.automatic_setup = true;
         let first = navigation
             .prepare_dashboard_url("http://127.0.0.1:18789/control/?foo=bar#token=fixture")
             .unwrap();
-        assert_eq!(first.path(), "/control/custodian");
-        assert_eq!(first.query(), Some("foo=bar&onboarding=1"));
+        assert_eq!(first.path(), "/control/settings/model-providers");
+        assert_eq!(first.query(), Some("foo=bar&firstRun=1"));
         assert_eq!(first.fragment(), Some("token=fixture"));
         assert!(is_active_onboarding_url(&first));
         let next = navigation
@@ -2926,7 +2926,7 @@ mod navigation_tests {
     #[test]
     fn fresh_isolated_runtime_enters_shared_automatic_setup_on_first_navigation() {
         for (fresh, isolated_profile, expected_path) in [
-            (Ok(true), true, "/control/custodian"),
+            (Ok(true), true, "/control/settings/model-providers"),
             (Ok(false), true, "/control/"),
             (Err("Saved Gateways unavailable".into()), true, "/control/"),
             (Ok(true), false, "/control/"),
@@ -2940,7 +2940,7 @@ mod navigation_tests {
             assert_eq!(url.fragment(), Some("token=fixture"));
             assert_eq!(
                 url.query(),
-                (expected_path == "/control/custodian").then_some("onboarding=1")
+                (expected_path == "/control/settings/model-providers").then_some("firstRun=1")
             );
             let next = navigation
                 .prepare_dashboard_url("http://127.0.0.1:19876/control/")

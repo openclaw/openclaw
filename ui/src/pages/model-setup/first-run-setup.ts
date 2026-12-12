@@ -9,6 +9,8 @@ import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { formatDateTimeMs } from "../../lib/format.ts";
+import { selectedHomeTarget } from "../../lib/sessions/home-session.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import {
   clearFirstRunActivationReceipt,
   persistFirstRunActivationReceipt,
@@ -554,34 +556,35 @@ export class FirstRunSetup {
 
   continueSetup(modelTarget?: "utility"): void {
     if (!this.pending) {
-      const page = this.host.pageState();
-      const activation = this.host.activationState();
-      if (
-        modelTarget === "utility" ||
-        (activation.phase === "success" && activation.modelTarget === "utility") ||
-        (page.phase === "ready" && page.result.setupModel)
-      ) {
-        this.host
-          .context()
-          .navigate(
-            "custodian",
-            page.phase === "ready" && !page.result.configuredModel
-              ? { search: "?onboarding=1" }
-              : {},
-          );
-      } else {
-        this.host.context().navigate("chat");
-      }
+      this.navigateAfterSetup(modelTarget === "utility");
     } else if (this.pending.outcome === "verified" && this.ownsActivation()) {
       this.completeNavigation();
     }
   }
 
   private completeNavigation(): void {
+    const utility = this.pending?.modelTarget === "utility";
     this.pending = null;
     clearFirstRunActivationReceipt();
     this.host.setRefreshWarning(null);
-    this.host.context().navigate("custodian", { search: "?onboarding=1" });
+    this.navigateAfterSetup(utility);
+  }
+
+  private navigateAfterSetup(utility: boolean): void {
+    const context = this.host.context();
+    if (utility) {
+      context.navigate("model-providers");
+      return;
+    }
+    context.navigate(
+      "chat",
+      sessionNavigationTarget({
+        context,
+        face: "chat",
+        ...selectedHomeTarget(context),
+        row: null,
+      }).options,
+    );
   }
 
   private showUnresolved(): void {
@@ -624,7 +627,7 @@ export class FirstRunSetup {
     }
     const { modelRef, modelTarget } = outcome.value;
     if (!this.pending) {
-      this.host.context().navigate("chat");
+      this.navigateAfterSetup(false);
     } else if (this.pending.modelRef === modelRef && this.pending.modelTarget === modelTarget) {
       this.completeNavigation();
     } else {

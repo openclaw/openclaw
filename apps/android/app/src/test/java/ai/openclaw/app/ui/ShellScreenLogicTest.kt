@@ -166,6 +166,15 @@ class ShellScreenLogicTest {
   }
 
   @Test
+  fun retiredSetupConversationRestoresToSettingsWithoutStartingChat() {
+    val restored = ShellNavigation.Saver.restore(listOf("Settings", "SystemAgent", "Chat", "false", "main"))!!
+    assertEquals(Tab.Settings, restored.activeTab)
+    assertEquals(SettingsRoute.Home, restored.settingsRoute)
+    restored.back()
+    assertEquals(Tab.Chat, restored.activeTab)
+  }
+
+  @Test
   fun shellNavigationSaverRestoresLegacyVoiceDestinationsToChat() {
     val activeVoice = ShellNavigation.Saver.restore(listOf("Voice", "Home", "", "false", "main"))!!
     assertEquals(Tab.Chat, activeVoice.activeTab)
@@ -718,7 +727,6 @@ class ShellScreenLogicTest {
       settingsSections(
         listOf(
           settingsRow(SettingsRoute.Voice),
-          settingsRow(SettingsRoute.SystemAgent),
           settingsRow(SettingsRoute.Gateway),
           settingsRow(SettingsRoute.Appearance),
           settingsRow(SettingsRoute.ProvidersModels),

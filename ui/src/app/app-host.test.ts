@@ -124,7 +124,6 @@ function createDragEvent(type: "dragover" | "drop", types: string[]) {
 
 function mountPalette(shell: TestShell, openPalette: () => void) {
   const element = Object.assign(document.createElement(SHELL_COMPONENT_TAGS.palette), {
-    custodianAvailable: false,
     desktopAvailable: false,
     isOpen: false,
     openPalette,
@@ -499,17 +498,6 @@ describe("OpenClaw shell route session commits", () => {
     expect(shell.activeSessionKey).toBe("agent:main:session-b");
     expect(setSessionKey).toHaveBeenCalledExactlyOnceWith("agent:main:session-b");
     expect(calls).toEqual(["agent:main", "session:agent:main:session-b"]);
-  });
-
-  it("retains the custodian leave transition through an unresolved route state", () => {
-    const shell = testShell();
-
-    shell.shellNavigation.updateRouteState({ routeId: "custodian" });
-    shell.shellNavigation.updateRouteState({});
-    expect(shell.custodianMinimizeRequestId).toBe(0);
-
-    shell.shellNavigation.updateRouteState({ routeId: "appearance" });
-    expect(shell.custodianMinimizeRequestId).toBe(1);
   });
 });
 

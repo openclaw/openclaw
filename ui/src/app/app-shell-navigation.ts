@@ -38,14 +38,12 @@ import {
   isNativeWebChromeHost,
 } from "./native-web-chrome.ts";
 import type { NavDrawerCloseOptions } from "./navigation-surface.ts";
-import { resolveOnboardingMode } from "./onboarding-mode.ts";
 
 export interface ShellNavigationHost {
   readonly context: ApplicationContext | undefined;
   activeSessionKey: string;
   routeState: ShellRouteState;
   lastWorkspaceLocation: ({ routeId: RouteId } & Required<ApplicationNavigationOptions>) | null;
-  custodianMinimizeRequestId: number;
   /** This page showed first-use setup; its automatic panels and promotions stay quiet. */
   firstUse: boolean;
   lastConcreteRouteId: RouteId | undefined;
@@ -268,18 +266,14 @@ export class ShellNavigationOwner {
   updateRouteState(routeState: ShellRouteState): void {
     this.host.routeState = routeState;
     if (routeState.routeId !== undefined) {
-      if (this.host.lastConcreteRouteId === "custodian" && routeState.routeId !== "custodian") {
-        this.host.custodianMinimizeRequestId += 1;
-      }
       this.host.lastConcreteRouteId = routeState.routeId;
     }
     const location = routeState.location;
     if (
       !this.host.firstUse &&
       location &&
-      (routeState.routeId === "custodian"
-        ? resolveOnboardingMode(location.search)
-        : routeState.routeId === "model-providers" && modelProvidersFirstRun(location.search))
+      routeState.routeId === "model-providers" &&
+      modelProvidersFirstRun(location.search)
     ) {
       this.host.firstUse = true;
       this.communityInviteVisitAllowed = enterCommunityInviteVisit(true);

@@ -283,7 +283,6 @@ it.each(["operator.write", "operator.sessions.write"])(
     shell.elements.commandPalette = Object.assign(
       document.createElement("openclaw-command-palette"),
       {
-        custodianAvailable: false,
         desktopAvailable: false,
         isOpen: false,
         openPalette,

@@ -8,44 +8,11 @@ import type {
 import type { ChannelsStatusSnapshot } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { ChannelsState } from "../../lib/channels/index.ts";
-import * as uuid from "../../lib/uuid.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
-import {
-  createApplicationContextProvider,
-  type ApplicationContextProvider,
-} from "../../test-helpers/application-context.ts";
 import { createChannelsState } from "../channels/view.test-support.ts";
-import { CustodianSessionStore } from "./custodian-session-store.ts";
-import "./custodian-page.tsx";
-
-export const pageHooks = {
-  stubUuid: (): void => {
-    vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
-  },
-  setup: (): void => {
-    // Start each page with a fresh session identity.
-    localStorage.clear();
-    pageHooks.stubUuid();
-    window.history.replaceState({}, "", "/");
-  },
-  teardown: (): void => {
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-  },
-  teardownWithStorage: (): void => {
-    localStorage.clear();
-    pageHooks.teardown();
-  },
-};
-
-type TestCustodianPage = HTMLElement & {
-  onboarding: boolean;
-  store: CustodianSessionStore;
-  updateComplete: Promise<boolean>;
-};
 
 type ContextHarness = {
   context: ApplicationContext;
@@ -203,7 +170,9 @@ export function createContext(
         return () => agentListeners.delete(listener);
       },
       refreshList: vi.fn(),
+      ensureList: vi.fn(),
     },
+    sessions: { state: { result: null } },
     agentSelection: { state: { selectedId: "main" }, subscribe: () => () => {} },
     acquireChannels: () => channels,
     overlays,
@@ -263,21 +232,4 @@ export function createContext(
       }
     },
   };
-}
-
-export async function mountPage(
-  context: ApplicationContext,
-  options: { onboarding?: boolean } = {},
-): Promise<{
-  page: TestCustodianPage;
-  provider: ApplicationContextProvider;
-}> {
-  const provider = createApplicationContextProvider(context);
-  const page = document.createElement("openclaw-custodian-page") as TestCustodianPage;
-  page.store = new CustodianSessionStore();
-  page.onboarding = options.onboarding ?? true;
-  provider.append(page);
-  document.body.append(provider);
-  await page.updateComplete;
-  return { page, provider };
 }

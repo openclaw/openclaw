@@ -73,7 +73,7 @@ const pageStyles = {
     "ui/src/styles/chat/message-layout.css",
     "ui/src/styles/chat/startup-layout.css",
     "ui/src/styles/chat/text.css",
-    "ui/src/styles/custodian.css",
+    "ui/src/styles/system-history.css",
     "ui/src/styles/settings-controls.css",
     "ui/src/styles/settings.css",
   ],
@@ -1031,12 +1031,6 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["ui/src/components/settings-save-indicator.ts"],
   ),
   pageWatch(
-    "ui/src/e2e/custodian-event-nudge.e2e.test.ts",
-    ["chat", "custodian"],
-    ["ui/src/components/option-card.ts"],
-    ["ui/src/styles/option-card.css"],
-  ),
-  pageWatch(
     "ui/src/e2e/dashboards-list-demand.e2e.test.ts",
     ["chat", "dashboards", "new-session"],
     ["ui/src/pages/dashboards/dashboards-page.ts"],
@@ -1145,7 +1139,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   pageWatch(
     "ui/src/e2e/inference-setup-gate.e2e.test.ts",
     ["chat", "config", "custodian", "model-providers", "new-session"],
-    ["ui/src/components/assistant-panel-solid.tsx", "ui/src/pages/custodian/custodian-surface.tsx"],
+    ["ui/src/components/assistant-panel-solid.tsx", "ui/src/pages/custodian/route.tsx"],
     ["ui/src/styles/assistant-panel.css"],
   ),
   pageWatch(

@@ -9,7 +9,6 @@ import { MiddleTruncated, splitTail } from "../../components/solid/middle-trunca
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import "../../components/tooltip.ts";
-import { askBrandLabel } from "../../components/theme-brand-label.ts";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { formatDateMs } from "../../lib/format.ts";
 import type {
@@ -666,7 +665,7 @@ export function renderPluginAskAction(onAsk?: () => void, primary = true) {
       class={["btn oc-action", { primary, "oc-action-secondary": !primary }]}
       onClick={onAsk}
     >
-      {askBrandLabel(t)}
+      {t("pluginsPage.askYourAgent")}
     </button>
   ) : undefined;
 }

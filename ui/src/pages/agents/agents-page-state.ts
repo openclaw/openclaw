@@ -46,6 +46,7 @@ export function createAgentsPageState(
   context: ApplicationContext,
   initialRouteData?: AgentsRouteData,
 ) {
+  const [creating, setCreating] = createSignal(false);
   let routeData = initialRouteData;
   let active = true;
   const presentation = createAgentsPageLifetime();
@@ -506,7 +507,7 @@ export function createAgentsPageState(
     const access = {
       settings: settingsAccess(),
       canDeleteAgent: Boolean(selectedAgentId && canDeleteAgent(context, selectedAgentId)),
-      canCreateAgent: canCall("openclaw.chat", "operator.admin"),
+      canCreateAgent: canCall("agents.create", "operator.admin"),
       canPatchConfig: canCall("config.patch", "operator.admin"),
       canUpdateConfig: canCall("config.set", "operator.admin"),
       canUpdateIdentity: canCall("agents.update", "operator.admin"),
@@ -616,9 +617,7 @@ export function createAgentsPageState(
         }
       },
       onCreateAgent: () => {
-        if (canCall("openclaw.chat", "operator.admin")) {
-          context.navigate("custodian", { search: "?intent=new-agent" });
-        }
+        setCreating(true);
       },
       onSelectPanel: (panel: AgentsPanel) =>
         navigateToAgentPanel(context, selectedAgentId, state.agentsPanel, panel),
@@ -716,6 +715,8 @@ export function createAgentsPageState(
     };
   });
   return {
+    creating,
+    closeCreateDialog: () => setCreating(false),
     read() {
       observation.read();
       return viewProps();

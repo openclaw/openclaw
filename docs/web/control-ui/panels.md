@@ -1,9 +1,9 @@
 ---
 doc-schema-version: 1
-summary: "Ask OpenClaw, the Home dock, the operator terminal, and the browser panel"
+summary: "The Home dock, the operator terminal, and the browser panel"
 read_when:
   - Opening a terminal or browser beside a conversation
-  - Using Ask OpenClaw for setup and repair
+  - Opening contextual help in Home
   - Using the Home dock
 title: "Panels and docks"
 sidebarTitle: "Panels and docks"
@@ -26,25 +26,13 @@ disclosure. Task progress remains independently collapsible. If the connection
 drops, progress shows **Disconnected · Activity may be outdated** while keeping
 the saved steps visible. A failed refresh keeps the last update and offers a retry.
 
-## OpenClaw system care
+<a id="openclaw-system-care" />
 
-Open **Settings → Ask OpenClaw** to talk to the system setup and repair agent. To open it alongside your current page, use the **Ask OpenClaw** command-palette action. The full page and dockable panel share one machine-wide conversation whose durable history lives on the Gateway. Closing the UI never cancels a turn; reopening Ask OpenClaw shows the completed conversation. The panel opens only on the right and hides itself while the full page is open. It starts at 400 pixels wide and remembers its own width between 360 and 480 pixels. On phones it opens as a full-width sheet without changing the saved desktop width.
+## Help in Home
 
-If no AI provider is configured, Ask OpenClaw offers **Connect an AI provider**. If a configured runtime fails to start or verify, the conversation stays visible with the actual error and **Retry**. Sending stays disabled until verification succeeds. Retry checks the runtime without resending your earlier message or clearing your draft.
+Plugin and field help opens the selected agent’s Home with an editable, unsent question. Existing draft text and attachments stay in the conversation. Model setup, agent creation, and recovery open their own controls; they do not send a chat message.
 
-Ask OpenClaw has its own identity. Greetings and command planning use the configured owner's model and runtime policy without loading that owner's workspace persona files, such as `SOUL.md` and `IDENTITY.md`.
-
-Onboarding suggestions can focus the recommended answer when nothing else has focus. If you have already focused the composer or another control, arriving suggestions leave your keyboard focus there.
-
-Each chat message carries the Control UI page you are currently viewing as an untrusted ambient hint, so requests like "configure this channel" or "why is this page empty?" resolve against the page you are looking at.
-
-Guided channel setup, workspace skills setup, web-search provider setup, and local Gateway setup run as hosted wizards inside the chat. Wizard questions stay in the conversation, secret steps mask input in the browser, and successful config-backed flows are audited and re-validated. If a chosen web-search provider needs a plugin install and that install fails, setup stops and reports the failure instead of pretending the provider is configured.
-
-For Gateway setup, say `configure gateway` to choose the port, bind address, token or password auth, and Tailscale exposure. Before the first question, the web surface warns that applying the saved settings requires a restart that may disconnect the chat or require a new Control UI sign-in. The wizard changes config only; say `restart gateway` when you are ready to apply it. It manages only a local Gateway, so remote mode changes stay in `openclaw onboard` or `openclaw configure`.
-
-Say `import memory` to copy detected local memory into the existing default agent workspace. This flow does not change config or import credentials or skills, needs no Gateway restart, and distinguishes confirmed imports, nothing to import, provider failures, and failures where some files may already have been copied. Finish onboarding first if the default workspace does not exist. See [Import agent memory](/web/control-ui/settings#import-assistant-memory) for the broader page that can target another agent or replace existing imports, and [`openclaw setup`](/cli/openclaw) for the operation and approval contract.
-
-Outside onboarding, this page can show at most one dismissible event chip per visit. It stays silent for routine Gateway traffic and reacts only to health snapshots that report a disabled configuration reloader, a configured channel disconnect/degradation, a failed channel check, or unavailable channel credentials. A newer event replaces the pending chip only when it is more severe; dismissing or using the chip silences event prompts for that visit. Clicking the chip sends its diagnosis question as a real `openclaw.chat` message, so the transcript records the request and OpenClaw performs the diagnosis. Onboarding never shows these event chips.
+Administrators can read previous setup conversations under **Settings → System history**. Those conversations are not copied into Home.
 
 ## Home dock
 
@@ -69,7 +57,7 @@ The reference stays out of your message text, and the Home dock does not show **
 ## Plugin conversation docks
 
 A plugin page can offer an action to open its conversation beside the page.
-It shares Home’s chat pane, drafts, and attachments. A plugin conversation dock has its own resize range and can move between the right and bottom edges. Opening it replaces Home, Ask OpenClaw,
+It shares Home’s chat pane, drafts, and attachments. A plugin conversation dock has its own resize range and can move between the right and bottom edges. Opening it replaces Home
 or another conversation dock. It stays open across page navigation and hides
 while the same conversation is open as the Chat or Dashboard page. Closing
 leaves no dock open. Read-only access and session errors follow the normal

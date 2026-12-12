@@ -361,7 +361,7 @@ Plugins can bundle multiple MCP servers. The metadata rail shows available relea
 documentation. Security audits link to ClawHub.
 
 Installed, disabled plugins put **Enable** first as the primary action, followed
-by **Ask OpenClaw**. Enabled plugins put primary **Ask OpenClaw** first, followed
+by **Ask your agent**. Enabled plugins put primary **Ask your agent** first, followed
 by **Disable**. Both rows then offer **Uninstall** when removable and an icon
 button for **Settings**. Uninstalled plugins put **Install** first. **Install**
 starts installation immediately and accepts the staged plugin’s declared
@@ -538,12 +538,9 @@ creation. Keeping the app open lets creation finish when the agent is ready.
 
 ## Settings
 
-Inside **Settings**, the dedicated sidebar puts the **Settings** title, agent picker, and any back arrow on one row, followed by a **Search settings** field for quickly finding settings sections. **Ask OpenClaw** sits above the **Preferences** group.
+Inside **Settings**, the dedicated sidebar puts the **Settings** title, agent picker, and any back arrow on one row, followed by a **Search settings** field for quickly finding settings sections. Administrators can read earlier setup conversations in **System history**.
 
-To check an error in a ready **Ask OpenClaw** chat, send `explain error:` followed
-by the error text with private values removed. OpenClaw explains recognized
-errors and suggests one next step without running it or asking the configured
-model. If the panel can't start, use the [terminal command](/cli/openclaw#explain-an-error-without-a-model).
+For offline help with an error, use the [terminal command](/cli/openclaw#explain-an-error-without-a-model).
 
 Form edits save automatically. If the connection changes while edits are pending,
 autosave pauses until you choose **Save** to keep them or **Reload Config** to
@@ -823,13 +820,6 @@ Code imports Markdown from project auto-memory directories and a configured
 credentials through this page. Files are copied below `memory/imports/` in the
 selected workspace, where the active memory plugin can index them. Sources are
 never changed.
-
-For a narrower conversational path, open **Settings → Ask OpenClaw** and say
-`import memory`. The chat wizard copies only new detected memory into the
-existing default agent workspace; it does not choose another destination agent
-or replace conflicts. It reports each source's confirmed copy count and warns
-when a failure may have happened after a partial copy. Use the dedicated Import
-Memory page when you need destination selection, a file preview, or replacement.
 
 If an error says that apply completed but its result could not be returned,
 inspect the migration report and destination files before starting another

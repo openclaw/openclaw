@@ -110,7 +110,7 @@ const enUpdateHistory = {
         restarting: "Gateway is restarting",
         couldntUpdate: "Couldn’t update to {target}",
         didntFinish: "Update didn’t finish",
-        askOpenClaw: "Ask OpenClaw",
+        viewLogs: "View logs",
         reconnecting: "Reconnecting to the Gateway",
         next: "Next: {status}",
       },
