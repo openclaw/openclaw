@@ -1,5 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { ErrorCodes } from "../../packages/gateway-protocol/src/gateway-error-codes.js";
+import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   assertAdmittedRunOperatorAuthority,
@@ -90,6 +92,34 @@ export type OperatorAdmissionContext = Pick<
   | "resolveGatewayContext"
   | "sharedGatewaySessionGenerationState"
 >;
+
+export function admitSessionPrincipalScope(
+  scopes: readonly string[],
+  required: "operator.sessions.read" | "operator.sessions.write",
+  operation?: "activity-summary",
+): void {
+  if (operatorScopeSatisfied(required, scopes)) {
+    return;
+  }
+  if (operation === "activity-summary") {
+    throw new OperatorRefusalError("role-denies");
+  }
+  throw new Error("Session principal has no current run authority.");
+}
+
+/** Only a definite sharing denial settles a recap. Unavailable facts can be retried. */
+export function refuseSessionPrincipalAccess(
+  error: ErrorShape,
+  operation?: "activity-summary",
+): never {
+  if (
+    operation === "activity-summary" &&
+    (error.code === ErrorCodes.FORBIDDEN || error.code === ErrorCodes.INVALID_REQUEST)
+  ) {
+    throw new OperatorRefusalError("invitation-ended");
+  }
+  throw new Error(error.message);
+}
 
 /**
  * Finish start admission against the selected row, using only the frozen requester facts. Work

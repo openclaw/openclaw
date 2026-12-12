@@ -20,6 +20,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { assignSessionOwnerInWorker } from "../config/sessions/session-metadata-write.async.js";
 import { isSessionTranscriptIndexReconcileRunning } from "../config/sessions/session-transcript-reconcile.js";
 import * as transcriptWatermark from "../config/sessions/session-transcript-watermark.js";
+import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
@@ -230,14 +231,15 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     });
   });
 
-  it.each(["profile gone", "role cannot access this agent"] as const)(
+  it.each(["profile gone", "role cannot access this agent", "read-only role"] as const)(
     "holds the owner's refusal (%s) without retries until config changes",
     async (refusal) => {
       const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
-      const member = {
-        agents: (refusal === "profile gone" ? "*" : ["other"]) as "*" | string[],
-        scopes: ["operator.read" as const, "operator.write" as const],
-        sessions: { others: "none" as const },
+      const member: GatewayOperatorRoleDefinition = {
+        agents: refusal === "role cannot access this agent" ? ["other"] : "*",
+        scopes:
+          refusal === "read-only role" ? ["operator.read"] : ["operator.read", "operator.write"],
+        sessions: { others: "none" },
       };
       cfg = {
         agents: { defaults: { model: "test/main", utilityModel: "test/utility" } },

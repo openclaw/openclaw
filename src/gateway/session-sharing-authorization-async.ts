@@ -32,8 +32,12 @@ import type { PreparedUserProfileIdentity } from "../state/user-profiles.types.j
 import { isBrowserOperatorUiClient, isWebchatClient } from "../utils/message-channel.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
-import { decideOperatorAdmission, prepareOperatorAdmission } from "./operator-admission.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
+import {
+  admitSessionPrincipalScope,
+  decideOperatorAdmission,
+  prepareOperatorAdmission,
+  refuseSessionPrincipalAccess,
+} from "./operator-admission.js";
 import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
@@ -225,12 +229,7 @@ export async function prepareSessionPrincipalRunAuthority(
       throw new Error("Participation source does not match its original target.");
     }
     const requiredScope = ceiling ? "operator.sessions.read" : "operator.sessions.write";
-    if (resolveMissingOperatorScope([requiredScope], scopes) !== null) {
-      if (params.operation === "activity-summary") {
-        throw new OperatorRefusalError("role-denies");
-      }
-      throw new Error("Session principal has no current run authority.");
-    }
+    admitSessionPrincipalScope(scopes, requiredScope, params.operation);
     // A policy adapter identifies the resolved person without manufacturing a transport grant.
     const client: GatewayClient = {
       connect: {
@@ -293,14 +292,7 @@ export async function prepareSessionPrincipalRunAuthority(
     });
     sharing = resolved.authorization;
     if (resolved.error) {
-      if (
-        params.operation === "activity-summary" &&
-        (resolved.error.code === ErrorCodes.FORBIDDEN ||
-          resolved.error.code === ErrorCodes.INVALID_REQUEST)
-      ) {
-        throw new OperatorRefusalError("invitation-ended");
-      }
-      throw new Error(resolved.error.message);
+      refuseSessionPrincipalAccess(resolved.error, params.operation);
     }
     if (
       !sharing ||
