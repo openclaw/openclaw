@@ -9,7 +9,7 @@ import type * as SessionEntryReadRuntime from "../../config/sessions/session-ent
 import * as deliveryQueueSqlite from "../../infra/delivery-queue-sqlite.js";
 import type { InternalDeliverOutboundPayloadsParams } from "../../infra/outbound/deliver-contracts.js";
 import { summarizeOutboundPayloadForTransport } from "../../infra/outbound/payloads.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { receiptFenceForTest } from "../store/run-receipt-store.test-support.js";
 
 const directCronCompletionRetention = {
   idPrefix: "cron-direct-delivery:v1:",
@@ -173,24 +173,16 @@ const childFallback = vi.mocked(readDescendantSubagentFallbackReply);
 
 function withRunReceipt(params: DispatchCronDeliveryParams): DispatchCronDeliveryParams {
   params.job.state ??= {};
-  params.deliveryAttemptFence = {
-    assertCurrent() {},
-    async beforeAttempt() {},
-    standingGrantAuthority: {
-      context: captureOpenClawStateWorkerContext(),
-      handle: {
-        receiptId: "test-cron-run-receipt",
-        storeKey: "test-cron-store",
-        jobId: params.job.id,
-        agentId: params.agentId,
-        startedAtMs: params.runStartedAt,
-        configRevision: "test-revision",
-        ownerPid: process.pid,
-        ownerStartTime: null,
-      },
-      assertCurrent() {},
-    },
-  };
+  params.deliveryAttemptFence = receiptFenceForTest({
+    receiptId: "test-cron-run-receipt",
+    storeKey: "test-cron-store",
+    jobId: params.job.id,
+    agentId: params.agentId,
+    startedAtMs: params.runStartedAt,
+    configRevision: "test-revision",
+    ownerPid: process.pid,
+    ownerStartTime: null,
+  });
   return params;
 }
 

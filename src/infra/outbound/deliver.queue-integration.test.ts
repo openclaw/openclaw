@@ -17,10 +17,12 @@ import { buildDirectCronDeliveryIdempotencyKey } from "../../cron/isolated-agent
 import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { saveCronStore } from "../../cron/store.js";
-import { claimCronRunReceiptForTest } from "../../cron/store/run-receipt-store.test-support.js";
+import {
+  claimCronRunReceiptForTest,
+  receiptFenceForTest,
+} from "../../cron/store/run-receipt-store.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import {
@@ -671,15 +673,16 @@ describe("durable outbound queue delivery", () => {
         setActivePluginRegistry(
           createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
         );
+        const target = {
+          channel: "telegram" as const,
+          to: "https://t.me/OPSUpdates",
+          threadId: 71,
+        };
         const storedJob = makeJob({ kind: "agentTurn", message: "Resolve recipient once" });
         const startedAt = Date.now();
         storedJob.agentId = "main";
         storedJob.enabled = false;
-        storedJob.delivery = {
-          mode: "announce",
-          channel: "telegram",
-          to: "https://t.me/OPSUpdates",
-        };
+        storedJob.delivery = { mode: "announce", channel: target.channel, to: target.to };
         storedJob.state = {
           lastRunAtMs: startedAt,
           lastRunStatus: "ok",
@@ -711,21 +714,13 @@ describe("durable outbound queue delivery", () => {
           deps: {},
           agentId: "main",
           jobId: storedJob.id,
-          target: { channel: "telegram", to: "https://t.me/OPSUpdates", threadId: 71 },
+          target,
           payload: { text: "Operations: backup completed." },
           abortSignal: new AbortController().signal,
           completion: {
             job: storedJob,
             runStartedAt: startedAt,
-            deliveryAttemptFence: {
-              assertCurrent() {},
-              async beforeAttempt() {},
-              standingGrantAuthority: {
-                context: captureOpenClawStateWorkerContext(),
-                handle,
-                assertCurrent() {},
-              },
-            },
+            deliveryAttemptFence: receiptFenceForTest(handle),
           },
           onDeliveryReceipt: receipts,
           onDeliveryState: (state) => states.push(state),
@@ -745,7 +740,7 @@ describe("durable outbound queue delivery", () => {
           buildDirectCronDeliveryIdempotencyKey({
             jobId: storedJob.id,
             runStartedAt: startedAt,
-            delivery: { channel: "telegram", to: "https://t.me/OPSUpdates", threadId: 71 },
+            delivery: target,
           }),
           false,
           captureDeliveryQueueStateContext(),

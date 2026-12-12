@@ -45,6 +45,16 @@ const finalize = (
     },
   });
 
+function finalizeWithoutQueueRead(...args: Parameters<typeof finalize>) {
+  const sql = observeHostDataSql();
+  try {
+    finalize(...args);
+    expect(sql.queries.filter((query) => query.includes("delivery_queue_entries"))).toEqual([]);
+  } finally {
+    sql.restore();
+  }
+}
+
 it("commits execution, delivery, and history once despite an owner edit and a duplicate terminal result", async () => {
   await withOpenClawTestState({ label: "cron-terminal-result" }, async (fixture) => {
     const now = Date.now();
@@ -235,22 +245,14 @@ it.each(["cancel", "disable", "quiet check"] as const)(
             requests: [],
             maxConcurrentRuns: 1,
           }).launches;
-          const sql = observeHostDataSql();
-          try {
-            finalize(database, storeKey, attemptAt, {
-              ...run!,
-              status: "ok",
-              errorReason: undefined,
-              completionStatus: "succeeded",
-              deliveryState: { status: "not-requested", failureNotification: notRequested },
-              triggerEval: { fired: false, stateChanged: false },
-            });
-            expect(sql.queries.filter((query) => query.includes("delivery_queue_entries"))).toEqual(
-              [],
-            );
-          } finally {
-            sql.restore();
-          }
+          finalizeWithoutQueueRead(database, storeKey, attemptAt, {
+            ...run!,
+            status: "ok",
+            errorReason: undefined,
+            completionStatus: "succeeded",
+            deliveryState: { status: "not-requested", failureNotification: notRequested },
+            triggerEval: { fired: false, stateChanged: false },
+          });
           expect(current().state.lastTriggerEvalAtMs).toBe(attemptAt);
           expect(current().state.admissionDeferred).toBeUndefined();
           return;
@@ -671,23 +673,17 @@ it("does not read announcement receipts for an admitted none run after a deliver
     });
     const database = openOpenClawStateDatabase();
     withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () => {
-      const sql = observeHostDataSql();
-      try {
-        finalize(database, cronStoreKey(storePath), startedAt + 10, {
-          job,
-          runReceipt: receipt,
-          status: "ok",
-          errorReason: undefined,
-          completionStatus: "succeeded",
-          deliveryState: {
-            status: "not-requested",
-            failureNotification: notRequested,
-          },
-        });
-        expect(sql.queries.filter((query) => query.includes("delivery_queue_entries"))).toEqual([]);
-      } finally {
-        sql.restore();
-      }
+      finalizeWithoutQueueRead(database, cronStoreKey(storePath), startedAt + 10, {
+        job,
+        runReceipt: receipt,
+        status: "ok",
+        errorReason: undefined,
+        completionStatus: "succeeded",
+        deliveryState: {
+          status: "not-requested",
+          failureNotification: notRequested,
+        },
+      });
     });
     expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("ok");
   });

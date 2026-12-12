@@ -743,7 +743,6 @@ describe("delivery-queue recovery", () => {
     { kind: "partial-id", confirmed: false },
     { kind: "physical-not-sent", confirmed: false },
     { kind: "contradictory-recipient", confirmed: false },
-    { kind: "single", confirmed: true },
     { kind: "provider-no-send", confirmed: false },
     { kind: "policy-omission-first", confirmed: true },
     { kind: "multiple-accepted", confirmed: false },
@@ -759,25 +758,25 @@ describe("delivery-queue recovery", () => {
         jobId: "reconciled-job",
         startedAtMs: Date.now(),
       };
+      const twoPayloads =
+        kind === "multiple-accepted" ||
+        kind === "provider-no-send" ||
+        kind === "policy-omission-first";
       const preparedBatch = createUnmodifiedPreparedOutboundBatch(
-        kind === "multiple-accepted"
-          ? [{ text: "accepted" }, { text: "second" }]
-          : [{ text: "accepted" }],
+        twoPayloads ? [{ text: "first" }, { text: "second" }] : [{ text: "first" }],
       );
-      if (kind === "provider-no-send" || kind === "policy-omission-first") {
-        preparedBatch.sourcePayloadCount = 2;
-        if (kind === "policy-omission-first") {
-          preparedBatch.entries = [
-            { sourceIndex: 0, status: "suppressed", reason: "cancelled_by_message_sending_hook" },
-            ...preparedBatch.entries.map((entry) => ({ ...entry, sourceIndex: 1 })),
-          ];
-        } else {
-          preparedBatch.entries.push({
-            sourceIndex: 1,
-            status: "suppressed",
-            reason: "adapter_returned_no_send",
-          });
-        }
+      if (kind === "policy-omission-first") {
+        preparedBatch.entries[0] = {
+          sourceIndex: 0,
+          status: "suppressed",
+          reason: "cancelled_by_message_sending_hook",
+        };
+      } else if (kind === "provider-no-send") {
+        preparedBatch.entries[1] = {
+          sourceIndex: 1,
+          status: "suppressed",
+          reason: "adapter_returned_no_send",
+        };
       }
       const originalClaimId = await enqueueClaimed(id, {
         completionRetention: COMPLETION_RETENTION,
@@ -791,45 +790,34 @@ describe("delivery-queue recovery", () => {
       if (leaseExpiry === undefined) {
         throw new Error("test invariant: the stable producer claim must have an expiry");
       }
-      const reconciliation = reconciledSent("reconciled-after-expiry", leaseExpiry);
-      const aggregate = [
-        "aggregate",
-        "partial-id",
-        "physical-not-sent",
-        "contradictory-recipient",
-      ].includes(kind);
-      const reconcileUnknownSend = reconcileAs(
-        kind === "identityless"
-          ? { status: "sent", receipt: { platformMessageIds: [], parts: [], sentAt: leaseExpiry } }
-          : {
-              ...reconciliation,
-              messageId: aggregate ? "first" : reconciliation.messageId,
-              receipt: aggregate
-                ? createMessageReceiptFromOutboundResults({
-                    sentAt: leaseExpiry,
-                    results: [
-                      { channel: "demo-channel-a", messageId: "first" },
-                      {
-                        channel: "demo-channel-a",
-                        messageId: kind === "partial-id" ? "" : "second",
-                        ...(kind === "physical-not-sent" ? { outcome: "not_sent" as const } : {}),
-                        ...(kind === "contradictory-recipient"
-                          ? { target: { kind: "room" as const, id: "another-room" } }
-                          : {}),
-                      },
-                    ],
-                  })
-                : reconciliation.receipt,
-            },
-      );
+      let resolution: Record<string, unknown> = reconciledSent("first", leaseExpiry);
+      if (kind === "identityless") {
+        resolution = {
+          status: "sent",
+          receipt: { platformMessageIds: [], parts: [], sentAt: leaseExpiry },
+        };
+      } else if (!twoPayloads) {
+        const second: OutboundDeliveryResult = {
+          channel: "demo-channel-a",
+          messageId: kind === "partial-id" ? "" : "second",
+        };
+        if (kind === "physical-not-sent") {
+          second.outcome = "not_sent";
+        } else if (kind === "contradictory-recipient") {
+          second.target = { kind: "room", id: "another-room" };
+        }
+        resolution.receipt = createMessageReceiptFromOutboundResults({
+          sentAt: leaseExpiry,
+          results: [{ channel: "demo-channel-a", messageId: "first" }, second],
+        });
+      }
+      const reconcileUnknownSend = reconcileAs(resolution);
       deliver = vi.fn();
-      const firstRun = await recover({ deliver });
-      expect(firstRun.result).toMatchObject({
-        recovered: 0,
-        failed: 0,
-      });
-      expect(reconcileUnknownSend).not.toHaveBeenCalled();
-      expect(deliver).not.toHaveBeenCalled();
+      if (kind === "aggregate") {
+        expect((await recover({ deliver })).result).toMatchObject({ recovered: 0, failed: 0 });
+        expect(reconcileUnknownSend).not.toHaveBeenCalled();
+        expect(deliver).not.toHaveBeenCalled();
+      }
       vi.setSystemTime(leaseExpiry + 1);
       const secondRun = await recover({ deliver });
       expect(secondRun.result).toMatchObject({

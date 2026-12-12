@@ -31,19 +31,21 @@ it.each([OUTBOUND_DELIVERY_QUEUE_NAME, "outbound-session-generation-v1"])(
       startedAtMs: now,
     };
     const retention = { idPrefix: "cron-receipt:", maxAgeMs: 60_000, maxEntries: 10 };
-    for (const [name, status, enqueuedAt, recoveryState] of [
+    const otherStateDir = tempDirs.make("other-cron-receipt-worker-");
+    for (const [name, status, enqueuedAt, recoveryState, dir = stateDir] of [
       ["completed", "completed", now, "completed_bounded"],
       ["confirmed", "completed", now, "completed_bounded"],
+      ["confirmed", "completed", now, "completed_bounded", otherStateDir],
       ["expired", "completed", now - 120_000, "completed_bounded"],
       ["abandoned", "pending", now, "send_attempt_started"],
     ] as const) {
       seedDeliveryQueueEntry({
         queueName,
-        stateDir,
+        stateDir: dir,
         status,
         entry: {
           id: `${retention.idPrefix}${name}`,
-          ...(name === "confirmed" ? { cronRunReceipt: nativeReceipt } : {}),
+          ...(name === "confirmed" && dir === stateDir ? { cronRunReceipt: nativeReceipt } : {}),
           enqueuedAt,
           retryCount: 0,
           recoveryState,
@@ -52,43 +54,24 @@ it.each([OUTBOUND_DELIVERY_QUEUE_NAME, "outbound-session-generation-v1"])(
         },
       });
     }
-    const otherStateDir = tempDirs.make("other-cron-receipt-worker-");
-    seedDeliveryQueueEntry({
-      queueName,
-      stateDir: otherStateDir,
-      status: "completed",
-      entry: {
-        id: "cron-receipt:confirmed",
-        enqueuedAt: now,
-        retryCount: 0,
-        completionRetention: retention,
-      },
-    });
+    const read = (name: string) => readDirectCronDeliveryReceipt(`cron-receipt:${name}`, queueName);
+    const wait = (name: string) =>
+      waitForCompletedDirectCronDelivery({ id: `cron-receipt:${name}`, queueName });
     const observer = observeParentSqlite();
     try {
-      const completed = await readDirectCronDeliveryReceipt("cron-receipt:completed", queueName);
+      const completed = await read("completed");
       expect(completed.status).toBe("completed");
       expect(completed.cronRunReceipt).toBeUndefined();
-      expect(
-        await readDirectCronDeliveryReceipt("cron-receipt:confirmed", queueName),
-      ).toMatchObject({
+      expect(await read("confirmed")).toMatchObject({
         status: "completed",
         cronRunReceipt: nativeReceipt,
       });
-      expect(
-        (await readDirectCronDeliveryReceipt("cron-receipt:expired", queueName)).status,
-      ).toBeUndefined();
-      expect(
-        await waitForCompletedDirectCronDelivery({ id: "cron-receipt:completed", queueName }),
-      ).toMatchObject({ status: "completed" });
-      expect(
-        await waitForCompletedDirectCronDelivery({ id: "cron-receipt:abandoned", queueName }),
-      ).toBeUndefined();
-      expect(
-        await waitForCompletedDirectCronDelivery({ id: "cron-receipt:missing", queueName }),
-      ).toBeUndefined();
+      expect((await read("expired")).status).toBeUndefined();
+      expect(await wait("completed")).toMatchObject({ status: "completed" });
+      expect(await wait("abandoned")).toBeUndefined();
+      expect(await wait("missing")).toBeUndefined();
       vi.stubEnv("OPENCLAW_STATE_DIR", otherStateDir);
-      const foreign = await readDirectCronDeliveryReceipt("cron-receipt:confirmed", queueName);
+      const foreign = await read("confirmed");
       expect(foreign.status).toBe("completed");
       expect(foreign.cronRunReceipt).toBeUndefined();
       expect(observer.counts).toEqual(emptySqliteCounts());

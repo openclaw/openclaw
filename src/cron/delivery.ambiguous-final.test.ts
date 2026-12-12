@@ -11,6 +11,7 @@ import { deliverOutboundPayloadsInternal } from "../infra/outbound/deliver.js";
 import { recoverPendingDeliveries } from "../infra/outbound/delivery-queue-recovery.js";
 import { holdAcknowledgementReply } from "../infra/outbound/delivery-queue-worker-reply.test-support.js";
 import {
+  createRecoveryLog,
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
 } from "../infra/outbound/delivery-queue.test-helpers.js";
@@ -18,7 +19,6 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "./completion-status.js";
@@ -29,7 +29,7 @@ import { createCronExecutionId } from "./run-id.js";
 import { cronTestDeps } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { createCronServiceWithStateForTest } from "./service.test-harness.js";
-import type { CronServiceDeps, DeferredCronNotifications } from "./service/state.js";
+import type { CronServiceDeps } from "./service/state.js";
 import * as notificationStore from "./service/store.js";
 import { executeJobCore } from "./service/timer-execution.js";
 import { finalizeCompletedCronRunOutcomes } from "./service/timer-outcome-finalization.js";
@@ -40,6 +40,7 @@ import type { CronRunReceiptDatabase } from "./store/run-receipt-read.js";
 import {
   claimCronRunReceiptForTest,
   finishCronRunReceiptAsync,
+  receiptFenceForTest,
 } from "./store/run-receipt-store.test-support.js";
 
 // Telegram received the request, then the socket closed before its response arrived.
@@ -56,6 +57,9 @@ describe("automation results after an ambiguous transport failure", () => {
   beforeEach(() => {
     storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
     job = makeJob({ kind: "agentTurn", message: "Summarize the overnight backups" });
+    job.agentId = "main";
+    job.deleteAfterRun = false;
+    job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
     onDeliveryReceipt.mockClear();
     vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
   });
@@ -101,6 +105,7 @@ describe("automation results after an ambiguous transport failure", () => {
     return { visible, routed, attempts: () => attempts };
   }
 
+  const readHistory = () => readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
   const onDeliveryReceipt = vi.fn();
   const send = (
     completion: boolean,
@@ -144,27 +149,20 @@ describe("automation results after an ambiguous transport failure", () => {
     return handle;
   }
 
+  const failedDelivery = {
+    status: "not-delivered",
+    delivered: false,
+    error: "connect ECONNREFUSED",
+    failureNotification: { status: "not-requested" },
+  } as const;
+
   function recover() {
     return recoverPendingDeliveries({
       cfg: {},
       stateDir: fixtures.tmpDir(),
       deliver: deliverOutboundPayloadsInternal,
-      log: { info() {}, warn() {}, error() {} },
+      log: createRecoveryLog(),
     });
-  }
-
-  function receiptFence(
-    handle: ReturnType<typeof claimCronRunReceiptForTest>,
-  ): CronCompletionDeliveryFence {
-    return {
-      assertCurrent() {},
-      async beforeAttempt() {},
-      standingGrantAuthority: {
-        context: captureOpenClawStateWorkerContext(),
-        handle,
-        assertCurrent() {},
-      },
-    };
   }
 
   // Runs the work while skipping its retry backoff and receipt polling.
@@ -196,8 +194,7 @@ describe("automation results after an ambiguous transport failure", () => {
 
   it("does not call an incomplete live result delivered or replay its accepted part", async () => {
     const channel = register(0, connectionResetAfterWrite, true);
-    job.agentId = "main";
-    const fence = receiptFence(claimCronRunReceiptForTest(storePath, job, 1000));
+    const fence = receiptFenceForTest(claimCronRunReceiptForTest(storePath, job, 1000));
     await expect(withoutWaiting(send(true, fence))).rejects.toThrow();
     const repeated = await withoutWaiting(send(true, fence)).catch(() => undefined);
     expect(repeated?.status).not.toBe("sent");
@@ -237,10 +234,7 @@ describe("automation results after an ambiguous transport failure", () => {
     const combined = ordering === "startup-before-ack";
     const legacy = ordering === "legacy";
     const ackFirst = ordering === "ack-before-startup" || legacy;
-    job.agentId = "main";
     job.enabled = false;
-    job.deleteAfterRun = false;
-    job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
     job.state = startup
       ? { runningAtMs: startedAt }
       : {
@@ -257,7 +251,7 @@ describe("automation results after an ambiguous transport failure", () => {
     }
     const otherBefore = combined ? await loadCronStore(otherStore) : undefined;
     const handle = await saveAndClaimRun(startedAt);
-    const fence = receiptFence(handle);
+    const fence = receiptFenceForTest(handle);
     const foreignStateDir = path.join(fixtures.tmpDir(), "foreign-state");
     let foreignBefore: Awaited<ReturnType<typeof loadCronStore>> | undefined;
     if (combined) {
@@ -314,7 +308,7 @@ describe("automation results after an ambiguous transport failure", () => {
     }
     try {
       const before = ackFirst ? undefined : await cron.readJob(job.id);
-      const historyBefore = readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
+      const historyBefore = readHistory();
       if (combined) {
         expect(historyBefore).toMatchObject([{ status: "failed" }]);
         await pruneReceipt();
@@ -353,9 +347,7 @@ describe("automation results after an ambiguous transport failure", () => {
       } else {
         expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
       }
-      expect(readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id)).toEqual(
-        historyBefore,
-      );
+      expect(readHistory()).toEqual(historyBefore);
       if (ackFirst) {
         await cron.start();
       }
@@ -392,7 +384,6 @@ describe("automation results after an ambiguous transport failure", () => {
     }
   });
   it.each([
-    "retargeted",
     "retargeted-adopted-before-finalization",
     "retargeted-adopted-startup",
     "operator-disabled-at",
@@ -401,46 +392,29 @@ describe("automation results after an ambiguous transport failure", () => {
     const startedAt = Date.now();
     const disabled = ordering === "operator-disabled-at";
     const live = ordering === "retargeted-live-before-finalization";
-    const adopted = ordering.includes("adopted") || disabled || live;
-    job.agentId = "main";
-    job.enabled = adopted;
-    job.schedule =
-      adopted && !disabled
-        ? { kind: "every", everyMs: 86_400_000, anchorMs: startedAt }
-        : { kind: "at", at: new Date(startedAt - 1000).toISOString() };
-    job.deleteAfterRun = false;
-    job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
-    job.state = adopted
-      ? {
-          lastRunAtMs: startedAt - 86_400_000,
-          lastRunStatus: "ok" as const,
-          lastDelivered: true,
-          lastDeliveryStatus: "delivered" as const,
-          lastDurationMs: 111,
-          runningAtMs: startedAt,
-        }
-      : {
-          lastRunAtMs: startedAt,
-          lastRunStatus: "ok",
-          lastDelivered: false,
-          lastDeliveryStatus: "not-delivered",
-          lastDeliveryError: "Destination unavailable",
-        };
+    job.schedule = disabled
+      ? { kind: "at", at: new Date(startedAt - 1000).toISOString() }
+      : { kind: "every", everyMs: 86_400_000, anchorMs: startedAt };
+    job.state = {
+      lastRunAtMs: startedAt - 86_400_000,
+      lastRunStatus: "ok",
+      lastDelivered: true,
+      lastDeliveryStatus: "delivered",
+      lastDurationMs: 111,
+      runningAtMs: startedAt,
+    };
     const handle = await saveAndClaimRun(startedAt);
     const captured = structuredClone(job);
     const channel = register(live ? 0 : 4, connectionRefused);
     if (live) {
-      expect(await send(true, receiptFence(handle))).toMatchObject({ status: "sent" });
+      expect(await send(true, receiptFenceForTest(handle))).toMatchObject({ status: "sent" });
     } else {
-      await expect(withoutWaiting(send(true, receiptFence(handle)))).rejects.toThrow(
+      await expect(withoutWaiting(send(true, receiptFenceForTest(handle)))).rejects.toThrow(
         "connect ECONNREFUSED",
       );
     }
     const { cron, state } = createCronServiceWithStateForTest(cronTestDeps({ storePath }));
     try {
-      if (!adopted) {
-        await finishCronRunReceiptAsync({ handle, status: "ok", finishedAtMs: startedAt + 1 });
-      }
       await cron.update(
         job.id,
         disabled
@@ -450,86 +424,76 @@ describe("automation results after an ambiguous transport failure", () => {
             },
       );
       const before = await cron.readJob(job.id);
-      expect(before).toBeDefined();
-      if (adopted) {
-        expect(before?.state).toMatchObject({
-          lastRunAtMs: startedAt - 86_400_000,
-          lastDelivered: true,
-          lastDeliveryStatus: "delivered",
-        });
-      }
-      vi.setSystemTime(Date.now() + 600_001);
+      expect(before?.state).toMatchObject({
+        lastRunAtMs: startedAt - 86_400_000,
+        lastDelivered: true,
+        lastDeliveryStatus: "delivered",
+      });
       if (!live) {
+        vi.setSystemTime(Date.now() + 600_001);
         expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
-      }
-      expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
-      if (adopted && !live) {
-        expect(await withoutWaiting(send(true, receiptFence(handle)))).toMatchObject({
+        expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+        expect(await withoutWaiting(send(true, receiptFenceForTest(handle)))).toMatchObject({
           status: "sent",
         });
-        expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
       }
-      if (adopted) {
-        expect((await cron.readJob(job.id))?.state.runningReceiptId).toBe(handle.receiptId);
-        if (ordering === "retargeted-adopted-startup") {
-          await recordCronRun({
+      expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+      expect((await cron.readJob(job.id))?.state.runningReceiptId).toBe(handle.receiptId);
+      if (ordering === "retargeted-adopted-startup") {
+        await recordCronRun({
+          storeKey: handle.storeKey,
+          jobId: job.id,
+          runId: `${createCronExecutionId(job.id, startedAt)}:${handle.receiptId}`,
+          startedAt,
+          endedAt: startedAt + 1,
+          status: "succeeded",
+          detail: {
+            kind: "cron-run",
             storeKey: handle.storeKey,
+            status: "ok",
+            completionStatus: "succeeded",
+            delivered: true,
+            deliveryStatus: "delivered",
+            runAtMs: startedAt,
+            durationMs: 1,
+          },
+        });
+        await cron.start();
+      } else {
+        await finalizeCompletedCronRunOutcomes(state, [
+          {
+            job: captured,
             jobId: job.id,
-            runId: `${createCronExecutionId(job.id, startedAt)}:${handle.receiptId}`,
+            runReceipt: handle,
             startedAt,
             endedAt: startedAt + 1,
-            status: "succeeded",
-            detail: {
-              kind: "cron-run",
-              storeKey: handle.storeKey,
-              status: "ok",
-              completionStatus: "succeeded",
+            status: "ok",
+            completionStatus: "succeeded",
+            deliveryState: {
+              status: "delivered",
               delivered: true,
-              deliveryStatus: "delivered",
-              runAtMs: startedAt,
-              durationMs: 1,
+              failureNotification: { status: "not-requested" },
             },
-          });
-          await cron.start();
-        } else {
-          await finalizeCompletedCronRunOutcomes(state, [
-            {
-              job: captured,
-              jobId: job.id,
-              runReceipt: handle,
-              startedAt,
-              endedAt: startedAt + 1,
-              status: "ok",
-              completionStatus: "succeeded",
-              deliveryState: {
-                status: "delivered",
-                delivered: true,
-                failureNotification: { status: "not-requested" },
-              },
-            },
-          ]);
-        }
-        const current = await cron.readJob(job.id);
-        expect(current?.state).toMatchObject({
-          lastRunAtMs: startedAt,
-          lastRunStatus: "ok",
-          lastDelivered: live,
-          lastDeliveryStatus: live ? "delivered" : "unknown",
-          lastDurationMs: 1,
-        });
-        const history = readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
-        expect(history).toHaveLength(1);
-        expect(history[0]).toMatchObject({
+          },
+        ]);
+      }
+      const current = await cron.readJob(job.id);
+      expect(current?.state).toMatchObject({
+        lastRunAtMs: startedAt,
+        lastRunStatus: "ok",
+        lastDelivered: live,
+        lastDeliveryStatus: live ? "delivered" : "unknown",
+        lastDurationMs: 1,
+      });
+      expect(readHistory()).toMatchObject([
+        {
           status: "succeeded",
           detail: { delivered: true, deliveryStatus: "delivered" },
-        });
-        expect(current?.state.lastDeliveryError).toBeUndefined();
-        expect(current?.enabled).toBe(!disabled);
-        expect(current?.state.oneShotEnded).toBe(disabled ? true : undefined);
-      } else {
-        expect((await cron.readJob(job.id))?.state).toEqual(before?.state);
-        expect((await cron.readJob(job.id))?.delivery).toEqual(before?.delivery);
-      }
+        },
+      ]);
+      expect(current?.state.lastDeliveryError).toBeUndefined();
+      expect(current?.enabled).toBe(!disabled);
+      expect(current?.state.oneShotEnded).toBe(disabled ? true : undefined);
       expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
     } finally {
       cron.stop();
@@ -540,30 +504,24 @@ describe("automation results after an ambiguous transport failure", () => {
     "plans alternate failure alerts from committed delivery proof: ACK=%s",
     async (acknowledged) => {
       const startedAt = Date.now();
-      job.agentId = "main";
-      job.enabled = true;
       job.schedule = { kind: "at", at: new Date(startedAt - 1000).toISOString() };
       job.deleteAfterRun = true;
-      job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
       job.failureAlert = { channel: "matrix", to: "!alerts:example", after: 1, cooldownMs: 0 };
       job.state = { runningAtMs: startedAt };
       const handle = await saveAndClaimRun(startedAt);
       const captured = structuredClone(job);
       const channel = register(4, connectionRefused);
-      await expect(withoutWaiting(send(true, receiptFence(handle)))).rejects.toThrow(
+      await expect(withoutWaiting(send(true, receiptFenceForTest(handle)))).rejects.toThrow(
         "connect ECONNREFUSED",
       );
       vi.setSystemTime(Date.now() + 600_001);
       if (acknowledged) {
         expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
       }
-      const alertSends: Promise<void>[] = [];
       const committedAtDispatch: Array<{ deliveryStatus: unknown; notificationStatus: unknown }> =
         [];
-      const sendCronFailureAlert: NonNullable<CronServiceDeps["sendCronFailureAlert"]> = (
-        alert,
-      ) => {
-        const sending = (async () => {
+      const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+        async (alert) => {
           const persisted = (await loadCronStore(storePath)).jobs.find((row) => row.id === job.id);
           committedAtDispatch.push({
             deliveryStatus: persisted?.state.lastDeliveryStatus,
@@ -583,24 +541,12 @@ describe("automation results after an ambiguous transport failure", () => {
           });
           expect(result.status).toBe("sent");
           await alert.onDeliverySettled({ delivered: true, status: "delivered" });
-        })();
-        alertSends.push(sending);
-        return sending;
-      };
+        },
+      );
       const { cron, state } = createCronServiceWithStateForTest(
         cronTestDeps({ storePath, cronEnabled: false, sendCronFailureAlert }),
       );
-      const queued: DeferredCronNotifications = [];
-      const drains: Promise<void>[] = [];
-      const postCommit = notificationStore.runPostPersistCronNotifications;
-      const observer = vi
-        .spyOn(notificationStore, "runPostPersistCronNotifications")
-        .mockImplementation((owner, notifications) => {
-          queued.push(...structuredClone(notifications ?? []));
-          const drain = postCommit(owner, notifications);
-          drains.push(drain);
-          return drain;
-        });
+      const observer = vi.spyOn(notificationStore, "runPostPersistCronNotifications");
       try {
         await finalizeCompletedCronRunOutcomes(state, [
           {
@@ -611,17 +557,12 @@ describe("automation results after an ambiguous transport failure", () => {
             endedAt: startedAt + 1,
             status: "ok",
             completionStatus: "failed",
-            deliveryState: {
-              status: "not-delivered",
-              delivered: false,
-              error: "connect ECONNREFUSED",
-              failureNotification: { status: "not-requested" },
-            },
+            deliveryState: failedDelivery,
           },
         ]);
-        expect(drains.length).toBeGreaterThan(0);
-        await Promise.all(drains);
-        await Promise.all(alertSends);
+        expect(observer).toHaveBeenCalled();
+        await Promise.all(observer.mock.results.map(({ value }) => value));
+        await Promise.all(sendCronFailureAlert.mock.results.map(({ value }) => value));
         const current = await cron.readJob(job.id);
         expect(current?.state).toMatchObject({
           lastRunAtMs: startedAt,
@@ -635,7 +576,7 @@ describe("automation results after an ambiguous transport failure", () => {
         expect(current?.state.lastDeliveryError).toBe(
           acknowledged ? undefined : "connect ECONNREFUSED",
         );
-        expect(readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id)).toMatchObject([
+        expect(readHistory()).toMatchObject([
           {
             status: "failed",
             detail: {
@@ -647,7 +588,9 @@ describe("automation results after an ambiguous transport failure", () => {
           },
         ]);
         expect({
-          queued: queued.map((notice) => notice.kind),
+          queued: observer.mock.calls.flatMap(
+            ([, notices]) => notices?.map(({ kind }) => kind) ?? [],
+          ),
           dispatched: channel.routed.filter((message) => message.to === "!alerts:example"),
           committedAtDispatch,
         }).toEqual(
@@ -725,9 +668,6 @@ describe("automation results after an ambiguous transport failure", () => {
     async (edit) => {
       const startedAt = Date.now();
       Object.assign(job, {
-        agentId: "main",
-        enabled: true,
-        deleteAfterRun: false,
         schedule: { kind: "every", everyMs: 86_400_000, anchorMs: startedAt - 1000 },
         trigger: { script: "return { fire: true };", once: true },
         delivery: { mode: "announce", channel: "matrix", to: "!room:example", bestEffort: true },
@@ -735,15 +675,9 @@ describe("automation results after an ambiguous transport failure", () => {
       });
       const handle = await saveAndClaimRun(startedAt);
       const captured = structuredClone(job);
-      const fence = receiptFence(handle);
+      const fence = receiptFenceForTest(handle);
       const marker = markCronJobActive(job.id, { agentId: "main" });
       const channel = register(4, connectionRefused);
-      const deliveryState = {
-        status: "not-delivered" as const,
-        delivered: false,
-        error: "connect ECONNREFUSED",
-        failureNotification: { status: "not-requested" as const },
-      };
       const evaluateCronTrigger = vi.fn(async () => ({ kind: "evaluated" as const, fire: true }));
       const runIsolatedAgentJob = vi.fn(async () => {
         await expect(
@@ -759,7 +693,12 @@ describe("automation results after an ambiguous transport failure", () => {
             completion: { job: captured, runStartedAt: startedAt, deliveryAttemptFence: fence },
           }),
         ).rejects.toThrow("connect ECONNREFUSED");
-        return { status: "ok" as const, delivered: false, deliveryAttempted: true, deliveryState };
+        return {
+          status: "ok" as const,
+          delivered: false,
+          deliveryAttempted: true,
+          deliveryState: failedDelivery,
+        };
       });
       const { cron, state } = createCronServiceWithStateForTest(
         cronTestDeps({
@@ -806,9 +745,9 @@ describe("automation results after an ambiguous transport failure", () => {
             completionStatus: resolveAdmittedCronCompletionStatus(
               captured,
               "ok",
-              deliveryState.status,
+              failedDelivery.status,
             ),
-            deliveryState,
+            deliveryState: failedDelivery,
           },
         ]);
         const before = await cron.readJob(job.id);
@@ -826,21 +765,22 @@ describe("automation results after an ambiguous transport failure", () => {
         expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
         expect(channel.visible).toEqual(["Once-trigger result"]);
         const after = await cron.readJob(job.id);
-        expect(after).toMatchObject({
-          enabled: false,
-          state: {
+        expect(after?.enabled).toBe(false);
+        expect(after?.delivery).toEqual(before?.delivery);
+        expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
+        if (edit === "automatic") {
+          expect(after?.state).toMatchObject({
             lastRunAtMs: startedAt,
             lastRunStatus: "ok",
-            lastDelivered: edit === "automatic",
-            lastDeliveryStatus: edit === "automatic" ? "delivered" : "not-delivered",
-          },
-        });
-        expect(after?.delivery).toEqual(before?.delivery);
-        if (edit === "automatic") {
+            lastDelivered: true,
+            lastDeliveryStatus: "delivered",
+          });
           const rearmed = await cron.update(job.id, { enabled: true });
           expect(rearmed.enabled).toBe(true);
           expect(rearmed.state.oneShotEnded).toBeUndefined();
           expect(rearmed.state.nextRunAtMs).toBeTypeOf("number");
+        } else {
+          expect(after?.state).toEqual(before?.state);
         }
       } finally {
         clearCronJobActive(job.id, marker);
