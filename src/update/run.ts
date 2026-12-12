@@ -152,7 +152,6 @@ export async function prepareUpdate(params: {
   let fallback: { releaseRoot: string; checkout: string } | undefined;
   const finishPublication = async (trial: Trial | null) => {
     if (fallback) {
-      const { checkout } = fallback;
       try {
         await attachLauncher({
           prefix,
@@ -165,13 +164,6 @@ export async function prepareUpdate(params: {
       } catch (error) {
         await writeTrial(trial, prefix);
         throw error;
-      }
-      try {
-        await markForwarding(checkout, resolveLauncherPath(prefix), prefix);
-      } catch (error) {
-        console.warn(
-          `Could not forward the checkout to the selected release: ${formatErrorMessage(error)}`,
-        );
       }
     }
     undoPinChannel = false;

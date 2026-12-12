@@ -28,6 +28,17 @@ function followLegacySlot() {
       fs.rmSync(legacySlot, { force: true });
     }
     fs.renameSync(temporary, legacySlot);
+    try {
+      const gitdir = fs.readFileSync(path.join(selected, ".git"), "utf8").trim().match(/^gitdir: (.+)$/)?.[1];
+      if (!gitdir) return;
+      const worktree = path.resolve(selected, gitdir);
+      const common = path.resolve(worktree, fs.readFileSync(path.join(worktree, "commondir"), "utf8").trim());
+      if (path.basename(common) === ".git" && fs.statSync(common).isDirectory()) {
+        fs.writeFileSync(path.join(common, "openclaw-launcher"), path.join(prefix, "openclaw-launcher.mjs") + "\n");
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") console.warn("openclaw: could not forward the checkout to the selected release: " + error.message);
+    }
   }
 }
 function finishSwitch() {

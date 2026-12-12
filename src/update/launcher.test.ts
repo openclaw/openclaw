@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -227,9 +227,29 @@ describe("resident update launcher", () => {
     const { prefix, launcher } = await fixture("ready();");
     const legacy = path.join(prefix, "lib/node_modules/openclaw");
     const nested = path.join(prefix, "releases/legacy/lib/node_modules/openclaw");
+    const checkout = path.join(path.dirname(prefix), "checkout");
+    await fs.mkdir(checkout);
+    const git = (...args: string[]) => spawnSync("git", ["-C", checkout, ...args]);
+    expect(git("init", "-q").status).toBe(0);
+    expect(
+      git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "fixture",
+        "--allow-empty",
+      ).status,
+    ).toBe(0);
     await fs.mkdir(path.dirname(legacy), { recursive: true });
-    await fs.mkdir(nested, { recursive: true });
+    await fs.mkdir(path.dirname(nested), { recursive: true });
+    expect(git("worktree", "add", "-q", "--detach", nested).status).toBe(0);
     await fs.symlink(nested, legacy, "junction");
+    const marker = path.join(checkout, ".git", "openclaw-launcher");
     if (switching) {
       await pending(prefix);
     }
@@ -242,6 +262,7 @@ describe("resident update launcher", () => {
     await output(blocked.child, "READY", blocked.stdout);
     expect(blocked.stdout()).toContain("OLD");
     expect(blocked.stderr()).toContain("EEXIST");
+    await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
     if (switching) {
       expect(await readTrial(prefix)).toMatchObject({ phase: "pending", attempts: 0 });
     }
@@ -258,6 +279,7 @@ describe("resident update launcher", () => {
       "--task-supervisor-child=65536",
     ]);
     await output(run.child, "READY", run.stdout);
+    expect((await fs.readFile(marker, "utf8")).trim()).toBe(launcher);
     if (!switching) {
       expect(await fs.realpath(legacy)).toBe(path.join(prefix, "releases/old/openclaw"));
       return;

@@ -734,144 +734,176 @@ describe("preparing the selected Git release", () => {
     ).toContain("openclaw-launcher");
   });
 
-  it.each(["serving", "updater", "checkout", "nested", "deferred", "failed", "keep"] as const)(
-    "preserves the dirty repository and running release (%s)",
-    async (scenario) => {
-      const deferred = scenario === "deferred" || scenario === "failed" || scenario === "keep";
-      const nested = scenario === "nested" || deferred;
-      const invoker = nested ? "updater" : scenario;
-      const fixture = await selectedRelease(
-        nested ? "lib/node_modules/openclaw" : "openclaw",
-        scenario !== "keep",
-      );
-      const launcher = path.join(fixture.prefix, "openclaw-launcher.mjs");
-      if (deferred) {
-        await fs.writeFile(launcher, "// legacy launcher");
-        await fs.writeFile(
-          path.join(fixture.prefix, "releases", ".trial"),
-          JSON.stringify({
-            pending: true,
-            previous: await fs.readlink(fixture.slot),
-            target: "../../releases/deferred/lib/node_modules/openclaw",
-            version: servingVersion,
-            createdAt: Date.now(),
-            attempts: 0,
-          }),
-        );
-      }
-      if (scenario === "keep") {
-        await fixture.git("tag", `v${servingVersion}`, fixture.servingSha);
-        const deferredTrial = await readTrial();
-        const { runId } = await createUpdateRunAsync({ trigger: "cli" });
-        const implicit = await prepareUpdate({
-          runId,
-          runningRoot: fixture.updater,
-          runningVersion: targetVersion,
-          channel: "stable",
-          node,
-        });
-        expect(implicit.status).toBe("current");
-        expect(await readTrial()).toEqual(deferredTrial);
-        expect(await fs.readFile(launcher, "utf8")).toBe("// legacy launcher");
-      }
-      if (scenario === "failed") {
-        vi.spyOn(updateStore, "createTrialPending").mockRejectedValueOnce(
-          new Error("publish failed"),
-        );
-      }
-      vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
-      const entry = path.join(fixture.checkout, "dist", "entry.mjs");
-      if (invoker === "checkout" || scenario === "failed") {
-        await fs.mkdir(path.dirname(entry));
-        await fs.copyFile(
-          new URL("../../release-launcher-forward.mjs", import.meta.url),
-          path.join(fixture.checkout, "release-launcher-forward.mjs"),
-        );
-        await fs.writeFile(
-          entry,
-          'import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";\n' +
-            'if (!(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) console.log("source-checkout");\n',
-        );
-        await fs.writeFile(
-          path.join(fixture.serving, "dist", "entry.js"),
-          'console.log("selected-release");\n',
-        );
-      }
-      const ownerContents = await fs.readFile(fixture.packagePath);
-      const ownerStatus = (await fixture.git("status", "--porcelain")).stdout;
-      const run = await createUpdateRunAsync({
-        trigger: "cli",
-        before: { version: invoker === "serving" ? servingVersion : targetVersion },
-      });
-
-      const result = await prepareUpdate({
-        runId: run.runId,
-        runningRoot: fixture[invoker],
-        runningVersion: invoker === "serving" ? servingVersion : targetVersion,
-        channel: "dev",
-        sha: scenario === "keep" ? fixture.servingSha : fixture.targetSha,
-        node,
-      });
-
-      expect(await fs.realpath(fixture.slot)).toBe(fixture.serving);
-      if (scenario === "failed") {
-        assert(result.status === "failed");
-        expect(result.record.steps.find((step) => step.step === "outcome")?.detail).toContain(
-          "publish failed",
-        );
-        expect(await readTrial()).toMatchObject({
+  it.each([
+    "serving",
+    "updater",
+    "checkout",
+    "nested",
+    "deferred",
+    "failed",
+    "keep",
+    "cancel",
+  ] as const)("preserves the dirty repository and running release (%s)", async (scenario) => {
+    const deferred = scenario === "deferred" || scenario === "failed" || scenario === "keep";
+    const nested = scenario === "nested" || deferred || scenario === "cancel";
+    const invoker = nested ? "updater" : scenario;
+    const fixture = await selectedRelease(
+      nested ? "lib/node_modules/openclaw" : "openclaw",
+      scenario !== "keep",
+    );
+    const launcher = path.join(fixture.prefix, "openclaw-launcher.mjs");
+    if (deferred) {
+      await fs.writeFile(launcher, "// legacy launcher");
+      await fs.writeFile(
+        path.join(fixture.prefix, "releases", ".trial"),
+        JSON.stringify({
           pending: true,
           previous: await fs.readlink(fixture.slot),
-        });
-        expect(await fs.readFile(launcher, "utf8")).toBe("// legacy launcher");
-        expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
-        return;
-      }
-      const fallback = await fs.realpath(path.join(fixture.prefix, "openclaw"));
-      if (nested) {
-        expect(fallback.split(path.sep)).not.toContain("node_modules");
-        expect((await fixture.git("-C", fallback, "rev-parse", "HEAD")).stdout.trim()).toBe(
-          fixture.servingSha,
-        );
-      }
-      if (deferred) {
-        expect(await fs.readFile(launcher, "utf8")).not.toBe("// legacy launcher");
-      }
-      if (scenario === "keep") {
-        expect(result.status).toBe("current");
-        expect(await readTrial()).toBeNull();
-        const record = await getUpdateRunAsync(run.runId);
-        expect(record?.steps.find((step) => step.step === "plugins")).toMatchObject({
-          status: "skipped",
-        });
-        return;
-      }
-      expect(result.status).toBe("pending");
-      const trial = await readTrial();
-      expect(trial).toMatchObject({ phase: "pending", version: targetVersion });
-      const prepared = path.resolve(fixture.prefix, trial!.target);
-      expect((await fixture.git("-C", prepared, "rev-parse", "HEAD")).stdout.trim()).toBe(
-        fixture.targetSha,
+          target: "../../releases/deferred/lib/node_modules/openclaw",
+          version: servingVersion,
+          createdAt: Date.now(),
+          attempts: 0,
+        }),
       );
-      expect(path.resolve(fixture.prefix, trial!.previous)).toBe(fallback);
-      expect((await getUpdateRunAsync(run.runId))?.before).toMatchObject({
-        version: servingVersion,
-        sha: fixture.servingSha,
-        buildId: "serving-build",
+    }
+    if (scenario === "keep") {
+      await fixture.git("tag", `v${servingVersion}`, fixture.servingSha);
+      const deferredTrial = await readTrial();
+      const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+      const implicit = await prepareUpdate({
+        runId,
+        runningRoot: fixture.updater,
+        runningVersion: targetVersion,
+        channel: "stable",
+        node,
       });
-      expect(await fs.readFile(fixture.packagePath)).toEqual(ownerContents);
-      expect((await fixture.git("status", "--porcelain")).stdout).toBe(ownerStatus);
-      expect(await fs.readFile(path.join(fixture.checkout, "local-work.txt"), "utf8")).toBe(
-        "uncommitted owner work\n",
+      expect(implicit.status).toBe("current");
+      expect(await readTrial()).toEqual(deferredTrial);
+      expect(await fs.readFile(launcher, "utf8")).toBe("// legacy launcher");
+    }
+    if (scenario === "failed") {
+      vi.spyOn(updateStore, "createTrialPending").mockRejectedValueOnce(
+        new Error("publish failed"),
       );
-      const worktrees = (await fixture.git("worktree", "list", "--porcelain")).stdout;
-      expect(worktrees).toContain(`worktree ${fixture.serving}\n`);
-      expect(worktrees).toContain(`worktree ${fixture.updater}\n`);
-      if (invoker === "checkout") {
-        expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("selected-release");
-      }
-    },
-  );
+    }
+    vi.stubEnv("GIT_COMMIT", invoker === "serving" ? fixture.servingSha : fixture.targetSha);
+    const entry = path.join(fixture.checkout, "dist", "entry.mjs");
+    if (invoker === "checkout" || scenario === "failed" || scenario === "cancel") {
+      await fs.mkdir(path.dirname(entry));
+      await fs.copyFile(
+        new URL("../../release-launcher-forward.mjs", import.meta.url),
+        path.join(fixture.checkout, "release-launcher-forward.mjs"),
+      );
+      await fs.writeFile(
+        entry,
+        'import { forwardToReleaseLauncher } from "../release-launcher-forward.mjs";\n' +
+          'if (!(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) console.log("source-checkout");\n',
+      );
+      await fs.writeFile(
+        path.join(fixture.serving, "dist", "entry.js"),
+        'console.log("selected-release");\n',
+      );
+    }
+    const ownerContents = await fs.readFile(fixture.packagePath);
+    const ownerStatus = (await fixture.git("status", "--porcelain")).stdout;
+    const run = await createUpdateRunAsync({
+      trigger: "cli",
+      before: { version: invoker === "serving" ? servingVersion : targetVersion },
+    });
+
+    const result = await prepareUpdate({
+      runId: run.runId,
+      runningRoot: fixture[invoker],
+      runningVersion: invoker === "serving" ? servingVersion : targetVersion,
+      channel: "dev",
+      sha: scenario === "keep" ? fixture.servingSha : fixture.targetSha,
+      node,
+    });
+
+    expect(await fs.realpath(fixture.slot)).toBe(fixture.serving);
+    if (scenario === "failed") {
+      assert(result.status === "failed");
+      expect(result.record.steps.find((step) => step.step === "outcome")?.detail).toContain(
+        "publish failed",
+      );
+      expect(await readTrial()).toMatchObject({
+        pending: true,
+        previous: await fs.readlink(fixture.slot),
+      });
+      expect(await fs.readFile(launcher, "utf8")).toBe("// legacy launcher");
+      expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("source-checkout");
+      return;
+    }
+    const fallback = await fs.realpath(path.join(fixture.prefix, "openclaw"));
+    if (nested) {
+      expect(fallback.split(path.sep)).not.toContain("node_modules");
+      expect((await fixture.git("-C", fallback, "rev-parse", "HEAD")).stdout.trim()).toBe(
+        fixture.servingSha,
+      );
+    }
+    if (deferred) {
+      expect(await fs.readFile(launcher, "utf8")).not.toBe("// legacy launcher");
+    }
+    if (scenario === "cancel") {
+      await fs.writeFile(
+        path.join(fallback, "dist", "entry.js"),
+        'console.log("rebuilt-release");\n',
+      );
+      expect(
+        (
+          await exec(node, [entry, "update", "--sha", fixture.servingSha, "--no-restart", "--yes"])
+        ).stdout.trim(),
+      ).toBe("source-checkout");
+      const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+      expect(
+        (
+          await prepareUpdate({
+            runId,
+            runningRoot: fixture.checkout,
+            runningVersion: targetVersion,
+            channel: "dev",
+            sha: fixture.servingSha,
+            node,
+          })
+        ).status,
+      ).toBe("current");
+      expect(await readTrial()).toBeNull();
+      return;
+    }
+    if (scenario === "keep") {
+      expect(result.status).toBe("current");
+      expect(await readTrial()).toBeNull();
+      const record = await getUpdateRunAsync(run.runId);
+      expect(record?.steps.find((step) => step.step === "plugins")).toMatchObject({
+        status: "skipped",
+      });
+      return;
+    }
+    expect(result.status).toBe("pending");
+    const trial = await readTrial();
+    expect(trial).toMatchObject({ phase: "pending", version: targetVersion });
+    const prepared = path.resolve(fixture.prefix, trial!.target);
+    expect((await fixture.git("-C", prepared, "rev-parse", "HEAD")).stdout.trim()).toBe(
+      fixture.targetSha,
+    );
+    expect(path.resolve(fixture.prefix, trial!.previous)).toBe(fallback);
+    expect((await getUpdateRunAsync(run.runId))?.before).toMatchObject({
+      version: servingVersion,
+      sha: fixture.servingSha,
+      buildId: "serving-build",
+    });
+    expect(await fs.readFile(fixture.packagePath)).toEqual(ownerContents);
+    expect((await fixture.git("status", "--porcelain")).stdout).toBe(ownerStatus);
+    expect(await fs.readFile(path.join(fixture.checkout, "local-work.txt"), "utf8")).toBe(
+      "uncommitted owner work\n",
+    );
+    const worktrees = (await fixture.git("worktree", "list", "--porcelain")).stdout;
+    expect(worktrees).toContain(`worktree ${fixture.serving}\n`);
+    expect(worktrees).toContain(`worktree ${fixture.updater}\n`);
+    if (invoker === "checkout") {
+      expect((await exec(node, [entry, "--version"])).stdout.trim()).toBe("selected-release");
+    }
+  });
 
   it.runIf(process.platform === "linux")(
     "refuses a release-pinned systemd ExecStart before preparing until the launcher is restored",

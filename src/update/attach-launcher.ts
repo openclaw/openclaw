@@ -3,6 +3,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { gitReleaseSlot } from "../infra/git-release-paths.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import type { ServingRelease } from "./serving-release.js";
@@ -60,6 +61,9 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
   // A main working tree keeps the marker inside `.git`; a linked worktree's `.git` is a file,
   // so it and package trees use the root-level marker the forwarder also reads.
   const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(() => null);
+  if (gitDir && readPackageReleaseSlotSync(path.join(prefix, "lib", "node_modules", "openclaw"))) {
+    return;
+  }
   const marker = gitDir?.isDirectory()
     ? path.join(runningRoot, ".git", "openclaw-launcher")
     : path.join(runningRoot, ".openclaw-launcher");
