@@ -25,6 +25,7 @@ type ApprovalViewBase = {
   title: string;
   description?: string | null;
   metadata: ApprovalMetadataView[];
+  renderedText?: string;
 };
 
 export type ExecApprovalViewBase = ApprovalViewBase & {

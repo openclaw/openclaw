@@ -77,6 +77,9 @@ import type {
   PluginHookBeforeMessageWriteResult,
   PluginHookResolveExecEnvContext,
   PluginHookResolveExecEnvEvent,
+  PluginHookApprovalRenderContext,
+  PluginHookApprovalRenderEvent,
+  PluginHookApprovalRenderResult,
 } from "./hook-types.js";
 import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import {
@@ -1007,6 +1010,22 @@ export function createHookRunner(
     return result ?? {};
   }
 
+  async function runApprovalRender(
+    event: PluginHookApprovalRenderEvent,
+    ctx: PluginHookApprovalRenderContext,
+  ): Promise<PluginHookApprovalRenderResult | undefined> {
+    return await runModifyingHook("approval_render", event, ctx, {
+      isolateEventPerHandler: true,
+      mergeResults: (acc, next) => ({
+        text: acc?.text ?? next.text,
+        actionLabels:
+          acc?.actionLabels || next.actionLabels
+            ? { ...next.actionLabels, ...acc?.actionLabels }
+            : undefined,
+      }),
+    });
+  }
+
   return {
     runBeforeModelResolve: bindModifyingHook("before_model_resolve", {
       mergeResults: (acc, next) => ({
@@ -1143,6 +1162,7 @@ export function createHookRunner(
       terminalLabel: "block=true",
     }),
     runResolveExecEnv,
+    runApprovalRender,
     hasHooks: <K extends PluginHookName>(hookName: K, ctx?: Partial<HookContext<K>>): boolean =>
       registry.typedHooks.some(
         (hook) =>

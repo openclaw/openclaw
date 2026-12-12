@@ -19,6 +19,11 @@ import type {
   PluginHookBeforeAgentFinalizeResult,
 } from "./hook-agent-finalize.types.js";
 import type {
+  PluginHookApprovalRenderContext,
+  PluginHookApprovalRenderEvent,
+  PluginHookApprovalRenderResult,
+} from "./hook-approval-render.types.js";
+import type {
   PluginHookBeforeAgentRunEvent,
   PluginHookBeforeModelResolveEvent,
   PluginHookBeforeModelResolveResult,
@@ -80,6 +85,13 @@ export type {
   PluginHookBeforePromptBuildEvent,
   PluginHookBeforePromptBuildResult,
 } from "./hook-before-agent-start.types.js";
+export type {
+  PluginHookApprovalRenderAction,
+  PluginHookApprovalRenderContext,
+  PluginHookApprovalRenderEvent,
+  PluginHookApprovalRenderResult,
+  PluginHookApprovalRenderSurface,
+} from "./hook-approval-render.types.js";
 export type {
   PluginHookChannelChatContext,
   PluginHookChannelContext,
@@ -149,6 +161,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   message_sending: { modifyingTimeoutMs: 15_000 },
   reply_payload_sending: { modifyingTimeoutMs: 15_000 },
   message_sent: {},
+  approval_render: { modifyingTimeoutMs: 5_000 },
   // Policy hooks fail closed in the global runner. A bounded timeout turns a
   // stalled policy process into a denial instead of freezing the operation.
   before_tool_call: { modifyingTimeoutMs: 15_000 },
@@ -786,6 +799,11 @@ export type PluginHookHandlerMap = RuntimeHooks & {
     PluginHookReplyPayloadSendingEvent,
     PluginHookReplyPayloadSendingContext,
     PluginHookReplyPayloadSendingResult
+  >;
+  approval_render: AsyncPluginHook<
+    PluginHookApprovalRenderEvent,
+    PluginHookApprovalRenderContext,
+    PluginHookApprovalRenderResult
   >;
   before_tool_call: AsyncPluginHook<
     PluginHookBeforeToolCallEvent,

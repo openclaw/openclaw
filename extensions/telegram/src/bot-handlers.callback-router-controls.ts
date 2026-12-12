@@ -1,5 +1,6 @@
 import type { CallbackQuery, Message } from "grammy/types";
 import {
+  renderApprovalReceiptText,
   resolveApprovalOverGateway,
   type ApprovalResolveResult,
 } from "openclaw/plugin-sdk/approval-gateway-runtime";
@@ -164,10 +165,11 @@ export function createTelegramCallbackApprovalRuntime(params: {
     result: Awaited<ReturnType<typeof resolveCanonicalApproval>>,
   ) =>
     await terminalizeApprovalMessage(
-      buildTelegramCanonicalApprovalTerminalText({
-        result,
-        fallbackApprovalId: approvalCallback.approvalId,
-      }),
+      (await renderApprovalReceiptText(result, { channel: "telegram", accountId })) ??
+        buildTelegramCanonicalApprovalTerminalText({
+          result,
+          fallbackApprovalId: approvalCallback.approvalId,
+        }),
     );
 
   const handleCanonical = async (approvalCallback: TelegramApprovalCallback): Promise<void> => {

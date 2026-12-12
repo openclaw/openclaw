@@ -132,6 +132,9 @@ export function buildTelegramNativeResolvedApprovalText(view: ResolvedApprovalVi
       operationSummary: truncateDetail(view.operationSummary),
     });
   }
+  if (view.renderedText) {
+    return finalizeTerminalText([view.renderedText]);
+  }
   const label = view.approvalKind === "exec" ? "Exec" : "Plugin";
   const lines = [
     `✅ ${label} approval resolved`,
@@ -147,6 +150,9 @@ export function buildTelegramNativeResolvedApprovalText(view: ResolvedApprovalVi
 export function buildTelegramNativeExpiredApprovalText(view: ExpiredApprovalView): string {
   if (view.approvalKind === "system-agent") {
     return "⏱️ OpenClaw change expired. No change was made.";
+  }
+  if (view.renderedText) {
+    return finalizeTerminalText([view.renderedText]);
   }
   const label = view.approvalKind === "exec" ? "Exec" : "Plugin";
   const lines = [`⏱️ ${label} approval expired`, "Recorded result: Expired"];

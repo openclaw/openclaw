@@ -177,6 +177,7 @@ plugin instance and reruns registration with the new settings.
 | Block a tool or request approval                   | `before_tool_call`                                                          |
 | Rewrite the full outgoing reply, including media   | `reply_payload_sending`                                                     |
 | Rewrite outgoing text or cancel a send             | `message_sending`                                                           |
+| Translate or reword approval cards and buttons     | `approval_render` → `{ text, actionLabels }`                                |
 | Collect model timing without raw conversation text | `model_call_started` / `model_call_ended`                                   |
 | Flush state after a turn or at shutdown            | `agent_end` / `gateway_stop`                                                |
 

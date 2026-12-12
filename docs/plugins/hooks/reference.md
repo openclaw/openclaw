@@ -94,6 +94,7 @@ The standard runner applies these defaults **per handler**:
 | `before_model_request`                                                                                         | 10 seconds                          | Fail the model request; the original payload is not sent         |
 | `before_channel_ingress`                                                                                       | 15 seconds                          | Refuse durable intake without logging policy exception contents  |
 | `before_agent_finalize`, `before_prompt_build`, `message_sending`, `reply_payload_sending`, `resolve_exec_env` | 15 seconds                          | Log and skip the failed handler; retain other successful results |
+| `approval_render`                                                                                              | 5 seconds                           | Log and skip the failed handler; keep the default approval text  |
 | `agent_end`, `before_compaction`, `after_compaction`, `skill_changed`                                          | 30 seconds                          | Log and continue                                                 |
 | `channel_pairing_requested`                                                                                    | 2 seconds                           | Log and continue                                                 |
 | `gateway_stop`                                                                                                 | 5 seconds                           | Log and continue shutdown                                        |
@@ -171,6 +172,7 @@ they reach the provider; see
 | `message_sending`           | Modify / gate | Rewrite outbound content or cancel delivery                                  |
 | `reply_payload_sending`     | Modify / gate | Mutate or cancel normalized reply payloads before delivery                   |
 | `message_sent`              | Observe       | Observe outbound delivery success or failure                                 |
+| `approval_render`           | Modify        | Replace the text and button labels of native approval cards and receipts     |
 | `before_dispatch`           | Claim         | Handle an inbound message before the normal model dispatch                   |
 | `reply_dispatch`            | Claim         | Own reply generation and dispatch instead of the default model path          |
 
