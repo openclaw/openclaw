@@ -294,6 +294,19 @@ describe("chain-cost folds charged by cohort", () => {
     expect(chainTokens(sessionKey)).toBe(BASE_TOKENS + 500);
   });
 
+  it("charges one annotation once when a dispatch claims two of its copies", async () => {
+    const sessionKey = "agent:main:subagent:fold-two-copies";
+    await seedChild(sessionKey);
+    await enqueuePendingDelegate(sessionKey, { task: "A", originRunId: "run-a" });
+    await enqueuePendingDelegate(sessionKey, { task: "B", originRunId: "run-a" });
+    await foldInto(sessionKey, "run-a", 500, "continuation-fold-shared");
+
+    await recoverNow();
+
+    expect(spawnedTasks()).toEqual(["A", "B"]);
+    expect(chainTokens(sessionKey)).toBe(BASE_TOKENS + 500);
+  });
+
   it("keeps an unpaid cost when a later completion folds its own into the same row", async () => {
     const sessionKey = "agent:main:subagent:fold-no-overwrite";
     await seedChild(sessionKey);
