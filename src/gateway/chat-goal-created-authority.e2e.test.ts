@@ -13,11 +13,13 @@ import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promis
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
+import { subagentCompletionInboxTarget } from "../agents/subagents/subagent-completion-inbox.kernel.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
+import { listOpenSessionInboxRows } from "../sessions/session-inbox.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -443,10 +445,12 @@ it(
           // revoked requester's publication stream is required to be silent.
           // Revocation cannot unconsume the child result already admitted to this turn.
           const child = scenario.childRunId && getSubagentRunByRunId(scenario.childRunId);
-          expect(child && child.delivery).toMatchObject({
-            status: "delivered",
-            requesterDelivery: { state: "consumed" },
-          });
+          assert(child, "the delegated child must remain inspectable");
+          expect(child.delivery).toMatchObject({ status: "delivered" });
+          expect(
+            await listOpenSessionInboxRows(subagentCompletionInboxTarget(child)),
+            "the admitted child result is not owed again",
+          ).toEqual([]);
           expect(
             history.messages.some((message) =>
               assistantText(message)?.includes(scenario.settledText),

@@ -256,12 +256,18 @@ describe("native completion final-effect authority", () => {
         await pair.admitSuccessor();
         expect(attempts).toEqual([pair.runs[0].runId]);
         await pair.complete(1);
+        // One requester inbox delivers in order, so the successor waits behind the predecessor.
+        if (revokedSource === "predecessor") {
+          pair.runs[0].revoked.abort(new Error("operator completion authority revoked"));
+        }
+        gates[0].resume.resolve();
         await withinTest(
           reachBoundary(gates[1].entered.promise, pair.runs[1].settled.promise),
           signal,
         );
-        const revokedIndex = revokedSource === "predecessor" ? 0 : 1;
-        pair.runs[revokedIndex].revoked.abort(new Error("operator completion authority revoked"));
+        if (revokedSource === "successor") {
+          pair.runs[1].revoked.abort(new Error("operator completion authority revoked"));
+        }
         release();
         await pair.settle();
         await settleRequests(true);
@@ -281,7 +287,7 @@ describe("native completion final-effect authority", () => {
         const runtimeContext = JSON.stringify(requesterRuntimeContext);
         for (const [index, run] of pair.runs.entries()) {
           expect(sources[index]).toBe(run.source.authority.source);
-          expect(stored.get(run.runId)?.delivery?.status).toBe("delivered");
+          expect(stored.get(run.runId)?.cleanupCompletedAt).toBeDefined();
           expect(runtimeContext).toContain(run.result);
           expect(context.dedupe.get(`agent:${run.idempotencyKey}`)).toMatchObject({ ok: true });
           expect(JSON.stringify(events)).not.toContain(run.result);

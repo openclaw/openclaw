@@ -198,7 +198,7 @@ it.each(["identity", "revision"] as const)(
       childSessionId: sessionId,
       childLifecycleRevision: "original-incarnation",
     });
-    const announce = fixture.announce.mockResolvedValue("delivered");
+    const announce = fixture.announce.mockResolvedValue(undefined);
     const adopt = await state.prepare({ resume });
     const client = createOperatorClient({
       profileName: "paused-task-resumer",
@@ -247,9 +247,9 @@ it.each(["identity", "revision"] as const)(
     expect(announce).toHaveBeenCalledTimes(1);
     expect(announce).toHaveBeenCalledWith(
       expect.objectContaining({
-        childRunId: nextRunId,
+        runId: nextRunId,
         requesterSessionKey: parent,
-        terminalReply,
+        result: expect.stringContaining(text.slice(0, 200)),
       }),
     );
     const completed = subagentRuns.get(nextRunId)!;
@@ -400,7 +400,7 @@ it("checks transcript incarnation even if the target key and task still match", 
 it("delivers a result once after the former synchronous wait window, through the task owner", async () => {
   const state = await arrangePausedChild();
   const completion = createDeferred<AgentWaitResult>();
-  const announce = fixture.announce.mockResolvedValue("delivered");
+  const announce = fixture.announce.mockResolvedValue(undefined);
   fixture.gateway.mockReturnValue(completion.promise);
   const now = Date.now();
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -431,9 +431,9 @@ it("delivers a result once after the former synchronous wait window, through the
   expect(announce).toHaveBeenCalledTimes(1);
   expect(announce).toHaveBeenCalledWith(
     expect.objectContaining({
-      childRunId: nextRunId,
+      runId: nextRunId,
       requesterSessionKey: parent,
-      terminalReply,
+      result: expect.stringContaining(text.slice(0, 200)),
     }),
   );
   const prepared = await readSubagentRunAnnounceResult(subagentRuns.get(nextRunId)!);

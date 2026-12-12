@@ -3687,6 +3687,7 @@ const workerModules = new Set([
   "src/skills/library/import.kernel.ts", // Upload commands execute only in the shared-state writer.
   "src/skills/library/read.kernel.ts", // Only openclaw-state-read-operation-registry.ts imports this worker operation table.
   "src/skills/library/service.kernel.ts", // Library catalog and revision reads use the shared-state read registry.
+  "src/agents/subagents/subagent-completion-inbox.worker.ts", // Shared-state writer only: the boot import operation.
   "src/sessions/session-inbox.kernel.ts", // Producer write transactions and drain reads run inside shared-state workers only.
   "src/skills/workshop-changes/changes.kernel.ts", // changes.worker.ts owns append/list SQL through the shared-state registry.
   "src/skills/runtime/skill-usage.kernel.ts", // skill-usage.worker.ts owns read/record SQL; host imports are type-only.

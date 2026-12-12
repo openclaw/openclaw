@@ -182,7 +182,6 @@ src/agents/sessions/model-registry.core.ts	1
 src/agents/sessions/session-stream.ts	4
 src/agents/simple-completion-credential-model.ts	1
 src/agents/simple-completion-runtime.ts	2
-src/agents/subagents/registry/subagent-registry-lifecycle-delivery.ts	1
 src/agents/tool-surface-plan.ts	2
 src/agents/tools/image-tool.ts	2
 src/agents/tools/manifest-capability-availability.ts	1

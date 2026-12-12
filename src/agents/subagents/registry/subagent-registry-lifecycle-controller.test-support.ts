@@ -292,19 +292,11 @@ export function createLifecycleControllerFixture(
     emitSubagentProgressEndedForRun: vi.fn(async () => {}),
     notifyContextEngineSubagentEnded: vi.fn(async () => {}),
     retireSupersededRun: vi.fn(async () => {}),
-    adoptDescendantReview: vi.fn(async () => {}),
     resumeSubagentRun: vi.fn(),
     confirmProvisionalKill: vi.fn(),
     callGateway: dependencies.callGateway,
     captureSubagentCompletionReply: vi.fn(async () => "final completion reply"),
     cleanupBrowserSessionsForLifecycleEnd: dependencies.cleanupBrowserSessionsForLifecycleEnd,
-    runSubagentAnnounceFlow: vi.fn(async () => "delivered" as const),
-    maybeWakeRequesterAfterAllChildrenSettled: vi.fn<
-      SubagentLifecycleOptions["maybeWakeRequesterAfterAllChildrenSettled"]
-    >(async ({ completeBatch, settledEntry }) => {
-      await completeBatch([settledEntry]);
-      return false;
-    }),
     warn: vi.fn(),
     ...overrides,
   };
@@ -327,24 +319,12 @@ export function createLifecycleControllerFixture(
         recordOwners();
         return operation(...args);
       });
-  const wake = params.maybeWakeRequesterAfterAllChildrenSettled;
-  params.maybeWakeRequesterAfterAllChildrenSettled = (request) => {
-    recordOwners();
-    return fixtureScope.run(owner, () =>
-      wake({
-        ...request,
-        completeBatch: runOwned(request.completeBatch),
-        transitionBatch: runOwned(request.transitionBatch),
-      }),
-    );
-  };
   const controller = new SubagentLifecycleController(params);
   controller.completeSubagentRun = runOwned(controller.completeSubagentRun);
   controller.startSubagentAnnounceCleanupFlow = runOwned(
     controller.startSubagentAnnounceCleanupFlow,
   );
   controller.completeCleanupBookkeeping = runOwned(controller.completeCleanupBookkeeping);
-  controller.finalizeResumedAnnounceGiveUp = runOwned(controller.finalizeResumedAnnounceGiveUp);
   controller.markRequesterTurnYielded = runOwned(controller.markRequesterTurnYielded);
   controller.settleRequesterTurnAfterSessionSpawns = runOwned(
     controller.settleRequesterTurnAfterSessionSpawns,

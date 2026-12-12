@@ -2,16 +2,11 @@ import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lif
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../../../gateway/call.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import type { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import type { SubagentRunRecord, SubagentSessionEffects } from "./subagent-registry.types.js";
 
 type CaptureSubagentCompletionReply =
-  (typeof import("../announce/subagent-announce.js"))["captureSubagentCompletionReply"];
-type RunSubagentAnnounceFlow =
-  (typeof import("../announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
-type MaybeWakeRequesterAfterAllChildrenSettled =
-  (typeof import("../announce/subagent-announce.requester-settle-wake.js"))["maybeWakeRequesterAfterAllChildrenSettled"];
+  (typeof import("../announce/subagent-announce-output.js"))["captureSubagentCompletionReply"];
 type BrowserCleanup = typeof cleanupBrowserSessionsForLifecycleEnd;
 type ContextCleanup = ReturnType<typeof createSubagentRegistryContextCleanup>;
 
@@ -41,11 +36,6 @@ export type SubagentLifecycleOptions = {
     entry: SubagentRunRecord,
     assertCurrent?: () => void,
   ): Promise<void>;
-  adoptDescendantReview(
-    child: SubagentRunRecord,
-    review: CompletedRequesterReview,
-    assertChildCurrent: () => void,
-  ): Promise<void>;
   resumeSubagentRun(runId: string): void;
   /** Confirms a provisional kill once its run's controller operation settles. */
   confirmProvisionalKill(entry: SubagentRunRecord): void;
@@ -53,8 +43,6 @@ export type SubagentLifecycleOptions = {
   captureSubagentCompletionReply: CaptureSubagentCompletionReply;
   cleanupBrowserSessionsForLifecycleEnd?: BrowserCleanup;
   loadCleanupBrowserSessionsForLifecycleEnd?: () => Promise<BrowserCleanup>;
-  runSubagentAnnounceFlow: RunSubagentAnnounceFlow;
-  maybeWakeRequesterAfterAllChildrenSettled: MaybeWakeRequesterAfterAllChildrenSettled;
   warn(message: string, meta?: Record<string, unknown>): void;
 };
 

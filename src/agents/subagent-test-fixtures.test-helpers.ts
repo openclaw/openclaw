@@ -5,6 +5,7 @@ import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerAdmissionFactory } from "../infra/sqlite-worker-operation-admission.js";
 import { normalizeLegacySessionEntryDelivery } from "../infra/state-migrations.legacy-session-store.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { SessionInboxRow } from "../sessions/session-inbox.kernel.js";
 import type { OpenClawStateWorkerOperations } from "../state/openclaw-state-worker-contract.js";
 import type { DomainScope } from "../state/openclaw-state-worker-store.types.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
@@ -74,6 +75,40 @@ export async function configureMockSubagentRegistryPersistence(methods: {
   const { rowToSubagentRunRecord } =
     await import("./subagents/registry/subagent-registry.store.codec.js");
   const original = worker.runOpenClawStateWorkerOperation;
+  // The registry write is stubbed, so the inbox rows it would commit live here.
+  const inbox: SessionInboxRow[] = [];
+  const executeInbox = (command: WorkerCommand): { handled: boolean; value?: unknown } => {
+    const open = () => inbox.filter((row) => row.state !== "delivered");
+    switch (command.type) {
+      case "sessionInbox.listOpen":
+        return {
+          handled: true,
+          value: open().filter((row) => row.targetSessionKey === command.input.targetSessionKey),
+        };
+      case "sessionInbox.listOpenTargets":
+        return { handled: true, value: [...new Set(open().map((row) => row.targetSessionKey))] };
+      case "sessionInbox.mark":
+        for (const row of inbox) {
+          if (command.input.ids.includes(row.id) && command.input.state) {
+            row.state = command.input.state;
+          }
+        }
+        return { handled: true };
+      case "sessionInbox.prune":
+        return { handled: true };
+      default:
+        return { handled: false };
+    }
+  };
+  const originalExecute = worker.executeOpenClawStateWorker;
+  const executeSpy = vi
+    .spyOn(worker, "executeOpenClawStateWorker")
+    .mockImplementation(async (context, command) => {
+      // SAFETY: the closed worker command union is re-narrowed by executeInbox.
+      const reply = executeInbox(command as WorkerCommand);
+      return reply.handled ? (reply.value as never) : originalExecute(context, command);
+    });
+  onTestFinished(() => executeSpy.mockRestore());
   const spy = vi
     .spyOn(worker, "runOpenClawStateWorkerOperation")
     .mockImplementation(async (context, operation, options) => {
@@ -81,10 +116,26 @@ export async function configureMockSubagentRegistryPersistence(methods: {
       options?.assertCurrent?.();
       return operation({
         execute: vi.fn().mockImplementation(async (command: WorkerCommand) => {
+          const inboxReply = executeInbox(command);
+          if (inboxReply.handled) {
+            return inboxReply.value;
+          }
           if (command.type !== "subagents.persistChanges") {
             return original(context, (scope) => scope.execute(command), options);
           }
           const write = command.input;
+          for (const row of write.inboxRows ?? []) {
+            if (!inbox.some((existing) => existing.idempotencyKey === row.idempotencyKey)) {
+              inbox.push({
+                ...row,
+                id: inbox.length + 1,
+                state: row.state ?? "pending",
+                createdAt: Date.now(),
+                attempts: 0,
+                nextAttemptAt: null,
+              });
+            }
+          }
           const rows = new Map(
             write.values.map((row) => {
               if (typeof row.payload_json !== "string") {
@@ -106,6 +157,7 @@ export async function configureMockSubagentRegistryPersistence(methods: {
           await methods.persistRegistryRows(rows, [...rows.keys(), ...write.deleteRunIds]);
           options?.assertCurrent?.();
           await acknowledgeMockSubagentRegistryWrite(options?.createAdmission, write.writeId);
+          return undefined;
         }),
       });
     });

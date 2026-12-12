@@ -20,7 +20,7 @@ import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run
 export type RequesterWakeMutationReceipt = { committed?: RequesterWakeCommittedWrite };
 
 /** A retired peer releases only its own obligation; acknowledged retirements remain reconcilable. */
-export function isRetainedRequesterSettleWakeMember(
+function isRetainedRequesterSettleWakeMember(
   context: SubagentLifecycleWakeContext,
   entry: SubagentRunRecord,
   rearmGeneration: number | undefined,
@@ -40,7 +40,7 @@ export function isRetainedRequesterSettleWakeMember(
 }
 
 /** A recorded visible final can finish bookkeeping after its Gateway owner closes. */
-export function assertRequesterSettleWakeBatchCurrent(
+function assertRequesterSettleWakeBatchCurrent(
   context: SubagentLifecycleWakeContext,
   batch: readonly SubagentRunRecord[],
   rearmGeneration: number | undefined,
@@ -65,7 +65,7 @@ export function assertRequesterSettleWakeBatchCurrent(
 }
 
 /** Storage records dispatch and terminal facts; the controller owns when work runs. */
-export async function mutateRequesterSettleWakeBatch(
+async function mutateRequesterSettleWakeBatch(
   context: SubagentLifecycleWakeContext,
   batch: readonly SubagentRunRecord[],
   rearmGeneration: number | undefined,

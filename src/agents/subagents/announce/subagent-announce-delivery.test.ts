@@ -44,9 +44,7 @@ import {
   testing,
   deliverSubagentAnnouncement,
   loadRequesterSessionEntry,
-  registerDescendantWakeCurrencyTests,
 } from "./subagent-announce-delivery.test-support.js";
-import { runDescendantWake } from "./subagent-announce-descendant-wake.js";
 import type { SubagentAnnounceDeliveryTestDeps } from "./subagent-announce-overrides.test-support.js";
 import { privateCompletionCases } from "./subagent-announce-private-completion.test-fixtures.js";
 import { createRequesterSettleCases } from "./subagent-announce-requester-settle.test-fixtures.js";
@@ -1001,12 +999,6 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     } finally {
       vi.unstubAllEnvs();
     }
-  });
-
-  registerDescendantWakeCurrencyTests({
-    createRoleRestrictedInProcessGatewayMock,
-    createGatewayMock,
-    runDescendantWake,
   });
 
   const generatedVideoAttachment = {

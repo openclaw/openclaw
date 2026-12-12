@@ -1,11 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import { subagentCompletionForOutcome } from "../../../shared/subagent-completion.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
 import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
-import {
-  SUBAGENT_ENDED_REASON_KILLED,
-  subagentWorkerOutcomeStatus,
-} from "./subagent-lifecycle-events.js";
+import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
@@ -266,39 +262,6 @@ export function resolveCurrentRequesterSettleBatch(
   return batch;
 }
 
-/** Rereads an observed batch; a member claimed by a live requester turn is not yet owed. */
-export function resolveCurrentRequesterSettleWakeBatch(params: {
-  observed: readonly SubagentRunRecord[];
-  currentRuns: readonly SubagentRunRecord[];
-  rearmGeneration: number | undefined;
-  pause: boolean;
-  isClaimedByLiveRequesterTurn: (entry: SubagentRunRecord) => boolean;
-}): SubagentRunRecord[] | undefined {
-  const batch: SubagentRunRecord[] = [];
-  for (const observed of params.observed) {
-    const entry = params.currentRuns.find((candidate) =>
-      isSameSubagentRunOwner(candidate, observed),
-    );
-    const wake = entry?.requesterSettleWake;
-    if (
-      !entry ||
-      params.isClaimedByLiveRequesterTurn(entry) ||
-      !sameRequesterSettleRunIdentity(entry, observed) ||
-      (wake?.yieldedFinalDeliverable === true) !==
-        (observed.requesterSettleWake?.yieldedFinalDeliverable === true) ||
-      !wake ||
-      wake.rearmGeneration !== params.rearmGeneration ||
-      (params.pause
-        ? !isSubagentPausedByYield(entry) || !wake.pauseNotice
-        : isSubagentPausedByYield(entry))
-    ) {
-      return undefined;
-    }
-    batch.push(entry);
-  }
-  return batch;
-}
-
 /** A yielded cohort owns exactly one rearm generation and its recorded membership. */
 export function isRequesterYieldCohortMember(
   entry: SubagentRunRecord,
@@ -312,15 +275,4 @@ export function isRequesterYieldCohortMember(
     wake.batchRunIds?.length === batchRunIds.length &&
     wake.batchRunIds.every((runId, index) => runId === batchRunIds[index])
   );
-}
-
-/** Completion rows for a settled batch: one finished, failed, timed-out or stopped row per child. */
-export function settledCompletions(rows: readonly SubagentRunRecord[]) {
-  return rows.flatMap((entry) => {
-    const completion = subagentCompletionForOutcome(
-      { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label },
-      subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome),
-    );
-    return completion ? [completion] : [];
-  });
 }

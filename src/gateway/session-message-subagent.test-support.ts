@@ -65,13 +65,10 @@ export function registerTerminalSubagentSessionEventTest({
       emitSubagentProgressEndedForRun,
       notifyContextEngineSubagentEnded: vi.fn(async () => {}),
       retireSupersededRun: vi.fn(async () => {}),
-      adoptDescendantReview: vi.fn(async () => {}),
       resumeSubagentRun: vi.fn(),
       confirmProvisionalKill: vi.fn(),
       callGateway: async <T = Record<string, unknown>>() => ({}) as T,
       captureSubagentCompletionReply: vi.fn(async () => undefined),
-      runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
-      maybeWakeRequesterAfterAllChildrenSettled: vi.fn(async () => false),
       warn: vi.fn(),
     });
     const completion = {

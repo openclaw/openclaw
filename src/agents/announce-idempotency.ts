@@ -8,13 +8,6 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 // Announce keys are also run IDs, bounded by execution-identity admission.
 const MAX_ANNOUNCE_KEY_LENGTH = 256;
 
-export function buildAnnounceIdFromChildRun(params: {
-  childSessionKey: string;
-  childRunId: string;
-}): string {
-  return `v1:${params.childSessionKey}:${params.childRunId}`;
-}
-
 export function buildAnnounceIdempotencyKey(announceId: string): string {
   const key = `announce:${announceId}`;
   if (key.length <= MAX_ANNOUNCE_KEY_LENGTH) {

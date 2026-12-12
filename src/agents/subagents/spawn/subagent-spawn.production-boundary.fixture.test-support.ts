@@ -44,7 +44,6 @@ import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js
 import { prepareOperatorModelPolicy } from "../../operator-model-policy.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../../prepared-model-runtime.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
-import { runSubagentAnnounceFlow } from "../announce/subagent-announce.js";
 import { observeRootWork } from "../registry/subagent-registry.browser-cleanup.test-support.js";
 import { settleSubagentRegistryPersistenceWork } from "../registry/subagent-registry.persistence.test-support.js";
 import { resetSubagentRegistryForTests } from "../registry/subagent-registry.test-helpers.js";
@@ -57,7 +56,6 @@ import {
 } from "./subagent-spawn.production-boundary.test-support.js";
 import { createSpawnBoundaryConfig, throwBoundFailures } from "./subagent-spawn.test-helpers.js";
 
-vi.mock("../announce/subagent-announce.js", { spy: true });
 vi.mock("../../../gateway/call.js", { spy: true });
 vi.mock("../registry/subagent-registry-state.js", { spy: true });
 
@@ -313,7 +311,6 @@ export function installSpawnBoundaryFixture() {
     preparedRuntime.loadAgentRuntimePluginRegistryHandle.mockImplementation(
       () => getActivePluginRegistry() ?? createTestRegistry([]),
     );
-    vi.mocked(runSubagentAnnounceFlow).mockResolvedValue("delivered");
     vi.mocked(callGateway).mockImplementation(
       async <T>(request: Parameters<typeof callGateway>[0]) => {
         if (request.method !== "agent.wait") {
@@ -336,7 +333,6 @@ export function installSpawnBoundaryFixture() {
       await sdkHost.scheduler.stop();
       await sdkHost.close();
     }
-    vi.mocked(runSubagentAnnounceFlow).mockReset();
     vi.mocked(callGateway).mockReset();
     clearRuntimeConfigSnapshot();
     clearConfigCache();

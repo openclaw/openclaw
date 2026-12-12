@@ -718,7 +718,8 @@ it.each([
     const selfDisposal = mode === "self-disposal" || sourceOnlyDisposal || retiresDuringStop;
     const completed = mode === "completed" || mode === "controller replaced" || selfDisposal;
     if (retiresDuringStop) {
-      fixture.wake.mockResolvedValue(false);
+      // An undeliverable completion keeps the root's requester wake armed through Stop.
+      fixture.announce.mockRejectedValue(new Error("requester unavailable"));
     }
     const requester = "agent:main:main";
     const key = (id: string) => `agent:main:subagent:${id}`;
@@ -740,6 +741,7 @@ it.each([
         requesterDisplayKey: requester,
         task: "retained cleanup ownership",
         collect: id !== "root" || !retiresDuringStop,
+        ...(id === "root" && retiresDuringStop ? { expectsCompletionMessage: true } : {}),
         sessionEntry,
       });
     }

@@ -26,7 +26,7 @@ import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../../subagent-test-fixtures.test-helpers.js";
-import { runSubagentAnnounceFlow } from "../announce/subagent-announce.js";
+import { completionDelivery } from "../subagent-completion-inbox.test-support.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import {
   createCanonicalSubagentRunFixture,
@@ -37,13 +37,12 @@ import {
   resetSubagentRegistryForTests,
 } from "./subagent-registry.test-helpers.js";
 
-// mock-isolation: Registry lifecycle owns both announcement exports without loading delivery state.
-vi.mock("../announce/subagent-announce.js", () => ({
-  captureSubagentCompletionReply: vi.fn(async () => undefined),
-  runSubagentAnnounceFlow: vi.fn<
-    typeof import("../announce/subagent-announce.js").runSubagentAnnounceFlow
-  >(async () => "delivered"),
-}));
+// mock-isolation: Records completion delivery instead of waking a real requester model.
+vi.mock("../../../sessions/session-inbox.js", async (importOriginal) =>
+  (
+    await import("../subagent-completion-inbox.test-support.js")
+  ).interceptSubagentCompletionDelivery(await importOriginal()),
+);
 vi.mock("../../../infra/agent-events.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../infra/agent-events.js")>();
   return { ...actual, onAgentEvent: vi.fn(actual.onAgentEvent) };
@@ -140,7 +139,7 @@ export function useSubagentRegistryFixture(options: { reuseDatabaseWorkers?: boo
     }
     process.env.OPENCLAW_STATE_DIR = tempStateDir;
     setRuntimeConfigSnapshot({ session: { store: undefined } } as never);
-    vi.mocked(runSubagentAnnounceFlow).mockReset();
+    completionDelivery.mockReset().mockResolvedValue(undefined);
     vi.mocked(cleanupBrowserSessionsForLifecycleEnd).mockReset();
     vi.mocked(onAgentEvent).mockImplementation(() => () => undefined);
     settleRootWork = observeRootWork();

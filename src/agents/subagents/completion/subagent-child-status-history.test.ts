@@ -19,10 +19,8 @@ import {
 import {
   armRequesterWake,
   seedSubagentCompletionOwner,
-  requesterWakeDriver,
   settleRequesterCompletionBatch,
 } from "./subagent-completion-admission.test-helpers.js";
-import { subagentTerminalTransition } from "./subagent-terminal-transition.js";
 
 afterEach(() => subagentRuns.clear());
 
@@ -225,73 +223,6 @@ it("keeps a successful child without a result in context without notifying an id
       content: expect.stringContaining(": completed"),
     });
     expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
-  }));
-
-it("keeps a refused pause without losing the final status after a beta.1 upgrade", () =>
-  withOpenClawTestState({ label: "child-status-paused" }, async (state) => {
-    const scope = await seedRequester(state);
-    await SessionManager.openAsync(scope);
-    const input = armRequesterWake({ subagent: failedChild(scope) });
-    const child = input.subagent;
-    child.pauseReason = "sessions_yield";
-    child.execution.outcome = undefined;
-    child.delivery = { ...child.delivery, status: "pending" };
-    child.requesterSettleWake!.pauseNotice = { acknowledgment: "Which grammar should I use?" };
-    seedSubagentCompletionOwner(input);
-    using driver = requesterWakeDriver([input]);
-    driver.wake.mockImplementation(async (params) => {
-      await params.completeBatch([params.settledEntry], 1, {
-        delivered: false,
-        path: "direct",
-        error: refusal,
-      });
-      return false;
-    });
-    await driver.run();
-    await driver.sweep();
-    await driver.sweep();
-
-    const context = (await SessionManager.openModelContextAsync(scope)).buildSessionContext();
-    const statuses = statusTexts(convertToLlm(context.messages));
-    expect(statuses).toHaveLength(1);
-    expect(JSON.stringify(statuses[0])).toContain("Which grammar should I use?");
-    expect(JSON.stringify(statuses[0])).toContain("waiting for instructions");
-    const notices = await customRows(scope, "subagent-completion-notice");
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).toMatchObject({ display: true, excludeFromContext: true });
-    expect(String(notices[0]?.content)).toContain("Send a message to continue.");
-    expect(String(notices[0]?.content)).not.toContain("finished");
-    expect(String(notices[0]?.content)).not.toContain(refusal);
-    const current = subagentRuns.get(child.runId)!;
-    expect(current.pauseReason).toBe("sessions_yield");
-    expect(current.execution.outcome).toBeUndefined();
-    expect(current.delivery?.status).toBe("pending");
-    expect(current.requesterSettleWake?.pauseNotice).toBeUndefined();
-
-    await appendPriorReport(
-      scope,
-      'Child "Fix the parser" (session agent:main:subagent:parser, run child-run): waiting for instructions\n\nWhich grammar should I use?\n\nReply to the child with sessions_send to continue its task.',
-      false,
-    );
-    await appendPriorReport(
-      scope,
-      'Task "Fix the parser" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
-      true,
-    );
-    const stopped = subagentTerminalTransition.terminate(current, {
-      now: Date.now(),
-      reason: "Stopped",
-      getRuntimeConfig: () => ({}),
-    })!;
-    seedSubagentCompletionOwner({ subagent: stopped.entry });
-    await restartRegistry(scope);
-    const subagent = subagentRuns.get(child.runId)!;
-    expect(subagent.delivery?.status).toBe("pending");
-    await settleSubagentCompletionInHistory({ subagent });
-    expect((await customRows(scope, "subagent-completion")).at(-1)?.content).toContain(": killed");
-    expect((await customRows(scope, "subagent-completion-notice")).at(-1)?.content).toContain(
-      "Couldn't deliver",
-    );
   }));
 
 it("leaves a running parent's chat alone; its turn reads the status entry", () =>
