@@ -88,6 +88,21 @@ it("offers the available account when the recorded publisher is gone", () => {
   expect(publish).toHaveBeenCalledOnce();
 });
 
+it("names a different shared account instead of offering Retry", () => {
+  const view = render(
+    publication({
+      result: failed,
+      options: {
+        shared: { ...shared, accountId: 9, login: "new-bot" },
+        personal: null,
+        pendingPersonal: null,
+        latestShared: null,
+      },
+    }),
+  );
+  expect(view.button()?.textContent).toBe("Publish as @new-bot");
+});
+
 it("disables the control while the Gateway is publishing", () => {
   const view = render(
     publication({

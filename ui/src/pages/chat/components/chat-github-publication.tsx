@@ -49,13 +49,13 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
   if (!source || (source === "personal" && !view.personalReady)) {
     return shared || personal ? { label: publishLabel ?? t("chat.pullRequests.publishPr") } : null;
   }
-  const publishAs = t("githubPublication.publishAs", {
-    account: (source === "personal" ? personal?.account.login : shared?.login) ?? "",
-  });
+  const login = (source === "personal" ? personal?.account.login : shared?.login) ?? "";
+  const publishAs = t("githubPublication.publishAs", { account: login });
   if (result?.status === "failed") {
-    // An unavailable original publisher is replaced by the account this viewer can use.
+    // A different or unavailable original publisher is replaced by the account named here.
+    const same = source === recordedSource(result) && login === result.publisher?.login;
     return {
-      label: source === recordedSource(result) ? t("common.retry") : publishAs,
+      label: same ? t("common.retry") : publishAs,
       run: view.publish,
     };
   }
@@ -170,7 +170,7 @@ export function GitHubPublication(props: {
               accounts().find((choice) => choice.source === props.publication.source)?.login ?? ""
             }`}
             placement="bottom-end"
-            disabled={props.publication.busy !== null}
+            disabled={props.publication.busy !== null || props.publication.error !== null}
             triggerClass="chat-pr__actions-trigger"
             trigger={<Icon name="chevronDown" />}
             items={accounts().map((choice) => ({

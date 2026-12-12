@@ -462,7 +462,10 @@ suite.define(() => {
         await environment.locator(".chat-pr__diff, .chat-pr__publication-actions").count(),
       ).toBe(0);
       expect(await page.locator(".chat-pr__publication-status").count()).toBe(0);
-      expect(await gateway.getRequests(githubOptions)).toHaveLength(1);
+      // The burst during the status read leaves exactly one trailing options read.
+      await gateway.waitForRequest(githubOptions, { after: 1 });
+      expect(await gateway.getRequests(githubOptions)).toHaveLength(2);
+      expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
       expect(await publishedGroup.locator("a.chat-pr__link").getAttribute("href")).toBe(
         published.url,
       );

@@ -102,8 +102,8 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
   const { connection, target, current } = context;
   const listeners = new Set<() => void>();
   const scopes = new Map<object, GitHubPublicationScope | null>();
-  // A publish whose acknowledgement never arrived retries under the same key.
-  let unacknowledged: string | null = null;
+  // A publish whose acknowledgement never arrived retries with the same key and selection.
+  let unacknowledged: { key: string; selection: GitHubPublicationSelection } | null = null;
   // A hidden receipt stays hidden when the Gateway reports it again.
   let dismissed: string | null = null;
   // A receipt change seen during another operation; read once when it settles.
@@ -165,15 +165,16 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       }
       const options = await connection.client.request<SessionGitHubOptionsResult>(
         "sessions.github.options",
-        target,
+        // The key narrows shared recovery to the lost invocation's own receipt.
+        unacknowledged ? { ...target, idempotencyKey: unacknowledged.key } : target,
       );
       const latest =
         options.latestShared?.result.requestId === dismissed ? null : options.latestShared;
       const recovered = options.pendingPersonal ?? latest;
       // Only this browser saw a finished My GitHub publication; shared receipts come back.
       const kept = state.result?.publisher?.source === "personal" ? state.result : null;
-      // A pending receipt holds any admitted request, so a finished one releases the lost key.
-      if (recovered && !publicationPending(recovered.result)) {
+      // The keyed read returns only the lost invocation's receipt; finding it settles custody.
+      if (unacknowledged?.selection.source === "shared" && options.latestShared) {
         unacknowledged = null;
       }
       return {
@@ -197,15 +198,15 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
   }
 
   function publish() {
-    const chosen = selection();
+    const chosen = unacknowledged?.selection ?? selection();
     if (!chosen) {
       return;
     }
     void run("publishing", "publish", async () => {
-      unacknowledged ??= generateUUID();
+      unacknowledged ??= { key: generateUUID(), selection: chosen };
       const result = await connection.client.request<SessionGitHubPublicationResult>(
         "sessions.github.publish",
-        { ...target, idempotencyKey: unacknowledged, selection: chosen },
+        { ...target, idempotencyKey: unacknowledged.key, selection: unacknowledged.selection },
       );
       unacknowledged = null;
       // The confirmation details are a read; its failure must not resend the publish.
@@ -243,9 +244,11 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     const { shared, personal } = publicationChoices({ ...facts, options: state.options });
     // The recorded publisher wins only while it is still available to this viewer.
     const source =
+      unacknowledged?.selection.source ??
       [state.choice, recordedSource(state.result), "shared" as const, "personal" as const].find(
         (choice) => (choice === "shared" && shared) || (choice === "personal" && personal),
-      ) ?? null;
+      ) ??
+      null;
     return {
       ...facts,
       busy: state.busy,
@@ -254,7 +257,8 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       result: state.result,
       confirmation: state.confirmation,
       error: state.error,
-      select: (choice) => !state.busy && update({ choice }),
+      // An unacknowledged publish keeps its account until its outcome is known.
+      select: (choice) => !state.busy && !unacknowledged && update({ choice }),
       publish,
       confirm,
       refresh,

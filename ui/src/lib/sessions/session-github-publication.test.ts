@@ -101,9 +101,9 @@ it("renders the Gateway's latest receipt and retries a failure as a new request"
   expect(typeof (publishes[0] as { idempotencyKey: unknown }).idempotencyKey).toBe("string");
 });
 
-it("shows a lost publish as a one-line error that Retry resends under the same key", async () => {
+it("shows a lost publish as a one-line error that Retry resends with the same key and account", async () => {
   let attempt = 0;
-  const { settled, calls } = setup({
+  const { binding, settled, calls } = setup({
     "sessions.github.options": () => options,
     "sessions.github.publish": () => {
       attempt += 1;
@@ -118,15 +118,42 @@ it("shows a lost publish as a one-line error that Retry resends under the same k
   expect(rejected.error).toContain("Push rejected by GitHub");
   expect(rejected.result).toBeNull();
 
-  rejected.retry();
+  // The uncertain attempt keeps its account; choosing another one is ignored.
+  rejected.select("personal");
+  expect(binding.view()?.source).toBe("shared");
+  binding.view()!.retry();
   const retried = await settled();
   expect(retried.error).toBeNull();
   expect(retried.result).toEqual(published);
-  const keys = calls("publish").map(
-    ([, params]) => (params as { idempotencyKey: string }).idempotencyKey,
+  const sent = calls("publish").map(
+    ([, params]) => params as { idempotencyKey: string; selection: unknown },
   );
+  const keys = sent.map((params) => params.idempotencyKey);
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
+  expect(sent[1]?.selection).toEqual(sent[0]?.selection);
+});
+
+it("looks up a lost shared publish by its key and releases the key once found", async () => {
+  const { settled, harness, calls } = setup({
+    "sessions.github.options": (params) =>
+      (params as { idempotencyKey?: string }).idempotencyKey
+        ? { ...options, latestShared: { result: failed, confirmation: null } }
+        : options,
+    "sessions.github.publish": () => {
+      throw new Error("connection lost");
+    },
+  });
+  (await settled()).publish();
+  await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
+  const key = (calls("publish")[0]?.[1] as { idempotencyKey: string }).idempotencyKey;
+  harness.emitEvent(publicationEvent);
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
+  expect(calls("options")[1]?.[1]).toMatchObject({ idempotencyKey: key });
+  expect((await settled()).result).toEqual(failed);
+  harness.emitEvent(publicationEvent);
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(3));
+  expect(calls("options")[2]?.[1]).not.toHaveProperty("idempotencyKey");
 });
 
 it("retries a failed status read as a read, never as a publish", async () => {
