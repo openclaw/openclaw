@@ -207,7 +207,7 @@ export function resolveIncludeRoots(
 }
 
 export let STATE_DIR = resolveStateDir();
-export let REUSABLE_SANDBOX_STATE_DIR = STATE_DIR;
+export let REUSABLE_SANDBOX_STATE_DIR: string | undefined;
 
 /**
  * Config file path (JSON or JSON5).
@@ -264,7 +264,7 @@ export function pinRuntimePaths(
   normalizeStateDirEnv(env);
   isNixMode = resolveIsNixMode(env);
   STATE_DIR = resolveStateDir(env);
-  REUSABLE_SANDBOX_STATE_DIR = options?.reusableSandboxStateDir ?? STATE_DIR;
+  REUSABLE_SANDBOX_STATE_DIR = options?.reusableSandboxStateDir;
   CONFIG_PATH = resolveConfigPathCandidate(env);
   return { configPath: CONFIG_PATH, stateDir: STATE_DIR };
 }

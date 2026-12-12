@@ -10,6 +10,7 @@ import { AgentRunTerminalOutcomeError } from "../agents/agent-run-terminal-error
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import type { SandboxIsolationSubject } from "../agents/sandbox/types.js";
 import { createStubTool } from "../agents/test-helpers/agent-tool-stubs.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -137,21 +138,38 @@ describe("agent exec strict result classification", () => {
 
 describe("agent exec command composition", () => {
   it("keeps reusable sandbox skills outside temporary run state", async () => {
-    const root = tempDirs.make("openclaw-exec-skills-");
+    const parent = tempDirs.make("openclaw-exec-skills-");
+    const root = path.join(parent, "state");
+    await fs.mkdir(root);
     const retained = tempDirs.make("openclaw-exec-retained-");
+    const cwd = tempDirs.make("openclaw-exec-workspace-");
+    const skills = (
+      scope: "agent" | "shared" | "session",
+      workspaceDir = cwd,
+      isolationSubject?: SandboxIsolationSubject,
+    ) =>
+      resolveSandboxWorkspaceLayoutPaths({
+        cfg: { scope, workspaceAccess: "rw", workspaceRoot: root },
+        rawSessionKey: "agent:main:exec",
+        workspaceDir,
+        isolationSubject,
+      }).skillsWorkspaceDir;
     await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
       for (const stateDir of [undefined, retained]) {
-        await runSuccessfulExec({ stateDir, cwd: root }, () => {
+        await runSuccessfulExec({ stateDir, cwd }, () => {
           const runState = expectDefined(process.env.OPENCLAW_STATE_DIR, "exec run state");
           expect(runState).not.toBe(root);
-          for (const scope of ["agent", "shared", "session"] as const) {
-            const { skillsWorkspaceDir } = resolveSandboxWorkspaceLayoutPaths({
-              cfg: { scope, workspaceAccess: "rw", workspaceRoot: root },
-              rawSessionKey: "agent:main:exec",
-              workspaceDir: root,
-            });
-            const owner = scope === "session" ? runState : (stateDir ?? root);
-            expect(skillsWorkspaceDir).toContain(path.join(owner, "sandbox", "skills-workspaces"));
+          const reusable = path.join(stateDir ?? root, "sandbox", "skills-workspaces");
+          expect(skills("agent")).toContain(reusable);
+          expect(skills("shared")).toContain(reusable);
+          const privateRoot = path.join(runState, "sandbox", "skills-workspaces");
+          expect(skills("session")).toContain(privateRoot);
+          expect(skills("agent", cwd, { kind: "session", sessionKey: "exec" })).toContain(
+            privateRoot,
+          );
+          if (!stateDir) {
+            expect(skills("shared", retained)).not.toBe(skills("shared"));
+            expect(() => skills("agent", parent)).toThrow("inside the writable workspace");
           }
         });
       }
