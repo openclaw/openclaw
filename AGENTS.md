@@ -1,18 +1,18 @@
 # Working on OpenClaw
 
-**Before adding code, ask what work can disappear.** Start from the result the user needs. If you were building that path today, which parts of the current design would you leave out?
+**Start with what the user needs to do.** A follow-up usually changes part of the task. Keep the rest of the agreed outcome. Check the latest request against the actual flow and relevant history. If the suggested fix would leave the problem in place, explain why and choose a better route within scope.
 
-For a bug, reproduce it through the real entry point. Trace the first wrong decision or write. Fix it there so other callers benefit too. For example, if two callers disagree because each reconstructs a value the operation already returns, use the result and delete both reconstructions. A third reconciliation step leaves the cause intact.
+**Before adding code, ask what work can disappear.** For a bug, reproduce it at the real entry point and trace the first wrong decision or write. If two callers reconstruct a value the operation already returns, use its result and delete both reconstructions. A third reconciliation step leaves the cause intact.
 
-Keep a local fix local. For a shared change, trace readers, writers and recovery. Migrate affected callers together, remove superseded paths and check that nothing still uses them. If a test fails, find out which behavior it protects before changing either the test or the design.
+Keep local fixes local. Before redesigning a shared path, compare the proposal with reusing an existing operation or removing the step. Check which callers and shipped contracts need it. Prove one complete path before expanding. Migrate affected readers and writers together, including recovery. Verify retired paths are unreachable.
 
-**Preserve the behavior people rely on.** A smaller diff can leave a more complicated system. Keep a path when a real caller or shipped contract needs it. Add code when behavior is missing. Judge the result by what users can do and what the system no longer has to do, not lines deleted.
+Judge the result by what users can do, not lines deleted. Add missing behavior. When a test fails, identify the behavior it protects before changing the test or design.
 
 ## Start here
 
 - Check `git status -sb`. Preserve unrelated edits, branches, installs and processes. Isolate work instead of switching a shared checkout. Serialize shared Git writes.
 - From the root, run `git ls-files '*AGENTS.md'`. Read the guides on each affected path, including callers. `docs/reference/templates/` contains product templates. Check relevant docs before behavior changes (`pnpm docs:list`).
-- The task sets scope and authority. Explicit requests override workflow defaults, not host limits or approval gates. Resolve reversible choices yourself. Continue authorized work while a gated action waits. After interruption, reconcile prior effects before resuming. Verify uncertain writes before retrying.
+- The task sets scope and authority. Explicit requests override workflow defaults, not host limits or approval gates. Resolve reversible choices yourself. Group questions about decisions you cannot resolve from evidence. Continue authorized work while a gated action waits. After interruption, reconcile prior effects before resuming. Verify uncertain writes before retrying.
 
 ## Authority and safety
 
@@ -41,7 +41,9 @@ Keep a local fix local. For a shared change, trace readers, writers and recovery
 
 ## Verify and finish
 
-- Repeat the user flow through the real boundary, including the affected recovery path. Report setup failures as gaps. For fixes, commit the cheapest regression that fails before and passes after. Never mask failures. Check [boundary proof](docs/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary) for provider requests, fallback, recovery, defaults and behavioral tests.
+Lead with the result in plain language. Separate observations from assumptions and name what remains unverified. For a broad audit, rank the gaps by impact, compare genuinely different options and recommend one. Show the baseline, the proposed or measured change and the decisions still needed. Keep estimates distinct from results.
+
+- Repeat the user flow through the real boundary, including the affected recovery path. Choose a check that would fail if the original problem remained. Compare the same inputs before and after. A setup failure leaves the result unknown. For fixes, commit the cheapest regression that fails before and passes after. Never mask failures. Check [boundary proof](docs/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary) for provider requests, fallback, recovery, defaults and behavioral tests.
 - Run touched tests and targeted type, lint and format checks. PR CI runs broad checks. Docs only: docs sanity and `git diff --check`. See [proof policy](.agents/skills/openclaw-testing/SKILL.md#proof-policy), [test costs](docs/help/testing/writing-tests.md#cost-budget) and [test commands](docs/help/testing/suites.md).
 - Inspect sanitized before/after screenshots for visual changes. Share them in chat and embed in the PR before merge or completion ([media policy](.agents/skills/openclaw-pr-maintainer/references/media.md#screenshot-completion-gate)). Use [Control UI e2e](.agents/skills/control-ui-e2e/SKILL.md) for the real UI boundary.
 - [Simplify your change](.agents/skills/pr-simplify/SKILL.md) before opening a PR or pushing large repairs. Follow [one review route](docs/reference/pull-request-review-flow.md#local-review-before-a-pr). Check mergeability before integrating main. Rerun affected checks for conflicts or material base changes. Follow [landing](.agents/skills/openclaw-pr-maintainer/references/landing.md) and [cleanup](.agents/skills/openclaw-pr-maintainer/SKILL.md#finalize-and-clean-up) within the request.

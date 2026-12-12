@@ -1,5 +1,7 @@
 # Control UI Guide
 
+Start with the decision the user needs to make. Keep the main action visible and reveal secondary controls when needed. Remove explanations that repeat the controls. Try the flow at narrow and wide widths, including loading, failure and retry. Check that actions stay in place and a second click cannot submit twice.
+
 ## Solid
 
 - Before writing, reviewing, or refactoring any Solid code here, read the [Solid skill](../.agents/skills/solid/SKILL.md) in full, the installed `node_modules/solid-js/CHEATSHEET.md` it points to, and the references it routes you to; for existing code, the [refactor checklist](../.agents/skills/solid/references/refactor-checklist.md). State ownership below still applies.
