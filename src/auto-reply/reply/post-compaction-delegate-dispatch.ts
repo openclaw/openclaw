@@ -195,9 +195,9 @@ export function buildPostCompactionLifecycleEvent(params: {
     typeof params.compactionCount === "number"
       ? `Compaction count: ${params.compactionCount}.`
       : undefined,
-    `Queued ${params.queuedDelegates} post-compaction delegate(s) for delivery into the fresh session.`,
+    `Handoffs queued to start: ${params.queuedDelegates}. This is not a result.`,
     params.droppedDelegates > 0
-      ? `${params.droppedDelegates} delegate(s) were not released into the fresh session.`
+      ? `Handoffs not released this time: ${params.droppedDelegates}.`
       : undefined,
   ].filter(Boolean);
   return parts.join(" ");

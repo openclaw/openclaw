@@ -129,6 +129,7 @@ describe("continue_work tool", () => {
     expect(result).toEqual({
       status: "scheduled",
       delaySeconds: 0,
+      note: "Request recorded, not a guaranteed wake. Scheduling is checked when this reply ends.",
     });
   });
 
@@ -153,18 +154,14 @@ describe("continue_work tool", () => {
     expect(custody.release).not.toHaveBeenCalled();
   });
 
-  it("tells models when the armed turn starts and not to use continue_work for wait or park loops", () => {
+  it("describes a tentative next turn and what happens when requests overlap", () => {
     const tool = makeTool();
 
-    expect(tool.description).toContain("arrange your own next turn in this same session");
-    expect(tool.description).toContain("Put the action you will take in reason");
-    expect(tool.description).toContain("Do not use continue_work to wait, yield, stand by, park");
-    expect(tool.description).toContain("use sessions_yield");
-    expect(tool.description).toContain("An unarmed intention will not wake you by itself.");
-    expect(tool.description).not.toContain("nothing else wakes you");
+    expect(tool.description).toContain("if you might have more to do");
     expect(tool.description).toContain(
-      "the turn starts after this one ends, or delaySeconds later",
+      "Each call requests a separate future turn for a distinct check",
     );
+    expect(tool.description).toContain("join that turn as a note instead");
   });
 
   it("does not expose diagnostic traceparent as a model-facing parameter", () => {
@@ -190,6 +187,7 @@ describe("continue_work tool", () => {
     expect(result).toEqual({
       status: "scheduled",
       delaySeconds: 0,
+      note: "Request recorded, not a guaranteed wake. Scheduling is checked when this reply ends.",
     });
     expect(result).not.toHaveProperty("traceparent");
   });
@@ -212,6 +210,7 @@ describe("continue_work tool", () => {
     expect(result).toEqual({
       status: "scheduled",
       delaySeconds: 15,
+      note: "Request recorded, not a guaranteed wake. Scheduling is checked when this reply ends.",
     });
   });
 
@@ -233,6 +232,7 @@ describe("continue_work tool", () => {
     expect(result).toEqual({
       status: "scheduled",
       delaySeconds: 5,
+      note: "Request recorded, not a guaranteed wake. Scheduling is checked when this reply ends.",
     });
   });
 

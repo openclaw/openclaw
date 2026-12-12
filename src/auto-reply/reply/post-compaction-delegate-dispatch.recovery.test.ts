@@ -562,7 +562,7 @@ describe("post-compaction delegate dispatch extraction", () => {
 
     expect(result).toEqual({ queuedDelegates: 3, droppedDelegates: 0 });
     expect(enqueueSystemEvent).toHaveBeenCalledWith(
-      "[system:post-compaction] Session compacted at 2026-04-26T22:30:00.000Z. Compaction count: 4. Queued 3 post-compaction delegate(s) for delivery into the fresh session.",
+      "[system:post-compaction] Session compacted at 2026-04-26T22:30:00.000Z. Compaction count: 4. Handoffs queued to start: 3. This is not a result.",
       { sessionKey: OWNED_MAIN_QUEUE_KEY },
     );
   });

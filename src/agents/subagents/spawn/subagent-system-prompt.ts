@@ -151,7 +151,7 @@ export function buildSubagentSpawnEnvelope(params: {
     continuationGuidance.push("## Continuation Chaining");
     if (toolPrimaryContinuation) {
       continuationGuidance.push(
-        "Use the `continue_delegate` tool to keep a delegate branch moving without making the parent relay every hop.",
+        "You can hand a separate check to another delegate with `continue_delegate` and choose how it returns.",
         "The tool supports structured parameters (`task`, `delaySeconds`, `mode`, `attachments`, `attachAs`) and multi-delegate fan-out.",
         "The typed `continue_delegate` tool can carry inline attachments into its new child workspace.",
         "",
@@ -190,10 +190,7 @@ export function buildSubagentSpawnEnvelope(params: {
   if (params.continuationEnabled && params.toolNames?.includes("continue_work")) {
     continuationGuidance.push(
       "## Self-Continuation",
-      "Use `continue_work` to take another turn in this same session.",
-      "This keeps your working context intact across turns (no state packing needed).",
-      "Bounded by the same chain-length and cost-cap guards as continue_delegate.",
-      "Use it when you need multiple turns to complete a task.",
+      "If your task may need another turn, `continue_work` lets you ask for it in this session. Name the next check. Chain limits still apply.",
       "",
     );
   }

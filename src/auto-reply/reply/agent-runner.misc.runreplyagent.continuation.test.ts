@@ -184,7 +184,7 @@ describe("runReplyAgent auto-compaction token update", () => {
       const events = peekSystemEvents(resolveSystemEventQueueKey(key, "main"));
       expect(events).toHaveLength(1);
       expect(events[0]).toContain("[system:post-compaction] Session compacted");
-      expect(events[0]).toContain("Queued 0 post-compaction delegate(s)");
+      expect(events[0]).toContain("Handoffs queued to start: 0.");
       expect(events[0]).not.toContain("Read the queued workspace startup file.");
     });
 

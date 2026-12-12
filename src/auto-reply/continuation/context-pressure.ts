@@ -143,6 +143,15 @@ type SessionContextPressureEvaluation = CheckContextPressureResult & {
   logLevel?: "info" | "warn";
 };
 
+function pressureActions(canStageDelegate: boolean, canRequestCompaction: boolean): string {
+  const handoff = canStageDelegate
+    ? 'To carry specific facts across compaction, put them in a continue_delegate task with mode="post-compaction". Its result comes back separately.'
+    : "You can save exact details outside the active context.";
+  return canRequestCompaction
+    ? `${handoff} To summarize after this turn, use request_compaction.`
+    : handoff;
+}
+
 function buildTriggerPressureEvent(params: {
   percentUsed: number;
   tokensK: number;
@@ -151,16 +160,11 @@ function buildTriggerPressureEvent(params: {
   canStageDelegate: boolean;
   canRequestCompaction: boolean;
 }): string {
-  const stageCue = params.canStageDelegate
-    ? "Stage a chosen handoff: continue_delegate(mode='post-compaction', task='<working-state-summary>') carries it across compaction, or write critical state to memory files."
-    : "Stage a chosen handoff: preserve critical working state outside the active context before upcoming compaction.";
-  const requestCue = params.canRequestCompaction
-    ? " Once it is staged, request_compaction(reason='...') lands compaction at a moment you choose."
-    : "";
   return (
     `[system:context-pressure] ${params.percentUsed}% of context window consumed ` +
     `(${params.tokensK}k / ${params.windowK}k tokens). ` +
-    `Automatic compaction runs at ${params.triggerK}k tokens. ${stageCue}${requestCue}`
+    `Automatic compaction runs at ${params.triggerK}k tokens. ` +
+    pressureActions(params.canStageDelegate, params.canRequestCompaction)
   );
 }
 
@@ -176,38 +180,17 @@ function buildContextPressureEvent(params: {
     return (
       `[system:context-pressure] Post-compaction: ${params.percentUsed}% context consumed ` +
       `(${params.tokensK}k/${params.windowK}k tokens). ` +
-      `Session was compacted. Working state may need rehydration.`
+      `Compaction finished. Check the summary and any handoff for the next step.`
     );
   }
 
   const hasContinueDelegate = params.admittedToolNames?.has("continue_delegate") === true;
   const hasRequestCompaction = params.admittedToolNames?.has("request_compaction") === true;
-  if (!hasContinueDelegate && !hasRequestCompaction) {
-    const urgency =
-      params.band >= 95
-        ? "COMPACTION IMMINENT — preserve critical working state outside the active context before the next turn."
-        : "Preserve critical working state before upcoming compaction.";
-    return (
-      `[system:context-pressure] ${params.percentUsed}% of context window consumed ` +
-      `(${params.tokensK}k / ${params.windowK}k tokens). ${urgency}`
-    );
-  }
-
-  const urgency =
-    hasContinueDelegate && hasRequestCompaction && params.band >= 95
-      ? "COMPACTION IMMINENT — FIRST stage working-state survival via continue_delegate(mode='post-compaction', task='<working-state-summary>'), THEN call request_compaction(reason='<why>') volitionally; the alternative is forced compaction at absolute context exhaustion. " +
-        "The post-compaction delegate is what carries state across the seam — if you call request_compaction without staging it first, working state will NOT survive. " +
-        "Both are tool calls you can make right now, this turn."
-      : hasContinueDelegate && hasRequestCompaction && params.band >= 90
-        ? "Context window nearly full — FIRST stage working-state survival via continue_delegate(mode='post-compaction', task='...'), THEN call request_compaction(reason='...') volitionally; the alternative is forced compaction at absolute context exhaustion. " +
-          "The post-compaction delegate fires after compaction completes and returns elective working-state to the new session — it is what carries state across the seam."
-        : hasContinueDelegate
-          ? "Consider continue_delegate(mode='post-compaction', task='...') to stage working-state survival for upcoming compaction, or write critical state to memory files."
-          : "Preserve critical working state outside the active context, then call request_compaction(reason='...') before forced compaction.";
-
+  const urgency = params.band >= 95 ? "Compaction is imminent. " : "";
   return (
     `[system:context-pressure] ${params.percentUsed}% of context window consumed ` +
-    `(${params.tokensK}k / ${params.windowK}k tokens). ${urgency}`
+    `(${params.tokensK}k / ${params.windowK}k tokens). ${urgency}` +
+    pressureActions(hasContinueDelegate, hasRequestCompaction)
   );
 }
 

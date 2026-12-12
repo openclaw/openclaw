@@ -429,7 +429,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         droppedDelegates: 1,
       }),
     ).toBe(
-      "[system:post-compaction] Session compacted at 2026-04-26T22:00:00.000Z. Compaction count: 3. Queued 2 post-compaction delegate(s) for delivery into the fresh session. 1 delegate(s) were not released into the fresh session.",
+      "[system:post-compaction] Session compacted at 2026-04-26T22:00:00.000Z. Compaction count: 3. Handoffs queued to start: 2. This is not a result. Handoffs not released this time: 1.",
     );
   });
 
@@ -597,9 +597,7 @@ describe("post-compaction delegate dispatch extraction", () => {
       sessionKey: "main",
     });
     expect(enqueueSystemEvent).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "Queued 2 post-compaction delegate(s) for delivery into the fresh session.",
-      ),
+      expect.stringContaining("Handoffs queued to start: 2. This is not a result."),
       { sessionKey: MAIN_QUEUE_KEY },
     );
     expect(preserve).toEqual([]);
@@ -659,9 +657,7 @@ describe("post-compaction delegate dispatch extraction", () => {
       },
     ]);
     expect(enqueueSystemEvent).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "Queued 2 post-compaction delegate(s) for delivery into the fresh session.",
-      ),
+      expect.stringContaining("Handoffs queued to start: 2. This is not a result."),
       { sessionKey: MAIN_QUEUE_KEY, traceparent: VALID_TRACEPARENT },
     );
   });

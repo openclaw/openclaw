@@ -304,9 +304,7 @@ describe("request_compaction tool", () => {
     expect(second).toMatchObject({ status: "compaction_requested" });
     expect(mockTriggerCompaction).toHaveBeenCalledTimes(2);
     expect(mockEnqueueSystemEvent).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "Your evacuated state was NOT compacted. Staged post-compaction delegates remain pending.",
-      ),
+      expect.stringContaining("Staged handoffs are still pending."),
       { sessionKey: resolveSystemEventQueueKey(SESSION_KEY, OWNER_AGENT_ID) },
     );
   });
@@ -421,7 +419,7 @@ describe("request_compaction tool", () => {
     expect(second).toMatchObject({ status: "compaction_requested" });
     expect(mockTriggerCompaction).toHaveBeenCalledTimes(2);
     expect(mockEnqueueSystemEvent).toHaveBeenCalledWith(
-      expect.stringContaining("Volitional compaction request"),
+      expect.stringContaining("[system:compaction-failed] Compaction"),
       { sessionKey: resolveSystemEventQueueKey(SESSION_KEY, OWNER_AGENT_ID) },
     );
     expect(mockEnqueueSystemEvent).toHaveBeenCalledWith(

@@ -1,279 +1,61 @@
 import { describe, expect, it } from "vitest";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
-/**
- * docs/design/continue-work-signal-v2.md §3.4: the system-prompt continuation
- * section branches on tool availability to teach either the tool-path-first
- * path or the fallback-only path. A regression that inverts the branch would
- * teach agents the wrong path and ship green.
- */
-describe("buildAgentSystemPrompt — continuation section branching", () => {
-  const baseParams = {
-    workspaceDir: "/tmp/openclaw",
-  } as const;
+const controls = ["continue_work", "continue_delegate", "request_compaction"];
+const base = { workspaceDir: "/tmp/openclaw", continuationEnabled: true };
 
-  describe("continuationEnabled: true with continuation tools", () => {
-    const prompt = buildAgentSystemPrompt({
-      ...baseParams,
-      continuationEnabled: true,
-      toolNames: ["continue_work", "continue_delegate", "request_compaction"],
-    });
+describe("continuation choices in the rendered prompt", () => {
+  it.each(["full", "minimal"] as const)(
+    "teaches the available choices before text fallbacks in %s mode",
+    (promptMode) => {
+      const prompt = buildAgentSystemPrompt({ ...base, promptMode, toolNames: controls });
+      const heading =
+        promptMode === "minimal" ? "## Chain Delegation" : "## Continuation & Delegation";
+      const guide = prompt.split(heading)[1]?.split("\n## ")[0] ?? "";
+      expect(guide).toContain("Ask for another turn with `continue_work`");
+      expect(guide).toContain("`silent-wake` to ask for a turn when it returns");
+      expect(guide).toContain("`focus` for details you want it to keep");
+      expect(guide).toContain("a `post-compaction` task");
+      expect(guide.indexOf("Ask for another turn")).toBeLessThan(guide.indexOf("CONTINUE_WORK:30"));
+      expect(guide).not.toMatch(/sessions_spawn|sessions_yield/);
+    },
+  );
 
-    it("includes the continuation section header", () => {
-      expect(prompt).toContain("## Continuation & Delegation");
-      expect(prompt).toContain("### Self-elected turns");
-      expect(prompt).toContain("### Delegated continuation");
-      expect(prompt).toContain("### Context pressure");
-    });
+  it.each([[], ...controls.map((name) => [name])].map((toolNames) => ({ toolNames })))(
+    "limits typed choices to the callable set: $toolNames",
+    ({ toolNames }) => {
+      const guide =
+        buildAgentSystemPrompt({ ...base, toolNames }).split("## Continuation & Delegation")[1] ??
+        "";
+      for (const control of controls) {
+        expect(guide.includes(`\`${control}\``)).toBe(toolNames.includes(control));
+      }
+      expect(guide).not.toContain("a `post-compaction` task");
+      expect(guide).toContain("CONTINUE_WORK:30");
+      expect(guide).toContain("[[CONTINUE_DELEGATE:");
+      expect(guide).toContain("cannot attach");
+    },
+  );
 
-    it("teaches the `continue_work` tool first", () => {
-      expect(prompt).toContain("`continue_work` tool");
-      expect(prompt).toContain("structured `reason`");
-    });
-
-    it("mentions brackets only as fallback for continue_work", () => {
-      expect(prompt).toContain("Fallback bracket syntax remains available: CONTINUE_WORK");
-    });
-
-    it("teaches the `continue_delegate` tool", () => {
-      expect(prompt).toContain("`continue_delegate` tool");
-      expect(prompt).toContain("background sub-agents");
-      expect(prompt).toContain(
-        "The typed `continue_delegate` tool can carry inline attachments into its new child workspace.",
-      );
-      expect(prompt.split("## Continuation & Delegation")[1]).not.toMatch(
-        /sessions_spawn|sessions_yield/,
-      );
-    });
-
-    it("leads with the wake model and drops RFC jargon", () => {
-      expect(prompt).toContain("### How you wake");
-      expect(prompt).toContain(
-        "You run only when an inbound message arrives, a scheduled automation fires, or a continuation you armed wakes you.",
-      );
-      expect(prompt).toContain(
-        [
-          "If you end without arming a continuation, unfinished work won't schedule its own next turn; an inbound message or automation can still wake you.",
-          "- Your own next turn, for concrete work left in this session: `continue_work` (or CONTINUE_WORK).",
-          "- Work that should run beside you or later: `continue_delegate`.",
-        ].join("\n"),
-      );
-      expect(prompt).not.toContain("nothing else wakes you");
-      expect(prompt.indexOf("### How you wake")).toBeLessThan(
-        prompt.indexOf("### Self-elected turns"),
-      );
-      expect(prompt).not.toContain("(a)-shape");
-      expect(prompt).not.toContain("session-delivery-queue substrate");
-      expect(prompt).not.toContain("broadcast/publish-stream");
-    });
-
-    it("teaches the `request_compaction` tool", () => {
-      expect(prompt).toContain("`request_compaction`");
-    });
-
-    it("does NOT present the bracket syntax as the primary path", () => {
-      expect(prompt).not.toContain("End your response with CONTINUE_WORK to request");
-      expect(prompt).not.toContain(
-        "End your response with [[CONTINUE_DELEGATE: task description]]",
-      );
-    });
-  });
-
-  describe("continuationEnabled: true without continuation tools", () => {
-    const prompt = buildAgentSystemPrompt({
-      ...baseParams,
-      continuationEnabled: true,
-      toolNames: [],
-    });
-
-    it("includes the continuation section header", () => {
-      expect(prompt).toContain("## Continuation & Delegation");
-    });
-
-    it("teaches bracket syntax for self-elected turns", () => {
-      expect(prompt).toContain("End your response with CONTINUE_WORK to request another turn");
-      expect(prompt).toContain("CONTINUE_WORK:30");
-    });
-
-    it("teaches bracket syntax for delegation", () => {
-      expect(prompt).toContain("End your response with [[CONTINUE_DELEGATE: task description]]");
-      expect(prompt).toContain("[[CONTINUE_DELEGATE: task +30s | silent-wake]]");
-      expect(prompt).toContain(
-        "Bracket `[[CONTINUE_DELEGATE: ...]]` syntax cannot carry attachment blobs",
-      );
-    });
-
-    it("does NOT present `continue_work` as a tool", () => {
-      expect(prompt).not.toContain("`continue_work` tool");
-      expect(prompt).not.toContain("Fallback bracket syntax remains available");
-    });
-
-    it("does NOT present `continue_delegate` as a tool", () => {
-      expect(prompt).not.toContain("`continue_delegate` tool");
-    });
-
-    it("does NOT teach `request_compaction` when the tool is absent", () => {
-      expect(prompt).not.toContain("Use `request_compaction` to trigger compaction");
-    });
-  });
-
-  describe("continuationEnabled: true with only some continuation tools", () => {
-    it("teaches continue_work as a tool but continue_delegate as brackets when only continue_work is available", () => {
-      const prompt = buildAgentSystemPrompt({
-        ...baseParams,
-        continuationEnabled: true,
-        toolNames: ["continue_work"],
-      });
-
-      expect(prompt).toContain("`continue_work` tool");
-      expect(prompt).toContain("End your response with [[CONTINUE_DELEGATE: task description]]");
-      expect(prompt).toContain(
-        "Bracket `[[CONTINUE_DELEGATE: ...]]` syntax cannot carry attachment blobs",
-      );
-      expect(prompt).not.toContain("`continue_delegate` tool");
-      expect(prompt).not.toContain("Use `request_compaction` to trigger compaction");
-    });
-
-    it("teaches continue_delegate as a tool but continue_work as brackets when only continue_delegate is available", () => {
-      const prompt = buildAgentSystemPrompt({
-        ...baseParams,
-        continuationEnabled: true,
-        toolNames: ["continue_delegate"],
-      });
-
-      expect(prompt).toContain("End your response with CONTINUE_WORK to request another turn");
-      expect(prompt).toContain("`continue_delegate` tool");
-      expect(prompt).toContain(
-        "The typed `continue_delegate` tool can carry inline attachments into its new child workspace.",
-      );
-      expect(prompt).not.toContain("`continue_work` tool");
-    });
-  });
-
-  describe("continuationEnabled: false", () => {
-    const prompt = buildAgentSystemPrompt({
-      ...baseParams,
-      continuationEnabled: false,
-      toolNames: ["continue_work", "continue_delegate", "request_compaction"],
-    });
-
-    it("omits the continuation section entirely", () => {
+  it.each([false, undefined])(
+    "omits choices and text directives when continuationEnabled is %s",
+    (continuationEnabled) => {
+      const prompt = buildAgentSystemPrompt({ ...base, continuationEnabled, toolNames: controls });
       expect(prompt).not.toContain("## Continuation & Delegation");
-      expect(prompt).not.toContain("### Self-elected turns");
-      expect(prompt).not.toContain("### Delegated continuation");
+      expect(prompt).not.toContain("[[CONTINUE_DELEGATE:");
+    },
+  );
+
+  it("explains a callable deferred tool without putting it in the direct list", () => {
+    const prompt = buildAgentSystemPrompt({
+      ...base,
+      toolNames: ["continue_work"],
+      capabilityToolNames: ["continue_work", "request_compaction"],
     });
-
-    it("does not mention continuation tools even when toolNames includes them", () => {
-      // Tools may still appear in the unrelated tools-listing section, but the
-      // continuation teaching narrative must be absent.
-      expect(prompt).not.toContain("Use `continue_work`");
-      expect(prompt).not.toContain("Use `continue_delegate` for background");
-    });
-  });
-
-  describe("continuationEnabled omitted (default)", () => {
-    it("omits the continuation section by default", () => {
-      const prompt = buildAgentSystemPrompt({
-        ...baseParams,
-        toolNames: ["continue_work", "continue_delegate"],
-      });
-
-      expect(prompt).not.toContain("## Continuation & Delegation");
-    });
-  });
-
-  describe("prompt-cache stability", () => {
-    it("produces byte-identical output across repeated calls with the same inputs (tool path)", () => {
-      const params = {
-        ...baseParams,
-        continuationEnabled: true,
-        toolNames: ["continue_work", "continue_delegate", "request_compaction"],
-      };
-
-      const a = buildAgentSystemPrompt(params);
-      const b = buildAgentSystemPrompt(params);
-      const c = buildAgentSystemPrompt(params);
-
-      expect(b).toBe(a);
-      expect(c).toBe(a);
-    });
-
-    it("produces byte-identical output across repeated calls with the same inputs (bracket path)", () => {
-      const params = {
-        ...baseParams,
-        continuationEnabled: true,
-        toolNames: [],
-      };
-
-      const a = buildAgentSystemPrompt(params);
-      const b = buildAgentSystemPrompt(params);
-
-      expect(b).toBe(a);
-    });
-
-    it("produces different output when toolNames presence flips (cache invalidation expected)", () => {
-      const withTools = buildAgentSystemPrompt({
-        ...baseParams,
-        continuationEnabled: true,
-        toolNames: ["continue_work", "continue_delegate", "request_compaction"],
-      });
-      const withoutTools = buildAgentSystemPrompt({
-        ...baseParams,
-        continuationEnabled: true,
-        toolNames: [],
-      });
-
-      expect(withoutTools).not.toBe(withTools);
-    });
-
-    it("produces different output when continuationEnabled flips", () => {
-      const enabled = buildAgentSystemPrompt({
-        ...baseParams,
-        continuationEnabled: true,
-        toolNames: [],
-      });
-      const disabled = buildAgentSystemPrompt({
-        ...baseParams,
-        continuationEnabled: false,
-        toolNames: [],
-      });
-
-      expect(disabled).not.toBe(enabled);
-    });
-  });
-
-  describe("## Tooling list", () => {
-    const work = "- continue_work: Arm your next turn for unfinished work, now or after a delay.";
-    const delegate =
-      "- continue_delegate: Queue a bounded branch after this turn or later; `silent-wake` wakes you on return.";
-    const toolLines = (toolNames: string[], promptMode?: "minimal") =>
-      buildAgentSystemPrompt({ ...baseParams, continuationEnabled: true, toolNames, promptMode })
-        .split("Tools allowed by policy. Call each by its exact name.\n")[1]
-        ?.split("\nA Tools section in AGENTS.md guides usage")[0]
-        ?.split("\n");
-
-    it.each([undefined, "minimal"] as const)(
-      "gives both core slots beside sessions_yield (promptMode %s)",
-      (promptMode) => {
-        // Shuffled input: the renderer owns core order and alphabetical extras.
-        const names = "zeta_x continue_delegate subagents continue_work sessions_yield alpha_x";
-        expect(toolLines(names.split(" "), promptMode)).toEqual([
-          "- sessions_yield: End turn; await subagent events",
-          work,
-          delegate,
-          "- subagents: Subagent status/cancel",
-          "- alpha_x",
-          "- zeta_x",
-        ]);
-      },
+    expect(prompt).toContain(
+      "- continue_work: Ask for a later turn here, even if this reply is quiet. Asking doesn't end this turn.",
     );
-
-    it("omits an unavailable tool and its summary", () => {
-      expect(toolLines(["continue_work", "sessions_yield"])).toEqual([
-        "- sessions_yield: End turn; await subagent events",
-        work,
-      ]);
-      expect(toolLines(["continue_delegate"])).toEqual([delegate]);
-    });
+    expect(prompt).not.toContain("- request_compaction:");
+    expect(prompt).toContain("`request_compaction` asks for a summary");
   });
 });

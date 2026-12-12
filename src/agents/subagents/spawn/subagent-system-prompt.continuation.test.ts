@@ -22,8 +22,12 @@ it("appends tool-primary chaining and self-continuation after the standing polic
     toolNames: ["continue_work", "continue_delegate"],
   });
   expect(systemPrompt.startsWith(`${buildSubagentStandingInstructions(base)}\n\n`)).toBe(true);
-  expect(systemPrompt).toContain("## Continuation Chaining\nUse the `continue_delegate` tool");
-  expect(systemPrompt).toContain("## Self-Continuation\nUse `continue_work`");
+  expect(systemPrompt).toContain(
+    "## Continuation Chaining\nYou can hand a separate check to another delegate with `continue_delegate`",
+  );
+  expect(systemPrompt).toContain(
+    "## Self-Continuation\nIf your task may need another turn, `continue_work`",
+  );
   expect(message).not.toMatch(/Continuation Chaining|Self-Continuation/);
 });
 
