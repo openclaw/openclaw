@@ -592,31 +592,22 @@ enum ChatUserMessageDisclosurePolicy {
     static let collapsedCharacterLimit = 700
 
     static func collapsedPreview(_ text: String) -> String? {
-        var end = Self.stringIndex(atUTF16Offset: min(text.utf16.count, Self.collapsedCharacterLimit), in: text)
-        var lineCount = 1
-        for index in text.indices where index < end {
-            let character = text[index]
-            guard character == "\n" || character == "\r\n" else { continue }
-            if lineCount == Self.collapsedLineLimit {
-                end = index
-                break
+        let units = text.utf16
+        var end = units.startIndex
+        var lines = 1
+        for _ in 0..<Self.collapsedCharacterLimit {
+            guard end < units.endIndex else { return nil }
+            if units[end] == 0x0A {
+                if lines == Self.collapsedLineLimit { break }
+                lines += 1
             }
-            lineCount += 1
+            units.formIndex(after: &end)
         }
         guard end < text.endIndex else { return nil }
-        return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func stringIndex(atUTF16Offset offset: Int, in text: String) -> String.Index {
-        var safeOffset = offset
-        while safeOffset > 0 {
-            let utf16Index = text.utf16.index(text.utf16.startIndex, offsetBy: safeOffset)
-            if let index = String.Index(utf16Index, within: text) {
-                return index
-            }
-            safeOffset -= 1
+        while String.Index(end, within: text) == nil {
+            units.formIndex(before: &end)
         }
-        return text.startIndex
+        return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
