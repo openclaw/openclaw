@@ -3259,7 +3259,7 @@ class TalkModeManager internal constructor(
             // The owner notification takes runtime locks, so it runs after this callback releases ours.
             mainHandler.post {
               if (startGeneration.get() != generation) return@post
-              stop(TalkSessionCloseDisposition.Abort)
+              stop(TalkSessionCloseDisposition.Abort, userEndedTalk = false)
               disableRealtimeModeAndNotifyOwner(startGeneration.get(), failure)
             }
             return@withCurrentRecognition
