@@ -73,11 +73,13 @@ export function registerCodexSteeringConfirmationCases({
       const queue = createQueue(harness.client, { requestTimeoutMs: 1_000 });
       const accepted = vi.fn();
       const settled = vi.fn();
+      const consumed = vi.fn();
       const delivery = queue.queue("synthetic queue-only message", {
         debounceMs: 0,
         waitForTranscriptCommit: false,
         onQueueAccepted: accepted,
         onQueueSettled: settled,
+        onQueueConsumed: consumed,
       });
       try {
         await tick();
@@ -91,6 +93,7 @@ export function registerCodexSteeringConfirmationCases({
         }
         expect(queue.confirmConsumed(confirmedId())).toBe(outcome === "consume");
         expect(settled).toHaveBeenCalledOnce();
+        expect(consumed).toHaveBeenCalledTimes(outcome === "consume" ? 1 : 0);
         queue.cancel();
         await tick(1_000);
         expect(harness.writes).toHaveLength(1);

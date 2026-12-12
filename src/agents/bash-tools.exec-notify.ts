@@ -9,6 +9,7 @@ import type {
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
@@ -30,8 +31,13 @@ import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
+import { getSessionControllerOperation } from "../sessions/session-controller.js";
+import { captureReplyMessageInjectionTarget } from "../sessions/session-controller.message-injection.js";
+import { steerSessionControllerOperation } from "../sessions/session-controller.steer.js";
+import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   hasExecYieldWake,
@@ -472,6 +478,66 @@ async function settleOwedExecWake(
   }
 }
 
+async function deliverExitToStartingRun(owed: Owed, runId: string, retireWake: () => void) {
+  const { agentId, storePath, sessionKey } = owed.to;
+  const operation = getSessionControllerOperation(
+    sessionKey,
+    captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
+  );
+  if (!operation || captureReplyMessageInjectionTarget(operation)?.runId !== runId) {
+    return;
+  }
+  const sessionId = operation.sessionId;
+  const keepWake = (error: unknown) =>
+    logWarn(
+      `exec: completion ${owed.id} stays queued for its own turn (${sessionKind(sessionKey)} session; ${formatErrorMessage(error)}).`,
+    );
+  let consumed: Promise<void> | undefined;
+  const settleConsumed = () =>
+    (consumed ??= withhold(owed, "failed", "interrupted")
+      .catch(() => withhold(owed, "failed", "interrupted"))
+      .then(retireWake, keepWake));
+  try {
+    const steer = await steerSessionControllerOperation({
+      operation,
+      text: owed.text,
+      abortOnUnconfirmedTranscript: false,
+      options: {
+        steeringMode: "all",
+        debounceMs: 0,
+        waitForTranscriptCommit: true,
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          input: {
+            text: owed.text,
+            idempotencyKey: `${owed.id}:starting-run`,
+            provenance: { kind: "internal_system", sourceTool: "exec", runId },
+          },
+          target: async () => {
+            const entry = await readSessionEntryReadOnlyInWorker({ ...owed.to });
+            return entry?.sessionId === sessionId
+              ? {
+                  sessionId,
+                  expectedSessionId: sessionId,
+                  sessionKey,
+                  sessionEntry: entry,
+                  storePath,
+                  agentId,
+                }
+              : undefined;
+          },
+          errorContext: "exec completion steered into its starting run",
+        }),
+        onQueueConsumed: () => void settleConsumed(),
+      },
+    });
+    if (steer.status === "accepted") {
+      await settleConsumed();
+    }
+  } catch (error) {
+    keepWake(error);
+  }
+}
+
 async function notifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
@@ -568,16 +634,23 @@ async function notifyOnExit(
           const release =
             admitted?.release ??
             (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
+          let retireWake: (() => boolean) | undefined;
           void wakeOwedExec(
             owed,
             {
               ...eventOptions,
               expectedTarget: admitted?.target ?? target,
             },
-            (cancel) => recordNotifyOnExitRemoval(session, cancel),
+            (cancel) => {
+              retireWake = cancel;
+              recordNotifyOnExitRemoval(session, cancel);
+            },
             stored ? 1 : undefined,
             () => markExitNoticeAdopted(session),
           ).finally(() => release?.());
+          if (stored && session.startedByRunId && !session.resumesYieldedRun) {
+            void deliverExitToStartingRun(owed, session.startedByRunId, () => retireWake?.());
+          }
         }),
       );
     } catch (error) {

@@ -36,6 +36,15 @@ export function isOpenClawSystemUpdateMessage(message: {
   return message.role === "custom" && message.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE;
 }
 
+export function isOpenClawExecResultInput(message: { role: string }): boolean {
+  const provenance = asOptionalRecord(Reflect.get(message, "provenance"));
+  return (
+    message.role === "user" &&
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === "exec"
+  );
+}
+
 /** Order only a newly admitted batch; previously sent operator positions are immutable. */
 export function orderSystemUpdateMessages<T extends { role: string; customType?: string }>(
   messages: T[],

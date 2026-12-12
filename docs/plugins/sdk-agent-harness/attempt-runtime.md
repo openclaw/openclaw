@@ -55,6 +55,13 @@ admission. A backend that returns early for `waitForTranscriptCommit: false`
 retains the settlement callback until its exact input finishes; core uses it
 to release the selected sender's retained source authority.
 
+Optionally call `options.onQueueConsumed()` once, before `onQueueSettled()`,
+when the native run has consumed that exact input, including after the steer
+came back unconfirmed. Never call it for cancellation or rejection. Core uses
+it to retire a background command's queued completion turn once the run that
+started the command has read the result. A backend that never calls it keeps
+the previous behavior: an unconfirmed steer leaves that completion turn queued.
+
 Optional V2 `claimPendingUserInputAnswer(text, options, assertCurrent, authorityKind)`
 and `cancelPendingUserInput(resolvedBy, assertCurrent, authorityKind)` methods
 require the same assertion and authority kind. Carry it through question registration and persistence to the final
