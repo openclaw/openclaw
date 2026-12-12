@@ -70,6 +70,30 @@ it("preserves the remembered channel's priority for global-only owner lists", as
 
 afterEach(() => restoreActivePluginRegistrySnapshot(registrySnapshot));
 
+it("skips the local gateway-owner profile id when a channel owner follows it", async () => {
+  const { feishuPlugin } = await loadBundledPluginFacade<{ feishuPlugin: ChannelPlugin }>({
+    pluginId: "feishu",
+    artifactBasename: "api.ts",
+  });
+  const cfg: OpenClawConfig = {
+    commands: { ownerAllowFrom: ["gateway-owner", "feishu:ou_owner123"] },
+    channels: {
+      feishu: { appId: "cli_owner_route", appSecret: "owner-route-placeholder" }, // pragma: allowlist secret
+    },
+  };
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "feishu", plugin: feishuPlugin, source: "test" }]),
+  );
+  expect(
+    await resolveProactiveDeliveryTargetWithSessionRoute({ cfg, agentId: "main" }),
+  ).toMatchObject({ channel: "feishu", to: "ou_owner123" });
+  expect(
+    await hasResolvableProactiveOwnerRoute({
+      cfg: { ...cfg, commands: { ownerAllowFrom: ["gateway-owner"] } },
+    }),
+  ).toBe(false);
+});
+
 it("routes a configured owner through the selected account without reusing another account's DM", async () => {
   const cfg: OpenClawConfig = {
     commands: { ownerAllowFrom: ["account:telegram:secondary:1234567890"] },

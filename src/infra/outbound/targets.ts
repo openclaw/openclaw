@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { mapAllowFromEntries } from "openclaw/plugin-sdk/channel-config-helpers";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveChannelAllowFrom } from "../../channels/account-resolution.js";
 import { hasConfiguredUnavailableCredentialStatus } from "../../channels/account-snapshot-fields.js";
 import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
@@ -219,7 +220,7 @@ async function resolveProactiveOwnerRoute(
       channelId: plugin.id,
       accountId,
     });
-    if (!ownerId) {
+    if (!ownerId || ownerId === GATEWAY_OWNER_PROFILE_ID) {
       continue;
     }
     const prefixedChannel = resolveTargetPrefixedChannel(ownerId);
