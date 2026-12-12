@@ -63,11 +63,19 @@ export function resolveDraftDefaultModelTarget(params: {
   modelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
 }) {
   const { agent, defaults, catalog, modelSelectionPolicy: policy } = params;
-  return resolveDraftModelTarget(
-    policy?.restricted ? policy.defaultModel : (agent?.model?.primary ?? defaults?.model),
-    policy?.restricted || agent?.model?.primary ? undefined : defaults?.modelProvider,
-    catalog,
-  );
+  const model = policy?.restricted
+    ? policy.defaultModel
+    : (agent?.model?.primary ?? defaults?.model);
+  const provider =
+    policy?.restricted || agent?.model?.primary ? undefined : defaults?.modelProvider;
+  if (provider && model && !model.includes("/")) {
+    return resolveDraftModelTarget(
+      buildQualifiedChatModelValue(model, provider),
+      undefined,
+      catalog,
+    );
+  }
+  return resolveDraftModelTarget(model, provider, catalog);
 }
 
 export function resolveDraftAccessProgram(
