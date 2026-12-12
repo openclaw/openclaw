@@ -159,6 +159,7 @@ suite.define(() => {
         await composer.press("Control+Home");
         await composer.press("ArrowUp");
         await withTimeout(history.received, 10_000);
+        await page.context().setOffline(true);
         await instance.stopGateway();
         try {
           await waitForControlUiGatewayReconnecting(page);
