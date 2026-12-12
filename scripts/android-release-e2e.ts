@@ -140,7 +140,8 @@ export async function main(argv = process.argv.slice(2)) {
   const candidateRoot = path.resolve(values["candidate-root"] ?? repo);
   const harnessSha = values["harness-sha"] ?? values["target-sha"]!;
   const releaseTag = values["client-release-tag"];
-  const overlayPhoneReviewFixture = compatibility && releaseTag === "v2026.12.9";
+  const overlayPhoneReviewFixture =
+    compatibility && (releaseTag === "v2026.12.9" || releaseTag === "v2026.12.10");
   const release = releaseTag?.startsWith("v") ? parseReleaseVersion(releaseTag.slice(1)) : null;
   if (
     compatibility &&
