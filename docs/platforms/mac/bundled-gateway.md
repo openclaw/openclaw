@@ -153,6 +153,9 @@ Enabling an existing service from the app preserves its saved runtime pin.
 If the pin is invalid, enabling fails with the CLI error; reinstall explicitly with
 `--runtime` or `--runtime-path` to replace the saved pin.
 Disabling it uninstalls the LaunchAgent, which removes the pin.
+The app-managed service includes its profile's verified CLI launcher directory
+on `PATH`, so plugins can run `openclaw`. Reinstall an older service with
+`openclaw gateway install --force` to refresh that environment.
 
 In service mode:
 

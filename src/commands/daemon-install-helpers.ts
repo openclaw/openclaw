@@ -687,7 +687,7 @@ export async function buildGatewayInstallPlan(params: {
         ? resolveGatewayLaunchAgentLabel(serviceInputEnv.OPENCLAW_PROFILE)
         : undefined,
     platform,
-    extraPathDirs: resolveDaemonServicePathDirs({
+    extraPathDirs: await resolveDaemonServicePathDirs({
       runtimePath,
       argv: params.serviceCli && [
         params.serviceCli.executable,
