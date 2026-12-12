@@ -234,6 +234,12 @@ file and reload the plugin; the rejected file is left unchanged.
 | `github.apiBaseUrl`                 | `"https://api.github.com"` | HTTPS API base URL; set this for GitHub Enterprise Server.                                                                                |
 | `github.ignoreCommentPatterns`      | `[]`                       | Regular expression source strings. Matching issue comments and PR review comments are excluded. Invalid patterns are rejected.            |
 
+The configured HTTPS API origin is trusted for private-network access, including
+GitHub Enterprise Server. Trust is limited to that scheme, host, and port.
+Redirects and pagination outside the configured API base remain blocked, as do
+cloud metadata targets. Other Team Reports sources keep their existing network
+policy.
+
 ### Discord
 
 The following is an optional partial configuration example. IDs are illustrative:

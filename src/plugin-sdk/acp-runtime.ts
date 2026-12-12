@@ -9,7 +9,7 @@ import type { AcpSessionStoreEntry } from "../acp/runtime/session-meta-store.js"
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 export { getAcpSessionManager };
-export { AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
+export { ACPX_STALE_HANDLE, AcpRuntimeError, isAcpRuntimeError } from "../acp/runtime/errors.js";
 export {
   IncognitoSessionEndedError,
   IncognitoSessionSyncAccessError,
