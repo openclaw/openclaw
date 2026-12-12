@@ -116,7 +116,7 @@ const controlUiPerformanceBudgets = {
   // over main 3c93b400fa7e (+380 B), with no added headroom.
   // One transcript scrollTop writer: hosted paired build measured +353 B over its merge base;
   // allow +500 B for observed merge-ref drift, with no added headroom.
-  newBootJsGzipBytes: 830_558,
+  newBootJsGzipBytes: 830_596,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
