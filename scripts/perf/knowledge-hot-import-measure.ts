@@ -300,18 +300,19 @@ function observe(database: string, requestId: string) {
         assert.equal(Number(counts?.chunks), 684);
         assert.equal(Number(counts?.bytes), bytes.length);
         assert.equal(Number(counts?.finalizations), 1);
-        const timingValid =
+        const timing =
           firstObservedBytes === 48 * 1024 &&
           first !== undefined &&
           complete !== undefined &&
           first <= complete &&
-          complete <= completedAt;
+          complete <= completedAt
+            ? { timingValid: true, hotMs: complete - first }
+            : { timingValid: false };
         return {
           first,
           complete,
           firstObservedBytes,
-          timingValid,
-          ...(timingValid ? { hotMs: complete - first } : {}),
+          ...timing,
           counts,
           receipt,
         };
@@ -377,7 +378,6 @@ async function importTurn(
     "chat.history",
     {
       sessionKey: key,
-      sessionId,
       limit: 200,
       maxBytes: 1000000,
       toolResultMaxChars: 100000,
@@ -408,21 +408,19 @@ async function importTurn(
       ),
     }),
   );
-  const messages = history.messages.filter((message) => message["__openclaw"]?.runId === runId);
-  const assistants = messages.filter((message) => message.role === "assistant");
+  const messages = history.messages.filter((row) => row["__openclaw"]?.runId === runId);
+  const assistants = messages.filter((row) => row.role === "assistant");
   assert(
     assistants.length > 0 &&
-      assistants.every(
-        (message) => message.provider === "openai" && message.model === "gpt-4.1-mini",
-      ),
+      assistants.every((row) => row.provider === "openai" && row.model === "gpt-4.1-mini"),
     "Effective model differs from requested model",
   );
   const blocks = messages
-    .flatMap((message) =>
-      message.role === "toolResult"
-        ? [{ ...message, type: "toolResult" }]
-        : Array.isArray(message.content)
-          ? message.content
+    .flatMap((row) =>
+      row.role === "toolResult"
+        ? [{ ...row, type: "toolResult" }]
+        : Array.isArray(row.content)
+          ? row.content
           : [],
     )
     .filter(isRecord);
@@ -493,7 +491,7 @@ try {
     z.object({ models: z.array(z.object({ id: z.string(), provider: z.string() })) }),
   );
   assert(
-    catalog.models.some((entry) => entry.provider === "openai" && entry.id === "gpt-4.1-mini"),
+    catalog.models.some((row) => row.provider === "openai" && row.id === "gpt-4.1-mini"),
     "Requested model is not listed",
   );
   const selection = await rpc(
