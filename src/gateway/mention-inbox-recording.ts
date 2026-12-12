@@ -85,6 +85,9 @@ export function createMentionInputRecorder(params: {
     // Never evict consumption early to make room: doing so could re-alert a dismissed message.
     if (bounds.sourceIndex.size >= MAX_MENTION_SOURCES) {
       params.onCapacityReached();
+      if (input.pluginPage) {
+        throw new Error("The Inbox cannot store another page notification.");
+      }
       return [];
     }
     const now = params.now();

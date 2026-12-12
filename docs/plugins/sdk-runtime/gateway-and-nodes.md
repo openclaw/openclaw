@@ -410,7 +410,10 @@ applicable policy also requires fresh publication admission.
     The caller needs write access to the existing conversation. Choose someone
     who can already read it. OpenClaw supplies the plugin identity, writes the
     mention without running a model, and uses the caller as the Inbox sender.
-    Reuse the key only for retries of the same notification.
+    If the message is posted but the Inbox cannot save the notification,
+    `notifyPage` rejects. Retry with the same key, recipient, and page to
+    finish delivery. The retry reuses the original message and mention,
+    even if the recipient has changed their display name.
 
     Use your registered Control UI page ID and short string parameters.
     Recipients can see the parameters in the Inbox response and URL. Pass
