@@ -27,7 +27,7 @@ import {
   resolveUsableCustomProviderApiKey,
 } from "./model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "./model-auth-runtime-config.js";
-import { waitForAbort } from "./provider-local-service-process.js";
+import { throwIfAborted, waitForAbort } from "./provider-local-service-process.js";
 import { resolveProviderTransportSsrFPolicy } from "./provider-network-policy.js";
 import {
   resolveProviderRequestPolicyConfig,
@@ -188,6 +188,7 @@ export async function prepareLocalAiRouterCall(
     if (route.keyless || getCustomProviderApiKey(cfg, model.provider) === undefined) {
       return { call: { ...route, timeoutMs, generation } };
     }
+    throwIfAborted(signal);
     const apiKey = (
       await waitForAbort(resolveProviderEntryApiKey(cfg, model, agentDir, signal), signal)
     )?.trim();
