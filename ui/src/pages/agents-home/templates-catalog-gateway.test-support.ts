@@ -51,7 +51,10 @@ export const agentsList = makeBootRoster({ agents: [{ id: "main", name: "Main" }
 
 export function createTemplateCatalogFixture(runtime: () => { browser: Browser; baseUrl: string }) {
   return async function fixture(
-    viewport: { width: number; height: number; timezoneId?: string } = { width: 1440, height: 900 },
+    viewport: { width: number; height: number; timezoneId?: string; locale?: string } = {
+      width: 1440,
+      height: 900,
+    },
     entry: ClawHubTemplateCatalogEntry = workflowOperator,
     detailPublisher: Partial<Pick<ClawHubTemplateCatalogEntry, "ownerHandle" | "official">> = {},
     loading = false,
@@ -62,7 +65,7 @@ export function createTemplateCatalogFixture(runtime: () => { browser: Browser; 
     const { browser, baseUrl } = runtime();
     const context = await browser.newContext({
       colorScheme,
-      locale: "en-US",
+      locale: viewport.locale ?? "en-US",
       serviceWorkers: "block",
       timezoneId: viewport.timezoneId,
       viewport: { width: viewport.width, height: viewport.height },

@@ -1,5 +1,4 @@
 import type { TemplatesCatalogDetailResult } from "@openclaw/gateway-protocol";
-import { formatExactDuration } from "../infra/format-time/format-duration-exact.js";
 import { planTemplatePortableAutomation } from "./portable-automation.js";
 import type { TemplateAddPlanAction, TemplateManifest } from "./types.js";
 
@@ -42,8 +41,7 @@ export function projectClawHubCatalogHeartbeat(
           {
             name: automation.name,
             enabled: automation.enabled,
-            schedule: `every ${formatExactDuration(automation.schedule.everyMs)}`,
-            timezone: "timezone-independent",
+            schedule: { everyMs: automation.schedule.everyMs },
             message: automation.payload.message,
           },
         ]

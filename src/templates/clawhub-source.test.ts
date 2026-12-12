@@ -236,8 +236,7 @@ describe("public ClawHub Template catalog", () => {
         {
           name: "Proactive check (research-briefing)",
           enabled,
-          schedule: "every 30m",
-          timezone: "timezone-independent",
+          schedule: { everyMs: 1_800_000 },
           message: expect.any(String),
         },
       ]);
@@ -284,22 +283,19 @@ describe("public ClawHub Template catalog", () => {
         {
           name: "Proactive check (research-briefing)",
           enabled: true,
-          schedule: "every 30m",
-          timezone: "timezone-independent",
+          schedule: { everyMs: 1_800_000 },
           message: expect.any(String),
         },
         {
           name: "Summary",
           enabled: true,
-          schedule: "every 15m",
-          timezone: "timezone-independent",
+          schedule: { everyMs: 900_000 },
           message: "Prepare a summary.",
         },
         {
           name: "Exact interval",
           enabled: true,
-          schedule: "every 1m 5s",
-          timezone: "timezone-independent",
+          schedule: { everyMs: 65_000 },
           message: "Check the fixture.",
         },
         {
@@ -326,7 +322,10 @@ describe("public ClawHub Template catalog", () => {
     );
     const detail = await readClawHubTemplateDetail({ packageName, version });
     expect(detail.scheduledJobs).toBe(1);
-    expect(detail.contents.automations[0]).toMatchObject({ enabled: true, schedule: "every 30m" });
+    expect(detail.contents.automations[0]).toMatchObject({
+      enabled: true,
+      schedule: { everyMs: 1_800_000 },
+    });
   });
 
   it("keeps detail and previews available for a malformed legacy heartbeat checklist", async () => {
