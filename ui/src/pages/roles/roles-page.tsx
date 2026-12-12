@@ -40,88 +40,90 @@ export function RolesPage() {
   const definition = () =>
     roles.catalog().roles.find((role) => role.name === selected())?.definition;
   return (
-    <SettingsPage>
+    <>
       <Show when={!selected()}>
         <SettingsPageHeader title={t("rolesPage.title")} subtitle={t("rolesPage.editHint")} />
       </Show>
       <SettingsWorkspace>
-        <Switch>
-          <Match when={!roles.canAdmin()}>
-            <SettingsEmpty message={t("rolesPage.adminOnly")} />
-          </Match>
-          <Match when={roles.loading()}>
-            <SettingsLoadingSkeleton label={t("rolesPage.loading")} rows={4} />
-          </Match>
-          <Match when={roles.loadError()}>
-            {(error) => (
-              <InlineAlert
-                tone="danger"
-                action={<RetryAction onRetry={() => void roles.reload()} />}
-              >
-                {t("rolesPage.loadFailed")} {error()}
-              </InlineAlert>
-            )}
-          </Match>
-          <Match when={selected() ? definition() : undefined}>
-            {(current) => (
-              // Keep each editor bound to the role its pending actions were opened for.
-              <For each={[selected()]}>
-                {(name) => (
-                  <RoleEditor
-                    roles={roles}
-                    name={name}
-                    definition={current()}
-                    onBack={() => open("")}
-                    onDuplicate={() => setDialog({ kind: "duplicate", role: selected() })}
-                    onAssign={() => setDialog({ kind: "assign", role: selected() })}
-                    onDelete={() => setDialog({ kind: "delete", role: selected() })}
-                  />
-                )}
-              </For>
-            )}
-          </Match>
-          <Match when={true}>
-            <Show when={roles.state().notice}>
-              {(notice) => <InlineAlert tone="success">{notice()}</InlineAlert>}
-            </Show>
-            <Show when={!dialog() && roles.state().error}>
-              {(error) => <InlineAlert tone="danger">{error()}</InlineAlert>}
-            </Show>
-            <Show when={roles.peopleError()}>
+        <SettingsPage>
+          <Switch>
+            <Match when={!roles.canAdmin()}>
+              <SettingsEmpty message={t("rolesPage.adminOnly")} />
+            </Match>
+            <Match when={roles.loading()}>
+              <SettingsLoadingSkeleton label={t("rolesPage.loading")} rows={4} />
+            </Match>
+            <Match when={roles.loadError()}>
               {(error) => (
                 <InlineAlert
                   tone="danger"
-                  action={<RetryAction onRetry={() => void roles.reloadPeople()} />}
+                  action={<RetryAction onRetry={() => void roles.reload()} />}
                 >
-                  {t("rolesPage.peopleLoadFailed")} {error()}
+                  {t("rolesPage.loadFailed")} {error()}
                 </InlineAlert>
               )}
-            </Show>
-            <Show when={selected()}>
-              <InlineAlert tone="warning">{t("rolesPage.errors.missing")}</InlineAlert>
-            </Show>
-            <RoleList
-              roles={roles}
-              onOpen={open}
-              onCreate={() => setDialog({ kind: "create" })}
-              onEnableDefault={(role) => setDialog({ kind: "enable-default", role })}
-            />
-          </Match>
-        </Switch>
+            </Match>
+            <Match when={selected() ? definition() : undefined}>
+              {(current) => (
+                // Keep each editor bound to the role its pending actions were opened for.
+                <For each={[selected()]}>
+                  {(name) => (
+                    <RoleEditor
+                      roles={roles}
+                      name={name}
+                      definition={current()}
+                      onBack={() => open("")}
+                      onDuplicate={() => setDialog({ kind: "duplicate", role: selected() })}
+                      onAssign={() => setDialog({ kind: "assign", role: selected() })}
+                      onDelete={() => setDialog({ kind: "delete", role: selected() })}
+                    />
+                  )}
+                </For>
+              )}
+            </Match>
+            <Match when={true}>
+              <Show when={roles.state().notice}>
+                {(notice) => <InlineAlert tone="success">{notice()}</InlineAlert>}
+              </Show>
+              <Show when={!dialog() && roles.state().error}>
+                {(error) => <InlineAlert tone="danger">{error()}</InlineAlert>}
+              </Show>
+              <Show when={roles.peopleError()}>
+                {(error) => (
+                  <InlineAlert
+                    tone="danger"
+                    action={<RetryAction onRetry={() => void roles.reloadPeople()} />}
+                  >
+                    {t("rolesPage.peopleLoadFailed")} {error()}
+                  </InlineAlert>
+                )}
+              </Show>
+              <Show when={selected()}>
+                <InlineAlert tone="warning">{t("rolesPage.errors.missing")}</InlineAlert>
+              </Show>
+              <RoleList
+                roles={roles}
+                onOpen={open}
+                onCreate={() => setDialog({ kind: "create" })}
+                onEnableDefault={(role) => setDialog({ kind: "enable-default", role })}
+              />
+            </Match>
+          </Switch>
+          <Show when={dialog()}>
+            {(current) => (
+              <RoleDialogs
+                roles={roles}
+                dialog={current()}
+                onClose={() => {
+                  roles.clearMessages();
+                  setDialog(null);
+                }}
+                onOpen={open}
+              />
+            )}
+          </Show>
+        </SettingsPage>
       </SettingsWorkspace>
-      <Show when={dialog()}>
-        {(current) => (
-          <RoleDialogs
-            roles={roles}
-            dialog={current()}
-            onClose={() => {
-              roles.clearMessages();
-              setDialog(null);
-            }}
-            onOpen={open}
-          />
-        )}
-      </Show>
-    </SettingsPage>
+    </>
   );
 }
