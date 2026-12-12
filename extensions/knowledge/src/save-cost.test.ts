@@ -6,6 +6,7 @@ import { GitUnavailable, type GitHistory } from "./git-history.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { PublicationFiles } from "./publication-files.js";
 import { KnowledgeStorage } from "./storage.js";
+import { StoreRuntime } from "./store-runtime.js";
 import { createVault, plainAccess, useTestTempDirs } from "./test-support.js";
 
 const reads = vi.hoisted(() => ({ text: [] as string[], approvals: 0 }));
@@ -85,8 +86,8 @@ it("a one-claim save reuses settled records instead of rereading the vault", asy
   expect(read.mock.calls.map(([p]) => p).filter((p) => paths.has(p))).toStrictEqual([]);
 });
 
-it("warm project recall observes each unchanged record's file metadata once", async () => {
-  const { root, storage, access } = await fixture();
+it("overlapping project recalls share one cold parse and stat unchanged files once per warm lookup", async () => {
+  const { root, config, storage, access } = await fixture();
   const saved = await storage.remember(
     {
       requestId: randomUUID(),
@@ -120,11 +121,38 @@ it("warm project recall observes each unchanged record's file metadata once", as
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + 10_000);
   const request = { kind: "project" as const, limit: 48 };
-  const before = await storage.memoryCandidates(request, access);
-  expect(before.records).toHaveLength(1);
-  reads.approvals = 0;
+  const cold = new KnowledgeStorage(
+    config,
+    new SqliteIdentityStore(config.statePath),
+    undefined,
+    noGit,
+  );
+  const runtime = new StoreRuntime(config);
+  const recordInodes = new Set<number | bigint>(
+    [...paths].map((file) => fs.lstatSync(file, { bigint: true }).ino),
+  );
   const stat = vi.spyOn(fs, "lstatSync");
-  expect(await storage.memoryCandidates(request, access)).toEqual(before);
+  const descriptorStat = vi.spyOn(fs, "fstatSync");
+  reads.approvals = 0;
+  const recall = () =>
+    runtime.enqueue(access.assertCurrent, () => cold.memoryCandidates(request, access));
+  const [before, overlapping] = await Promise.all([recall(), recall()]);
+  expect(before.records).toHaveLength(1);
+  expect(overlapping).toEqual(before);
+  expect(reads.approvals).toBe(paths.size);
+  if (process.platform !== "win32") {
+    for (const file of paths) {
+      expect(stat.mock.calls.filter(([name]) => name === file)).toHaveLength(4);
+    }
+    expect(
+      descriptorStat.mock.results.filter(
+        (result) => result.type === "return" && recordInodes.has(result.value.ino),
+      ),
+    ).toHaveLength(paths.size);
+  }
+  stat.mockClear();
+  reads.approvals = 0;
+  expect(await recall()).toEqual(before);
   expect(reads.approvals).toBe(0);
   for (const file of paths) {
     expect(stat.mock.calls.filter(([name]) => name === file)).toHaveLength(1);
@@ -134,9 +162,8 @@ it("warm project recall observes each unchanged record's file metadata once", as
   fs.appendFileSync(changed, "\nAn external edit to the other fact.\n");
   stat.mockClear();
   reads.text.length = 0;
-  expect(await storage.memoryCandidates(request, access)).toEqual(before);
-  // The scan's stamp plus Git observation's before/after publication snapshots.
-  expect(stat.mock.calls.filter(([name]) => name === approved)).toHaveLength(3);
+  expect(await recall()).toEqual(before);
+  expect(stat.mock.calls.filter(([name]) => name === approved)).toHaveLength(2);
   expect(reads.text).not.toContain(item.path);
   expect(reads.approvals).toBe(1);
 });

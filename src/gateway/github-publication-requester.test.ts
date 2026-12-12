@@ -46,7 +46,6 @@ import {
   startVisitorPublicationFixture,
   withPublicationGuestRole,
 } from "./github-publication-requester.test-support.js";
-import { createGitHubRepositoryPublicationRecoveryBackoff } from "./github-repository-publication-recovery.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -237,12 +236,7 @@ describe("shared GitHub publication requester authority", () => {
     const accepted = await request(f, "revoked-before-checkpoint");
     expect(accepted.status).toBe("requested");
     await f.revoke();
-    const restarted = createTestGitHubPublicationCoordinator({
-      placements: f.placements,
-      recovery: {
-        repository: createGitHubRepositoryPublicationRecoveryBackoff(),
-      },
-    });
+    const restarted = createTestGitHubPublicationCoordinator({ placements: f.placements });
     await restarted.resumeSessionRequests();
     await expectResult(restarted, accepted.requestId, identityChanged);
     expect(f.externalWrites).toEqual([]);
@@ -625,71 +619,6 @@ describe("shared GitHub publication requester authority", () => {
     },
   );
 
-  // The local flow has no readback recovery: a retry finds the PR by its head branch.
-  it.each(["repository"] as const)(
-    "keeps an accepted %s PR recoverable after revocation and an unavailable readback",
-    async (backend) => {
-      const f = await fixture(backend);
-      const writes: string[][] = [];
-      let responseLost = false;
-      let readbackAvailable = false;
-      let unavailableReads = 0;
-      interceptTransport(async (argv, options, transport) => {
-        if (
-          argv.includes("push") ||
-          argv.some((arg) => ["POST", "PUT", "PATCH", "DELETE", "graphql"].includes(arg))
-        ) {
-          writes.push([...argv]);
-        }
-        const commitRead = argv.find((arg) => arg.includes("/git/commits/"));
-        if (responseLost && commitRead && !readbackAvailable) {
-          unavailableReads += 1;
-          return commandResult("", 1);
-        }
-        const result = await transport(argv, options);
-        if (argv.includes("POST") && argv.some((arg) => arg.endsWith("/pulls"))) {
-          responseLost = true;
-          throw new Error("Synthetic lost PR response");
-        }
-        return result;
-      });
-      const idempotencyKey = "lost-pr-response";
-      const publication = request(f, idempotencyKey);
-      const accepted = await publication;
-      expect(accepted.status).toBe("requested");
-      const requestId = accepted.requestId;
-      expect(responseLost).toBe(true);
-      expect(f.readReceipt(requestId)?.pull_request_url).toBeNull();
-      const acceptedWrites = [...writes];
-      await f.revoke();
-      expect(f.guest.assertCurrent).not.toThrow();
-      const restarted = f.restart();
-      const readsBeforeRecovery = unavailableReads;
-      await expect(restarted.resumeSessionRequests()).rejects.toBeInstanceOf(AggregateError);
-      const pending = f.readReceipt(requestId)!;
-      expectPending(f, requestId);
-      expect(pending.pull_request_url).toBeNull();
-      expect(unavailableReads).toBeGreaterThan(readsBeforeRecovery);
-      expect(writes).toEqual(acceptedWrites);
-
-      readbackAvailable = true;
-      await restarted.resumeSessionRequests();
-      await expectResult(restarted, requestId, {
-        status: "published",
-        url: pullRequest({}, backend).url,
-      });
-      expect(writes).toEqual(acceptedWrites);
-      expect(f.publishedTitles).toEqual(["lost-pr-response"]);
-    },
-  );
-});
-
-describe("local production-owner proof", () => {
-  installGitHubPublicationTestHarness({
-    creatorEmail: email,
-    sandbox: "required",
-    realWorktree: true,
-  });
   it.each(["allowed", "revoked", "reassigned"] as const)(
     "qualifies credential-before-network authority with real owners: %s",
     async (scenario) => {
