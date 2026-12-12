@@ -120,7 +120,7 @@ async function controlUsage(page: Page) {
     mode: "pass" as "pass" | "hold" | "fail",
     // Scales lifetime cost in delivered responses so a refreshed total is visibly new.
     costScale: 1,
-    held: [] as Array<() => void>,
+    held: [] as Array<{ key?: string; deliver: () => void }>,
     requests: [] as UsageFrame[],
     responses: [] as Array<UsageFrame & { ok: boolean; ms: number }>,
   };
@@ -175,7 +175,7 @@ async function controlUsage(page: Page) {
           state.responses.push({ ...request, ok: frame.ok === true, ms: Date.now() - request.at });
         };
         if (state.mode === "hold") {
-          state.held.push(deliver);
+          state.held.push({ key: request.key, deliver });
         } else {
           deliver();
         }
@@ -190,13 +190,16 @@ async function controlUsage(page: Page) {
       await Promise.all(sockets.splice(0).map((socket) => socket.close({ code: 1012 })));
       await expect.poll(() => sockets.length, { timeout: 30_000 }).toBeGreaterThan(0);
     },
-    releaseOne() {
-      state.held.shift()?.();
+    releaseOne(key: string) {
+      const index = state.held.findIndex((entry) => entry.key === key);
+      if (index >= 0) {
+        state.held.splice(index, 1)[0]!.deliver();
+      }
     },
     release() {
       state.mode = "pass";
-      for (const deliver of state.held.splice(0)) {
-        deliver();
+      for (const entry of state.held.splice(0)) {
+        entry.deliver();
       }
     },
   };
@@ -641,7 +644,8 @@ suite.define(() => {
           usage.state.mode = "hold";
           await openRing(page);
           const opened = await header();
-          await expect.poll(() => usage.state.held.length, { timeout: 30_000 }).toBeGreaterThan(0);
+          const heldForAlpha = () => usage.state.held.filter((entry) => entry.key === alpha.key);
+          await expect.poll(() => heldForAlpha().length, { timeout: 30_000 }).toBeGreaterThan(0);
           advance.resolve();
           await expect.poll(header, { timeout: 30_000 }).not.toBe(opened);
           const moved = await header();
@@ -649,12 +653,19 @@ suite.define(() => {
             await shot(page, "run-drift-held");
           }
           // Only the first reply lands; any follow-up read stays held.
-          const requestsAtRelease = usage.state.requests.length;
+          const alphaRequests = () =>
+            usage.state.requests.filter((request) => request.key === alpha.key).length;
+          const requestsAtRelease = alphaRequests();
+          record({
+            sample,
+            scenario: "run-drift-held",
+            heldKeys: usage.state.held.map((entry) => entry.key ?? null),
+          });
           const released = Date.now();
-          usage.releaseOne();
+          usage.releaseOne(alpha.key);
           await popover(page).locator(".chat-context__legend").waitFor({ timeout: 10_000 });
           const breakdownAfterRelease = Date.now() - released;
-          await expect.poll(() => usage.state.requests.length).toBeGreaterThan(requestsAtRelease);
+          await expect.poll(alphaRequests).toBeGreaterThan(requestsAtRelease);
           if (sample === 0) {
             await shot(page, "run-drift-released");
           }
