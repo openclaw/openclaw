@@ -268,7 +268,8 @@ export function switchChatSetting(
   }
   if (selection.kind === "fastMode") {
     const next = normalizeChatFastModeInput(selection.value);
-    if (captured.settings.fastMode === next) {
+    // After a provider declined Fast, choosing the saved speed again is the retry.
+    if (captured.settings.fastMode === next && !captured.settings.fastModeDeclinedReason) {
       return Promise.resolve(true);
     }
     return applyChatSetting(host, targetSessionKey, captured, { fastMode: next ?? null }, "speed");

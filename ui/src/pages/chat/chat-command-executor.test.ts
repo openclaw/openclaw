@@ -702,6 +702,20 @@ describe("executeSlashCommand directives", () => {
       );
     },
   );
+
+  it("names the provider's reason in bare /fast status after Fast was declined", async () => {
+    const request = mockSession({
+      fastMode: true,
+      effectiveFastMode: false,
+      effectiveFastModeSource: "session",
+      modelProvider: "anthropic",
+      fastModeDeclinedReason: "extra_usage_disabled",
+    });
+    const result = await runCommand(request, "fast", "status");
+    expect(result.content).toContain(
+      "Anthropic declined Fast: usage credits are turned off for this account.",
+    );
+  });
 });
 
 describe("executeSlashCommand /steer (soft inject)", () => {

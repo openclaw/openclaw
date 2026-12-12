@@ -369,6 +369,16 @@ export function normalizeChatFastModeInput(raw: string): FastMode | undefined {
   return undefined;
 }
 
+/** Plain-language reason a provider declined Fast for the session's model. */
+function formatChatFastModeDeclined(reason: string, provider: string | null | undefined): string {
+  return t(
+    reason === "extra_usage_disabled"
+      ? "chat.modelControls.fastDeclinedUsageCredits"
+      : "chat.modelControls.fastDeclined",
+    { provider: provider === "anthropic" ? "Anthropic" : (provider ?? ""), reason },
+  );
+}
+
 export function resolveChatFastModeStatus(session: GatewaySessionRow | undefined): string {
   const mode = session?.effectiveFastMode ?? session?.fastMode;
   const value =
@@ -390,7 +400,10 @@ export function resolveChatFastModeStatus(session: GatewaySessionRow | undefined
           : source === "default"
             ? t("chat.commandResults.fast.sourceDefault")
             : "";
-  return `${t("chat.commandResults.fast.current", { value })}${sourceSuffix}.`;
+  const status = `${t("chat.commandResults.fast.current", { value })}${sourceSuffix}.`;
+  return session?.fastModeDeclinedReason
+    ? `${status} ${formatChatFastModeDeclined(session.fastModeDeclinedReason, session.modelProvider)}`
+    : status;
 }
 
 function resolveFastModeProvider(
@@ -591,15 +604,7 @@ export function resolveChatFastModeSelectState(input: {
     .find((value) => value.requestedTier === requestedTier);
   const declinedReason = supported && !active ? activeRow?.fastModeDeclinedReason : undefined;
   const declinedHint = declinedReason
-    ? t(
-        declinedReason === "extra_usage_disabled"
-          ? "chat.modelControls.fastDeclinedUsageCredits"
-          : "chat.modelControls.fastDeclined",
-        {
-          provider: effectiveProvider === "anthropic" ? "Anthropic" : (effectiveProvider ?? ""),
-          reason: declinedReason,
-        },
-      )
+    ? formatChatFastModeDeclined(declinedReason, effectiveProvider)
     : undefined;
   return {
     active,

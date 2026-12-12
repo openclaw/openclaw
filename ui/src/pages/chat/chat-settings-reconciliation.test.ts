@@ -62,3 +62,37 @@ it.each(["model", "thinking"] as const)(
     expect(list.mock.calls.at(-1)?.[1]).toMatchObject({ agentId: "main", limit: 7 });
   },
 );
+
+it("sends the saved Fast choice again after the provider declined it", async () => {
+  const initial: GatewaySessionRow = {
+    key: "agent:main:fast-declined",
+    agentId: "main",
+    sessionId: "fast-declined-session",
+    kind: "direct",
+    updatedAt: 1,
+    model: "claude-opus-5-5",
+    modelProvider: "anthropic",
+    fastMode: true,
+    effectiveFastMode: false,
+    fastModeDeclinedReason: "extra_usage_disabled",
+  };
+  const { fastModeDeclinedReason: _declined, ...retried } = initial;
+  const confirmed: GatewaySessionRow = { ...retried, updatedAt: 2, effectiveFastMode: true };
+  const rows = [initial];
+  const patch = vi.fn<GatewayRequestHandler>(() => {
+    rows[0] = confirmed;
+    return { ok: true, key: initial.key, path: "", entry: confirmed };
+  });
+  const { sessions, mount } = createMountedPanes(rows, "main", undefined, {
+    "sessions.list": () => sessionsResult([...rows], 1),
+    "sessions.patch": patch,
+  });
+  await sessions.refresh({ agentId: "main", force: true });
+  const pane = mount(initial.key);
+  await refreshPane(pane);
+
+  expect(await switchChatSetting(pane.state, { kind: "fastMode", value: "on" })).toBe(true);
+  expect(patch).toHaveBeenCalledOnce();
+  expect(patch.mock.calls[0]?.[1]).toMatchObject({ key: initial.key, fastMode: true });
+  expect(selectedChatSessionRow(pane.state)).not.toHaveProperty("fastModeDeclinedReason");
+});

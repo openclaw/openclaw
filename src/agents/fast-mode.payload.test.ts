@@ -197,14 +197,14 @@ it("stops requesting Fast for the model whose provider declined it in this sessi
       reason: "extra_usage_disabled",
     },
   };
-  const candidate = (model: string) =>
+  const candidate = (modelId: string) =>
     resolveRunFastModeForFallbackCandidate({
-      run: { ...run, model },
+      run: { ...run, model: modelId },
       config: {},
       provider: "anthropic",
-      model,
+      model: modelId,
       sessionEntry,
-      sessionModel: { provider: "anthropic", model },
+      sessionModel: { provider: "anthropic", model: modelId },
     }).fastMode;
 
   // Claude CLI receives `--fast-mode on` only for `fastMode === true`.
