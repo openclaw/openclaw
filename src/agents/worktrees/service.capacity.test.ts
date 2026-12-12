@@ -709,7 +709,7 @@ describe("ManagedWorktreeService capacity", () => {
     expect(await git(repo, "branch", "--list", "openclaw/setup-space")).toBe("");
   });
 
-  describe("repository setup allowance", () => {
+  describe.skipIf(process.platform === "win32")("repository setup allowance", () => {
     let script: string;
     const setupDemands = () =>
       vi

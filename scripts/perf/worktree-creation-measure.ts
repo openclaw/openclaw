@@ -79,7 +79,8 @@ import type { SandboxContext } from "../../src/agents/sandbox/types.js";
  * allocation regression. refresh-overlap-total owns total resource accounting;
  * the nested send row includes concurrent work and must not be added to it.
  * --setup-hook writes an executable .openclaw/worktree-setup.sh (it only marks node_modules)
- * and runs it for each measured creation; --fixture-ignored sets the ignored file count.
+ * and runs it for each measured creation (not with --alternate-policy); --fixture-ignored sets
+ * the ignored file count.
  * Acceptance: identical checkout and setup marker, no source-tree walk before setup, lower
  * creation latency without a no-hook regression against matched A/A controls.
  * --alternate-commit alternates source generations without requiring a refresh.
@@ -187,6 +188,7 @@ if (values.fixture) {
 }
 const repo = await fs.realpath(values.repo);
 if (values["setup-hook"]) {
+  assert(!values["alternate-policy"], "--setup-hook writes node_modules; omit --alternate-policy");
   const hook = path.join(repo, ".openclaw/worktree-setup.sh");
   await fs.mkdir(path.dirname(hook), { recursive: true });
   await fs.writeFile(hook, "#!/bin/sh\nmkdir -p node_modules && : > node_modules/.setup-ran\n");
