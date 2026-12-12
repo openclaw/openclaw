@@ -142,7 +142,6 @@ async function drainChildContinuationQueue(params: {
     if (params.chainStateOverride) {
       forceDispatch ||= !(await persistAdvancedChainState(chainState));
     }
-    const fold = params.fold;
     const dispatchResult = await dispatchToolDelegates({
       sessionKey: params.childSessionKey,
       chainState,
@@ -159,7 +158,9 @@ async function drainChildContinuationQueue(params: {
       ...(forceDispatch ? { dispatchQueuedRegardlessOfDelay: true } : {}),
       applyDelegateChainTokensFold: true,
       chainTokensFoldScope: { agentId, sessionKey: params.childSessionKey, storePath },
-      ...(fold && fold.owed() > 0 ? { chainTokensFoldCountedCohortIds: [fold.cohortId] } : {}),
+      ...(params.fold && params.fold.owed() > 0
+        ? { chainTokensFoldCountedCohortIds: [params.fold.cohortId] }
+        : {}),
       loadFreshChainState,
       persistChainState: async (advanced) => {
         if (!(await persistAdvancedChainState(advanced))) {

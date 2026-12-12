@@ -39,7 +39,6 @@ type ChainTokenEntry = ContinuationChainSource & {
  */
 export type SubagentChildChainFold = {
   cohortId: string;
-  scope: ContinuationChainChargeScope;
   owed: () => number;
   charge: () => Promise<void>;
 };
@@ -152,12 +151,11 @@ export async function prepareSubagentContinuationAccounting(params: {
         );
       }
 
+      const childAgentId = resolveAgentIdFromSessionKey(params.childSessionKey);
       const childScope: ContinuationChainChargeScope = {
-        agentId: resolveAgentIdFromSessionKey(params.childSessionKey),
+        agentId: childAgentId,
         sessionKey: params.childSessionKey,
-        storePath: resolveSessionStorePathCore(configuredSessionStore, {
-          agentId: resolveAgentIdFromSessionKey(params.childSessionKey),
-        }),
+        storePath: resolveSessionStorePathCore(configuredSessionStore, { agentId: childAgentId }),
       };
       // The child's cost is this completion's event: its receipt rides the same entry
       // commit, so a replayed completion charges nothing a second time.
@@ -176,7 +174,6 @@ export async function prepareSubagentContinuationAccounting(params: {
         let owed = accumulatedChildTokens;
         childChainFold = {
           cohortId: cohort.cohortId,
-          scope: childScope,
           owed: () => owed,
           charge: async () => {
             if (owed === 0) {

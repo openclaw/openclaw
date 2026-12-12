@@ -191,26 +191,35 @@ export async function dispatchToolDelegates(
   let dispatched = 0,
     rejected = delegatesOverLimit.length + interruptedDelegates.length;
   let currentChainCount = chainState.currentChainCount;
-  const foldBearingRecordIds = acceptedDelegates
+  const foldBearingDelegates = acceptedDelegates
     .map(({ delegate }) => delegate)
     .concat(
       interruptedDelegates.map(({ delegate }) => delegate),
       pendingDelegates,
-    )
-    .flatMap((delegate) => (delegate.flowId ? [delegate.flowId] : []));
+    );
   // Each distinct cohort the claimed rows carry is charged once, with its receipt, into the
   // session entry; one still owed after a failed charge is counted here and stays claimable.
-  const foldPayment =
-    params.applyDelegateChainTokensFold && params.chainTokensFoldScope
-      ? await payContinuationFoldCohorts({
-          scope: params.chainTokensFoldScope,
-          recordIds: foldBearingRecordIds,
-          excludeCohortIds: params.chainTokensFoldCountedCohortIds ?? [],
-        })
-      : undefined;
-  const appliedChainTokensFold = foldPayment
-    ? foldPayment.addedTokens + sumFoldCohorts(foldPayment.uncharged)
-    : 0;
+  let appliedChainTokensFold = 0;
+  if (params.applyDelegateChainTokensFold && params.chainTokensFoldScope) {
+    try {
+      const payment = await payContinuationFoldCohorts({
+        scope: params.chainTokensFoldScope,
+        recordIds: foldBearingDelegates.flatMap((delegate) =>
+          delegate.flowId ? [delegate.flowId] : [],
+        ),
+        excludeCohortIds: params.chainTokensFoldCountedCohortIds ?? [],
+      });
+      appliedChainTokensFold = payment.addedTokens + sumFoldCohorts(payment.uncharged);
+    } catch (error) {
+      appliedChainTokensFold = foldBearingDelegates.reduce(
+        (sum, delegate) => sum + (delegate.chainTokensFold ?? 0),
+        0,
+      );
+      log.warn(
+        `[continuation:fold-payment-failed] session=${sessionKey} counting ${appliedChainTokensFold} claimed fold tokens in memory only: ${formatErrorMessage(error)}`,
+      );
+    }
+  }
   let currentAccumulatedTokens = chainState.accumulatedChainTokens + appliedChainTokensFold;
   let currentChainId = chainState.chainId;
   let chainStatePersistedBeforeTerminalCommit = false;
