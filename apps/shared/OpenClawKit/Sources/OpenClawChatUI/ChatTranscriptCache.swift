@@ -201,6 +201,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         let decoder = JSONDecoder()
         var discarded = 0
         let decoded: [Value] = try rows.compactMap { row in
+            try Task.checkCancellation()
             let payload: Data = row["payload_json"]
             if let value = try? decoder.decode(type, from: payload) { return value }
             let rowID: Int64 = row["rowid"]
