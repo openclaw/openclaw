@@ -1,73 +1,44 @@
-import { createMemo, Show } from "solid-js";
+import { lazy, Show } from "solid-js";
+import { t } from "../../../lib/reactive/i18n.ts";
 import { ChatNoticeDetails, type ChatNoticeProps } from "./chat-divider.tsx";
-import { ChatRunFailureNotice } from "./chat-run-failure-notice.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
-function FailureNotice(props: ChatNoticeProps) {
-  const failure = () => props.item.runError!;
-  const feedback = () => {
-    const recovery = props.recovery;
-    const agentId = recovery?.currentAgentId ?? recovery?.fullMessageAgentId;
-    return recovery?.sessionKey && agentId
-      ? {
-          sessionKey: recovery.sessionKey,
-          agentId,
-          runId: failure().runId,
-          repeatCount: props.item.repeatCount ?? 1,
-        }
-      : undefined;
-  };
-  const actions = createMemo(() => {
-    // Bind the displayed failure: an open confirmation must not retarget a newer run.
-    const initialRunId = failure().runId;
-    const initialSummary = failure().summary;
-    const recovery = props.recovery;
-    if (
-      !recovery ||
-      initialRunId !== recovery.failureActionsRunId ||
-      recovery.runActive ||
-      recovery.runWorking
-    ) {
-      return undefined;
-    }
-    return {
-      onRetry: recovery.onRetryRun ? () => recovery.onRetryRun?.(initialRunId) : undefined,
-      onStartNewSession: recovery.onStartNewSession
-        ? () => recovery.onStartNewSession?.(initialRunId, initialSummary)
-        : undefined,
-    };
-  });
+const ChatFailedReply = lazy(() => import("./chat-failed-reply.tsx"), {
+  export: "ChatFailedReply",
+});
+
+function FailedReplyText(props: ChatNoticeProps) {
   return (
     <div
+      class="chat-group assistant chat-run-failure-row"
       data-chat-row-key={props.item.key}
       data-ts={String(props.item.timestamp)}
-      data-run-failure={failure().runId}
     >
-      <ChatRunFailureNotice
-        feedback={feedback()}
-        summary={failure().summary}
-        summaryAsTitle={failure().summaryAsTitle}
-        cause={failure().cause}
-        presentation={props.modelCatalog?.find(
-          (model) => model.provider === failure().cause?.provider,
-        )}
-        repeatCount={props.item.repeatCount}
-        onRetry={actions()?.onRetry}
-        runId={failure().runId}
-        retryTimer={props.recovery?.retryTimer}
-        onStartNewSession={actions()?.onStartNewSession}
-      />
+      <span class="chat-run-failure" role="status">
+        {props.item.runError?.presentation?.title ?? t("chat.recovery.failedTitle")}
+      </span>
     </div>
   );
 }
 
 export function ChatNotice(props: ChatNoticeProps) {
+  const fallback = () => (
+    <Show
+      when={!props.recovery?.isFailureRetired?.(props.item.runError!.runId)}
+      fallback={<span class="chat-retired-failure" hidden />}
+    >
+      <FailedReplyText {...props} />
+    </Show>
+  );
   return (
     <Show when={props.item.runError?.runId} keyed fallback={<ChatNoticeDetails {...props} />}>
-      <FailureNotice
-        item={props.item}
-        recovery={props.recovery}
-        modelCatalog={props.modelCatalog}
-      />
+      <ChatLazyBoundary fallback={fallback()} errorContent={fallback()}>
+        <ChatFailedReply
+          item={props.item}
+          recovery={props.recovery}
+          modelCatalog={props.modelCatalog}
+        />
+      </ChatLazyBoundary>
     </Show>
   );
 }

@@ -5,6 +5,7 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import { notifyListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
+import { getSafeSessionStorage } from "../../local-storage.ts";
 import { listen } from "../reactive/listener.ts";
 import {
   normalizeAgentId,
@@ -394,6 +395,11 @@ export function readStoredOutboxStore(
       observeDraftRevision(session.draftRevision);
       rememberDraftRevision(storage, target.key, key, session.draftRevision);
     }
+    if (isRecord(store.retiredFailureRuns)) {
+      store.retiredFailureRuns = normalizeOutboxFailureRetirements(store.retiredFailureRuns);
+    } else {
+      delete store.retiredFailureRuns;
+    }
   }
   if (target.recoveryScope) {
     return store;
@@ -566,6 +572,40 @@ export function readProjectedOutboxStore(
   return store;
 }
 
+function normalizeOutboxFailureRetirements(retirements: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(retirements).flatMap(([key, value]) => {
+      if (!parseStoredChatOutboxScope(key) || !Array.isArray(value)) {
+        return [];
+      }
+      const runIds = [
+        ...new Set(
+          value.filter(
+            (runId): runId is string => typeof runId === "string" && runId.trim().length > 0,
+          ),
+        ),
+      ];
+      return runIds.length ? [[key, runIds] as const] : [];
+    }),
+  );
+}
+
+export function readRetiredOutboxFailureRuns(
+  state: ChatComposerScope,
+  scope: StoredChatOutboxScope,
+): readonly string[] {
+  const storage = getSafeSessionStorage();
+  if (storage) {
+    try {
+      const store = readProjectedOutboxStore(storage, storageTargetForComposer(state));
+      return store.retiredFailureRuns?.[storedChatOutboxScopeKey(scope)] ?? [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 export function writeStoredOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,
@@ -637,8 +677,11 @@ export function writeStoredOutboxStore(
       throw new Error("Required chat outbox destination exceeds retention; source retained");
     }
   }
+  const retiredFailureRuns = normalizeOutboxFailureRetirements(store.retiredFailureRuns ?? {});
+  const hasRetiredFailureRuns = Object.keys(retiredFailureRuns).length > 0;
   if (
     retained.length === 0 &&
+    !hasRetiredFailureRuns &&
     Object.keys(store.recovery).length === 0 &&
     !pendingLegacyTransfers.has(store) &&
     !store.legacyReceipts
@@ -656,6 +699,7 @@ export function writeStoredOutboxStore(
     gatewayOwner: target.gatewayOwner,
     sessions: Object.fromEntries(retained),
     recovery: store.recovery,
+    ...(hasRetiredFailureRuns ? { retiredFailureRuns } : {}),
     ...(store.legacyReceipts ? { legacyReceipts: store.legacyReceipts } : {}),
   };
   const payload = JSON.stringify(retainedStore);

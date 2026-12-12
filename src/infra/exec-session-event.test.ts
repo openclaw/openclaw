@@ -54,7 +54,7 @@ type CompletionRoutingCase = {
   global?: true;
   redirected?: true;
   changeRoute?: "topic" | "account";
-  actionableFailure?: true;
+  providerAuthFailure?: true;
   groupMessageToolOnly?: true;
 };
 const completionRoutingCases: CompletionRoutingCase[] = [
@@ -67,9 +67,9 @@ const completionRoutingCases: CompletionRoutingCase[] = [
   { name: "command started on another account", changeRoute: "account" },
   { name: "failed turn", reply: "failed" },
   {
-    name: "failed turn with actionable provider guidance",
+    name: "provider auth failure in an automatic group reply",
     reply: "failed",
-    actionableFailure: true,
+    providerAuthFailure: true,
   },
   { name: "failed tool, no final text", reply: "tool-warning" },
   { name: "answer with a trailing status notice", reply: "status" },
@@ -168,7 +168,7 @@ it.for(completionRoutingCases)(
         const modelEntered = createDeferred();
         const routeReady = createDeferred();
         const answer = "The job printed RESULT-7F3A.";
-        const actionableFailureText = "⚠️ Provider authentication expired. Sign in again.";
+        const rawProviderAuthFailure = "⚠️ Provider authentication expired. Sign in again.";
         const toolError = { toolName: "exec", error: "Command exited with code 1" };
         const makeExec = (trigger: "user" | "event") =>
           createExecTool({
@@ -235,11 +235,11 @@ it.for(completionRoutingCases)(
             expect(await fs.readFile(state.path("report.txt"), "utf8")).toBe("RESULT-7F3A");
           }
           if (testCase.reply === "failed") {
-            if (!testCase.actionableFailure) {
+            if (!testCase.providerAuthFailure) {
               throw new Error("opaque-private-runner-detail");
             }
             return {
-              payloads: [{ text: actionableFailureText, isError: true }],
+              payloads: [{ text: rawProviderAuthFailure, isError: true }],
               meta: {
                 durationMs: 1,
                 error: { kind: "retry_limit", message: "Synthetic terminal model failure" },
@@ -330,15 +330,18 @@ it.for(completionRoutingCases)(
             }
           } else if (testCase.reply === "failed") {
             expect(send, JSON.stringify({ sent, outcome })).toHaveBeenCalledTimes(
-              testCase.actionableFailure ? 1 : 0,
+              testCase.providerAuthFailure ? 1 : 0,
             );
-            if (testCase.actionableFailure) {
+            if (testCase.providerAuthFailure) {
+              const safeFailure =
+                "OpenClaw couldn’t sign in to the model provider. Ask the Gateway owner to check the model provider connection.";
               expect(sendPrepared.mock.calls[0]?.[0].plan.payload).toMatchObject({
                 isError: true,
-                text: expect.stringContaining("Sign in again"),
+                text: `> ${safeFailure}`,
               });
-              expect(sent[0]).toContain("openclaw configure");
-              expect(sent[0]).not.toContain(actionableFailureText);
+              expect(sent[0]).toContain(safeFailure);
+              expect(sent[0]).not.toMatch(/\/login|openclaw configure/u);
+              expect(sent[0]).not.toContain(rawProviderAuthFailure);
               expect(sent[0]).not.toContain("Synthetic terminal model failure");
               expect(outcome.delivered).toBe(true);
             }

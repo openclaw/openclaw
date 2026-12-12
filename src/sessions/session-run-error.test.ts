@@ -138,6 +138,14 @@ it.each([
     });
     expect(saved?.details).not.toHaveProperty("cause.code");
     expect(saved?.details).not.toHaveProperty("cause.failoverReason");
+    if (kind) {
+      const description = "Wait a moment, then try again.";
+      expect(saved?.details).toHaveProperty("presentation", {
+        title: content.slice(0, -description.length).trimEnd(),
+        description,
+        recoveries: ["retry"],
+      });
+    }
     return { ok: true, value: undefined };
   });
 
@@ -205,6 +213,12 @@ it("keeps the update-required code and its instructions in the failure notice", 
     // Control UI offers "Start a new session" only for this recorded code.
     expect(appended?.details).toMatchObject({
       cause: { provider: "openai", code: "harness_update_required" },
+      presentation: {
+        title: "Harness update required",
+        description:
+          "This model needs a newer version of the harness. Start a new session for help updating it.",
+        recoveries: ["start_new_session"],
+      },
     });
     return { ok: true, value: undefined };
   });

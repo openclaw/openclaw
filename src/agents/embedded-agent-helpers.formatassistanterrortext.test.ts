@@ -107,7 +107,9 @@ describe("formatAssistantErrorText", () => {
         errorCode: "model_request_policy_denied",
       };
       expect(classifyAssistantFailoverReason(message)).toBe("auth");
-      expect(formatUserFacingAssistantErrorText(message)).toContain("sign in");
+      expect(formatUserFacingAssistantErrorText(message)).toBe(
+        "The model provider rejected your API key. Check or replace the key OpenClaw uses.",
+      );
     },
   );
 
@@ -139,7 +141,7 @@ describe("formatAssistantErrorText", () => {
       '403 {"type":"error","error":{"type":"FreeTierError","message":"OpenCode\\u0027s free tier can only be used from within OpenCode"}}',
     );
     expect(formatUserFacingAssistantErrorText(msg, { provider: "opencode" })).toBe(
-      "This model's free tier is limited to the provider's own client. Choose another model or use a paid plan.",
+      "You can use this model’s free tier only in the model provider’s own app.",
     );
   });
 

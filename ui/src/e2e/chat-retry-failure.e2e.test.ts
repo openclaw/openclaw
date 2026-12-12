@@ -65,6 +65,59 @@ async function receipt(
 }
 
 suite.define(() => {
+  it("keeps the first rejected and discarded failure dismissed after visiting 20 other chats", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const now = Date.now();
+      const chats = Array.from({ length: 21 }, (_, index) => ({
+        key: "agent:main:retirement-" + index,
+        kind: "direct" as const,
+        updatedAt: now,
+        status: "failed" as const,
+        lastRunId: "failed-" + index,
+        lastRunError: summary,
+      }));
+      const gateway = await installMockGateway(page, {
+        sessions: chats,
+        sessionTranscripts: Object.fromEntries(
+          chats.map(({ key, lastRunId }) => [
+            key,
+            {
+              messages: [
+                message("user", prompt, now - 3, ["input", 1, lastRunId]),
+                message("assistant", partial, now - 2, ["partial", 2, lastRunId]),
+                message("custom", summary, now - 1, ["failure", 3, lastRunId], {
+                  customType: "run-failed-before-reply",
+                  openclawRunError: { runId: lastRunId, summary },
+                }),
+              ],
+            },
+          ]),
+        ),
+        methodResponses: {
+          "chat.send": { __mockError: { code: "INVALID_REQUEST", message: "Synthetic rejection" } },
+        },
+      });
+      const failure = page.locator(".chat-run-failure-row");
+      const draft = page.locator(".agent-chat__input textarea");
+      const rejected = page.locator('.chat-send-status[data-send-state="failed"]');
+      for (const { key } of chats) {
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await failure.locator(".chat-run-failure").waitFor();
+        await draft.fill("A new request");
+        await page.getByRole("button", { name: "Send message" }).click();
+        await rejected.getByText("Not sent", { exact: true }).waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        await rejected.getByRole("button", { name: "Discard", exact: true }).click();
+        await rejected.waitFor({ state: "detached" });
+        expect(await failure.count()).toBe(0);
+      }
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, chats[0]!.key));
+      await paragraph(page, partial).waitFor();
+      expect(await failure.count()).toBe(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
   it("keeps a parked message queued while the pane can stop a scheduled retry", async () => {
     await suite.withPage({}, async ({ page }) => {
       const now = Date.now();
@@ -86,17 +139,18 @@ suite.define(() => {
       await gateway.setMethodDelay("chat.abort", "forever");
       await stop.click();
       await page.getByText("Queue paused", { exact: true }).waitFor();
+      const failedAt = await page.evaluate(() => Date.now());
       const failed = {
         key: sessionKey,
         kind: "direct",
-        updatedAt: now,
+        updatedAt: failedAt,
         status: "failed",
         lastRunId: runId,
       };
       await gateway.setSessionsListResponse({ sessions: [failed] });
       await gateway.setHistoryMessages([
-        message("user", prompt, now - 1, ["input", 1, runId]),
-        message("custom", summary, now, ["failure", 2, runId], {
+        message("user", prompt, now, ["input", 1, runId]),
+        message("custom", summary, failedAt, ["failure", 2, runId], {
           customType: "run-failed-before-reply",
           openclawRunError: {
             runId,
@@ -120,14 +174,134 @@ suite.define(() => {
         "parked sends after empty Enter",
       ).toHaveLength(0);
       await stop.click();
+      await offer.waitFor();
+      await stop.waitFor({ state: "hidden" });
       await offer.click();
+      await page.getByText(/^Trying again at /).waitFor();
+      await stop.waitFor();
+      // Escape belongs to the open tooltip until the pointer leaves its trigger.
+      await composer.hover();
+      await page.getByRole("tooltip").waitFor({ state: "hidden" });
       await composer.press("Escape");
+      await offer.waitFor();
       await gateway.setMethodDelay("sessions.messages.subscribe", null);
       await page.clock.fastForward(121_000);
       await page.clock.runFor(250);
       expect(await gateway.getRequests("chat.send"), "only the original request").toHaveLength(1);
       await row.waitFor();
-      await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
+      const card = page.locator(".chat-run-failure--card");
+      const retry = card.getByRole("button", { name: "Try again", exact: true });
+      await retry.waitFor();
+      expect(await card.locator(".chat-run-failure__retry").allTextContents()).toEqual([
+        "Try again",
+      ]);
+      expect(await card.getByRole("button", { name: /^Try at / }).count()).toBe(0);
+      expect(await retry.evaluate((button) => button.classList.contains("primary"))).toBe(true);
+      await retry.click();
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
+      const [, sent] = await gateway.getRequests("chat.send");
+      expect(sent).toMatchObject({ params: { idempotencyKey: "retry:" + runId } });
+      expect(await gateway.getRequests("chat.send", { message: parked })).toHaveLength(0);
+    });
+  });
+
+  it("keeps the described card while waiting and retires it when the timer sends", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      await page.clock.install();
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        agentModel: "fixture/example",
+        models: [{ id: "example", name: "Example", provider: "fixture", available: true }],
+      });
+      const { runId } = await openRun(page, gateway);
+      const now = await page.evaluate(() => Date.now());
+      const resetAt = now + 120_000;
+      const historyMessages = [
+        message("user", prompt, now - 2, ["input", 1, runId]),
+        message("assistant", partial, now - 1, ["partial", 2, runId]),
+        message("custom", summary, now, ["failure", 3, runId], {
+          customType: "run-failed-before-reply",
+          openclawRunError: {
+            runId,
+            summary,
+            cause: { provider: "fixture", failoverReason: "rate_limit", rateLimitResetAt: resetAt },
+          },
+        }),
+      ];
+      const failed = {
+        key: sessionKey,
+        kind: "direct",
+        updatedAt: now,
+        status: "failed",
+        lastRunId: runId,
+      };
+      await gateway.setSessionsListResponse({ sessions: [failed] });
+      await gateway.setHistoryMessages(historyMessages);
+      await chat(gateway, runId, "error", { errorMessage: summary });
+      const row = page.locator(".chat-run-failure-row");
+      const card = row.locator(".chat-run-failure--card");
+      const description = card.locator(".chat-run-failure__description");
+      const offer = card.getByRole("button", { name: /^Try at / });
+      const cancel = card.getByRole("button", { name: "Cancel", exact: true });
+      const draft = page.locator(".agent-chat__input textarea");
+      const expectOffer = async () => {
+        await offer.waitFor();
+        expect(await card.locator(".chat-run-failure__action").allTextContents()).toEqual([
+          "Choose another model",
+          expect.stringMatching(/^Try at /),
+        ]);
+        expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
+      };
+      await expectOffer();
+      await offer.click();
+      await card.getByText(/^Trying again at /).waitFor();
+      await description.waitFor();
+      await cancel.click();
+      await expectOffer();
+      await offer.click();
+      await cancel.waitFor();
+      await draft.fill("Keep this text as a draft.");
+      await expectOffer();
+      expect(await cancel.count()).toBe(0);
+      await description.waitFor();
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      await offer.click();
+      await cancel.waitFor();
+      await page.clock.fastForward(70_000);
+      await page.clock.runFor(1_050);
+      await card.getByText(/^Retrying in /).waitFor();
+      await description.waitFor();
+      await gateway.deferNext("chat.send");
+      await page.clock.fastForward(53_000);
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
+      const [, sent] = await gateway.getRequests("chat.send");
+      expect(sent).toMatchObject({
+        params: {
+          idempotencyKey: "retry:" + runId,
+          message:
+            "Continue from where you stopped. Check which actions already completed before retrying anything.",
+        },
+      });
+      await row.waitFor({ state: "detached" });
+      await paragraph(page, partial).waitFor();
+      expect(await draft.inputValue()).toBe("Keep this text as a draft.");
+      await gateway.resolveDeferred("chat.send", {
+        __mockError: { code: "INVALID_REQUEST", message: "Synthetic scheduled send was rejected" },
+      });
+      const rejected = page.locator('.chat-send-status[data-send-state="failed"]');
+      await rejected.getByText("Not sent", { exact: true }).waitFor();
+      await row.waitFor({ state: "detached" });
+      await rejected.getByRole("button", { name: "Discard", exact: true }).click();
+      await rejected.waitFor({ state: "hidden" });
+      await gateway.setMethodResponse("chat.history", {
+        messages: historyMessages,
+        sessionInfo: failed,
+      });
+      await page.reload();
+      await paragraph(page, partial).waitFor();
+      await row.waitFor({ state: "detached" });
+      await page.clock.fastForward(121_000);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
   });
 
@@ -272,131 +446,272 @@ suite.define(() => {
     });
   });
 
-  it("renders one durable terminal notice, preserves partial output and offers safe recovery", async () => {
-    await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
-      const { gateway, runId } = await openRun(page);
-      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
-      const now = Date.now();
-      const historyMessages = [
-        message("user", prompt, now - 3, ["input", 1, runId]),
-        message("assistant", partial, now - 2, ["partial", 2, runId]),
-        message("custom", summary, now - 1, ["failure", 3, runId], {
-          customType: "run-failed-before-reply",
-          openclawRunError: { runId, summary },
-        }),
-      ];
-      await gateway.setHistoryMessages(historyMessages.slice(0, 2));
-      await receipt(gateway, runId, historyMessages[1], "partial", 2);
-      await paragraph(page, partial).waitFor();
-      expect(await page.locator(".chat-run-failure").count()).toBe(0);
-      await gateway.setSessionsListResponse({
-        sessions: [
-          {
+  it.each([
+    { source: "composer", disposition: "retry" },
+    { source: "recovery", disposition: "retry" },
+    { source: "composer", disposition: "discard" },
+  ] as const)(
+    "retires the failure at the $source send, before Gateway acceptance, then $disposition",
+    async ({ source, disposition }) => {
+      await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
+        const now = Date.now();
+        if (disposition === "discard") {
+          await page.addInitScript(() => {
+            Object.defineProperty(performance, "timeOrigin", {
+              value: performance.timeOrigin + 5 * 60_000,
+            });
+          });
+        }
+        const { gateway, runId } = await openRun(page);
+        await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+        const historyMessages = [
+          message("user", prompt, now - 3, ["input", 1, runId]),
+          message("assistant", partial, now - 2, ["partial", 2, runId]),
+          message("custom", summary, now - 1, ["failure", 3, runId], {
+            customType: "run-failed-before-reply",
+            openclawRunError: { runId, summary },
+          }),
+        ];
+        await gateway.setHistoryMessages(historyMessages.slice(0, 2));
+        await receipt(gateway, runId, historyMessages[1], "partial", 2);
+        await paragraph(page, partial).waitFor();
+        expect(await page.locator(".chat-run-failure").count()).toBe(0);
+        await gateway.setSessionsListResponse({
+          sessions: [
+            {
+              key: sessionKey,
+              kind: "direct",
+              updatedAt: now,
+              endedAt: now,
+              status: "failed",
+              hasActiveRun: false,
+              activeRunIds: [],
+              lastRunId: runId,
+              lastRunError: summary,
+            },
+          ],
+        });
+        // Failure receipts commit before chat.error; custom reports do not emit session.message.
+        await gateway.setHistoryMessages(historyMessages);
+        await chat(gateway, runId, "error", { errorMessage: summary });
+        const notice = page.locator(".chat-run-failure");
+        await notice.waitFor();
+        expect(await page.locator(".chat-error").count()).toBe(0);
+        expect(await notice.textContent()).not.toContain("⚠");
+        await paragraph(page, partial).waitFor();
+        const title = notice.getByText("Couldn’t finish this reply", { exact: true });
+        await title.waitFor();
+        expect(await notice.textContent()).not.toContain(summary.replace("⚠️ ", ""));
+        expect(
+          await notice.locator("details, [popover], [aria-controls], [tabindex]").count(),
+        ).toBe(0);
+        const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
+        expect(await retryButton.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
+        expect(await notice.getByRole("button").count()).toBe(1);
+        await page.setViewportSize({ width: 393, height: 852 });
+        await expect
+          .poll(() => notice.evaluate((node) => node.scrollWidth <= node.clientWidth))
+          .toBe(true);
+        await page.setViewportSize({ width: 1160, height: 850 });
+        // Persist the mock Gateway response, not just its current document state.
+        await gateway.setMethodResponse("chat.history", { messages: historyMessages });
+        await page.reload();
+        await notice.waitFor();
+        expect(await page.locator(".chat-error").count()).toBe(0);
+        await openChatModelPicker(page);
+        await expect
+          .poll(() => page.locator(".chat-controls__model-picker").getAttribute("open"))
+          .not.toBeNull();
+        const modelSearch = page.locator("[data-chat-model-search]");
+        await expect
+          .poll(() => modelSearch.evaluate((node) => node === document.activeElement))
+          .toBe(true);
+        await page.keyboard.press("Escape");
+        const draft = page.locator(".agent-chat__input textarea");
+        const retryAction = notice.getByRole("button", { name: "Try again", exact: true });
+        const description = notice.locator(".chat-run-failure__description");
+        const failureRow = page.locator(".chat-run-failure-row");
+        const failureSlot = await notice.evaluate((node) =>
+          node.closest(".chat-virtual-row")?.getAttribute("data-virtual-row-key"),
+        );
+        assert(failureSlot);
+        const oldSlot = page.locator(`[data-virtual-row-key=${JSON.stringify(failureSlot)}]`);
+        const assertDismissed = async () => {
+          await paragraph(page, partial).waitFor();
+          await failureRow.waitFor({ state: "detached" });
+          expect(await notice.count()).toBe(0);
+          await expect
+            .poll(() =>
+              oldSlot.evaluateAll((rows) =>
+                rows.every(
+                  (row) =>
+                    row.getBoundingClientRect().height === 0 &&
+                    row.getAttribute("data-row-size") === "0",
+                ),
+              ),
+            )
+            .toBe(true);
+          expect(
+            await page
+              .getByRole("status")
+              .filter({ hasText: "Couldn’t finish this reply" })
+              .count(),
+          ).toBe(0);
+        };
+        const draftText = "A new request for this chat";
+        await draft.fill(draftText);
+        await retryAction.waitFor();
+        await description
+          .getByText("An unexpected error stopped the reply before it was complete.")
+          .waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await gateway.emitGatewayEvent("chat", {
+          sessionKey: "agent:main:other-conversation",
+          runId: "other-run",
+          state: "status",
+          phase: "waiting_for_model",
+          seq: 1,
+        });
+        await retryAction.waitFor();
+        await gateway.deferNext("chat.send");
+        if (source === "recovery") {
+          await retryAction.focus();
+          await retryAction.press("Enter");
+        } else {
+          await page.getByRole("button", { name: "Send message" }).click();
+        }
+        const sent = await gateway.waitForRequest("chat.send");
+        const nextText =
+          source === "composer"
+            ? draftText
+            : "Continue from where you stopped. Check which actions already completed before retrying anything.";
+        expect(sent.params).toMatchObject({ message: nextText });
+        if (source === "recovery") {
+          expect(await draft.inputValue()).toBe(draftText);
+          await expect
+            .poll(() => draft.evaluate((node) => node === document.activeElement))
+            .toBe(true);
+        }
+        await paragraph(page, nextText).waitFor();
+        await assertDismissed();
+        await gateway.resolveDeferred("chat.send", {
+          __mockError: { code: "INVALID_REQUEST", message: "Synthetic next send was rejected" },
+        });
+        const rejected = page.locator('.chat-send-status[data-send-state="failed"]');
+        await rejected.getByText("Not sent", { exact: true }).waitFor();
+        await assertDismissed();
+        await page.reload();
+        await rejected.getByText("Not sent", { exact: true }).waitFor();
+        await assertDismissed();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        if (disposition === "discard") {
+          await rejected.getByRole("button", { name: "Discard", exact: true }).click();
+          await rejected.waitFor({ state: "hidden" });
+          await assertDismissed();
+          await gateway.setOnline(false);
+          await page.waitForFunction(
+            () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
+          );
+          await paragraph(page, partial).waitFor();
+          await page.screenshot({
+            path: suite.artifactDir + "/discarded-while-offline.png",
+            animations: "disabled",
+          });
+          expect(await failureRow.count()).toBe(0);
+          await assertDismissed();
+          await gateway.setOnline(true);
+          await page.waitForFunction(
+            () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+          );
+          await assertDismissed();
+          await page.reload();
+          await assertDismissed();
+          expect(await paragraph(page, nextText).count()).toBe(0);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+
+          const laterText = "A later request accepted by the Gateway";
+          await draft.fill(laterText);
+          await page.getByRole("button", { name: "Send message" }).click();
+          const later = await gateway.waitForRequest("chat.send", {
+            match: { message: laterText },
+          });
+          assert(isRecord(later.params) && typeof later.params.idempotencyKey === "string");
+          const laterRunId = later.params.idempotencyKey;
+          await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+          const laterFailedAt = now + 60_000;
+          const browserSendTime = await page.evaluate(
+            () => performance.timeOrigin + performance.now(),
+          );
+          expect(browserSendTime).toBeGreaterThan(laterFailedAt);
+          const laterFailed = {
             key: sessionKey,
             kind: "direct",
-            updatedAt: now,
-            endedAt: now,
+            updatedAt: laterFailedAt,
+            endedAt: laterFailedAt,
             status: "failed",
-            hasActiveRun: false,
-            activeRunIds: [],
-            lastRunId: runId,
-            lastRunError: summary,
-          },
-        ],
-      });
-      // Failure receipts commit before chat.error; custom reports do not emit session.message.
-      await gateway.setHistoryMessages(historyMessages);
-      await chat(gateway, runId, "error", { errorMessage: summary });
-      const notice = page.locator(".chat-run-failure");
-      await notice.waitFor();
-      expect(await page.locator(".chat-error").count()).toBe(0);
-      expect(await notice.textContent()).not.toContain("⚠");
-      await paragraph(page, partial).waitFor();
-      const toggle = notice.getByRole("button", { name: "Couldn’t finish this reply" });
-      const copy = notice.getByRole("button", { name: "Copy error", exact: true });
-      const panel = notice.getByRole("dialog", { name: "Couldn’t finish this reply" });
-      const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
-      const conversation = () =>
-        page.evaluate(() => {
-          const thread = document.querySelector(".chat-thread")!;
-          const line = document.querySelector(".chat-run-failure")!.getBoundingClientRect();
-          return { top: line.top, scrollHeight: thread.scrollHeight, scrollTop: thread.scrollTop };
+            lastRunId: laterRunId,
+          };
+          const laterHistory = [
+            ...historyMessages,
+            message("user", laterText, laterFailedAt - 1, ["later-input", 4, laterRunId], {
+              __openclaw: { id: "later-input", seq: 4, idempotencyKey: laterRunId },
+            }),
+            message("custom", summary, laterFailedAt, ["later-failure", 5, laterRunId], {
+              customType: "run-failed-before-reply",
+              openclawRunError: { runId: laterRunId, summary },
+            }),
+          ];
+          await gateway.setSessionsListResponse({ sessions: [laterFailed] });
+          await gateway.setMethodResponse("chat.history", {
+            messages: laterHistory,
+            sessionInfo: laterFailed,
+          });
+          await chat(gateway, laterRunId, "error", { errorMessage: summary });
+          await page.reload();
+          await paragraph(page, laterText).waitFor();
+          await paragraph(page, partial).waitFor();
+          await retryAction.waitFor();
+          expect(await failureRow.count()).toBe(1);
+          expect(await oldSlot.locator(".chat-run-failure-row").count()).toBe(0);
+          return;
+        }
+        await gateway.deferNext("chat.send");
+        await rejected.getByRole("button", { name: "Retry queued message", exact: true }).click();
+        const retry = await gateway.waitForRequest("chat.send");
+        expect(retry.params).toMatchObject({ message: nextText });
+        assert(isRecord(retry.params) && typeof retry.params.idempotencyKey === "string");
+        const nextRunId = retry.params.idempotencyKey;
+        await gateway.resolveDeferred("chat.send", { runId: nextRunId, status: "started" });
+        await assertDismissed();
+        expect(await paragraph(page, "The next answer is complete.").count()).toBe(0);
+        const settled = {
+          key: sessionKey,
+          kind: "direct",
+          updatedAt: now + 1,
+          endedAt: now + 1,
+          status: "done",
+          hasActiveRun: false,
+          activeRunIds: [],
+          lastRunId: nextRunId,
+        };
+        await gateway.setSessionsListResponse({ sessions: [settled] });
+        await gateway.setMethodResponse("chat.history", {
+          messages: [
+            ...historyMessages,
+            message("user", nextText, now + 1, ["new-input", 4, nextRunId]),
+            message("assistant", "The next answer is complete.", now + 2, [
+              "new-reply",
+              5,
+              nextRunId,
+            ]),
+          ],
+          sessionInfo: settled,
         });
-      await page.mouse.move(0, 0);
-      expect(await copy.isVisible()).toBe(false);
-      const titleBox = await notice.locator(".chat-run-failure__title").boundingBox();
-      const retryBox = await retryButton.boundingBox();
-      assert(titleBox && retryBox);
-      expect(
-        Math.abs(titleBox.y + titleBox.height / 2 - retryBox.y - retryBox.height / 2),
-      ).toBeLessThan(1);
-      expect(retryBox.height).toBe(26);
-      const closed = await conversation();
-      await toggle.click();
-      await panel.waitFor();
-      expect(await toggle.getAttribute("aria-expanded")).toBe("true");
-      expect(await conversation()).toEqual(closed);
-      await expect.poll(() => panel.getAttribute("data-phase")).toBe("open");
-      const copyIcon = copy.locator(".chat-copy-btn__icon-copy svg");
-      expect(await copyIcon.boundingBox()).toMatchObject({ width: 14, height: 14 });
-      await page.keyboard.press("Escape");
-      await panel.waitFor({ state: "hidden" });
-      expect(await toggle.getAttribute("aria-expanded")).toBe("false");
-      expect(await toggle.evaluate((node) => node === document.activeElement)).toBe(true);
-      await toggle.click();
-      await panel.waitFor();
-      await page.mouse.click(5, 5);
-      await panel.waitFor({ state: "hidden" });
-      expect(await conversation()).toEqual(closed);
-      expect(await notice.locator("details").count()).toBe(0);
-      expect(await notice.getByRole("button", { name: "Change model", exact: true }).count()).toBe(
-        0,
-      );
-      await page.setViewportSize({ width: 393, height: 852 });
-      await expect
-        .poll(() => notice.evaluate((node) => node.scrollWidth <= node.clientWidth))
-        .toBe(true);
-      await page.setViewportSize({ width: 1160, height: 850 });
-      await page.emulateMedia({ colorScheme: "dark" });
-      await expect.poll(() => page.locator("html").getAttribute("data-theme-mode")).toBe("dark");
-      await suite.withPage(
-        { viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true },
-        async ({ page: touchPage }) => {
-          await installMockGateway(touchPage, { sessionKey, historyMessages });
-          await touchPage.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-          const touchNotice = touchPage.locator(".chat-run-failure");
-          const touchCopy = touchNotice.getByRole("button", { name: "Copy error", exact: true });
-          await touchNotice.getByRole("button", { name: "Couldn’t finish this reply" }).tap();
-          await touchNotice.locator('[role="dialog"][data-phase="open"]').waitFor();
-          expect(await touchPage.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
-          expect(await touchCopy.evaluate((node) => getComputedStyle(node).opacity)).toBe("1");
-          expect(await touchCopy.evaluate((node) => node.getBoundingClientRect().width)).toBe(32);
-        },
-      );
-      // Persist the mock Gateway response, not just its current document state.
-      await gateway.setMethodResponse("chat.history", { messages: historyMessages });
-      await page.reload();
-      await notice.waitFor();
-      expect(await page.locator(".chat-error").count()).toBe(0);
-      await openChatModelPicker(page);
-      await expect
-        .poll(() => page.locator(".chat-controls__model-picker").getAttribute("open"))
-        .not.toBeNull();
-      const modelSearch = page.locator("[data-chat-model-search]");
-      await expect
-        .poll(() => modelSearch.evaluate((node) => node === document.activeElement))
-        .toBe(true);
-      await page.keyboard.press("Escape");
-      const draft = page.locator(".agent-chat__input textarea");
-      await draft.fill("Keep this unsent draft");
-      await notice.getByRole("button", { name: "Try again", exact: true }).click();
-      const retry = await gateway.waitForRequest("chat.send");
-      expect(retry.params).toMatchObject({
-        message:
-          "Continue from where you stopped. Check which actions already completed before retrying anything.",
+        await page.reload();
+        await paragraph(page, "The next answer is complete.").waitFor();
+        await assertDismissed();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       });
-      expect(await draft.inputValue()).toBe("Keep this unsent draft");
-      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-    });
-  });
+    },
+  );
 });

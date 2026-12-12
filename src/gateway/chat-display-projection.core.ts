@@ -17,6 +17,7 @@ import {
   readNestedToolActivity,
   nestedToolActivityContent,
 } from "../sessions/nested-tool-activity.js";
+import { projectSessionRunFailurePresentation } from "../sessions/session-run-error-presentation.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
@@ -25,7 +26,11 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   formatProviderRefusalText,
 } from "../shared/assistant-error-format.js";
-import { readRunFailureCause, readRunFailureNotice } from "../shared/run-failure-notice.js";
+import {
+  readRunFailureCause,
+  readRunFailureNotice,
+  readRunFailurePresentation,
+} from "../shared/run-failure-notice.js";
 import { preserveCollectedSubagentCompletions } from "../shared/subagent-completion.js";
 import {
   isOpenClawMessageToolMirrorAssistantMessage,
@@ -493,9 +498,19 @@ function projectRunFailureNotices(
         notice?.summary ??
         (typeof message.content === "string" ? message.content.trim() : undefined);
       const cause = notice?.cause ?? readRunFailureCause(details?.cause);
-      const desktopNotice = details?.desktopNotice;
+      const desktopNotice =
+        details?.desktopNotice ?? asOptionalRecord(message.openclawRunError)?.desktopSummary;
       const desktopSummary =
         typeof desktopNotice === "string" && desktopNotice.trim() ? desktopNotice : undefined;
+      const summaryAsTitle = notice?.summaryAsTitle || details?.summaryAsTitle === true;
+      const presentation = projectSessionRunFailurePresentation({
+        summary,
+        summaryAsTitle,
+        storedPresentation:
+          notice?.presentation ?? readRunFailurePresentation(details?.presentation),
+        errorKind: details?.errorKind,
+        observation: cause,
+      });
       return runId && summary
         ? [
             {
@@ -503,11 +518,10 @@ function projectRunFailureNotices(
               openclawRunError: {
                 runId,
                 summary,
-                ...(notice?.summaryAsTitle || details?.summaryAsTitle === true
-                  ? { summaryAsTitle: true }
-                  : {}),
+                ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
                 ...(desktopSummary ? { desktopSummary } : {}),
                 ...(cause ? { cause } : {}),
+                ...(presentation ? { presentation } : {}),
               },
             },
           ]

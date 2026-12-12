@@ -6,7 +6,10 @@ import { ContextPreparationTimeoutError } from "../../agents/failover/local-prep
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { throwFallbackFailureSummary } from "../../agents/model-fallback-attempt.js";
+import {
+  appendFailedCandidateAttempt,
+  throwFallbackFailureSummary,
+} from "../../agents/model-fallback-attempt.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -497,6 +500,42 @@ it.each(["billing route requested", "provider-authored route requested"] as cons
     ).toContain("billing");
   },
 );
+
+it.each([
+  { diagnostic: "finished summary", status: 401, hasRawError: false, subtype: undefined },
+  { diagnostic: "contradictory HTTP status", status: 500, hasRawError: true, subtype: undefined },
+  { diagnostic: "provider response", status: 401, hasRawError: true, subtype: "api_key_rejected" },
+])("requires provider evidence for an access subtype: $diagnostic", (fixture) => {
+  const requested = { provider: "fixture", model: "requested" };
+  const rawError = '401 {"error":{"code":"invalid_api_key","message":"Incorrect API key"}}';
+  const error = new FailoverError(fixture.hasRawError ? "Provider request failed" : rawError, {
+    ...requested,
+    reason: "auth",
+    status: fixture.status,
+    rawError: fixture.hasRawError ? rawError : undefined,
+  });
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({ attempts, candidate: requested, error });
+  const [attempt] = attempts;
+  expect(attempt).toBeDefined();
+  if (!attempt) {
+    throw new Error("Expected the requested route attempt");
+  }
+  const fallback = { provider: "other", model: "fallback", reason: "overloaded" } as const;
+  const aggregate = new FailoverError("All models failed", {
+    ...fallback,
+    requested,
+    attempts: [
+      { ...attempt, reason: "auth" },
+      { ...fallback, error: "Service overloaded" },
+    ],
+  });
+  for (const terminal of [error, aggregate]) {
+    expect(
+      resolveReplyFailoverFacts(terminal, terminal.message).specificProviderAccessFailure,
+    ).toBe(fixture.subtype);
+  }
+});
 
 it("keeps a single provider's own billing copy", () => {
   const copy = "⚠️ Your Google AI plan has no credit left. Add credit in AI Studio.";

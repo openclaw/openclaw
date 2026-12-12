@@ -396,6 +396,7 @@ export async function deliverAgentCommandResult(
     let suppressionReason: NormalizeReplySkipReason | undefined;
     for (const payload of inputPayloads) {
       const outcome = normalizeReplyPayloadOutcome(payload, {
+        providerNotice: { cfg, channel: deliver ? channel : undefined },
         responsePrefix,
         applyChannelTransforms: deliver,
         responsePrefixContext,

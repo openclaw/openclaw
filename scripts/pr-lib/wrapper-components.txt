@@ -2844,6 +2844,7 @@ src/agents/failover/local-preparation-error.ts
 src/agents/failover/message-patterns.ts
 src/agents/failover/request-error-facets.ts
 src/agents/failover/signal-details.ts
+src/agents/failover/temporary-authorization-copy.ts
 src/agents/failover/user-copy.ts
 src/agents/harness/errors.ts
 src/agents/live-model-errors.ts
@@ -3004,12 +3005,15 @@ src/shared/automation-creation.ts
 src/shared/automation-saved-definition.ts
 src/shared/chat-content.ts
 src/shared/chat-envelope.ts
+src/shared/failure-causes.ts
 src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts
 src/shared/markdown-code.ts
+src/shared/provider-failure-notice.ts
 src/shared/provider-login-command.ts
 src/shared/provider-names.generated.ts
 src/shared/provider-rejection-text.ts
+src/shared/provider-run-failure-presentation.ts
 src/shared/session-list-visibility.ts
 src/shared/text/assistant-internal-scaffolding.ts
 src/shared/text/assistant-text-transforms.ts

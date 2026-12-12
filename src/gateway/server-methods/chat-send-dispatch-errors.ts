@@ -150,6 +150,7 @@ type PendingDispatchLifecycleError = {
   endedAt: number;
   error: string;
   errorKind?: "state_contention";
+  sessionRefreshRequired?: true;
   notice?: string;
   desktopNotice?: string;
   sessionId: string;
@@ -301,6 +302,9 @@ export async function handleChatSendSetupError(params: {
             endedAt,
             error: errorMessage,
             errorKind,
+            ...(params.error instanceof DispatchSessionRefreshRequiredError
+              ? { sessionRefreshRequired: true }
+              : {}),
           },
         },
       });
@@ -421,7 +425,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
   const broadcastError = (
     error: Pick<
       Parameters<typeof broadcastChatError>[0],
-      "errorMessage" | "errorKind" | "stopReason"
+      "errorMessage" | "errorDetail" | "errorKind" | "stopReason"
     >,
   ) => {
     if (
@@ -447,6 +451,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           runId: clientRunId,
           sessionKey,
           agentId,
+          errorDetail: activeRunAbort.entry.adapter.terminalErrorDetail,
           ...error,
         });
       }
@@ -552,6 +557,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
         endedAt: Date.now(),
         error: errorMessage,
         errorKind,
+        ...(err instanceof DispatchSessionRefreshRequiredError
+          ? { sessionRefreshRequired: true }
+          : {}),
         notice: err instanceof ProjectCloneError ? err.message : undefined,
         desktopNotice,
         sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
@@ -641,6 +649,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
             endedAt: dispatchError.endedAt,
             error: dispatchError.error,
             errorKind: dispatchError.errorKind,
+            ...(dispatchError.sessionRefreshRequired ? { sessionRefreshRequired: true } : {}),
             ...(dispatchError.notice ? { errorNotice: dispatchError.notice } : {}),
             ...(dispatchError.desktopNotice
               ? { desktopErrorNotice: dispatchError.desktopNotice }
@@ -659,7 +668,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
           runId: clientRunId,
           error: dispatchError.error,
           errorKind: dispatchError.errorKind,
+          sessionRefreshRequired: dispatchError.sessionRefreshRequired,
           notice: dispatchError.notice,
+          desktopNotice: dispatchError.desktopNotice,
         });
       }
       emitSessionsChanged(context, {
@@ -681,10 +692,13 @@ export function createChatSendDispatchErrorLifecycle(params: {
    */
   let unstartedNotice: string | undefined;
   let unstartedDesktopNotice: string | undefined;
+  let unstartedSessionRefreshRequired: true | undefined;
   const captureUnstartedFailure = (error: unknown): never => {
     // Source completion flattens this error before delivering the unstarted terminal.
     unstartedNotice = error instanceof ProjectCloneError ? error.message : undefined;
     unstartedDesktopNotice = resolveDesktopChatSendErrorNotice(error);
+    unstartedSessionRefreshRequired =
+      error instanceof DispatchSessionRefreshRequiredError ? true : undefined;
     throw error;
   };
 
@@ -707,6 +721,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
       errorKind: resolveStateContentionPresentation(failure.error)?.errorKind,
       notice: failure.notice ?? unstartedNotice,
       desktopNotice: unstartedDesktopNotice,
+      sessionRefreshRequired: unstartedSessionRefreshRequired,
       sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
       lifecycleRevision:
         session.entry?.lifecycleRevision ?? admission.initialSessionEntry?.lifecycleRevision,

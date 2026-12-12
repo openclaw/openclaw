@@ -1,9 +1,13 @@
 import { resolveFailureDisplayNames } from "../../agents/failure-display-names.js";
+import { resolveControlUiLinkLocation } from "../../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isBlockedHostnameOrIp } from "../../infra/net/ssrf.js";
+import { findControlUiSetting } from "../../shared/control-ui-settings/index.js";
 import {
   renderProviderFailureChannelText,
   resolveProviderFailureNotice,
 } from "../../shared/provider-failure-notice.js";
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -14,9 +18,45 @@ import {
 export type ProviderNoticeOptions = NonNullable<
   Parameters<typeof resolveProviderFailureNotice>[1]
 > & {
+  channel?: string;
   linkStyle?: "anchor" | "address";
   cfg?: OpenClawConfig;
+  askGatewayOwnerOnAuth?: true;
+  /** The reply owner knows both the editable fallback policy and the recipient's access. */
+  fallbackSetting?: { agentId?: string };
+  /** Early queue filtering needs safe text, but the provider may still choose a different sink. */
+  preview?: true;
 };
+
+function resolveFallbackSetting(cfg: OpenClawConfig, agentId: string | undefined) {
+  if (cfg.gateway?.controlUi?.enabled === false) {
+    return undefined;
+  }
+  const target = findControlUiSetting(
+    agentId ? "agent.model.fallbacks" : "agents.defaults.model.fallbacks",
+  );
+  if (!target) {
+    return undefined;
+  }
+  const { page, entry, id } = target;
+  const disclosure = entry.within && findControlUiSetting(entry.within)?.entry.label;
+  const pagePlace = agentId ? page.title.replace(" > ", " → " + agentId + " → ") : page.title;
+  const place = ["Settings", pagePlace, disclosure, entry.label].filter(Boolean).join(" → ");
+  const location = resolveControlUiLinkLocation(cfg);
+  let url: string | undefined;
+  if (location?.origin.startsWith("https://")) {
+    const external = new URL(location.origin);
+    // Trust the operator's configured public origin, not the bind/remote host.
+    // A single-label intranet host or a private address isn't an external launcher.
+    if (/[.:]/u.test(external.hostname) && !isBlockedHostnameOrIp(external.hostname)) {
+      external.pathname =
+        location.basePath + page.path + (agentId ? "/" + encodeURIComponent(agentId) : "");
+      external.hash = id;
+      url = external.href;
+    }
+  }
+  return { label: "set up a fallback model", place, url };
+}
 
 /** Replace diagnostics once, retaining the destination's presentation through delivery and mirroring. */
 export function prepareProviderFailurePayload(
@@ -26,8 +66,22 @@ export function prepareProviderFailurePayload(
   if (!payload.failure || getReplyPayloadMetadata(payload)?.providerNoticeRendered) {
     return payload;
   }
+  const { cfg, preview } = options ?? {};
+  const channel = normalizeMessageChannel(options?.channel);
+  const linkStyle =
+    options?.linkStyle ??
+    (channel === "telegram" || channel === "slack" || channel === "discord" ? "anchor" : "address");
+  const reason = payload.failure.failoverReason;
   const notice = resolveProviderFailureNotice(payload.failure, {
-    ...options,
+    ...(!preview ? options : undefined),
+    locale: options?.locale ?? cfg?.ui?.prefs?.locale,
+    timeZone: options?.timeZone ?? cfg?.agents?.defaults?.userTimezone,
+    setting: preview
+      ? undefined
+      : (options?.setting ??
+        ((reason === "rate_limit" || reason === "billing") && cfg && options?.fallbackSetting
+          ? resolveFallbackSetting(cfg, options.fallbackSetting.agentId)
+          : undefined)),
     names:
       options?.names ??
       resolveFailureDisplayNames({
@@ -36,11 +90,18 @@ export function prepareProviderFailurePayload(
         model: payload.failure.model,
       }),
   });
-  return setReplyPayloadMetadata(
-    copyReplyPayloadMetadata(payload, {
-      ...payload,
-      text: renderProviderFailureChannelText(notice, options?.linkStyle),
-    }),
-    { providerNoticeRendered: true },
-  );
+  const prepared = copyReplyPayloadMetadata(payload, {
+    ...payload,
+    text: renderProviderFailureChannelText(
+      !preview && reason === "auth" && options?.askGatewayOwnerOnAuth && !notice.recovery
+        ? {
+            ...notice,
+            sentence:
+              notice.sentence + " Ask the Gateway owner to check the model provider connection.",
+          }
+        : notice,
+      preview ? "address" : linkStyle,
+    ),
+  });
+  return preview ? prepared : setReplyPayloadMetadata(prepared, { providerNoticeRendered: true });
 }

@@ -73,6 +73,82 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(event.data.error).not.toContain("PRIVATE_");
   });
 
+  it("keeps opaque provider codes out of the classified terminal observation", () => {
+    const terminal = createTerminal();
+    const code = "opaque-provider-observation-test";
+    const failure = new FailoverError("Request rejected", {
+      reason: "auth",
+      provider: "fixture",
+      status: 401,
+      code,
+    });
+    terminal.emit("error", failure);
+    expect(emitted().data.errorObservation).toMatchObject({
+      provider: "fixture",
+      failoverReason: "auth",
+      httpStatus: 401,
+    });
+    expect(emitted().data.errorObservation?.providerErrorCode).toBeUndefined();
+  });
+
+  it.each([
+    { model: "old-model", typedReset: undefined, expectedReset: 1_800_000_060_000 },
+    { model: "new-model", typedReset: undefined, expectedReset: undefined },
+    { model: "new-model", typedReset: 1_800_000_037_000, expectedReset: 1_800_000_037_000 },
+  ])(
+    "joins a deadline only to the accepted typed throw's route: %j",
+    ({ model, typedReset, expectedReset }) => {
+      const terminal = createTerminal();
+      finishing(terminal, {
+        error: "prior attempt",
+        errorObservation: {
+          provider: "fixture",
+          model: "old-model",
+          failoverReason: "rate_limit",
+          rateLimitResetAt: 1_800_000_060_000,
+        },
+      });
+      terminal.emit(
+        "error",
+        new FailoverError("Request delayed", {
+          provider: "fixture",
+          model,
+          reason: "rate_limit",
+          status: 429,
+          rateLimitResetAt: typedReset,
+        }),
+      );
+      const observation = emitted().data.errorObservation;
+      expect(observation).toMatchObject({
+        provider: "fixture",
+        model,
+        failoverReason: "rate_limit",
+      });
+      expect(observation.rateLimitResetAt).toBe(expectedReset);
+    },
+  );
+
+  it("projects an allowlisted access code from the typed throw, not its display text", () => {
+    const terminal = createTerminal();
+    terminal.emit(
+      "error",
+      new FailoverError("Could not finish", {
+        provider: "fixture",
+        model: "test-model",
+        reason: "auth",
+        status: 401,
+        code: "invalid_api_key",
+        rawError: '401 {"error":{"message":"Incorrect API key provided","code":"invalid_api_key"}}',
+      }),
+    );
+    expect(emitted().data.errorObservation).toMatchObject({
+      provider: "fixture",
+      model: "test-model",
+      failoverReason: "auth",
+      providerErrorCode: "api_key_rejected",
+    });
+  });
+
   it("publishes a preparation failure once instead of its cancellation side effect", async () => {
     const preparation: { failure?: Error } = {};
     const terminal = await runWithAgentWorkspaceReadiness(
@@ -257,6 +333,7 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     // The chat failure title and its Open Models action read this cause.
     expect(emitted().data.errorObservation).toEqual({
       provider: "google",
+      model: "m",
       failoverReason: "billing",
     });
     expect(String(emitted().data.error)).toContain("reported a billing problem");

@@ -341,6 +341,7 @@ export async function prepareReplyAgentPayloads(state: {
     const result = await buildReplyPayloads({
       config: cfg,
       payloads,
+      providerNotice: opts?.providerNotice,
       conversationContext: sessionCtx.agentText ?? sessionCtx.BodyForAgent,
       silentExpected: followupRun.run.silentExpected,
       blockStreamingEnabled,

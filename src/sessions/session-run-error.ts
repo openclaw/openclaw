@@ -4,10 +4,8 @@ import {
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
-import {
-  TEMPORARY_AUTHORIZATION_COPY,
-  renderCodexAppServerFailureCopy,
-} from "../agents/failover/user-copy.js";
+import { TEMPORARY_AUTHORIZATION_COPY } from "../agents/failover/temporary-authorization-copy.js";
+import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
 import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
 import {
   appendSessionTranscriptReport,
@@ -26,6 +24,7 @@ import { HARNESS_UPDATE_REQUIRED_CODE, readRunFailureCause } from "../shared/run
 import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
 import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-error-format.js";
 import {
+  projectSessionRunFailurePresentation,
   renderManagedWorktreeFailureCopy,
   STATE_CONTENTION_SUMMARY,
 } from "./session-run-error-presentation.js";
@@ -37,6 +36,7 @@ type GatewaySessionRunFailure = {
   runId: string;
   error: unknown;
   errorKind?: "state_contention";
+  sessionRefreshRequired?: true;
   suppressErrorNotice?: boolean;
   /** Host-authored copy already shown to the requester; wins over error-derived copy. */
   notice?: string;
@@ -76,7 +76,10 @@ export async function recordGatewaySessionRunFailure(
         renderManagedWorktreeFailureCopy(sanitized) ??
         cyberPolicyNotice ??
         // A host-created update error's message is the instruction the user needs.
-        (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
+        (observation?.providerErrorCode === HARNESS_UPDATE_REQUIRED_CODE ||
+        cause?.code === HARNESS_UPDATE_REQUIRED_CODE
+          ? sanitized
+          : undefined) ??
         renderCodexAppServerFailureCopy(sanitized) ??
         (isProviderRefusalNoticeText(sanitized)
           ? `Your request couldn't be completed: ${sanitized}`
@@ -97,6 +100,33 @@ export async function recordGatewaySessionRunFailure(
   if (content === authNotice && cause?.failoverReason === "auth") {
     delete cause.failoverReason;
   }
+  // A missing answer is not a failure: its own sentence is the card's title, as on channels.
+  const summaryAsTitle =
+    params.summaryAsTitle ||
+    content === authNotice ||
+    isHostMissingReplyNoticeText(content) ||
+    (cyberPolicyNotice && !params.notice && !params.errorKind);
+  // State contention already records a typed category. Persist only safe copy for
+  // observations whose original diagnostics do not belong on the receipt.
+  const names =
+    cause?.failoverReason === "rate_limit" && cause.rateLimitResetAt === undefined
+      ? await import("../agents/failure-display-names.js").then(({ resolveFailureDisplayNames }) =>
+          resolveFailureDisplayNames({
+            cfg: undefined,
+            provider: cause.provider,
+            model: cause.model,
+          }),
+        )
+      : undefined;
+  const presentation = !params.errorKind
+    ? projectSessionRunFailurePresentation({
+        summary: content,
+        summaryAsTitle: Boolean(summaryAsTitle),
+        sessionRefreshRequired: params.sessionRefreshRequired,
+        observation: params.errorObservation,
+        names,
+      })
+    : undefined;
   const report: CustomMessageReportAppend = {
     customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
     content,
@@ -105,12 +135,8 @@ export async function recordGatewaySessionRunFailure(
     details: {
       runId,
       error,
-      ...(params.summaryAsTitle ||
-      content === authNotice ||
-      isHostMissingReplyNoticeText(content) ||
-      (cyberPolicyNotice && !params.notice && !params.errorKind)
-        ? { summaryAsTitle: true }
-        : {}),
+      ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
+      ...(presentation ? { presentation } : {}),
       ...(params.desktopNotice ? { desktopNotice: params.desktopNotice } : {}),
       ...(params.errorKind ? { errorKind: params.errorKind } : {}),
       ...(cause ? { cause } : {}),

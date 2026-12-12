@@ -27,7 +27,7 @@ import {
   findChatSendPayload,
   makeChatHost,
 } from "./chat-host.test-support.ts";
-import { createChatPaneRunRecoveryActions } from "./chat-pane-state.ts";
+import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -512,7 +512,7 @@ describe("failure recovery submission", () => {
           canSend: true,
           isCurrent: () => true,
           latestFailedRunId: () => "failed-run",
-          model: () => ["fixture", "model"],
+          readConfirmedModel: () => ({ modelProvider: "fixture", model: "model" }),
         },
       );
 

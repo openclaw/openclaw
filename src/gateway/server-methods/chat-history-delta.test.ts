@@ -10,9 +10,11 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptDisplayDelta } from "../../config/sessions/session-accessor.sqlite-history-events.test-support.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
+import { projectSessionMessagePayload } from "../session-transcript-message.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
 import { readChatHistoryPage } from "./chat-history-pages.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
@@ -413,6 +415,70 @@ function readTail(scope: TranscriptScope, offset?: number, max = 20) {
     ignoreCliSessionImports: true,
   });
 }
+
+it.each([
+  ["OpenClaw couldn't check your sign-in.", "MCP_AUTHORIZATION_UNAVAILABLE"],
+  ["Another sign-in is still in progress.", "refresh_contention"],
+  ["Check this setup, then retry.", undefined],
+] as const)("projects terminal recovery for %s", async (title, code) => {
+  const { scope, cursor } = await createTranscript();
+  const description = "Wait a moment, then try again.";
+  const content = code ? title + " " + description : title;
+  const cause = { provider: "openai" };
+  const presentation = code ? { title, description, recoveries: ["retry"] } : { title };
+  await appendMessage(scope, { role: "user", content: "Please help." }, "question");
+  for (const oldShape of ["pre-pr", "published"] as const) {
+    const report = {
+      customType: "run-failed-before-reply",
+      content,
+      display: true,
+      excludeFromContext: true,
+      details: {
+        runId: oldShape,
+        error: "PRIVATE_DIAGNOSTIC",
+        summaryAsTitle: true,
+        cause,
+        ...(oldShape === "published" ? { presentation: { title: content } } : {}),
+      },
+    };
+    await expect(
+      appendSessionTranscriptReport(scope, {
+        kind: "custom",
+        customTypes: [report.customType],
+        selectReport: () => report,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    const { payload } = projectSessionMessagePayload({
+      sessionKey,
+      message: { role: "custom", ...report },
+      historyDelta: true,
+    });
+    expect(payload?.message).toHaveProperty("openclawRunError", {
+      runId: oldShape,
+      summary: content,
+      summaryAsTitle: true,
+      cause,
+      presentation,
+    });
+  }
+  if (code) {
+    await recordGatewaySessionRunFailure({
+      target: scope,
+      runId: "current",
+      error: "PRIVATE_DIAGNOSTIC",
+      errorObservation: { provider: "openai", providerErrorCode: code, failoverReason: "auth" },
+    });
+  }
+  const page = await readTail(scope);
+  const delta = await readDelta(scope, cursor);
+  const runIds = code ? ["pre-pr", "published", "current"] : ["pre-pr", "published"];
+  const expected = runIds.map((runId) => ({
+    openclawRunError: { runId, summary: content, summaryAsTitle: true, cause, presentation },
+  }));
+  expect(page.messages.slice(1)).toMatchObject(expected);
+  expect(delta.messages.slice(1).map((envelope) => envelope.message)).toMatchObject(expected);
+  expect(JSON.stringify(page.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
 
 it("delivers committed failure notices once across cursor refresh", async () => {
   const { scope } = await createTranscript();

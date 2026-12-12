@@ -207,6 +207,7 @@ export function updateStoredChatComposerQueueItems(
   sessionKey: string,
   updates: readonly { expected: ChatQueueItem; next: ChatQueueItem | null }[],
   agentId?: string,
+  discardRejected?: true,
 ): boolean {
   if (updates.length === 0) {
     return true;
@@ -240,6 +241,12 @@ export function updateStoredChatComposerQueueItems(
         return false;
       }
       if (next === null) {
+        const row = nextQueue[index]!;
+        if (discardRejected && row.sendState === "failed" && row.supersededFailureRunId) {
+          const retired = (store.retiredFailureRuns ??= {});
+          const runId = row.supersededFailureRunId;
+          (retired[storeSessionKey] ??= []).push(runId);
+        }
         nextQueue.splice(index, 1);
       } else {
         const serializedNext = serializeQueueItemForScope(next, scope);

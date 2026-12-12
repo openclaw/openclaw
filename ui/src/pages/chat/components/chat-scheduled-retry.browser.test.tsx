@@ -1,15 +1,13 @@
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { phase } from "../../../test-helpers/solid-menu.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
 import { createChatRetryTimer } from "./chat-scheduled-retry.tsx";
 
 afterEach(() => vi.useRealTimers());
 
-it("retires a local wait when its scope changes without losing manual retry or details", async () => {
+it("retires a local wait when its scope changes without losing manual retry or the explanation", async () => {
   const now = Date.now();
   const [resetAt, setResetAt] = createSignal(now + 120_000);
   const retry = vi.fn();
@@ -74,16 +72,11 @@ it("retires a local wait when its scope changes without losing manual retry or d
       />
     );
   });
-  const toggle = view.container.querySelector<HTMLButtonElement>(".chat-run-failure__toggle")!;
-  const panel = view.container.querySelector<HTMLElement>(".chat-run-failure__panel")!;
-  await userEvent.click(toggle);
-  await phase(panel, "open");
-  expect(panel.ownerDocument).toBe(toggle.ownerDocument);
-  expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(
-    "Quota exhausted",
-  );
-  await userEvent.keyboard("{Escape}");
-  await phase(panel, "hidden");
+  const card = () => view.container.querySelector(".chat-run-failure--card");
+  await expect
+    .poll(() => card()?.querySelector(".chat-run-failure__description")?.textContent?.trim())
+    .toBeTruthy();
+  expect(card()?.textContent).not.toContain("Quota exhausted");
 
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const changes: Array<readonly [() => void, () => void]> = [
@@ -99,6 +92,9 @@ it("retires a local wait when its scope changes without losing manual retry or d
     view.getByRole("button", { name: /^Try at / }).click();
     flush();
     expect(view.getByRole("button", { name: "Cancel" })).not.toBeNull();
+    expect(
+      card()?.querySelector(".chat-run-failure__description")?.textContent?.trim(),
+    ).toBeTruthy();
     change();
     flush();
     restore();
@@ -115,14 +111,15 @@ it("retires a local wait when its scope changes without losing manual retry or d
   await vi.advanceTimersByTimeAsync(120_000);
   expect(retry).not.toHaveBeenCalled();
   vi.setSystemTime(now);
-  setResetAt(now + 30 * 24 * 60 * 60 * 1_000);
+  const longReset = now + 30 * 24 * 60 * 60 * 1_000;
+  setResetAt(longReset);
   flush();
   view.getByRole("button", { name: /^Try at / }).click();
   flush();
   await vi.advanceTimersByTimeAsync(2_147_483_647);
   expect(retry).not.toHaveBeenCalled();
   expect(view.queryByRole("button", { name: "Cancel" })).not.toBeNull();
-  await vi.advanceTimersByTimeAsync(resetAt() - Date.now());
+  await vi.advanceTimersByTimeAsync(longReset - Date.now());
   expect(retry).toHaveBeenCalledExactlyOnceWith("failed-run");
   retry.mockClear();
   vi.setSystemTime(now);

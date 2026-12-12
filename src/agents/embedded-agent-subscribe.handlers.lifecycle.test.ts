@@ -131,7 +131,7 @@ describe("embedded lifecycle", () => {
   ])(
     "redacts provider diagnostics before publishing: $secret",
     async ({ raw, secret, error, observation }) => {
-      const { ctx, onAgentEvent } = errorContext(raw);
+      const { ctx, onAgentEvent } = errorContext(raw, { errorCode: "opaque-provider-code" });
       await handleAgentEnd(ctx);
       expect(warnMeta(ctx)).not.toHaveProperty("error");
       expect(warnMeta(ctx)).not.toHaveProperty("rawErrorPreview");
@@ -141,6 +141,7 @@ describe("embedded lifecycle", () => {
       );
       expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain(secret);
       expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain("rawError");
+      expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain("opaque-provider-code");
       expectEvent(onAgentEvent, {
         phase: "error",
         error,
@@ -149,6 +150,27 @@ describe("embedded lifecycle", () => {
       });
     },
   );
+  it("classifies a rejected key from provider facts before redaction", async () => {
+    const { ctx, onAgentEvent } = errorContext(
+      '401 {"error":{"message":"Incorrect API key provided: sk-synthetic-opaque-key","code":"invalid_api_key"}}',
+      {
+        provider: "fixture",
+        model: "test-model",
+      },
+    );
+    await handleAgentEnd(ctx);
+    expect(onAgentEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          errorObservation: expect.objectContaining({
+            providerErrorCode: "api_key_rejected",
+            httpStatus: 401,
+          }),
+        }),
+      }),
+    );
+  });
+
   it("sanitizes model and provider console control characters", async () => {
     const { ctx } = errorContext("connection refused", {
       provider: "anthropic\u009b\u001b]8;;https://evil.test\u0007",

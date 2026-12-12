@@ -4,6 +4,7 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import {
   canSuggestInSession,
   hasOperatorAdminAccess,
+  hasOperatorSelfReadAccess,
   hasOperatorWriteAccess,
 } from "../../app/operator-access.ts";
 import { patchSettings } from "../../app/settings.ts";
@@ -19,6 +20,7 @@ import {
   resolveChatPaneObserverRunId,
 } from "../../lib/observer-digest.ts";
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
+import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
   resolveUiConversationIdentity,
@@ -134,6 +136,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       this.context.runtimeConfig.state,
     );
     const currentAgentId = resolveChatAgentId(state);
+    const failureSessionId = selectedSession?.sessionId;
     const isCurrentAgent = () =>
       this.state === state &&
       this.connectionGeneration === selectionConnectionGeneration &&
@@ -626,16 +629,53 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onRemoveAttachment: this.removeBrowserAnnotation,
       retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
       ...this.runRecoveryActions(state, {
-        canSend: composerAvailability.canSend && !catalogKey && !suggestionViewer,
+        canSend: state.connected && composerAvailability.canSend && nativeConversation,
+        canRetry: !requiredReason,
         cancelRetry: retryTimer?.cancel,
-        model: () => {
-          const selected = selectedChatSessionRow(state);
-          return [selected?.modelProvider, selected?.model];
-        },
         isCurrent: () =>
-          this.state === state && this.connectionGeneration === selectionConnectionGeneration,
+          isCurrentAgent() &&
+          !hasDirectSessionRun(state) &&
+          selectedChatSessionRow(state)?.sessionId === failureSessionId,
         latestFailedRunId: () =>
           chatFailureRunId(state.chatRunError, selectedChatSessionRow(state)),
+        openFailureModelPicker:
+          nativeConversation && available && !modelSetupRequired
+            ? composerControls?.openFailureModelPicker
+            : undefined,
+        canContinue: () => {
+          const row = selectedChatSessionRow(state);
+          const snapshot = this.context.gateway.snapshot;
+          return (
+            !this.isCurrentSessionArchived(state) &&
+            row?.sharingRole !== "viewer" &&
+            !row?.sendDisabledReason &&
+            !row?.providerReview &&
+            this.context.placementStartup.get(state.sessionKey) === null &&
+            readSessionMethodAccess(snapshot, {
+              method: "chat.send",
+              requiredScope: "operator.write",
+              sessionScope: true,
+              session: row,
+            }).allowed
+          );
+        },
+        readConfirmedModel: () =>
+          state.chatModelSwitchPromises[state.sessionKey] || this.cachedSessionStatePending()
+            ? undefined
+            : selectedChatSessionRow(state),
+        modelSettingsAgentId:
+          !catalogKey &&
+          !cachedSessionStatePending &&
+          selectedAgent &&
+          selectedAgent.kind !== "system"
+            ? currentAgentId
+            : undefined,
+        onRefreshRunFailure:
+          !catalogKey &&
+          state.connected &&
+          hasOperatorSelfReadAccess(gatewaySnapshot.hello?.auth ?? null)
+            ? () => void this.refreshHistory()
+            : undefined,
       }),
       onUseSystemDefaultMicrophone:
         state.realtimeTalk.snapshot.realtimeTalkUseSystemDefault ?? undefined,

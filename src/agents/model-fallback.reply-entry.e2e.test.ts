@@ -2,7 +2,6 @@
 // keep the returned-failure payload contract at its owner.
 import { expect, it } from "vitest";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
-import { AUTH_INVALID_TOKEN_USER_TEXT } from "./failover/user-copy.js";
 import { buildEmbeddedRunnerAssistant } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { withPreparedFailoverProviders } from "./test-helpers/provider-failover-generation.js";
 
@@ -43,7 +42,9 @@ it.each([
           ],
         });
       } else {
-        expect(payload?.text).toBe(AUTH_INVALID_TOKEN_USER_TEXT);
+        expect(payload?.text).toBe(
+          "The model provider rejected your API key. Check or replace the key OpenClaw uses.",
+        );
         expect(payload?.presentation).toBeUndefined();
       }
     });

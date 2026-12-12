@@ -3,6 +3,7 @@ import {
   formatReasoningDisabledError,
   REASONING_DISABLED_ERROR_CODE,
 } from "@openclaw/llm-core/diagnostics";
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -28,10 +29,12 @@ import {
 import bundledProviderNames from "../../shared/provider-names.generated.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
+  classifySpecificProviderAccessFailure,
   renderAssistantFormatFailureCopy,
   renderAssistantRequestFailureCopy,
   renderFormatErrorCopy,
   renderModelLoadFailureCopy,
+  renderSpecificProviderAccessFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
 import {
   failoverReasonFromClassification,
@@ -45,10 +48,10 @@ import {
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
+import { TEMPORARY_AUTHORIZATION_COPY } from "../failover/temporary-authorization-copy.js";
 import {
   ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT,
   AUTH_INVALID_TOKEN_USER_TEXT,
-  TEMPORARY_AUTHORIZATION_COPY,
   TLS_CERTIFICATE_ERROR_USER_TEXT,
   formatBillingErrorMessage,
   formatDiskSpaceErrorCopy,
@@ -116,8 +119,10 @@ function classifyAssistantErrorFacts(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
 ) {
+  const nowMs = Date.now();
   const signal = buildAssistantFailoverSignal(msg, {
     provider: opts?.providerOwner?.id ?? opts?.provider,
+    nowMs,
   });
   // Both projections share the complete signal and explicit owner. Raw schema
   // evidence stays distinct from the full classification used for safe copy.
@@ -133,7 +138,9 @@ function classifyAssistantErrorFacts(
     storageFailure: classifyGatewayStorageFailure(msg),
     code: signal.code,
     rateLimitResetAt:
-      signal.retryAfterMs === undefined ? undefined : Date.now() + signal.retryAfterMs,
+      signal.retryAfterMs === undefined
+        ? undefined
+        : asDateTimestampMs(nowMs + signal.retryAfterMs),
   };
 }
 export function formatAssistantErrorText(
@@ -163,8 +170,17 @@ export function formatAssistantErrorText(
     status: formatStatus,
     providerRuntimeFailureKind,
   } = classifiedFacts;
-  if (formatStatus === 403 && (msg.errorType ?? parseApiErrorInfo(raw)?.type) === "FreeTierError") {
-    return "This model's free tier is limited to the provider's own client. Choose another model or use a paid plan.";
+  const specificAccessCopy = renderSpecificProviderAccessFailureCopy(
+    classifySpecificProviderAccessFailure({
+      message: raw,
+      body: msg.errorBody,
+      errorType: msg.errorType,
+      code: msg.errorCode,
+      status: formatStatus,
+    }),
+  );
+  if (specificAccessCopy) {
+    return specificAccessCopy;
   }
   const unknownTool =
     raw.match(/unknown tool[:\s]+["']?([a-z0-9_-]+)["']?/i) ??

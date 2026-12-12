@@ -69,6 +69,7 @@ import {
   type ChatAbortTerminalDispatch,
 } from "./chat-abort-lifecycle-internal.js";
 import { bumpGatewayAccessRevision } from "./gateway-access-revision.js";
+import { projectLifecycleChatErrorDetail } from "./server-chat-error-kind.js";
 import { resolveVisibleActiveSessionRunState } from "./server-methods/session-active-runs.js";
 import { dispatchEventHandler } from "./server-runtime-event-dispatch.js";
 import type { GatewayEventSubscriptionParams } from "./server-runtime-subscriptions.types.js";
@@ -418,6 +419,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             !isAgentLifecycleYieldedWaiting(evt.data)
           ) {
             markChatAbortTerminalOutcome(entry);
+            if (evt.data.completionSource === "reply-dispatch") {
+              entry.adapter.terminalErrorDetail = projectLifecycleChatErrorDetail(evt.data);
+            }
           }
           if (terminal) {
             (terminalEntries ??= new Map()).set(candidateRunId, entry);

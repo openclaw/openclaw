@@ -83,6 +83,7 @@ import {
 import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import { activeQueuedMessageEdit, retireEditedQueuedMessageSource } from "./queued-message-edit.ts";
 import {
+  chatFailureRunId,
   handleAbortChat,
   hasDirectSessionRun,
   isChatBusy,
@@ -147,6 +148,8 @@ export async function handleSendChat(
   const createdAt = performance.timeOrigin + submittedAtMs;
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
+  const supersededFailureRunId =
+    opts?.recoveryRunId ?? chatFailureRunId(host.chatRunError, chatProviderReviewRow(host));
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
   const submittedOwnerIsCurrent = captureOutboxPayloadOwner(host);
   const scopeIsCurrent = () => submittedOwnerIsCurrent() && host.sessionKey === submittedSessionKey;
@@ -414,6 +417,7 @@ export async function handleSendChat(
           if (!queued) {
             return;
           }
+          queued.supersededFailureRunId = supersededFailureRunId;
           queued.sendState = reconnectSafeQueuedSendState(host);
           if (chatOutboxOwner(host).admit(host, admission, queued) !== "admitted") {
             chatOutboxOwner(host).remove(host, queued.id);
@@ -629,6 +633,7 @@ export async function handleSendChat(
       sendAttempts: 0,
       sendRunId,
       sendState,
+      ...(supersededFailureRunId ? { supersededFailureRunId } : {}),
       ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
       ...(intent
         ? { intent, ...(host.currentSessionId ? { sessionId: host.currentSessionId } : {}) }

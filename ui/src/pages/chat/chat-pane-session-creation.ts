@@ -1,3 +1,5 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { createSignal } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pathForPluginSettings } from "../../app-route-paths.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
@@ -25,17 +27,24 @@ import { isExpiredIncognitoSession, setChatError } from "./chat-history-state.ts
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneRetainedPresentation } from "./chat-pane-retained-presentation.ts";
-import { createChatPaneRunRecoveryActions } from "./chat-pane-state.ts";
+import type { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   canCreateChatSession,
   resolveChatAgentId,
   selectedChatSessionRow,
 } from "./chat-state-route.ts";
+import { dismissChatRunError } from "./run-lifecycle.ts";
 
 registerSessionNavigationEnglish();
 
 /** Creates or resets a conversation while guarding its asynchronous ownership. */
 registerSessionOrganizationSharedEnglish();
+
+const [failedReply, setFailedReply] =
+  createSignal<typeof import("./components/chat-failed-reply.tsx")>();
+let failedReplyLoad: Promise<unknown> | undefined;
+const historyHasFailedReply = new WeakMap<readonly unknown[], boolean>();
 
 export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentation {
   readonly sessionCreation = { creatingIncognito: false, creatingHarnessUpdate: false };
@@ -227,15 +236,58 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     return params.onModelSetup ? createChatModelSetupBanner(params.onModelSetup) : undefined;
   }
 
-  /** Failure recovery for the visible run; "Start a new session" uses this owner's creation path. */
+  /** General recovery opens a fresh composer; harness updates keep their existing creation path. */
   protected runRecoveryActions(
-    state: Parameters<typeof createChatPaneRunRecoveryActions>[0],
-    options: Omit<Parameters<typeof createChatPaneRunRecoveryActions>[1], "onStartNewSession">,
+    state: ChatPageHost,
+    options: Omit<
+      Parameters<typeof createChatPaneRunRecoveryActions>[1],
+      "onStartNewSession" | "runFailureModelsLink"
+    > & { modelSettingsAgentId?: string },
   ) {
-    return createChatPaneRunRecoveryActions(state, {
-      ...options,
-      onStartNewSession: (summary) => this.createSession(summary),
-    });
+    const dismiss = {
+      onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
+    };
+    if (!options.latestFailedRunId()) {
+      let hasFailure = historyHasFailedReply.get(state.chatMessages);
+      if (hasFailure === undefined) {
+        hasFailure = state.chatMessages.some(
+          (message) => asNullableRecord(message)?.openclawRunError,
+        );
+        historyHasFailedReply.set(state.chatMessages, hasFailure);
+      }
+      if (!hasFailure) {
+        return dismiss;
+      }
+    }
+    const recovery = failedReply();
+    if (!recovery) {
+      failedReplyLoad ??= retryControlUiImport(
+        () => import("./components/chat-failed-reply.tsx"),
+      ).then(setFailedReply, () => undefined);
+      return { ...dismiss, failurePresentationPending: true };
+    }
+    const { modelSettingsAgentId } = options;
+    return {
+      ...dismiss,
+      ...recovery.createChatPaneRunRecoveryActions(state, {
+        ...options,
+        runFailureModelsLink: modelSettingsAgentId
+          ? (provider) =>
+              recovery.readModelProviderSettingsLink(
+                this.context,
+                modelSettingsAgentId,
+                provider,
+                state.modelAuthStatusResult,
+              )
+          : undefined,
+        onStartNewSession:
+          options.canSend &&
+          !this.sessionCreation.creatingIncognito &&
+          !this.sessionCreation.creatingHarnessUpdate
+            ? recovery.readRunFailureNewSessionAction(state, this.context, this.createSession)
+            : undefined,
+      }),
+    };
   }
 
   protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {

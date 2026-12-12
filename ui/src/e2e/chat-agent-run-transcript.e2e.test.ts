@@ -158,10 +158,12 @@ suite.define(() => {
     await gateway.waitForRequest("chat.startup");
     await gateway.resolveDeferred("chat.startup");
     const failure = page.locator(".chat-run-failure");
-    await failure.getByText(summary, { exact: true }).waitFor({ state: "attached" });
+    const title = failure.getByText("Couldn’t finish this reply", { exact: true });
+    await title.waitFor();
+    expect(await failure.textContent()).not.toContain(summary);
     await flushSnapshot(page);
     await page.reload();
-    await failure.getByText(summary, { exact: true }).waitFor({ state: "attached" });
+    await title.waitFor();
     await gateway.waitForRequest("chat.startup");
     const answer = "The check completed while you were away.";
     await gateway.resolveDeferred("chat.startup", {

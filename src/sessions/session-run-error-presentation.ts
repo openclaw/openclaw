@@ -1,10 +1,78 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readTemporaryAuthorizationPresentation } from "../agents/failover/temporary-authorization-copy.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
+import { plainTextProviderRejection } from "../shared/provider-rejection-text.js";
+import {
+  HARNESS_UPDATE_PRESENTATION,
+  readProviderRunFailurePresentation,
+} from "../shared/provider-run-failure-presentation.js";
+import {
+  formatRunFailurePresentationText,
+  HARNESS_UPDATE_REQUIRED_CODE,
+  SESSION_REFRESH_PRESENTATION,
+  STATE_CONTENTION_PRESENTATION,
+  type RunFailurePresentation,
+} from "../shared/run-failure-notice.js";
 
-export const STATE_CONTENTION_SUMMARY =
-  "Your request was interrupted while the server was busy. Check its status before trying again.";
+export const STATE_CONTENTION_SUMMARY = formatRunFailurePresentationText(
+  STATE_CONTENTION_PRESENTATION,
+);
+export const STATE_CONTENTION_DIAGNOSTIC = STATE_CONTENTION_PRESENTATION.details;
 
-export const STATE_CONTENTION_DIAGNOSTIC =
-  "SQLite transaction admission remained busy. Execution may have occurred; check the recorded outcome before resending.";
+/** These are presentation facts, never permission to retry or publish a run. */
+export function projectSessionRunFailurePresentation(params: {
+  summary?: string;
+  summaryAsTitle?: boolean;
+  storedPresentation?: RunFailurePresentation;
+  errorKind?: unknown;
+  sessionRefreshRequired?: boolean;
+  observation?: unknown;
+  names?: { provider?: string; model?: string };
+}): RunFailurePresentation | undefined {
+  const stored = params.storedPresentation;
+  if (
+    params.summaryAsTitle &&
+    (!stored ||
+      (stored.title === params.summary &&
+        !stored.description &&
+        !stored.recoveries &&
+        !stored.details))
+  ) {
+    const temporary = readTemporaryAuthorizationPresentation(params.summary);
+    if (temporary) {
+      return temporary;
+    }
+  }
+  if (stored) {
+    return stored;
+  }
+  if (params.errorKind === "state_contention") {
+    return STATE_CONTENTION_PRESENTATION;
+  }
+  if (params.sessionRefreshRequired) {
+    return SESSION_REFRESH_PRESENTATION;
+  }
+  const observation = asOptionalRecord(params.observation);
+  const harnessUpdate =
+    (observation?.providerErrorCode ?? observation?.code) === HARNESS_UPDATE_REQUIRED_CODE;
+  if (harnessUpdate) {
+    return HARNESS_UPDATE_PRESENTATION;
+  }
+  if (
+    params.summary &&
+    params.summaryAsTitle &&
+    observation?.failoverReason !== "route_unavailable"
+  ) {
+    return {
+      title: plainTextProviderRejection(params.summary),
+    };
+  }
+  if (params.summary && observation?.providerErrorCode === DEGENERATE_OUTPUT_ERROR_CODE) {
+    return { title: plainTextProviderRejection(params.summary).replace(/^⚠️ /u, "") };
+  }
+  return readProviderRunFailurePresentation(observation, { names: params.names });
+}
 
 export function renderManagedWorktreeFailureCopy(diagnostic: string): string | undefined {
   if (

@@ -1,10 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
+import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction-recovery-lifecycle-error.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
+  classifySpecificProviderAccessFailure,
   renderStorageFailureSummary,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
 } from "../../agents/failover/assistant-request-failure-copy.js";
@@ -27,6 +29,7 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
+import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 
 export type AgentLifecycleTerminalBackstop = {
@@ -196,13 +199,16 @@ export function createAgentLifecycleTerminalBackstop(params: {
       } else if (
         isFailoverError(terminalValue) &&
         terminalValue.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
-        terminalValue.provider
+        terminalValue.provider &&
+        !terminalValue.attempts?.length
       ) {
         // A cooldown refusal names its stored cause, as the provider's own refusal did.
-        data.errorObservation = {
+        data.errorObservation = projectChatErrorDetail({
           provider: terminalValue.provider,
+          model: terminalValue.model,
           failoverReason: terminalValue.reason,
-        };
+          rateLimitResetAt: terminalValue.rateLimitResetAt,
+        });
       } else if (terminalValue instanceof AgentHarnessModelRequestPolicyError) {
         data.errorObservation = {
           ...(isRecord(data.errorObservation) ? data.errorObservation : {}),
@@ -214,6 +220,41 @@ export function createAgentLifecycleTerminalBackstop(params: {
           ...(isRecord(data.errorObservation) ? data.errorObservation : {}),
           providerErrorCode: terminalValue.code,
         };
+      } else if (
+        isFailoverError(terminalValue) &&
+        !terminalValue.attempts?.length &&
+        !renderFailoverCodeUserCopy(terminalValue.code, terminalValue.reason)
+      ) {
+        const { provider, model, reason, rawError, code, rateLimitResetAt } = terminalValue;
+        const observed = projectChatErrorDetail(data.errorObservation);
+        // Keep the embedded deadline for the same route. A typed throw for a
+        // different rate-limited route cannot inherit timing from that attempt.
+        if (
+          !observed ||
+          (reason === "rate_limit" && observed.failoverReason === reason && provider && model)
+        ) {
+          const sameRoute =
+            observed?.provider === provider && observed?.model === model ? observed : undefined;
+          const httpStatus = terminalValue.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
+          data.errorObservation = projectChatErrorDetail({
+            ...sameRoute,
+            provider,
+            model,
+            failoverReason: reason,
+            httpStatus: sameRoute?.httpStatus ?? httpStatus,
+            rateLimitResetAt: sameRoute?.rateLimitResetAt ?? rateLimitResetAt,
+            // Classify the underlying provider evidence, not the finished error text.
+            providerErrorCode:
+              sameRoute?.providerErrorCode ??
+              (code === "item_conflict" || code === "cyber_policy"
+                ? code
+                : classifySpecificProviderAccessFailure({
+                    message: rawError,
+                    code,
+                    status: httpStatus,
+                  })),
+          });
+        }
       }
       Object.assign(data, terminationFields);
     } else {
@@ -231,16 +272,24 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
-      if (terminalPhase === "error" && isFailoverError(terminalValue)) {
-        const observation = isRecord(data.errorObservation) ? data.errorObservation : {};
+      if (
+        terminalPhase === "error" &&
+        isFailoverError(terminalValue) &&
+        terminalValue.attempts?.length &&
+        terminalValue.reason === "rate_limit"
+      ) {
+        const observation = projectChatErrorDetail(data.errorObservation);
         const rateLimitResetAt = resolveCronRateLimitResetAt(terminalValue);
-        if (rateLimitResetAt !== undefined || observation.rateLimitResetAt !== undefined) {
-          data.errorObservation = {
+        if (
+          rateLimitResetAt !== undefined &&
+          (!observation || observation.failoverReason === "rate_limit")
+        ) {
+          data.errorObservation = projectChatErrorDetail({
             ...observation,
-            provider: terminalValue.provider ?? observation.provider,
+            provider: observation?.provider ?? terminalValue.provider,
             failoverReason: terminalValue.reason,
             rateLimitResetAt,
-          };
+          });
         }
       }
       // Admission also has a run ID. Only the backend start identifies an executing attempt at shutdown.

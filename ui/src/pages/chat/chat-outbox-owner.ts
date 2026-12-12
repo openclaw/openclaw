@@ -577,6 +577,7 @@ class ChatOutboxGatewayOwner {
           located.scope.sessionKey,
           [{ expected: located.item, next: null }],
           located.scope.agentId,
+          options?.discard ? true : undefined,
         ))
     ) {
       this.syncHost(host);

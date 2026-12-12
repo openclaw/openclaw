@@ -529,7 +529,7 @@ describe("durable pre-reply run failure", () => {
             : `unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, request id: req_401, Authorization: Bearer ${secret}`;
         const failureCopy =
           kind === "api_key_expired"
-            ? "⚠️ This API key has expired. Create a new API key in your provider's console and replace it in OpenClaw or its secret store. Signing in again will not renew this key."
+            ? "⚠️ Your API key has expired. Create a new key with your model provider and replace the one OpenClaw uses."
             : kind === "route_unavailable"
               ? "⚠️ The provider cannot serve this model right now. Choose another model."
               : kind === "auth_permanent"
@@ -545,6 +545,8 @@ describe("durable pre-reply run failure", () => {
             ? new Error(providerError)
             : new FailoverError(canonicalCopy, {
                 reason,
+                code,
+                provider: "openai",
                 status: reason === "route_unavailable" ? 400 : reason === "auth" ? 401 : 403,
                 rawError: providerError,
               });
@@ -576,6 +578,23 @@ describe("durable pre-reply run failure", () => {
         expect(visible.at(-1)).toMatchObject({
           openclawRunError: { runId, summary: failureCopy },
         });
+        if (kind === "auth") {
+          expect(visible.at(-1)).toMatchObject({
+            openclawRunError: {
+              cause: { provider: "openai", failoverReason: "auth" },
+              presentation: {
+                title: "OpenClaw couldn’t sign in to the model provider.",
+              },
+            },
+          });
+          expect(canonicalCopy).toBe(failureCopy);
+          expect(JSON.stringify(visible.at(-1)?.openclawRunError)).not.toContain(
+            "providerErrorMessagePreview",
+          );
+        }
+        if (kind === "raw") {
+          expect(visible.at(-1)?.openclawRunError).not.toHaveProperty("presentation");
+        }
         expect(JSON.stringify(report)).not.toContain(secret);
         expect(JSON.stringify(visible)).not.toContain(secret);
       });

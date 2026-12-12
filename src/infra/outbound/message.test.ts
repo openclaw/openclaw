@@ -285,6 +285,31 @@ describe("sendMessage", () => {
     expectDeliveryCallFields({ to: "prepared:123456" });
   });
 
+  it("prepares a typed failure for the resolved adapter before raw delivery", async () => {
+    const preparedPlugin = {
+      ...createChannelTestPluginBase({
+        id: "telegram",
+        config: { listAccountIds: () => [] },
+      }),
+      outbound: { deliveryMode: "direct" as const, sendText: vi.fn() },
+    };
+    await send({
+      preparedPlugin,
+      payloads: [
+        {
+          text: "Provider diagnostic fixture",
+          isError: true,
+          failure: { provider: "openai", failoverReason: "billing" },
+        },
+      ],
+    });
+
+    expectDeliveryCallFields({ channel: "telegram" });
+    expect(expectDeliveryCallFields().payloads[0]?.text).toBe(
+      "> OpenAI reported a billing problem with the account OpenClaw uses.",
+    );
+  });
+
   it("preserves aggregate suppression reason", async () => {
     const reason = "cancelled_by_message_sending_hook";
     mocks.deliverOutboundPayloads.mockImplementationOnce(async (params) => {

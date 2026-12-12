@@ -5,6 +5,7 @@ import { resolveAgentConfig, resolveAgentRunCwd } from "../../agents/agent-scope
 import {
   hasLegacyAutoFallbackWithoutOrigin,
   hasSessionAutoModelFallbackProvenance,
+  resolveAgentModelFallbacksOverride,
 } from "../../agents/agent-scope.js";
 import {
   runWithCronCreatorAuthorityCapability,
@@ -28,6 +29,7 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
   isSessionPersonalBootstrapTurn,
@@ -41,9 +43,11 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
+import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getCommandSenderAuthority } from "../command-sender-authority.js";
+import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
 import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
 import type { OriginatingChannelType } from "../templating.js";
@@ -67,6 +71,10 @@ import {
 import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import {
+  prepareProviderFailurePayload,
+  type ProviderNoticeOptions,
+} from "./provider-failure-payload.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -220,6 +228,59 @@ export async function executePreparedReplyRun(
   const personalProfileId = opts?.scheduledAutomation
     ? undefined
     : resolveReplyPersonalCronProfileId(ctx, opts?.operatorAuthority);
+  const noticeChannel = opts?.providerNoticeDeliveryChannel;
+  const sourceCanRecoverHere =
+    noticeChannel !== undefined &&
+    noticeChannel === normalizeMessageChannel(command.surface) &&
+    !isInternalMessageChannel(noticeChannel) &&
+    ctx.ExplicitDeliverRoute !== true &&
+    ctx.InternalTurnSource === undefined &&
+    ctx.SenderIsBot !== true &&
+    ctx.CommandInterpretationSuppressed !== true &&
+    !isRoomEvent &&
+    !opts?.scheduledAutomation &&
+    (!inputProvenance || inputProvenance.kind === "external_user") &&
+    preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
+  const authority = opts?.operatorAuthority;
+  // Channel command permission is not Settings access. Require a linked Gateway
+  // admin in their own direct reply, and leave the Control UI's checks in place.
+  const canOfferFallbackSetting =
+    sourceCanRecoverHere &&
+    replyRoute.chatType === "direct" &&
+    authority?.grant.owner === true &&
+    authority.canonicalIdentity !== null &&
+    authority.channelRecoverySource !== undefined &&
+    !authority.participationCeiling &&
+    !runHasSessionModelOverride &&
+    !opts?.modelOverride &&
+    !isSubagentSessionKey(sessionKey) &&
+    !preparedSessionState.sessionEntry?.spawnDepth;
+  const providerNotice: ProviderNoticeOptions | undefined = noticeChannel
+    ? {
+        cfg,
+        channel: noticeChannel,
+        askGatewayOwnerOnAuth:
+          !sourceCanRecoverHere &&
+          (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
+            ? true
+            : undefined,
+        allowedRecovery:
+          sourceCanRecoverHere &&
+          ctx.CommandAuthorized === true &&
+          command.isAuthorizedSender &&
+          shouldHandleTextCommands({ cfg, surface: noticeChannel })
+            ? ["switch_model"]
+            : undefined,
+        fallbackSetting: canOfferFallbackSetting
+          ? {
+              agentId:
+                resolveAgentModelFallbacksOverride(cfg, agentId) === undefined
+                  ? undefined
+                  : agentId,
+            }
+          : undefined,
+      }
+    : undefined;
   const freshChannelCronAuthorityTurn = isFreshChannelCronAuthorityTurn({
     messageProvider,
     senderId: sessionCtx.SenderId,
@@ -733,8 +794,8 @@ export async function executePreparedReplyRun(
     : undefined;
   const cronCreatorAuthorityCapability =
     inheritedCronCreatorAuthorityCapability ?? createdCronCreatorAuthorityCapability;
-  const execute = () =>
-    runReplyAgent({
+  const execute = async () => {
+    const result = await runReplyAgent({
       ...params,
       steeringIntent: resolveReplySteeringIntent({
         directives: params.directives,
@@ -753,11 +814,12 @@ export async function executePreparedReplyRun(
       isActive,
       isRunActive,
       opts:
-        authorityRunId || cronCreatorAuthorityCapability
+        authorityRunId || cronCreatorAuthorityCapability || providerNotice
           ? {
               ...opts,
               ...(authorityRunId ? { runId: authorityRunId } : {}),
               ...(cronCreatorAuthorityCapability ? { cronCreatorAuthorityCapability } : {}),
+              ...(providerNotice ? { providerNotice } : {}),
             }
           : opts,
       sessionEntry: preparedSessionState.sessionEntry,
@@ -771,6 +833,14 @@ export async function executePreparedReplyRun(
       replyThreadingOverride: replyThreading,
       replyOperation: providedReplyOperation,
     });
+    // A thrown terminal failure can bypass the runner's final payload builder.
+    if (!providerNotice || !result) {
+      return result;
+    }
+    return Array.isArray(result)
+      ? result.map((payload) => prepareProviderFailurePayload(payload, providerNotice))
+      : prepareProviderFailurePayload(result, providerNotice);
+  };
   // The scope surrounds the whole immediate turn, including provider fallbacks.
   // If runReplyAgent queues this input, the scope settles before later drain/replay.
   return createdCronCreatorAuthorityCapability

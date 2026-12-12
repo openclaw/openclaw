@@ -1491,6 +1491,7 @@ const startupEnglish = {
       credentialsRejected: "{provider} didn’t accept the saved credentials",
       billingProblem: "{provider} reports a billing problem",
       openModels: "Open Models",
+      chooseAnotherModel: "Choose another model",
       failedRepeatCount: "{count} times",
       tryAgain: "Try again",
       startNewSession: "Start a new session",

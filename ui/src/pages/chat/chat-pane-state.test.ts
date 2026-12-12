@@ -12,11 +12,8 @@ import {
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
-import {
-  applySelectedSessionProjection,
-  SessionParticipationTracker,
-  createChatPaneRunRecoveryActions,
-} from "./chat-pane-state.ts";
+import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import { applySelectedSessionProjection, SessionParticipationTracker } from "./chat-pane-state.ts";
 
 function projectionState(): Parameters<typeof applySelectedSessionProjection>[0] {
   return {
@@ -420,6 +417,99 @@ describe("SessionParticipationTracker", () => {
 });
 
 describe("failed run recovery actions", () => {
+  it.each(["rate_limit", "billing"])(
+    "continues a %s failure after a confirmed provider change and an explicit current click",
+    (failoverReason) => {
+      const state = {
+        sessionKey: "session-a",
+        connected: true,
+        chatRunId: null,
+        chatSending: false,
+        chatStream: null as string | null,
+        handleSendChat: vi.fn(async () => {}),
+      };
+      const failure = {
+        runId: "run-a",
+        summary: "Rate limited",
+        cause: {
+          provider: "acme",
+          model: "large",
+          failoverReason,
+          rateLimitResetAt: Date.now() + 60_000,
+        },
+      };
+      let modelProvider = "acme";
+      let model = "large";
+      let switching = false;
+      let canContinue = true;
+      let latest = "run-a";
+      const { providerFailureContinue } = createChatPaneRunRecoveryActions(state, {
+        canSend: true,
+        isCurrent: () => true,
+        latestFailedRunId: () => latest,
+        canContinue: () => canContinue,
+        readConfirmedModel: () => (switching ? undefined : { modelProvider, model }),
+      });
+      const action = () => providerFailureContinue?.(failure);
+      expect(action()).toBeUndefined();
+      model = "small";
+      expect(typeof action()).toBe(failoverReason === "rate_limit" ? "function" : "undefined");
+      modelProvider = "alternate";
+      switching = true;
+      expect(action()).toBeUndefined();
+      switching = false;
+      const click = action();
+      expect(click).toBeTypeOf("function");
+      expect(state.handleSendChat).not.toHaveBeenCalled();
+      state.chatStream = "in flight";
+      click?.();
+      state.chatStream = null;
+      canContinue = false;
+      click?.();
+      canContinue = true;
+      latest = "run-b";
+      click?.();
+      latest = "run-a";
+      switching = true;
+      click?.();
+      expect(state.handleSendChat).not.toHaveBeenCalled();
+      switching = false;
+      click?.();
+      expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(
+        "Continue from where you stopped. Check which actions already completed before retrying anything.",
+        { recoveryRunId: "run-a" },
+      );
+    },
+  );
+  it("requires a known elapsed reset to continue on the same route", () => {
+    using now = vi.spyOn(Date, "now");
+    now.mockReturnValue(1_800_000_000_000);
+    const { providerFailureContinue } = createChatPaneRunRecoveryActions(
+      {
+        sessionKey: "session-a",
+        connected: true,
+        chatRunId: null,
+        chatSending: false,
+        handleSendChat: vi.fn(async () => {}),
+      },
+      {
+        canSend: true,
+        isCurrent: () => true,
+        latestFailedRunId: () => "run-a",
+        canContinue: () => true,
+        readConfirmedModel: () => undefined,
+      },
+    );
+    const action = (rateLimitResetAt?: number) =>
+      providerFailureContinue?.({
+        runId: "run-a",
+        summary: "Rate limited",
+        cause: { provider: "acme", failoverReason: "rate_limit", rateLimitResetAt },
+      });
+    expect(action()).toBeUndefined();
+    expect(action(1_800_000_000_000)).toBeTypeOf("function");
+    expect(action(1_800_000_000_001)).toBeUndefined();
+  });
   it("continues once from the current failed run without replaying the original prompt", () => {
     const state = {
       sessionKey: "session-a",
@@ -435,7 +525,6 @@ describe("failed run recovery actions", () => {
       canSend: true,
       isCurrent: () => current,
       latestFailedRunId: () => "run-a",
-      model: () => ["fixture", "model"],
     });
     actions.onRetryRun?.("old-run");
     expect(state.handleSendChat).not.toHaveBeenCalled();
@@ -447,7 +536,52 @@ describe("failed run recovery actions", () => {
     actions.onRetryRun?.("run-a");
     expect(state.handleSendChat).toHaveBeenCalledOnce();
   });
-  it("rejects a retained recovery action after its provider changes", () => {
+  it("binds settings, refresh, and new session only to the current idle failure", () => {
+    const state = {
+      sessionKey: "session-a",
+      connected: true,
+      chatRunId: null as string | null,
+      chatSending: false,
+      handleSendChat: vi.fn(async () => {}),
+    };
+    const openModels = vi.fn();
+    const refresh = vi.fn();
+    const start = vi.fn();
+    let latestFailedRunId = "run-a";
+    const actions = createChatPaneRunRecoveryActions(state, {
+      canSend: true,
+      canRetry: false,
+      isCurrent: () => true,
+      latestFailedRunId: () => latestFailedRunId,
+      runFailureModelsLink: (provider) => ({ href: "#providers." + provider, open: openModels }),
+      onRefreshRunFailure: refresh,
+      onStartNewSession: start,
+    });
+    const modelsLink = actions.runFailureModelsLink?.("run-a", "acme");
+    expect(modelsLink?.href).toBe("#providers.acme");
+    const invoke = () => {
+      modelsLink?.open();
+      actions.onRefreshRunFailure?.("run-a");
+      actions.onStartNewSession?.("run-a");
+    };
+    expect(actions.onRetryRun).toBeUndefined();
+    invoke();
+    state.chatSending = true;
+    expect(actions.runFailureModelsLink?.("run-a", "acme")?.href).toBe("#providers.acme");
+    invoke();
+    state.chatSending = false;
+    state.chatRunId = "active-run";
+    expect(actions.runFailureModelsLink?.("run-a", "acme")).toBeUndefined();
+    invoke();
+    state.chatRunId = null;
+    latestFailedRunId = "run-b";
+    invoke();
+    expect(openModels).toHaveBeenCalledExactlyOnceWith();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith();
+    expect(start).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it("rejects a retained retry after its provider changes", () => {
     const state = {
       sessionKey: "session-a",
       connected: true,
@@ -455,23 +589,29 @@ describe("failed run recovery actions", () => {
       chatSending: false,
       handleSendChat: vi.fn(async () => {}),
     };
-    let provider = "original-provider";
+    let modelProvider = "original-provider";
     const options = {
       canSend: true,
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
-      model: (): readonly [string, string] => [provider, "same-model-id"],
-      onStartNewSession: vi.fn(async () => true),
+      readConfirmedModel: () => ({ modelProvider, model: "same-model-id" }),
+      cancelRetry: vi.fn(),
+      onStartNewSession: vi.fn(),
     };
     const actions = createChatPaneRunRecoveryActions(state, options);
-    provider = "replacement-provider";
+    modelProvider = "replacement-provider";
     actions.onRetryRun?.("run-a");
+    expect(options.cancelRetry).not.toHaveBeenCalled();
     expect(state.handleSendChat).not.toHaveBeenCalled();
     actions.onStartNewSession?.("run-a", "Recover in a new session");
     expect(options.onStartNewSession).toHaveBeenCalledExactlyOnceWith("Recover in a new session");
-    provider = "original-provider";
+    modelProvider = "original-provider";
     actions.onRetryRun?.("run-a");
-    expect(state.handleSendChat).toHaveBeenCalledOnce();
+    expect(options.cancelRetry).toHaveBeenCalledOnce();
+    expect(state.handleSendChat).toHaveBeenCalledExactlyOnceWith(
+      "Continue from where you stopped. Check which actions already completed before retrying anything.",
+      { recoveryRunId: "run-a" },
+    );
   });
 
   it("does not expose actions without their capabilities", () => {
@@ -487,8 +627,12 @@ describe("failed run recovery actions", () => {
         canSend: false,
         isCurrent: () => true,
         latestFailedRunId: () => "run-a",
-        model: () => ["fixture", "model"],
       }),
-    ).toEqual({ onRetryRun: undefined });
+    ).toMatchObject({
+      onRetryRun: undefined,
+      onStartNewSession: undefined,
+      runFailureModelsLink: undefined,
+      onRefreshRunFailure: undefined,
+    });
   });
 });

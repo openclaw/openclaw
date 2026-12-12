@@ -136,7 +136,15 @@ async function withTranscript(
         await recordGatewaySessionRunFailure({
           target: scope,
           runId,
-          error: "All model attempts failed",
+          error: "429 rate limit exceeded for private-provider-request",
+          notice: "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+          errorObservation: {
+            provider: "openai",
+            model: "test-model",
+            failoverReason: "rate_limit",
+            rateLimitResetAt: 1_800_000_000_000,
+            providerErrorMessagePreview: "private-provider-request",
+          },
         });
       },
     });
@@ -164,13 +172,20 @@ describe("historical page recovery context", () => {
         const settled = await read({ max: 20, offset: 0 });
         expect(
           settled.messages.map((message) => readRunFailureNotice(message)).filter(Boolean),
-        ).toEqual([
+        ).toMatchObject([
           {
             runId: "recovered-run",
-            summary: "Your request couldn't be completed.",
+            summary: "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+            cause: {
+              provider: "openai",
+              model: "test-model",
+              failoverReason: "rate_limit",
+              rateLimitResetAt: 1_800_000_000_000,
+            },
           },
         ]);
         expect(settled.messages[1]).toMatchObject({ content: partial.content });
+        expect(JSON.stringify(settled.messages)).not.toContain("private-provider-request");
         const older = await read({ max: 2, offset: 1 });
         expect(older.messages.some((message) => readRunFailureNotice(message))).toBe(false);
         expect(older.messages).toContainEqual(

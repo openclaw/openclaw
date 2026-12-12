@@ -1,16 +1,15 @@
 // @vitest-environment jsdom
-import { createComponent } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { RunFailureCause } from "../../../../../src/shared/run-failure-notice.js";
 import type { ApplicationContext } from "../../../app/context.ts";
-import { ApplicationProvider } from "../../../lib/reactive/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
-import { createChatPaneRunRecoveryActions } from "../chat-pane-state.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
 import { renderChatComposerNotices } from "../chat-view-notices.tsx";
-import { ChatNotice } from "./chat-notice-view.tsx";
+import { ChatFailedReply as ChatNotice } from "./chat-failed-reply.tsx";
 import { nativeRows } from "./chat-transcript-rows.ts";
 
 let container: HTMLDivElement;
@@ -18,11 +17,8 @@ let noticeView: { update: (props: Parameters<typeof ChatNotice>[0]) => void } | 
 const query = (selector: string) => container.querySelector<HTMLElement>(selector);
 const part = (name: string) => query(`.chat-run-failure__${name}`);
 const retry = () => query(".chat-run-failure__retry")?.click();
-async function copy(summary: string) {
-  query('button[aria-label="Copy error"]')?.click();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(writeText).toHaveBeenCalledExactlyOnceWith(summary);
-}
+const disclosureTarget =
+  'details, summary, [popover], [aria-controls], [tabindex], [aria-label="Copy error"]';
 const failure = (summary: string) => ({
   kind: "notice" as const,
   key: "failure",
@@ -34,21 +30,18 @@ const failure = (summary: string) => ({
 function drawNotice(
   item: Parameters<typeof ChatNotice>[0]["item"],
   recovery?: Parameters<typeof ChatNotice>[0]["recovery"],
+  modelCatalog?: Parameters<typeof ChatNotice>[0]["modelCatalog"],
 ) {
-  const props: Parameters<typeof ChatNotice>[0] = { item, recovery };
+  const props: Parameters<typeof ChatNotice>[0] = { item, recovery, modelCatalog };
   if (noticeView) {
     noticeView.update(props);
   } else {
     noticeView = mountStatefulSolid(ChatNotice, props, container);
   }
 }
-const writeText = vi.fn<(text: string) => Promise<void>>();
-
 beforeEach(() => {
   noticeView = undefined;
   vi.useFakeTimers();
-  writeText.mockReset().mockResolvedValue(undefined);
-  vi.stubGlobal("navigator", { clipboard: { writeText } });
   container = document.body.appendChild(document.createElement("div"));
 });
 
@@ -57,18 +50,164 @@ afterEach(async () => {
   await Promise.resolve();
   vi.clearAllTimers();
   vi.useRealTimers();
-  vi.unstubAllGlobals();
 });
 
-it("commits a cached failure summary with its transcript row", () => {
-  mountStatefulSolid(nativeRows.notice, { item: failure("Cached failure details") }, container);
-  expect(container.querySelector('[data-chat-row-key="failure"]')).not.toBeNull();
-  expect(container.querySelector(".chat-run-failure__log")?.textContent).toBe(
-    "Cached failure details",
+it("only offers the model chooser when the rate-limit deadline is unknown", () => {
+  const choose = vi.fn();
+  const send = vi.fn(async () => {});
+  const recovery = createChatPaneRunRecoveryActions(
+    {
+      sessionKey: "session-a",
+      connected: true,
+      chatRunId: null,
+      chatSending: false,
+      handleSendChat: send,
+    },
+    {
+      canSend: true,
+      isCurrent: () => true,
+      latestFailedRunId: () => "run-a",
+      canContinue: () => true,
+      openFailureModelPicker: choose,
+      readConfirmedModel: () => ({ modelProvider: "alternate", model: "other" }),
+    },
+  );
+  const base = failure("Rate limited");
+  const item = {
+    ...base,
+    runError: {
+      ...base.runError,
+      cause: { provider: "acme", model: "large", failoverReason: "rate_limit" },
+    },
+  };
+  drawNotice(item, { ...recovery, failureActionsRunId: "run-a" });
+  const actions = [...container.querySelectorAll(".chat-run-failure__action")];
+  expect(actions.map((action) => action.textContent)).toEqual(["Choose another model"]);
+  expect(actions[0]?.matches(".btn.primary")).toBe(true);
+  expect(actions[0]?.querySelector("svg")).toBeNull();
+  part("action")?.click();
+  expect(choose).toHaveBeenCalledExactlyOnceWith();
+  expect(send).not.toHaveBeenCalled();
+  drawNotice(item, { ...recovery, failureActionsRunId: "run-b" });
+  expect(part("actions")).toBeNull();
+});
+
+it("offers the existing model picker for the provider-app-only free tier only when available", () => {
+  const choose = vi.fn();
+  const retryRun = vi.fn();
+  const base = failure("Legacy provider error");
+  const item = {
+    ...base,
+    runError: {
+      ...base.runError,
+      cause: {
+        provider: "acme",
+        failoverReason: "auth",
+        code: "free_tier_client_restricted" as const,
+      },
+    },
+  };
+  const recovery = { failureActionsRunId: "run-a", onRetryRun: retryRun };
+  drawNotice(item, recovery);
+  expect(query(".chat-run-failure--card")).toBeNull();
+  expect(part("action")).toBeNull();
+  drawNotice(item, { ...recovery, onChooseRunFailureModel: choose });
+  expect(part("title")?.textContent).toBe("Free tier restricted");
+  expect(part("description")?.textContent).toContain("only in the model provider’s own app");
+  expect(part("actions")?.textContent).toBe("Choose another model");
+  part("action")?.click();
+  expect(choose).toHaveBeenCalledExactlyOnceWith("run-a");
+  expect(retryRun).not.toHaveBeenCalled();
+  drawNotice(item, { ...recovery, onChooseRunFailureModel: choose, failureActionsRunId: "stale" });
+  expect(part("action")).toBeNull();
+});
+
+it("preserves a saved rate-limit model name before the catalog is available", () => {
+  const item = failure("Rate limited");
+  drawNotice({
+    ...item,
+    runError: {
+      ...item.runError,
+      cause: { provider: "acme", model: "large", failoverReason: "rate_limit" },
+      presentation: {
+        title: "Rate limit reached",
+        description: "Acme is limiting requests to Example Large.",
+      },
+    },
+  });
+  expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
+});
+
+it("offers one manual retry after the reset elapses without sending automatically", async () => {
+  const handleSendChat = vi.fn(async () => {});
+  const recovery = createChatPaneRunRecoveryActions(
+    {
+      sessionKey: "session-a",
+      connected: true,
+      chatRunId: null,
+      chatSending: false,
+      handleSendChat,
+    },
+    {
+      canSend: true,
+      isCurrent: () => true,
+      latestFailedRunId: () => "run-a",
+      canContinue: () => true,
+      readConfirmedModel: () => ({ modelProvider: "acme", model: "large" }),
+    },
+  );
+  const item = failure("Rate limited");
+  drawNotice(
+    {
+      ...item,
+      runError: {
+        ...item.runError,
+        cause: {
+          provider: "acme",
+          model: "large",
+          failoverReason: "rate_limit",
+          rateLimitResetAt: Date.now() + 1_000,
+        },
+      },
+    },
+    { ...recovery, failureActionsRunId: "run-a" },
+  );
+  expect(part("retry")?.textContent).toBe("Try again");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(
+    [...container.querySelectorAll(".chat-run-failure__retry")].map((action) => action.textContent),
+  ).toEqual(["Try again"]);
+  expect(handleSendChat).not.toHaveBeenCalled();
+  retry();
+  expect(handleSendChat).toHaveBeenCalledExactlyOnceWith(
+    "Continue from where you stopped. Check which actions already completed before retrying anything.",
+    { recoveryRunId: "run-a" },
   );
 });
 
-it("replaces the canonical failed run row with one line-icon notice and explicit actions", async () => {
+it("renders a cached fallback failure without mounting raw diagnostics or a focus target", async () => {
+  const summary = "Cached failure details\n  at synthetic stack frame";
+  mountStatefulSolid(nativeRows.notice, { item: failure(summary) }, container);
+  expect(query('[data-chat-row-key="failure"]')).not.toBeNull();
+  expect(container.textContent?.trim()).toBe("Couldn’t finish this reply");
+  await waitForSolid(() =>
+    expect(container.querySelectorAll(".chat-run-failure__heading svg")).toHaveLength(1),
+  );
+  expect(container.textContent?.trim()).toBe("Couldn’t finish this reply");
+  expect(query(".chat-run-failure__heading svg")?.getAttribute("aria-hidden")).toBe("true");
+  expect(query("button, " + disclosureTarget)).toBeNull();
+});
+
+it("preserves a curated legacy title without rendering its diagnostic tail", () => {
+  const title = "The session ended before the reply was saved.";
+  const item = failure(title + "\n  at synthetic stack frame");
+  drawNotice({ ...item, runError: { ...item.runError, summaryAsTitle: true } });
+  expect(part("title")?.textContent).toBe(title);
+  expect(container.textContent?.trim()).toBe(title);
+  expect(query(disclosureTarget)).toBeNull();
+});
+
+it("describes an unclassified failed reply and offers only admitted actions", async () => {
   const summary = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const message = {
     role: "custom",
@@ -84,16 +223,14 @@ it("replaces the canonical failed run row with one line-icon notice and explicit
   }
   const onRetry = vi.fn();
   drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
-  expect(container.textContent).toContain("Couldn’t finish this reply");
-  expect(container.textContent).not.toContain("⚠");
-  expect(part("icon svg")).not.toBeNull();
-  expect(query("details")).toBeNull();
-  expect(container.textContent).not.toContain("Change model");
-  expect(part("summary")).toBeNull();
-  expect(part("log")?.textContent).toBe(
-    "The AI service needs a short break. Please try again in a few minutes.",
+  expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
+  expect(part("description")?.textContent).toBe(
+    "An unexpected error stopped the reply before it was complete.",
   );
-  await copy(summary);
+  expect(container.textContent).not.toContain("⚠");
+  expect(query(disclosureTarget)).toBeNull();
+  expect(container.textContent).not.toContain("The AI service needs a short break");
+  expect(part("retry")?.matches(".btn.primary")).toBe(true);
   retry();
   expect(onRetry).toHaveBeenCalledExactlyOnceWith("run-a");
   for (const runId of ["run-a", "run-b"]) {
@@ -106,15 +243,12 @@ it("replaces the canonical failed run row with one line-icon notice and explicit
   }
 });
 
-it("updates text and callbacks without closing the open details", async () => {
+it("refreshes the callback for the same row without mounting diagnostics", () => {
   const onRetry = vi.fn();
   const item = failure("First failure\nFirst details");
   drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
   const host = query("openclaw-chat-run-failure-notice");
-  expect(part("summary")?.textContent).toBe("First failure");
-  expect(part("log")?.textContent).toBe("First failure\nFirst details");
-  part("toggle")?.click();
-  expect(part("toggle")?.getAttribute("aria-expanded")).toBe("true");
+  expect(container.textContent).not.toContain("First details");
 
   const nextRetry = vi.fn();
   const detail = `${"Long failure ".repeat(30)}\nUpdated details`;
@@ -124,28 +258,25 @@ it("updates text and callbacks without closing the open details", async () => {
     { failureActionsRunId: "run-a", onRetryRun: nextRetry },
   );
   expect(query("openclaw-chat-run-failure-notice")).toBe(host);
-  expect(part("toggle")?.getAttribute("aria-expanded")).toBe("true");
-  expect(part("summary")).toBeNull();
-  expect(part("log")?.textContent).toBe(detail);
+  expect(container.textContent).not.toContain("Updated details");
+  expect(query(disclosureTarget)).toBeNull();
   retry();
   expect(onRetry).not.toHaveBeenCalled();
   expect(nextRetry).toHaveBeenCalledExactlyOnceWith("run-a");
-  await copy(summary);
 });
 
-it.each([
-  { failureActionsRunId: "run-b" },
-  { failureActionsRunId: "run-a", runActive: true },
-  { failureActionsRunId: "run-a", runWorking: true },
-])("removes recovery actions when the run is no longer eligible: %j", async (recovery) => {
-  const item = failure("Failure details");
-  const actions = { onRetryRun: vi.fn() };
-  drawNotice(item, { failureActionsRunId: "run-a", ...actions });
-  expect(query(".chat-run-failure__retry")).not.toBeNull();
-  drawNotice(item, { ...recovery, ...actions });
-  expect(query(".chat-run-failure__retry")).toBeNull();
-  expect(query('button[aria-label="Copy error"]')).not.toBeNull();
-});
+it.each([{ failureActionsRunId: "run-b" }, { failureActionsRunId: "run-a", runActive: true }])(
+  "removes recovery actions when the run is no longer eligible: %j",
+  (recovery) => {
+    const item = failure("Failure details");
+    const actions = { onRetryRun: vi.fn() };
+    drawNotice(item, { failureActionsRunId: "run-a", ...actions });
+    expect(query(".chat-run-failure__retry")).not.toBeNull();
+    drawNotice(item, { ...recovery, ...actions });
+    expect(query(".chat-run-failure__retry")).toBeNull();
+    expect(query("button")).toBeNull();
+  },
+);
 
 it("keeps ordinary assistant warning text as authored content", () => {
   const item = {
@@ -156,64 +287,290 @@ it("keeps ordinary assistant warning text as authored content", () => {
   expect(projectChatSystemNotice(item)).toEqual([item]);
 });
 
-it("shows a repeat count only for repeated failures", () => {
-  const item = { ...failure("Rate-limit recovery stopped"), repeatCount: 3 };
+it("shows only the structured title when no recovery can run", () => {
+  const base = failure("Legacy provider text must not leak into the new presentation.");
+  const item: Parameters<typeof ChatNotice>[0]["item"] = {
+    ...base,
+    runError: {
+      ...base.runError,
+      presentation: {
+        title: "OpenClaw couldn’t finish this reply.",
+        recoveries: ["choose_model", "retry"],
+      },
+    },
+  };
   drawNotice(item);
-  expect(part("repeat")?.textContent).toBe("· 3 times");
-  for (const repeatCount of [1, undefined]) {
-    drawNotice({ ...item, repeatCount });
-    expect(part("repeat")).toBeNull();
-  }
+  expect(part("title")?.textContent).toBe("OpenClaw couldn’t finish this reply.");
+  expect(query(".chat-run-failure--card")).toBeNull();
+  expect(query("button")).toBeNull();
+  expect(container.textContent).not.toContain("Legacy provider text");
+  drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: vi.fn() });
+  expect(query(".chat-run-failure--card")).not.toBeNull();
+  expect(part("description")?.textContent).toBe(
+    "An unexpected error stopped the reply before it was complete.",
+  );
+  expect(part("actions")?.textContent).toBe("Try again");
 });
 
-it("names a provider's billing problem with its declared label and sends its fix to Models", () => {
-  const navigate = vi.fn<ApplicationContext["navigate"]>();
-  const onRetryRun = vi.fn<(runId: string) => void>();
-  // The provider plugin's declared label arrives on the chat's model catalog rows.
+it("does not offer another retry or show a count for a failure streak", () => {
+  const item = failure("Rate-limit recovery stopped");
+  const onRetryRun = vi.fn();
+  const recovery = { failureActionsRunId: "run-a", onRetryRun };
+  drawNotice({ ...item, repeatCount: 3 }, recovery);
+  expect(part("retry")).toBeNull();
+  expect(query(".chat-run-failure--card")).toBeNull();
+  expect(container.textContent).not.toContain("3 times");
+  drawNotice(item, recovery);
+  expect(part("retry")?.textContent).toBe("Try again");
+});
+
+it("keeps the provider's declared billing label and independent Models access", () => {
+  const base = failure("Provider error");
+  const item = {
+    ...base,
+    runError: { ...base.runError, cause: { provider: "acme", failoverReason: "billing" } },
+  };
+  const open = vi.fn();
+  const modelsLink = vi.fn(() => ({ href: "/settings/model-providers", open }));
+  const onChooseRunFailureModel = vi.fn();
+  const onRetryRun = vi.fn();
   const modelCatalog = [
     { id: "acme-large", name: "Acme Large", provider: "acme", providerName: "Acme Cloud Plan" },
   ];
-  const draw = (failoverReason: string) =>
-    mountSolid(
-      () =>
-        createComponent(ApplicationProvider, {
-          value: { navigate } as unknown as ApplicationContext,
-          get children() {
-            return createComponent(ChatNotice, {
-              item: {
-                ...failure("Provider error"),
-                runError: {
-                  runId: "run-a",
-                  summary: "Provider error",
-                  cause: { provider: "acme", failoverReason },
-                },
-              },
-              recovery: { failureActionsRunId: "run-a", onRetryRun },
-              modelCatalog,
-            });
-          },
-        }),
-      { container },
-    );
-  const billing = draw("billing");
-  expect(part("title")?.textContent).toBe("Acme Cloud Plan reports a billing problem");
-  const buttons = container.querySelectorAll<HTMLButtonElement>(".chat-run-failure button.btn");
-  const openModels = buttons[0];
-  expect(buttons).toHaveLength(1);
-  expect(openModels?.textContent).toBe("Open Models");
-  expect(openModels?.classList.contains("primary")).toBe(true);
-  openModels?.click();
-  expect(navigate).toHaveBeenCalledExactlyOnceWith("model-providers", {
-    search: "?provider=acme",
-  });
+  const recovery = { failureActionsRunId: "run-a", onRetryRun };
+  drawNotice(item, recovery, modelCatalog);
+  expect(part("title")?.textContent).toBe("Billing problem");
+  expect(part("description")?.textContent).toBe(
+    "Acme Cloud Plan reported a billing problem with the account OpenClaw uses.",
+  );
+  expect(part("actions")).toBeNull();
+  const continueOnAlternateProvider = vi.fn();
+  drawNotice(
+    item,
+    { ...recovery, providerFailureContinue: () => continueOnAlternateProvider },
+    modelCatalog,
+  );
+  expect(part("actions")?.textContent).toBe("Continue");
+  retry();
+  expect(continueOnAlternateProvider).toHaveBeenCalledExactlyOnceWith();
+  drawNotice(
+    item,
+    { ...recovery, runFailureModelsLink: modelsLink, onChooseRunFailureModel },
+    modelCatalog,
+  );
+  expect(part("actions")?.textContent).toBe("Choose another modelOpen Models");
+  part("action")?.click();
+  expect(onChooseRunFailureModel).toHaveBeenCalledExactlyOnceWith("run-a");
+  query("a.chat-run-failure__action")?.click();
+  expect(open).toHaveBeenCalledExactlyOnceWith();
   expect(onRetryRun).not.toHaveBeenCalled();
-  billing.unmount();
+});
 
-  // A failure another attempt can fix keeps its generic title and Try again.
-  draw("overloaded");
+it("links a recoverable sign-in failure to the exact Models row only when usable", () => {
+  const base = failure("Sign-in error");
+  const item = {
+    ...base,
+    runError: {
+      ...base.runError,
+      cause: { provider: "acme", failoverReason: "auth" },
+      presentation: { title: "Couldn't sign in.", recoveries: ["open_models"] as const },
+    },
+  };
+  const recovery = { failureActionsRunId: "run-a" };
+  const open = vi.fn();
+  const href = "/control/settings/model-providers#providers.acme";
+  const resolveLink = vi.fn(() => ({ href, open }));
+  drawNotice(item, recovery);
+  expect(part("action")).toBeNull();
+  expect(query(".chat-run-failure--card")).toBeNull();
+  drawNotice(item, { ...recovery, runFailureModelsLink: resolveLink });
+  expect(part("title")?.textContent).toBe("Sign-in failed");
+  expect(part("description")?.textContent).toBe("OpenClaw couldn’t sign in to the model provider.");
+  expect(query("a.chat-run-failure__action")?.getAttribute("href")).toBe(href);
+  expect(part("action")?.matches(".btn.primary")).toBe(true);
+  expect(resolveLink).toHaveBeenCalledWith("run-a", "acme");
+  part("action")?.click();
+  expect(open).toHaveBeenCalledExactlyOnceWith();
+  drawNotice(
+    {
+      ...item,
+      runError: { ...item.runError, cause: { provider: "acme", failoverReason: "auth_permanent" } },
+    },
+    { ...recovery, runFailureModelsLink: resolveLink },
+  );
+  expect(part("title")?.textContent).toBe("Account rejected");
+  expect(part("action")?.textContent).toBe("Open Models");
+});
+
+it("does not turn expired-key provenance into an account edit or resend", () => {
+  const base = failure("Legacy key error");
+  const item = {
+    ...base,
+    runError: {
+      ...base.runError,
+      cause: { provider: "acme", failoverReason: "auth", code: "api_key_expired" as const },
+    },
+  };
+  const open = vi.fn();
+  const resolver = vi.fn(() => ({ href: "/settings/model-providers#providers.acme", open }));
+  const onRetryRun = vi.fn();
+  drawNotice(item, { failureActionsRunId: "run-a", runFailureModelsLink: resolver, onRetryRun });
+  expect(part("title")?.textContent).toBe("API key expired");
+  expect(part("description")?.textContent).toBe(
+    "Create a new key with your model provider and replace the one OpenClaw uses.",
+  );
+  expect(container.querySelectorAll(".chat-run-failure__heading svg")).toHaveLength(1);
+  expect(part("actions")?.textContent).toBe("Open Models");
+  expect(open).not.toHaveBeenCalled();
+  expect(onRetryRun).not.toHaveBeenCalled();
+  drawNotice(item, { failureActionsRunId: "run-a", onRetryRun });
+  expect(part("actions")).toBeNull();
+});
+
+it("uses the provider display name when projecting an older sign-in notice", () => {
+  const base = failure("Legacy summary");
+  drawNotice(
+    {
+      ...base,
+      runError: {
+        ...base.runError,
+        cause: { provider: "acme", failoverReason: "auth" },
+        presentation: {
+          title: "Couldn't sign in to the AI service.",
+          recoveries: ["open_models"],
+        },
+      },
+    },
+    undefined,
+    [
+      {
+        id: "acme-model",
+        name: "Example Model",
+        provider: "acme",
+        providerName: "Acme Cloud",
+        available: true,
+      },
+    ],
+  );
+  expect(part("title")?.textContent).toBe("OpenClaw couldn’t sign in to Acme Cloud.");
+});
+
+it("stays inline when a structured notice has a title and only undisplayed details", () => {
+  const base = failure("Compatibility diagnostics are not public details.");
+  const item = {
+    ...base,
+    runError: {
+      ...base.runError!,
+      presentation: {
+        title: "The reply stopped.",
+        details: "The provider could not finish the request.",
+      },
+    },
+  };
+  drawNotice(item);
+  expect(query(".chat-run-failure--card")).toBeNull();
+  expect(container.textContent?.trim()).toBe("The reply stopped.");
+  expect(query("button, " + disclosureTarget)).toBeNull();
+});
+
+it.each<{
+  cause: RunFailureCause | undefined;
+  action: NonNullable<Parameters<typeof ChatNotice>[0]["recovery"]>;
+}>([
+  { cause: undefined, action: { onRetryRun: vi.fn() } },
+  {
+    cause: { provider: "acme", failoverReason: "auth" },
+    action: { runFailureModelsLink: () => ({ href: "/settings/model-providers", open: vi.fn() }) },
+  },
+  {
+    cause: { provider: "acme", code: "free_tier_client_restricted" },
+    action: { onChooseRunFailureModel: vi.fn() },
+  },
+  {
+    cause: { provider: "acme", code: "harness_update_required" },
+    action: { onStartNewSession: vi.fn() },
+  },
+  { cause: { provider: "acme", failoverReason: "rate_limit" }, action: {} },
+])("keeps a retired card hidden with unavailable actions ($cause)", ({ cause, action }) => {
+  const base = failure("A failure receipt without stored presentation");
+  const item = { ...base, runError: { ...base.runError, cause } };
+  drawNotice(item, { failureActionsRunId: "run-a", ...action });
+  expect(query(".chat-run-failure--card")).not.toBeNull();
+  const retirement = { isFailureRetired: (runId: string) => runId === "run-a" };
+  for (const state of [
+    { failureActionsRunId: "run-a", ...action },
+    { runActive: true },
+    { failureActionsRunId: "run-a" },
+    { failureActionsRunId: "run-a", ...action },
+  ]) {
+    drawNotice(item, { ...retirement, ...state });
+    expect(query(".chat-run-failure-row, [role=status]")).toBeNull();
+  }
+  drawNotice(
+    { ...item, runError: { ...item.runError, runId: "run-b" } },
+    { ...retirement, failureActionsRunId: "run-b", ...action },
+  );
+  expect(query(".chat-run-failure--card")).not.toBeNull();
+});
+
+it("keeps explicitly text-only notices and non-retryable streaks in history", () => {
+  const item = failure("The reply stopped.");
+  const recovery = { isFailureRetired: () => true };
+  drawNotice({ ...item, repeatCount: 3 }, recovery);
   expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
-  expect(container.querySelectorAll(".chat-run-failure__retry")).toHaveLength(1);
-  expect(query(".chat-run-failure__retry")?.classList.contains("primary")).toBe(true);
+  drawNotice(
+    { ...item, runError: { ...item.runError, presentation: { title: item.runError.summary } } },
+    recovery,
+  );
+  expect(part("title")?.textContent).toBe("The reply stopped.");
+  expect(query(".chat-run-failure--card, button")).toBeNull();
+});
+
+it("renders structured descriptions and only runnable, native actions", () => {
+  const message = {
+    role: "custom",
+    content: "Private compatibility summary",
+    timestamp: 1,
+    openclawRunError: {
+      runId: "run-a",
+      summary: "Private compatibility summary",
+      cause: { provider: "acme" },
+      presentation: {
+        title: "The AI service stopped.",
+        description: "Your earlier reply is still here.",
+        recoveries: ["refresh", "open_models", "choose_model", "start_new_session"],
+        details: "Public diagnostic note",
+      },
+    },
+  };
+  const [item] = projectChatSystemNotice({ kind: "message", key: "failure", message });
+  if (item?.kind !== "notice") {
+    throw new Error("Expected failure notice");
+  }
+  const onRefreshRunFailure = vi.fn();
+  drawNotice(item, { failureActionsRunId: "run-a", onRefreshRunFailure });
+  expect(query(".chat-run-failure--card")).not.toBeNull();
+  expect(part("title")?.textContent).toBe("The AI service stopped.");
+  expect(part("description")?.textContent).toBe("Your earlier reply is still here.");
+  expect(container.textContent).not.toContain("Private compatibility summary");
+  expect(part("actions")?.textContent).toBe("Refresh");
+  expect(container.querySelectorAll(".chat-run-failure__heading svg")).toHaveLength(1);
+  expect(query(".chat-run-failure__actions svg")).toBeNull();
+  expect(query(disclosureTarget)).toBeNull();
+  expect(container.textContent).not.toContain("Public diagnostic note");
+  part("action")?.click();
+  expect(onRefreshRunFailure).toHaveBeenCalledExactlyOnceWith("run-a");
+  expect(part("action")?.matches(".btn.primary")).toBe(true);
+  drawNotice(item, { failureActionsRunId: "run-a", runActive: true, onRefreshRunFailure });
+  expect(part("actions")).toBeNull();
+  expect(query(".chat-run-failure--card")).toBeNull();
+  expect(part("title")?.textContent).toBe("The AI service stopped.");
+  expect(part("description")).toBeNull();
+  const onStartNewSession = vi.fn();
+  drawNotice(item, { failureActionsRunId: "run-a", onStartNewSession });
+  expect(part("action")?.textContent).toBe("Start a new session");
+  part("action")?.click();
+  expect(onStartNewSession).toHaveBeenCalledExactlyOnceWith("run-a", undefined);
 });
 
 it("starts an OpenClaw update session only for a harness-update failure", async () => {
@@ -236,9 +593,11 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
       canSend: true,
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
-      model: () => ["openai", "gpt-6.2-sol"],
-      onStartNewSession: (failureSummary) =>
-        createHarnessUpdateSession(
+      onStartNewSession: (failureSummary) => {
+        if (!failureSummary) {
+          throw new Error("Expected the harness update summary");
+        }
+        void createHarnessUpdateSession(
           {
             agentId: "cx",
             sourceSessionKey: "agent:cx:failed",
@@ -249,7 +608,8 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
             isCurrent: () => true,
           },
           failureSummary,
-        ),
+        );
+      },
     },
   );
   const item = failure(summary);
@@ -271,8 +631,11 @@ it("starts an OpenClaw update session only for a harness-update failure", async 
   drawNotice(updateItem, { failureActionsRunId: "run-a" });
   expect(start()).toBeUndefined();
   drawNotice(updateItem, recovery);
-  expect(start()?.classList.contains("primary")).toBe(true);
-  expect(container.querySelectorAll(".chat-run-failure button.btn")).toHaveLength(1);
+  expect(start()?.classList.contains("chat-run-failure__action")).toBe(true);
+  expect(part("description")?.textContent).toBe(
+    "This model needs a newer version of the harness. Start a new session for help updating it.",
+  );
+  expect(container.querySelectorAll(".chat-run-failure__action")).toHaveLength(1);
   start()?.click();
   await waitForSolid(() => expect(open).toHaveBeenCalledExactlyOnceWith("agent:cx:update-session"));
   expect(create).toHaveBeenCalledExactlyOnceWith(

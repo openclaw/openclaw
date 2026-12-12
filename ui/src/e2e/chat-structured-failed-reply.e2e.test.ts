@@ -1,0 +1,219 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { loginOption } from "../test-helpers/model-providers.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({ name: "Structured failed replies" });
+const sessionKey = "agent:main:main";
+const runId = "failed-run";
+const partial = "I found three items worth reviewing.";
+const fixtures = {
+  inline: { title: "OpenClaw couldn’t finish this reply.", details: "Synthetic inline diagnostic" },
+  fallback: { title: "Couldn’t finish this reply" },
+  card: {
+    title: "Sign-in failed",
+    description: "OpenClaw couldn’t sign in to OpenAI.",
+    recoveries: ["open_models"],
+    details: "Synthetic card diagnostic",
+  },
+};
+const stage = process.env.OPENCLAW_FAILED_REPLY_PROOF_STAGE;
+const proofDir = process.env.OPENCLAW_FAILED_REPLY_PROOF_DIR;
+
+suite.define(() => {
+  it.each([
+    ["inline", 1280],
+    ["fallback", 320],
+    ["card", 1280],
+    ["card", 320],
+  ] as const)("shows the %s failure after partial output at %ipx", async (kind, width) => {
+    await suite.withPage(
+      { locale: "en-US", colorScheme: "dark", viewport: { width, height: 900 } },
+      async ({ page }) => {
+        const notice = fixtures[kind];
+        const summary = "Synthetic failure summary: do not show in chat.";
+        const historyMessages = [
+          {
+            role: "user",
+            content: "Review the example project.",
+            timestamp: 1,
+            __openclaw: { id: "input", seq: 1 },
+          },
+          {
+            role: "assistant",
+            content: [{ type: "text", text: partial }],
+            timestamp: 2,
+            __openclaw: { id: "partial", seq: 2 },
+          },
+          {
+            role: "custom",
+            customType: "run-failed-before-reply",
+            content: summary,
+            display: true,
+            timestamp: 3,
+            openclawRunError: {
+              runId,
+              summary,
+              ...(kind !== "fallback" ? { presentation: notice } : {}),
+              ...(kind === "card" ? { cause: { provider: "openai", failoverReason: "auth" } } : {}),
+            },
+            __openclaw: { id: "failure", seq: 3, runId },
+          },
+        ];
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          agentModel: "openai/gpt-4.1",
+          methodResponses: {
+            "models.authStatus": {
+              ts: 1,
+              providers: [
+                { provider: "openai", displayName: "OpenAI", status: "missing", profiles: [] },
+              ],
+              providerCapabilities: [
+                {
+                  provider: "openai",
+                  apiKeySupported: false,
+                  quickApiKeySetup: false,
+                  loginOptions: [loginOption("example-login", "openai", "OpenAI sign-in", "oauth")],
+                },
+              ],
+            },
+          },
+          models: [
+            {
+              id: "gpt-4.1",
+              name: "GPT-4.1",
+              provider: "openai",
+              providerName: "OpenAI",
+              available: true,
+            },
+          ],
+          sessions: [
+            {
+              key: sessionKey,
+              sessionId: "main",
+              status: "failed",
+              // The failure is already read; a settings click must not change the session.
+              endedAt: 3,
+              lastReadAt: 4,
+              lastRunId: runId,
+              lastRunError: summary,
+              model: "gpt-4.1",
+              modelProvider: "openai",
+            },
+          ],
+          historyMessages,
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const row = page.locator('[data-run-failure="failed-run"]');
+        await row.waitFor();
+        const assistant = page.getByText(partial, { exact: true });
+        await assistant.waitFor();
+        const before = stage === "before";
+        if (!before) {
+          await row.getByText(notice.title, { exact: true }).waitFor();
+          expect(await row.count()).toBe(1);
+          expect(await page.locator(".chat-error--reply").count()).toBe(0);
+          expect(await row.textContent()).not.toContain("Synthetic");
+          expect(
+            await row.locator("details, summary, [popover], [aria-controls], [tabindex]").count(),
+          ).toBe(0);
+          const icon = row.locator(".chat-run-failure__heading svg");
+          expect(await icon.count()).toBe(1);
+          expect(await icon.isVisible()).toBe(true);
+          expect(await icon.getAttribute("aria-hidden")).toBe("true");
+          expect(await row.locator(".chat-run-failure__actions svg").count()).toBe(0);
+          if (kind === "card") {
+            expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
+              fixtures.card.description,
+            );
+            const action = row.getByRole("link", { name: "Open Models", exact: true });
+            expect(await action.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
+            expect(await row.getByRole("link").count()).toBe(1);
+            expect(await row.getByRole("button").count()).toBe(0);
+          } else if (kind === "fallback") {
+            const retry = row.getByRole("button", { name: "Try again", exact: true });
+            expect(await retry.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
+            expect(await row.getByRole("button").count()).toBe(1);
+          } else {
+            expect(await row.getByRole("button").count()).toBe(0);
+            expect(await row.locator(".chat-run-failure--card").count()).toBe(0);
+          }
+          expect(await row.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+        }
+        if (proofDir) {
+          await mkdir(proofDir, { recursive: true });
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            page.locator(".shell"),
+            [row, assistant],
+            {
+              animations: "disabled",
+              elements: [row, assistant],
+            },
+          );
+          await writeFile(
+            path.join(proofDir, (stage ?? "after") + "-" + kind + "-" + width + ".png"),
+            frame.png,
+          );
+        }
+        if (!before && kind === "card" && width === 1280) {
+          const link = row.getByRole("link", { name: "Open Models", exact: true });
+          expect(await link.getAttribute("href")).toBe(
+            "/settings/model-providers#providers.openai",
+          );
+          await link.click();
+          const provider = page.locator('[id="providers.openai"]');
+          await provider.and(page.locator("[data-settings-arrival]")).waitFor();
+          expect(await provider.evaluate((element) => element === document.activeElement)).toBe(
+            true,
+          );
+          for (const method of [
+            "models.authLogin",
+            "models.authSetApiKey",
+            "config.patch",
+            "sessions.patch",
+          ]) {
+            expect(await gateway.getRequests(method), method).toHaveLength(0);
+          }
+        }
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        if (!stage && (kind === "inline" || (kind === "card" && width === 320))) {
+          const newer = "A later accepted request.";
+          const settled = {
+            key: sessionKey,
+            sessionId: "main",
+            status: "done",
+            lastRunId: "later-run",
+            endedAt: 5,
+          };
+          await gateway.setSessionsListResponse({ sessions: [settled] });
+          await gateway.setMethodResponse("chat.history", {
+            sessionInfo: settled,
+            messages: [
+              ...historyMessages,
+              {
+                role: "user",
+                content: newer,
+                timestamp: 4,
+                __openclaw: { id: "later-input", seq: 4, runId: "later-run" },
+              },
+            ],
+          });
+          await page.reload();
+          await page.getByText(newer, { exact: true }).waitFor();
+          await assistant.waitFor();
+          if (kind === "inline") {
+            await row.getByText(notice.title, { exact: true }).waitFor();
+            expect(await row.locator(".chat-run-failure--card").count()).toBe(0);
+          } else {
+            await row.waitFor({ state: "detached" });
+          }
+        }
+      },
+    );
+  });
+});

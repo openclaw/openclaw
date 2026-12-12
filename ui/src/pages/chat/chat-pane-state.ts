@@ -19,7 +19,6 @@ import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { dismissChatRunError } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
 registerChatComposerEnglish();
@@ -74,61 +73,6 @@ export function createSessionObservationRefresh(
         refresh();
       }
     },
-  };
-}
-
-export function createChatPaneRunRecoveryActions(
-  state: Pick<
-    ChatPageHost,
-    | "sessionKey"
-    | "connected"
-    | "chatRunId"
-    | "chatSending"
-    | "handleSendChat"
-    | "chatRunError"
-    | "chatDismissedRunErrorId"
-  >,
-  options: {
-    canSend: boolean;
-    isCurrent: () => boolean;
-    latestFailedRunId: () => string | undefined;
-    model: () => readonly [string | undefined, string | undefined];
-    cancelRetry?: () => void;
-    onStartNewSession?: (summary: string) => Promise<boolean>;
-  },
-): Pick<ChatProps, "onRetryRun" | "onStartNewSession" | "onDismissRunError"> {
-  const sessionKey = state.sessionKey;
-  const [provider, model] = options.model();
-  const ownsFailure = (runId: string) =>
-    options.isCurrent() &&
-    state.sessionKey === sessionKey &&
-    state.connected &&
-    !state.chatRunId &&
-    !state.chatSending &&
-    options.latestFailedRunId() === runId;
-  return {
-    onRetryRun: options.canSend
-      ? (runId) => {
-          const currentModel = options.model();
-          if (ownsFailure(runId) && currentModel[0] === provider && currentModel[1] === model) {
-            options.cancelRetry?.();
-            void state.handleSendChat(
-              "Continue from where you stopped. Check which actions already completed before retrying anything.",
-              { recoveryRunId: runId },
-            );
-          }
-        }
-      : undefined,
-    onStartNewSession:
-      options.canSend && options.onStartNewSession
-        ? (runId, summary) => {
-            if (ownsFailure(runId)) {
-              void options.onStartNewSession?.(summary);
-            }
-          }
-        : undefined,
-    // Reply failures can be dismissed; placement failures keep their recovery action.
-    onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
   };
 }
 

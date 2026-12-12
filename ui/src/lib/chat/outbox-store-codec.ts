@@ -42,6 +42,7 @@ export type StoredComposerState = {
   recovery: Record<string, StoredComposerRecovery>;
   legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
   recoveryBlocked?: true;
+  retiredFailureRuns?: Record<string, string[]>;
 };
 
 export type StoredComposerRecovery = {
@@ -73,6 +74,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     stableStringify(left.appContext) === stableStringify(right.appContext) &&
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
     left.sendRunId === right.sendRunId &&
+    left.supersededFailureRunId === right.supersededFailureRunId &&
     left.sendAttempts === right.sendAttempts &&
     left.sendState === right.sendState &&
     left.agentId === right.agentId &&
@@ -280,7 +282,7 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
   // Keep this before sendAttempts: queue admission compares canonical JSON bytes.
-  for (const key of ["sendError", "sendRunId"] as const) {
+  for (const key of ["sendError", "sendRunId", "supersededFailureRunId"] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {
       item[key] = fieldValue;

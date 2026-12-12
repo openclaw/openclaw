@@ -1,3 +1,4 @@
+import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { sleepWithAbort } from "../../../packages/retry/src/index.js";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import {
@@ -10,6 +11,7 @@ import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-ru
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import {
   CONTEXT_OVERFLOW_REPLY_CAUSE,
+  renderSpecificProviderAccessFailureCopy,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { isClaudeCliAuthError } from "../../agents/failover/classification-rules.js";
@@ -17,6 +19,7 @@ import { isLikelyContextOverflowError } from "../../agents/failover/context-over
 import { isCliPartialOutputRejected } from "../../agents/failover/error.js";
 import { findLocalWorkerTaskFailure } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
+import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessToolPolicyError,
   isAgentHarnessPreflightError,
@@ -36,7 +39,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
-import type { RunFailureCause } from "../../shared/run-failure-notice.js";
+import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -151,32 +154,29 @@ export async function handleAgentExecutionError(params: {
     params.state.pendingLifecycleTerminal = undefined;
     return terminal;
   };
-  const settleFailure = async ({
-    isGenericRunnerFailure = false,
-    summaryAsTitle,
-    errorObservation,
-    ...payload
-  }: ReplyPayload & {
-    text: string;
-    isGenericRunnerFailure?: boolean;
-    summaryAsTitle?: true;
-    errorObservation?: RunFailureCause;
-  }): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+  const settleFailure = async (
+    {
+      isGenericRunnerFailure = false,
+      summaryAsTitle,
+      ...payload
+    }: ReplyPayload & {
+      text: string;
+      isGenericRunnerFailure?: boolean;
+      summaryAsTitle?: true;
+    },
+    terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
+  ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     // History can persist this terminal before the rendered reply is delivered.
-    takePendingLifecycleTerminal().emit(
-      "error",
-      err,
-      isGenericRunnerFailure
-        ? undefined
-        : {
-            errorNotice: payload.text,
-            ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
-            ...(errorObservation ? { errorObservation } : {}),
-            ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
-              ? { providerAuthoredErrorNotice: true }
-              : {}),
-          },
-    );
+    takePendingLifecycleTerminal().emit("error", err, {
+      ...(!isGenericRunnerFailure && {
+        errorNotice: payload.text,
+        ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
+        ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
+          ? { providerAuthoredErrorNotice: true }
+          : {}),
+      }),
+      ...terminalMetadata,
+    });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
     const replyExpectation = resolveReplyExpectation({
@@ -426,16 +426,29 @@ export async function handleAgentExecutionError(params: {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
     return await settleFailure({ text: sharedText });
   }
-  if (providerRequestError) {
-    return await settleFailure(
-      buildExternalRunFailureReply({ message, error: err }, { failoverFacts, failureSummary }),
-    );
+  const selectedLoginCopy =
+    failoverFacts.code === "selected_auth_profile_unavailable"
+      ? renderFailoverCodeUserCopy(failoverFacts.code)
+      : undefined;
+  if (selectedLoginCopy) {
+    // A missing saved login is a host selection error, not a provider rejection.
+    return settleFailure({ text: selectedLoginCopy }, { errorObservation: undefined });
   }
-  defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-  if (isContextOverflow) {
-    return await settleFailure({
-      text: `⚠️ ${CONTEXT_OVERFLOW_REPLY_CAUSE}`,
-    });
+  // The last candidate's backstop still owns execution settlement. Replace its
+  // observation with the same selected attempt used for the reply, never merge resets.
+  const terminalMetadata = failoverFacts.requestedAttemptObservation
+    ? { errorObservation: projectChatErrorDetail(failoverFacts.requestedAttemptObservation) }
+    : undefined;
+  if (!providerRequestError) {
+    defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
+    if (isContextOverflow) {
+      return await settleFailure(
+        {
+          text: `⚠️ ${CONTEXT_OVERFLOW_REPLY_CAUSE}`,
+        },
+        terminalMetadata,
+      );
+    }
   }
   if (
     params.shouldSurfaceToControlUi &&
@@ -444,23 +457,44 @@ export async function handleAgentExecutionError(params: {
     !err.attempts?.length &&
     isClaudeCliAuthError(err.rawError ?? message, err.provider)
   ) {
-    return await settleFailure({
-      text: "Claude needs you to sign in again before it can reply.",
-      summaryAsTitle: true,
-      errorObservation: { provider: "anthropic", failoverReason: "auth" },
-    });
+    return await settleFailure(
+      { text: "Claude needs you to sign in again before it can reply.", summaryAsTitle: true },
+      { errorObservation: { provider: "anthropic", failoverReason: "auth" } },
+    );
   }
-  return await settleFailure(
-    buildExternalRunFailureReply(
-      { message, error: err },
-      {
-        includeAuthProfileId: !isNonDirectConversationContext(turn.sessionCtx),
-        includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
-        replayPrevented,
-        failoverFacts,
-        failureSummary,
-        shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
-      },
-    ),
+  const reply = buildExternalRunFailureReply(
+    { message, error: err },
+    providerRequestError
+      ? { failoverFacts, failureSummary }
+      : {
+          includeAuthProfileId: !isNonDirectConversationContext(turn.sessionCtx),
+          includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
+          replayPrevented,
+          failoverFacts,
+          failureSummary,
+          shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
+        },
   );
+  const isAuth = failoverReason === "auth" || failoverReason === "auth_permanent";
+  const specificAccessCopy = !reply.summaryAsTitle
+    ? renderSpecificProviderAccessFailureCopy(failoverFacts.specificProviderAccessFailure)
+    : undefined;
+  if (specificAccessCopy) {
+    return await settleFailure({ text: specificAccessCopy }, terminalMetadata);
+  }
+  const failure =
+    reply.isGenericRunnerFailure ||
+    reply.summaryAsTitle ||
+    failoverFacts.specificProviderAccessFailure ||
+    (isAuth && failoverFacts.authMode === "api-key")
+      ? undefined
+      : resolveProviderFailure({
+          // These facts already belong to the latest attempt of the requested route.
+          provider: failoverFacts.provider,
+          model: failoverFacts.model,
+          failoverReason,
+          rateLimitResetAt:
+            failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
+        });
+  return await settleFailure(failure ? { ...reply, failure } : reply, terminalMetadata);
 }

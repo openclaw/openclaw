@@ -518,16 +518,17 @@ function buildFailedCandidateAttempt(
   candidate: ModelCandidate,
   described: ReturnType<typeof describeFailoverError>,
 ): FallbackAttempt {
+  const rawError =
+    !described.provider ||
+    (described.provider === candidate.provider &&
+      (!described.model || described.model === candidate.model))
+      ? described.rawError
+      : undefined;
   return {
     provider: candidate.provider,
     model: candidate.model,
-    error:
-      described.rawError &&
-      (!described.provider ||
-        (described.provider === candidate.provider &&
-          (!described.model || described.model === candidate.model)))
-        ? described.rawError
-        : described.message,
+    error: rawError || described.message,
+    ...(rawError ? { errorIsProviderDiagnostic: true } : {}),
     reason: described.reason ?? "unknown",
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
     rateLimitResetAt: described.rateLimitResetAt,

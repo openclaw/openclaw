@@ -13,7 +13,10 @@ import {
 import type { BlockReplyContext, ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { deliverBlockReply } from "./block-reply-delivery.js";
 import type { BlockReplyPipeline } from "./block-reply-pipeline.js";
-import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
+import {
+  prepareProviderFailurePayload,
+  type ProviderNoticeOptions,
+} from "./provider-failure-payload.js";
 import { parseReplyDirectives } from "./reply-directives.js";
 import {
   ReplyDispatchDeliveryError,
@@ -45,12 +48,13 @@ export async function resolveReplyFailureVisibility(
 
 export function normalizeReplyPayloadDirectives(params: {
   payload: ReplyPayload;
+  providerNotice?: ProviderNoticeOptions;
   currentMessageId?: string;
   trimLeadingWhitespace?: boolean;
   parseMode?: "always" | "auto";
   extractMarkdownImages?: boolean;
 }): { payload: ReplyPayload } {
-  const payload = prepareProviderFailurePayload(params.payload);
+  const payload = prepareProviderFailurePayload(params.payload, params.providerNotice);
   const parseMode = params.parseMode ?? "always";
   const sourceText = payload.text ?? "";
 

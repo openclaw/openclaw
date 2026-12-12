@@ -3,10 +3,7 @@
 import { performance } from "node:perf_hooks";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
-import {
-  projectChatErrorDetail,
-  type ChatEvent,
-} from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isAgentLifecycleYieldedWaiting } from "../agents/agent-lifecycle-parent-state.js";
 import {
   AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
@@ -43,7 +40,11 @@ import type {
   GatewayBroadcastToConnIdsFn,
 } from "./server-broadcast-types.js";
 import { createAgentTextDelivery, type LivePayloadOptions } from "./server-chat-agent-text.js";
-import { readChatErrorKind, resolveChatErrorKindFromError } from "./server-chat-error-kind.js";
+import {
+  projectLifecycleChatErrorDetail,
+  readChatErrorKind,
+  resolveChatErrorKindFromError,
+} from "./server-chat-error-kind.js";
 import {
   createAgentEventAdmission,
   shouldMirrorAgentEventToHiddenSessionMessages,
@@ -423,7 +424,6 @@ export function createAgentEventHandler({
             evt.data?.toolErrorSummary,
           );
           const terminalYielded = yieldedWaiting ? true : undefined;
-          const terminalErrorObservation = evt.data?.errorObservation;
           const terminalSuppressErrorNotice = evt.data?.suppressErrorNotice === true;
           const terminalAssistantTranscriptIdempotencyKey = readStringValue(
             evt.data?.assistantTranscriptIdempotencyKey,
@@ -496,13 +496,7 @@ export function createAgentEventHandler({
               return;
             }
             const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
-            const errorDetail =
-              publicNotice?.source === "policy"
-                ? undefined
-                : projectChatErrorDetail(terminalErrorObservation);
-            if (publicNotice?.source === "host" && errorDetail) {
-              delete errorDetail.providerErrorMessagePreview;
-            }
+            const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
               publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
             const payload = {

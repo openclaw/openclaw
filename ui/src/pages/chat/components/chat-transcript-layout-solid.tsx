@@ -170,7 +170,7 @@ function TranscriptRows(props: {
                     style={{
                       "min-height":
                         active() || preparing()
-                          ? `${props.snapshot.layout.rowMinimum(index())}px`
+                          ? `var(--chat-virtual-row-minimum, ${props.snapshot.layout.rowMinimum(index())}px)`
                           : "0",
                       // Chromium keeps a parked box for timely forecast paint; WebKit
                       // releases it in CSS to avoid restyling hidden subtrees.
