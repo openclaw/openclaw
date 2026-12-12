@@ -12,6 +12,21 @@ import AppKit
 @Suite("Chat image preview")
 @MainActor
 struct ChatMediaImagePreviewTests {
+    @Test func `a canceled image load skips pixels for a departed row`() async throws {
+        let data = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQmHDhPwAE1AKA7H3aiwAAAABJRU5ErkJggg=="))
+        let media = OpenClawChatMediaData(data: data, mimeType: "image/png")
+        guard case .image = await OpenClawChatImageUpdate.decoded(media, for: .thumbnail) else {
+            Issue.record("Expected a valid thumbnail")
+            return
+        }
+        let load = Task { await OpenClawChatImageUpdate.decoded(media, for: .thumbnail) }
+        load.cancel()
+        if case .image = await load.value {
+            Issue.record("The canceled load decoded a thumbnail")
+        }
+    }
+
     @Test(arguments: [
         (CGSize(width: 1170, height: 2532), CGSize(width: 393, height: 852), CGFloat(393.0 / 1170.0)),
         (CGSize(width: 4000, height: 1000), CGSize(width: 393, height: 852), CGFloat(393.0 / 4000.0)),
