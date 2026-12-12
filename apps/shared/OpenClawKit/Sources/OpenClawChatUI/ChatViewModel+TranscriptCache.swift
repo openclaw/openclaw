@@ -205,10 +205,12 @@ extension OpenClawChatViewModel {
         pendingCacheWriteTask = Task.detached {
             await previous?.value
             if let transcriptCache {
+                let redacted = messages.contains { $0.privateCommandRedactedContent != nil }
+                    ? messages.map(\.retiringPrivateCommandDisplay) : messages
                 await transcriptCache.storeCanonicalTranscript(
                     sessionKey: session.key,
                     agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID),
-                    messages: messages.map(\.retiringPrivateCommandDisplay),
+                    messages: redacted,
                     canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
             }
             if let outbox,

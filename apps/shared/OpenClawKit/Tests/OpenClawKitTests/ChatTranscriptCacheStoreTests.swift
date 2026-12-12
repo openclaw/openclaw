@@ -666,6 +666,20 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         } == 0)
     }
 
+    @Test func `unconfirmed rows never displace the last full canonical window`() async {
+        let limit = OpenClawChatSQLiteTranscriptCache.maxCachedMessagesPerSession
+        let accepted = (0..<limit).map { cacheMessage(role: "assistant", text: "m\($0)", timestamp: Double($0)) }
+        let local = (0..<limit).map {
+            cacheMessage(role: "user", text: "local", timestamp: Double(limit + $0), idempotencyKey: "\($0):user")
+        }
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: nil,
+            messages: accepted + local,
+            canonicalMessageIdempotencyKeys: [])
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == messageTexts(accepted))
+    }
+
     @Test func `canonical cache excludes optimistic outbox rows`() async {
         #expect(await store.enqueueCommand(outboxCommand(id: "queued", text: "local")))
         let snapshot = [
