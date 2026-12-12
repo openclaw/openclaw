@@ -1,40 +1,17 @@
-import { generateMessageIDV2 } from "baileys";
-import type {
-  AnyMessageContent,
-  ConnectionState,
-  MiscMessageGenerationOptions,
-  proto,
-  ReachoutTimelockState,
-  WAMessage,
-  WASocket,
-} from "baileys";
-import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import type { ConnectionState, proto, WAMessage, WASocket } from "baileys";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readWebSelfIdentityForDecision, WhatsAppAuthUnstableError } from "../auth-store.js";
 import { getWhatsAppConnectionController } from "../connection-controller-runtime-context.js";
 import { identitiesOverlap, type WhatsAppSelfIdentity } from "../identity.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
-import {
-  DEFAULT_RECONNECT_POLICY,
-  computeBackoff,
-  sleepWithAbort,
-  type ReconnectPolicy,
-} from "../reconnect.js";
-import { formatError, getStatusCode } from "../session.js";
+import { getStatusCode } from "../session.js";
 import {
   createWhatsAppSocketOperationTimeoutAdapter,
-  isWhatsAppSocketOperationTimeoutError,
   resolveWhatsAppSocketOperationTimeoutMs,
   withWhatsAppSocketOperationTimeout,
-  type WhatsAppSocketOperationAdapter,
   type WhatsAppSocketTimingOptions,
 } from "../socket-timing.js";
-import {
-  resolveEquivalentWhatsAppDirectChatJids,
-  resolveJidToE164,
-  toWhatsappJid,
-  toWhatsappJidWithLid,
-} from "../targets-runtime.js";
+import { resolveEquivalentWhatsAppDirectChatJids, resolveJidToE164 } from "../targets-runtime.js";
 import {
   rememberWhatsAppBaileysCacheEntry,
   type WhatsAppBaileysMessageCache,
@@ -48,64 +25,20 @@ import {
   type WhatsAppSocketListen,
 } from "./lifecycle.js";
 import { DisconnectReason } from "./runtime-api.js";
+import { createWhatsAppSocketSender, type SocketSendOptions } from "./socket-send.js";
 import type { WebListenerCloseReason } from "./types.js";
 
 const LOGGED_OUT_STATUS = DisconnectReason.loggedOut;
-const RECONNECT_IN_PROGRESS_ERROR = "no active socket - reconnection in progress";
 const BAILEYS_MESSAGE_TTL_MS = 10 * 60 * 1000;
 
-type SocketSessionOptions = {
+type SocketSessionOptions = SocketSendOptions & {
   sock: WASocket;
-  socketRef?: { current: WASocket | null };
   accountId: string;
-  authDir: string;
   selfChatMode?: boolean;
   socketTiming: Required<WhatsAppSocketTimingOptions>;
-  shouldRetryDisconnect?: () => boolean;
-  disconnectRetryPolicy?: ReconnectPolicy;
-  disconnectRetryAbortSignal?: AbortSignal;
   recentMessageKeys?: WhatsAppBaileysMessageCache;
-  logVerbose: (message: string) => void;
   logConnectionError: (error: unknown) => void;
 };
-
-function isDirectUserJid(jid: string): boolean {
-  return /^(\d+)(?::\d+)?@(s\.whatsapp\.net|c\.us|lid|hosted|hosted\.lid)$/i.test(jid.trim());
-}
-
-function getActiveReachoutTimelock(
-  state: ReachoutTimelockState | undefined,
-): ReachoutTimelockState | undefined {
-  if (state?.isActive !== true) {
-    return undefined;
-  }
-  const endsAt = state.timeEnforcementEnds?.getTime();
-  return endsAt === undefined || !Number.isFinite(endsAt) || endsAt > Date.now()
-    ? state
-    : undefined;
-}
-
-function formatReachoutTimelockError(state: ReachoutTimelockState): string {
-  const details = [
-    state.enforcementType ? `type=${state.enforcementType}` : undefined,
-    state.timeEnforcementEnds instanceof Date &&
-    Number.isFinite(state.timeEnforcementEnds.getTime())
-      ? `until=${state.timeEnforcementEnds.toISOString()}`
-      : undefined,
-  ].filter(Boolean);
-  return `WhatsApp reachout timelock is active; direct messages are temporarily blocked${details.length ? ` (${details.join(", ")})` : ""}`;
-}
-
-function isRetryableSendDisconnectError(error: unknown): boolean {
-  if (isWhatsAppSocketOperationTimeoutError(error)) {
-    return false;
-  }
-  return /closed|reset|timed\s*out|disconnect|no active socket/i.test(formatError(error));
-}
-
-function shouldClearSocketRefAfterSendFailure(error: unknown): boolean {
-  return /closed|reset|disconnect|no active socket/i.test(formatError(error));
-}
 
 export async function createWhatsAppAttachedSocketSession(options: SocketSessionOptions) {
   const { sock } = options;
@@ -115,12 +48,6 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
   if (options.socketRef) {
     options.socketRef.current = sock;
   }
-  const shouldRetryDisconnect = () => options.shouldRetryDisconnect?.() === true;
-  const disconnectRetryPolicy = options.disconnectRetryPolicy ?? DEFAULT_RECONNECT_POLICY;
-  const sendRetryMaxAttempts =
-    disconnectRetryPolicy.maxAttempts > 0
-      ? disconnectRetryPolicy.maxAttempts
-      : DEFAULT_RECONNECT_POLICY.maxAttempts;
   const sendOperationTimeoutMs = resolveWhatsAppSocketOperationTimeoutMs(
     options.socketTiming.defaultQueryTimeoutMs,
   );
@@ -210,168 +137,18 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     });
   };
 
-  const trackLateAcceptedSend = (jid: string, promise: Promise<WAMessage | undefined>) => {
-    // The local send has failed terminally, but Baileys may still deliver it.
-    // Track a late message id only to suppress the resulting self-echo.
-    void promise.then(
-      (result) => {
-        rememberOutboundMessage(jid, result);
-      },
-      () => {},
-    );
-  };
-
-  const currentSocketOperations = (currentSock: WASocket) =>
-    createWhatsAppSocketOperationTimeoutAdapter(currentSock, sendOperationTimeoutMs, {
-      assertCurrent: () => {
-        if (getCurrentSock() !== currentSock) {
-          throw new Error(RECONNECT_IN_PROGRESS_ERROR);
-        }
-      },
-      onSendMessageTimeout: ({ jid, promise }) => trackLateAcceptedSend(jid, promise),
-    });
-
-  let reachoutTimeLock: ReachoutTimelockState | undefined;
-  let reachoutTimeLockFetch: Promise<ReachoutTimelockState | undefined> | undefined;
-  let verifiedSendReady: { jid: string; sock: WASocket } | undefined;
-
-  const rememberReachoutTimeLock = (state: ReachoutTimelockState | undefined) => {
-    reachoutTimeLock = state;
-    verifiedSendReady = undefined;
-  };
-
-  const fetchReachoutTimeLock = async (
-    currentSock: WASocket,
-  ): Promise<ReachoutTimelockState | undefined> => {
-    if (!reachoutTimeLockFetch) {
-      reachoutTimeLockFetch = currentSock
-        .fetchAccountReachoutTimelock()
-        .then((state) => {
-          rememberReachoutTimeLock(state);
-          return state;
-        })
-        .catch((error: unknown) => {
-          options.logVerbose(
-            `Failed fetching WhatsApp reachout timelock before send: ${formatError(error)}`,
-          );
-          return undefined;
-        })
-        .finally(() => {
-          reachoutTimeLockFetch = undefined;
-        });
-    }
-    return await reachoutTimeLockFetch;
-  };
-
-  const assertCanSendToJid = async (
-    jid: string,
-    currentSock: WASocket,
-    readinessOptions?: { rememberReady?: boolean; useVerifiedReady?: boolean },
-  ) => {
-    if (!isDirectUserJid(jid)) {
-      return;
-    }
-    if (
-      readinessOptions?.useVerifiedReady &&
-      verifiedSendReady?.jid === jid &&
-      verifiedSendReady.sock === currentSock
-    ) {
-      verifiedSendReady = undefined;
-      return;
-    }
-    const state =
-      getActiveReachoutTimelock(reachoutTimeLock) ?? (await fetchReachoutTimeLock(currentSock));
-    const activeState = getActiveReachoutTimelock(state);
-    if (activeState) {
-      const error = new Error(formatReachoutTimelockError(activeState));
-      // Only the preflight proves no native write; retry checks may follow an ambiguous send.
-      throw readinessOptions?.rememberReady
-        ? new PlatformMessageNotDispatchedError(error.message, { cause: error })
-        : error;
-    }
-    if (readinessOptions?.rememberReady && state) {
-      // The top-level direct send checks readiness before typing; consume this
-      // same socket/JID proof at the native send unless a timelock update invalidates it.
-      verifiedSendReady = { jid, sock: currentSock };
-    }
-  };
-
-  const assertSendReady = async (to: string) => {
-    const currentSock = getCurrentSock();
-    if (!currentSock) {
-      throw new Error(RECONNECT_IN_PROGRESS_ERROR);
-    }
-    const jid = options.authDir
-      ? toWhatsappJidWithLid(to, { authDir: options.authDir })
-      : toWhatsappJid(to);
-    await assertCanSendToJid(jid, currentSock, { rememberReady: true });
-  };
-
-  const sendTrackedMessage = async (
-    jid: string,
-    content: AnyMessageContent,
-    sendOptions?: MiscMessageGenerationOptions,
-  ) => {
-    // One logical send keeps its identity even if an ambiguous failure changes sockets.
-    // Baileys treats an empty caller ID as missing, so pin that fallback before retrying.
-    const trackedOptions: MiscMessageGenerationOptions = {
-      ...sendOptions,
-      messageId: sendOptions?.messageId || generateMessageIDV2(getCurrentSock()?.user?.id),
-    };
-    let lastError: unknown = new Error(RECONNECT_IN_PROGRESS_ERROR);
-    for (let attempt = 1; ; attempt += 1) {
-      const currentSock = getCurrentSock();
-      if (currentSock) {
-        try {
-          await assertCanSendToJid(jid, currentSock, { useVerifiedReady: true });
-          const result = await currentSocketOperations(currentSock).sendMessage(
-            jid,
-            content,
-            trackedOptions,
-          );
-          rememberOutboundMessage(jid, result);
-          return result;
-        } catch (error) {
-          if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {
-            throw error;
-          }
-          lastError = error;
-          if (
-            shouldClearSocketRefAfterSendFailure(error) &&
-            options.socketRef?.current === currentSock
-          ) {
-            options.socketRef.current = null;
-          }
-        }
-      } else if (!shouldRetryDisconnect()) {
-        throw lastError;
-      }
-
-      if (attempt >= sendRetryMaxAttempts) {
-        throw lastError;
-      }
-      const delayMs = computeBackoff(disconnectRetryPolicy, attempt);
-      options.logVerbose(
-        `Waiting ${delayMs}ms for WhatsApp reconnect before retrying send to ${jid}: ${formatError(lastError)}`,
-      );
-      try {
-        await sleepWithAbort(delayMs, options.disconnectRetryAbortSignal);
-      } catch {
-        throw lastError;
-      }
-    }
-  };
-
-  const socketOperations: WhatsAppSocketOperationAdapter = {
-    sendMessage: sendTrackedMessage,
-    sendPresenceUpdate: async (presenceLocal, jid) => {
-      const currentSock = getCurrentSock();
-      if (!currentSock) {
-        throw new Error(RECONNECT_IN_PROGRESS_ERROR);
-      }
-      return await currentSocketOperations(currentSock).sendPresenceUpdate(presenceLocal, jid);
-    },
-  };
+  const {
+    assertCanSendToJid,
+    assertSendReady,
+    sendTrackedMessage,
+    socketOperations,
+    rememberReachoutTimeLock,
+  } = createWhatsAppSocketSender({
+    ...options,
+    getCurrentSock,
+    sendOperationTimeoutMs,
+    rememberOutboundMessage,
+  });
 
   const markRead = async (target: WhatsAppReadReceiptTarget) => {
     const { id, remoteJid, participant } = target;
