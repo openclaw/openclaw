@@ -637,6 +637,13 @@ function ChatContent(input: {
                     <Show when={frame().historyFailed && !frame().transcriptEmpty}>
                       {historyFailure(true)}
                     </Show>
+                    <Show when={input.props.detailsEnabled}>
+                      <div class="chat-gutter-stack" onWheel={forwardWheel}>
+                        <div class="chat-gutter-header">
+                          <ChatTopbarNotices {...input.props} />
+                        </div>
+                      </div>
+                    </Show>
                     <Show
                       when={!(frame().historyFailed && frame().transcriptEmpty)}
                       fallback={historyFailure(false)}
@@ -680,13 +687,6 @@ function ChatContent(input: {
                         >
                           <Icon name="arrowDown" />
                         </button>
-                      </div>
-                    </Show>
-                    <Show when={input.props.detailsEnabled}>
-                      <div class="chat-gutter-stack" onWheel={forwardWheel}>
-                        <div class="chat-gutter-header">
-                          <ChatTopbarNotices {...input.props} />
-                        </div>
                       </div>
                     </Show>
                     <div

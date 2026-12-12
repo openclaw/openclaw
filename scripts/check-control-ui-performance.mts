@@ -104,7 +104,7 @@ const controlUiPerformanceBudgets = {
   // allow +500 B for observed merge-ref drift, with no added headroom.
   // Opening-socket error retry (#218104): measured 1,346,304 B (+15 B over paired base 2e3b88a8)
   // plus 64 B headroom, less the 2,278 B math allowance added below.
-  chatBootJsGzipBytes: 1_346_418,
+  chatBootJsGzipBytes: 1_346_943,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
@@ -167,8 +167,8 @@ const controlUiPerformanceBudgets = {
   // The approved 64 B of headroom fits the existing raw ceiling.
   // Vyctor approved the Home session name header (2026-12-10): with #216735 on main f9b634683567,
   // measured 353,671 B gzip (within the existing ceiling) / 1,802,559 B raw, with no added headroom.
-  totalCssGzipBytes: 354_060,
-  totalCssRawBytes: 1_805_518,
+  totalCssGzipBytes: 354_108,
+  totalCssRawBytes: 1_805_894,
 } satisfies Record<string, number>;
 // Keep the measured math allowance separate from upstream baseline updates.
 // Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.

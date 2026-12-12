@@ -1,10 +1,17 @@
-import { lazy, Loading, Show } from "solid-js";
+import { createMemo, lazy, Loading, onSettled, Show } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
+import { cancelStaleChunkRecovery } from "../../app/stale-chunk-reload.ts";
+import { ErrorDetails } from "../../components/config-error.tsx";
+import { CopyButton } from "../../components/solid/copy-button.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { formatUiErrorDetails, formatUiExternalText } from "../../lib/format-error.ts";
+import { t } from "../../lib/reactive/i18n.ts";
+import { createToastDismissHandlers } from "../../lib/toast-dismiss-handlers.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
@@ -63,6 +70,50 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 };
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
+  function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
+    onSettled(() => () => {
+      if (stale()) {
+        cancelStaleChunkRecovery();
+      }
+    });
+    const summary = createMemo(() => formatUiExternalText(props.error).split(/\r?\n/u, 1)[0]);
+    const dismissal = {
+      get onDismiss() {
+        return summary() ? props.onDismissError : undefined;
+      },
+    };
+    return (
+      <InlineAlert
+        tone={stale() ? "warning" : "danger"}
+        role="alert"
+        title={summary() || (stale() ? t("chat.noticeLoadFailed") : undefined)}
+        onDismiss={dismissal.onDismiss}
+        dismissLabel={t("chat.actions.dismissError")}
+        tabindex={dismissal.onDismiss ? -1 : undefined}
+        {...createToastDismissHandlers(dismissal)}
+        action={
+          <button class="btn btn--sm" type="button" onClick={retry}>
+            {stale() ? t("common.reload") : t("common.retry")}
+          </button>
+        }
+      >
+        <span>{stale() ? t("chat.noticeReload") : t("chat.noticeLoadFailed")}</span>
+        <ErrorDetails
+          error={error()}
+          label={t("chat.errorDetails")}
+          action={
+            <CopyButton
+              text={formatUiErrorDetails(error())}
+              idleLabel={t("chat.copyError")}
+              bare
+              iconFeedback
+            />
+          }
+        />
+      </InlineAlert>
+    );
+  }
+
   return (
     <div class="chat-topbar-notices">
       <Show
@@ -72,7 +123,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
           props.error
         }
       >
-        <ChatLazyBoundary>
+        <ChatLazyBoundary renderError={renderNoticeLoadError}>
           <ChatTopbarNoticesContent {...props} />
         </ChatLazyBoundary>
       </Show>

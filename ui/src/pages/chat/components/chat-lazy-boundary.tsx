@@ -11,6 +11,7 @@ export function ChatLazyBoundary(props: {
   children: Element;
   fallback?: Element;
   errorContent?: Element;
+  renderError?: (error: () => unknown, stale: () => boolean, retry: () => void) => Element;
   onClose?: () => void;
 }) {
   return (
@@ -18,6 +19,8 @@ export function ChatLazyBoundary(props: {
       fallback={(error, reset) => {
         const stale = () => isStaleChunkImportError(error());
         let active = true;
+        const retry = () =>
+          stale() ? void retryStaleChunkReloadWhenReachable({ canReload: () => active }) : reset();
         const stopAuthRestored = subscribeBrowserAuthRestored(() => {
           if (active && stale()) {
             reset();
@@ -30,13 +33,15 @@ export function ChatLazyBoundary(props: {
         return (
           <>
             {props.errorContent}
-            <LazyViewError
-              error={error()}
-              stale={stale()}
-              onRetry={() => (stale() ? void retryStaleChunkReloadWhenReachable() : reset())}
-              onClose={props.onClose}
-              inline
-            />
+            {props.renderError?.(error, stale, retry) ?? (
+              <LazyViewError
+                error={error()}
+                stale={stale()}
+                onRetry={retry}
+                onClose={props.onClose}
+                inline
+              />
+            )}
           </>
         );
       }}

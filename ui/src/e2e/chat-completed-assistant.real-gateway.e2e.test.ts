@@ -13,7 +13,10 @@ import {
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
-import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
@@ -35,11 +38,13 @@ const messageId = (message: unknown) =>
   asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
 let instance: OpenClawTestInstance;
 let client: Awaited<ReturnType<typeof connectChatGateway>>;
+let clientSignal: AbortSignal;
 const suite = createControlUiE2eSuite({
   name: "Completed assistant history through a real Gateway",
   startServerBeforeBrowser: true,
   resources: {
     async run(signal) {
+      clientSignal = signal;
       client = await connectChatGateway(instance, signal);
     },
     async close() {
@@ -120,6 +125,80 @@ async function holdOlderHistory(page: Page, key: string, holdRefresh = false) {
 }
 
 suite.define(() => {
+  it("shows a request error offline without losing the draft", async () => {
+    const key = "agent:main:offline-request-error";
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+    });
+    await appendTranscriptMessages(
+      { agentId: "main", sessionKey: key, sessionId, env: instance.env },
+      {
+        messages: [
+          {
+            message: { role: "user", content: [text("Review the saved evidence.\n".repeat(600))] },
+          },
+        ],
+      },
+    );
+    await suite.withPage(
+      { viewport, colorScheme: "light", serviceWorkers: "block" },
+      async ({ page }) => {
+        await pairFixture(page, instance);
+        await page.routeWebSocket("**/*", (socket) => {
+          const server = socket.connectToServer();
+          socket.onMessage((data) => {
+            const frame = asOptionalRecord(JSON.parse(data.toString()));
+            const params = asOptionalRecord(frame?.params);
+            if (frame?.method === "chat.message.get" && params?.sessionKey === key) {
+              server.send(
+                JSON.stringify({ ...frame, params: { ...params, messageId: "missing" } }),
+              );
+            } else {
+              server.send(data);
+            }
+          });
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        await page.locator(".chat-group.user").waitFor();
+        const { pane, composer } = chatControls(page);
+        await composer.fill(draft);
+        await composer.press("Control+Home");
+        await page.route("**/chat-notices-runtime-*.js*", (route) =>
+          route.abort("internetdisconnected"),
+        );
+        await composer.press("ArrowUp");
+        const topbar = pane.locator(".chat-topbar-notices:visible");
+        const notice = topbar.getByRole("alert");
+        await notice.getByText("Check your connection, then reload.", { exact: true }).waitFor();
+        await instance.stopGateway();
+        try {
+          await waitForControlUiGatewayReconnecting(page);
+          expect(await topbar.locator(".lazy-view-error").count()).toBe(0);
+          const dismiss = notice.getByRole("button", { name: "Dismiss error", exact: true });
+          expect(await dismiss.evaluate((button) => getComputedStyle(button).opacity)).toBe("1");
+          expect(await notice.getByText(/Couldn’t load the full prompt/).textContent()).toBe(
+            "Couldn’t load the full prompt. Your draft is unchanged. Press the up arrow to try again.",
+          );
+          const recoveryBox = await notice.boundingBox();
+          const bubbleBox = await pane.locator(".chat-group.user .chat-bubble").boundingBox();
+          expect(recoveryBox).not.toBeNull();
+          expect(bubbleBox).not.toBeNull();
+          expect(recoveryBox!.y + recoveryBox!.height).toBeLessThanOrEqual(bubbleBox!.y);
+          expect(await composer.inputValue()).toBe(draft);
+          await composer.fill("Keep editing offline.");
+          expect(await composer.inputValue()).toBe("Keep editing offline.");
+          await dismiss.click();
+          await notice.waitFor({ state: "detached" });
+        } finally {
+          await client.stopAndWait();
+          await instance.startGateway();
+          client = await connectChatGateway(instance, clientSignal);
+        }
+      },
+    );
+  });
   it("returns to a reply original after a tail refresh interrupts older history", async () => {
     const key = "agent:main:reply-refresh-proof";
     const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
