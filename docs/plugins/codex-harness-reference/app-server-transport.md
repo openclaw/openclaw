@@ -82,7 +82,7 @@ on `PATH` and uses it only when all of these hold:
 
 Otherwise OpenClaw uses the shipped binary. The Gateway logs one line with the
 chosen binary, its version, and the reason, for example
-`Codex app-server: using installed /usr/local/bin/codex 0.177.1 (newer than bundled 0.175.0)`
+`Codex app-server: using installed /usr/local/bin/codex 0.178.0 (newer than bundled 0.177.1)`
 or `Codex app-server: using bundled 0.177.1 (installed /usr/local/bin/codex 0.159.0 is not newer)`.
 
 If the selected Codex later fails to start, fails `initialize`, or reports

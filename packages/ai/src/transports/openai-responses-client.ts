@@ -42,6 +42,7 @@ import {
 } from "./openai-responses-params-internal.js";
 import {
   normalizeOpenAIServiceTier,
+  readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
@@ -118,6 +119,7 @@ function createResponsesTransportExecutor(config: {
   pricingOptions?: (
     options: OpenAIResponsesOptions | undefined,
     model: Model,
+    baseUrl: string,
   ) => Pick<
     NonNullable<Parameters<typeof processResponsesStream>[4]>,
     "serviceTier" | "applyServiceTierPricing"
@@ -206,6 +208,17 @@ function createResponsesTransportExecutor(config: {
             model,
             params as Record<string, unknown>,
           ) as typeof params;
+          if (
+            params.top_p !== undefined &&
+            readCompatPayloadBoolean(model.compat, "supportsTopP") === false &&
+            supportsNativeOpenAIResponsesEndpoint({
+              provider: model.provider,
+              api: model.api,
+              baseUrl: client.baseURL,
+            })
+          ) {
+            delete params.top_p;
+          }
           params = sanitizeResponsesImagePayload(params);
           if (responsesOptions?.openclawCodeModeToolSurface === true) {
             const visibleToolNames = resolveCodeModeResponsesVisibleToolNames(context);
@@ -255,12 +268,12 @@ function createResponsesTransportExecutor(config: {
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
         // Custom routes require an explicit capability; native routes retain
         // their existing eligibility and final request storage checks below.
+        const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
         const httpContinuationEligible =
           config.httpContinuation &&
           !websocketMode &&
           !getAiTransportHost().requiresManagedTransport(model) &&
-          (supportsNativeOpenAIResponsesEndpoint(model) ||
-            resolveOpenAIResponsesPayloadPolicy(model).explicitContinuationOptIn);
+          (nativeEndpoint || resolveOpenAIResponsesPayloadPolicy(model).explicitContinuationOptIn);
         if (
           httpContinuationEligible &&
           (params.store === true || supportsResponsesReasoningUpdate(params)) &&
@@ -442,6 +455,7 @@ function createResponsesTransportExecutor(config: {
                 `headersHash=${redactIdentifier(JSON.stringify(Object.entries(websocketHeaders ?? {}).toSorted(([a], [b]) => a.localeCompare(b))))}`,
             );
             responseStream = createRecoverableResponsesWebSocketStream({
+              model,
               trackedWebSocketStream: observeResponsesStream(
                 responseModelTracker.track(undefined, websocket.stream),
                 model,
@@ -489,7 +503,7 @@ function createResponsesTransportExecutor(config: {
                 hasOnlyResponsesFunctionTools(
                   transport === "websocket" ? websocketBaseline : continuationBaseline,
                 ),
-              ...config.pricingOptions?.(responsesOptions, model),
+              ...config.pricingOptions?.(responsesOptions, model, client.baseURL),
               promptCacheTtl: params.prompt_cache_options?.ttl,
               resolveServiceTier: (responseTier) =>
                 responseTier ?? normalizeOpenAIServiceTier(requestedTier),
@@ -518,7 +532,7 @@ function createResponsesTransportExecutor(config: {
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
-          if (terminal && admitted && supportsNativeOpenAIResponsesEndpoint(model)) {
+          if (terminal && admitted && nativeEndpoint) {
             recordResponsesReasoningState(
               output,
               model,
@@ -579,12 +593,12 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
       return createOpenAIResponsesClient(...args);
     },
     buildRequest: buildOpenAIResponsesParams,
-    pricingOptions: (options, model) => ({
+    pricingOptions: (options, model, baseUrl) => ({
       serviceTier: options?.serviceTier,
       // One canonical service-tier pricing table; a transport-local copy drifted
       // from provider pricing (gpt-5.5 priority 2.5x) and understated costs.
       applyServiceTierPricing: (usage, serviceTier) =>
-        applyResponsesServiceTierPricing(usage, serviceTier, model),
+        applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),
   });
 }
