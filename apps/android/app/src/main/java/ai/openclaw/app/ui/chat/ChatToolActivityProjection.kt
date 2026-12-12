@@ -37,12 +37,9 @@ internal class LiveToolActivityBridge {
 private fun ChatPendingToolCall.presentationKey(): String = presentationId ?: "${runId.orEmpty()}:$toolCallId"
 
 /** Merge only presentation, after completed-work selection; do not rewrite transcript data. */
-internal fun projectToolActivity(
+internal fun PreparedChatHistory.projectToolActivity(
   items: List<ChatTimelineItem>,
-  history: List<ChatTimelineItem>,
   live: List<ChatPendingToolCall>,
-  toolScope: String,
-  toolScopesByRun: Map<String, String>,
 ): List<ChatTimelineItem> {
   val groups = linkedMapOf<String, ChatTimelineItem.ToolActivity>()
   // Timeline order is reversed. Preserve invocation order within each disclosure.
@@ -60,7 +57,7 @@ internal fun projectToolActivity(
         )
       }
   }
-  val durable = history.filterIsInstance<ChatTimelineItem.ToolActivity>()
+  val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
   live.sortedBy { it.startedAtMs }.forEach { call ->
     val scope = call.runId?.let(toolScopesByRun::get) ?: toolScope
     val matches =
@@ -79,11 +76,12 @@ internal fun projectToolActivity(
     val alert = if (call.activity != null) call.activity.status in setOf("blocked", "failed") else call.isError == true
     if (folded && !alert) return@forEach
     val hiddenOwner = if (folded) durable.singleOrNull { it.toolScope == scope && key in it.toolKeys } else null
+    val liveKey = liveDisclosureKeys[scope] ?: scope
     val group =
       visible ?: hiddenOwner?.let { owner ->
         val index = owner.toolKeys.indexOf(key)
         groups[owner.disclosureKey] ?: owner.copy(tools = listOf(owner.tools[index]), toolKeys = listOf(key))
-      } ?: groups[scope] ?: ChatTimelineItem.ToolActivity(scope, emptyList(), disclosureKey = scope)
+      } ?: groups[liveKey] ?: ChatTimelineItem.ToolActivity(liveKey, emptyList(), toolScope = scope)
     var index = group.toolKeys.indexOf(key)
     val tools = group.tools.toMutableList()
     val toolKeys = group.toolKeys.toMutableList()

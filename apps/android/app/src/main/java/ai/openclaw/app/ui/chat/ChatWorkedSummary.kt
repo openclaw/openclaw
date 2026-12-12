@@ -33,6 +33,7 @@ internal data class PreparedChatWorkSpan(
   val workRowIndexes: List<Int>,
   val preservedRowIndexes: List<Int>,
   val key: String,
+  val completedRunId: String?,
   val durationMs: Long?,
   val outcomes: Map<WorkedToolOutcome, Int>,
   val inLatestTurn: Boolean,
@@ -207,14 +208,23 @@ internal fun prepareCompletedWorkSpans(
           }.toMap()
           .toMutableMap()
       replyRunId(terminal)?.let { replyPositions[it] = terminalPosition }
+      val hasAnsweredTools =
+        (start until finalIndex).any { index ->
+          val row = turn[index]
+          row is ChatTimelineItem.ToolActivity && row.knownRunIds.all { it in replyPositions }
+        }
       while (end < turn.lastIndex && isOutput(turn[end + 1])) {
-        if (knownRunIds(turn[end + 1]).any { it !in replyPositions }) break
+        val next = turn[end + 1]
+        if (knownRunIds(next).any { it !in replyPositions }) break
+        if (hasAnsweredTools && next is ChatTimelineItem.ToolActivity && replyRunId(terminal) != null) break
         end++
       }
       val unansweredRows = mutableSetOf<Int>()
       val completedReplyPositions = replyPositions.toMutableMap()
+      var lastToolIndex = -1
       for (index in start..end) {
         val item = turn[index]
+        if (item is ChatTimelineItem.ToolActivity) lastToolIndex = index
         if (!hasUnresolvedWork(item)) continue
         val message = source(item)
         val owners = knownRunIds(item)
@@ -229,6 +239,7 @@ internal fun prepareCompletedWorkSpans(
       val work = mutableListOf<Int>()
       val answers = mutableListOf<Int>()
       var spanStart = start
+      var lastWorkReply = -1
       val boundary = turn.firstOrNull() as? ChatTimelineItem.Message
       val turnStartTime =
         boundary
@@ -241,10 +252,11 @@ internal fun prepareCompletedWorkSpans(
 
       fun finishSpan(
         spanEnd: Int,
-        reply: ChatMessage,
-        identity: ChatMessage = reply,
+        answer: ChatTimelineItem.Message,
+        identity: ChatMessage = answer.message,
       ) {
         if (work.isNotEmpty()) {
+          val reply = answer.message
           val startTime = turnStartTime?.takeIf { spanStart == start } ?: source(rows[work.first()])?.timestampMs
           val endTime = (work.mapNotNull { source(rows[it])?.timestampMs } + listOfNotNull(reply.timestampMs)).maxOrNull()
           val duration = if (startTime != null && endTime != null && reply.timestampMs?.let { it > startTime } == true) endTime - startTime else null
@@ -255,6 +267,7 @@ internal fun prepareCompletedWorkSpans(
               workRowIndexes = work.toList(),
               preservedRowIndexes = answers.toList(),
               key = identity.entryId ?: identity.idempotencyKey ?: identity.id,
+              completedRunId = replyRunId(answer)?.takeIf { hasAnsweredTools && identity === reply && completedReplyPositions[it] == sourcePositions.getValue(reply.id) },
               durationMs = duration,
               outcomes = workedToolOutcomes(rows, work),
               inLatestTurn = turnIndex == turns.lastIndex,
@@ -265,6 +278,7 @@ internal fun prepareCompletedWorkSpans(
           )
         }
         work.clear()
+        lastWorkReply = -1
         answers.clear()
         spanStart = spanEnd + 1
       }
@@ -273,14 +287,20 @@ internal fun prepareCompletedWorkSpans(
         val item = turn[index]
         // Later runs must not fold completed replies; unanswered failures still keep a run's earlier text as work.
         val completedRunReply = item is ChatTimelineItem.Message && replyRunId(item)?.let { completedReplyPositions[it] == sourcePositions.getValue(item.message.id) } == true
-        val replylessRun = knownRunIds(item).any { it !in replyPositions }
-        if (index != finalIndex && !completedRunReply && isWork(item) && index !in unansweredRows && !replylessRun) work.add(turnOffset + index) else answers.add(turnOffset + index)
-        // Newly preserved replies fence later work without regrouping explicit final answers or attachments.
-        if (completedRunReply && index != finalIndex && isWork(item)) finishSpan(index, item.message)
+        val owners = knownRunIds(item)
+        if (index != finalIndex && !completedRunReply && isWork(item) && index !in unansweredRows && owners.all { it in replyPositions }) {
+          work.add(turnOffset + index)
+          owners.forEach { lastWorkReply = maxOf(lastWorkReply, replyPositions.getValue(it)) }
+        } else {
+          answers.add(turnOffset + index)
+        }
+        if (completedRunReply && index != finalIndex && (isWork(item) || index < lastToolIndex || lastWorkReply <= sourcePositions.getValue(item.message.id))) {
+          finishSpan(index, item)
+        }
       }
       val continuationBoundary = continuations[turnIndex]?.let { turns[it].firstOrNull() } as? ChatTimelineItem.Message
       val identity = if (finalIndex >= 0) terminal.message else continuationBoundary?.message ?: terminal.message
-      finishSpan(end, terminal.message, identity)
+      finishSpan(end, terminal, identity)
     }
   }
 }
