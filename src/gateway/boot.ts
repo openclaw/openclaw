@@ -24,6 +24,8 @@ import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { type RuntimeEnv, defaultRuntime } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { clearBootEchoContextForSession, setBootEchoContextForSession } from "./boot-echo-guard.js";
 
 function generateBootSessionId(): string {
@@ -155,6 +157,14 @@ export async function runBootOnce(params: {
 
   if (result.status !== "ok") {
     return { status: "skipped", reason: result.status };
+  }
+
+  try {
+    const signal = getAsyncWorkSignal();
+    await waitForAgentDatabasePreparation(agentId, { signal });
+    signal?.throwIfAborted();
+  } catch (err) {
+    return { status: "failed", reason: formatErrorMessage(err) };
   }
 
   const bootPrompt = buildBootPrompt(result.content);
