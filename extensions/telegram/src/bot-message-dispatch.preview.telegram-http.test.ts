@@ -8,6 +8,7 @@ import {
   createTelegramDispatchHttpFixture,
   installTelegramDispatchHook as installHook,
 } from "./bot-message-dispatch.telegram-http.test-support.js";
+import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 
 describe("Telegram preview, presentation, and progress delivery through HTTP", () => {
   const http = createTelegramDispatchHttpFixture();
@@ -123,6 +124,71 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
     });
     expect(http.texts()).toEqual([first + second, "Session ids resolved."]);
+  });
+
+  it("delivers the full final answer and clears a truncated rich fallback preview", async () => {
+    const firstText = "a".repeat(5000);
+    const finalText = `${firstText}b`;
+    const previewText = firstText.slice(0, 4000);
+    const rejections: string[] = [];
+    let previewId: number | undefined;
+    http.respondToCall = ({ method, fields }) => {
+      let reason: string | undefined;
+      if (method === "sendRichMessage" || fields.rich_message !== undefined) {
+        reason = "RICH_MESSAGE_ENTITIES_INVALID";
+      } else if (typeof fields.text === "string") {
+        if (fields.text.length > 4096) {
+          reason = "message is too long";
+        } else if (
+          method === "editMessageText" &&
+          fields.text === visibleMessages.get(Number(fields.message_id))
+        ) {
+          reason = "message is not modified";
+        }
+      }
+      if (reason) {
+        rejections.push(reason);
+        return { error_code: 400, description: `Bad Request: ${reason}` };
+      }
+      return undefined;
+    };
+
+    await runTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: firstText });
+        await http.waitForMethod("sendMessage");
+        expect(http.callsFor("sendMessage")[0]?.fields.text).toBe(previewText);
+        await waitForBotApiCall(
+          (call) => call.method === "sendMessage" && http.texts()[0] === previewText,
+        );
+        expect(http.texts()).toEqual([previewText]);
+        previewId = visibleMessages.keys().next().value;
+
+        await options?.onPartialReply?.({ text: finalText });
+        await waitForBotApiCall(
+          (call) =>
+            call.method === "editMessageText" &&
+            call.fields.text === previewText &&
+            rejections.includes("message is not modified"),
+        );
+        expect(http.texts()).toEqual([previewText]);
+        expect(rejections).toContain("message is not modified");
+      },
+      {
+        telegramCfg: { richMessages: true },
+        textLimit: TELEGRAM_RICH_TEXT_LIMIT,
+        finalReply: { text: finalText },
+      },
+    );
+    expect(previewId).toBeDefined();
+    await waitForBotApiCall(
+      (call) =>
+        call.method === "deleteMessage" &&
+        Number(call.fields.message_id) === previewId &&
+        !visibleMessages.has(Number(call.fields.message_id)),
+    );
+    expect(rejections).toContain("message is too long");
+    expect(http.texts()).toEqual([previewText, finalText.slice(previewText.length)]);
   });
 
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
