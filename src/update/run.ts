@@ -437,7 +437,7 @@ export async function prepareUpdate(params: {
         target.kind === "git"
           ? getImplicitGitDowngrade({
               channel: params.channel,
-              explicit: Boolean(params.tag || params.sha),
+              explicit: Boolean(params.gitPin || params.tag || params.sha),
               currentVersion: serving.version,
               target,
             })

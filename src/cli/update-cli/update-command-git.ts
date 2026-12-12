@@ -180,11 +180,11 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
     const root = params.releaseTag
       ? await resolveGitReleaseCheckout(params.root, params.root, params.timeoutMs)
       : params.root;
-    const tagChannel = params.releaseTag ? "stable" : params.channel;
     let revision: string | null = null;
     if (params.channel === "extended-stable") {
       return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
     }
+    const tagChannel = params.releaseTag ? "stable" : params.channel;
     if (params.devTarget) {
       const selected = resolveDevUpdateTargetRevision(params.devTarget);
       if (!isFullGitObjectId(selected)) {

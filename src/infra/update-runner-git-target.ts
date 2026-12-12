@@ -823,10 +823,7 @@ export function selectChannelTag(
     (tag) => tag === tag.trim() && isExactSemverVersion(normalizeLegacyDotBetaVersion(tag)),
   );
   const orderedTags = normalizeStringEntries(releases).toSorted((left, right) => {
-    const comparison = compareSemverStrings(
-      normalizeLegacyDotBetaVersion(left).replace(/^v/iu, ""),
-      normalizeLegacyDotBetaVersion(right).replace(/^v/iu, ""),
-    );
+    const comparison = compareSemverStrings(left, right);
     return comparison == null ? right.localeCompare(left) : -comparison;
   });
   return (

@@ -40,9 +40,9 @@ const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
 const targetVersion = "2026.11.21";
 
-async function selectedRelease() {
+async function selectedRelease(versions = { serving: servingVersion, target: targetVersion }) {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  const fixture = await repository(false, ">=1", true, undefined, undefined, servingVersion);
+  const fixture = await repository(false, ">=1", true, undefined, undefined, versions.serving);
   const git = (...args: string[]) => exec("git", ["-C", fixture.checkout, ...args]);
   await git("config", "user.email", "prepare@example.invalid");
   await git("config", "user.name", "Prepare Fixture");
@@ -65,7 +65,7 @@ async function selectedRelease() {
   );
   const packagePath = path.join(fixture.checkout, "package.json");
   const metadata = JSON.parse(await fs.readFile(packagePath, "utf8"));
-  await fs.writeFile(packagePath, JSON.stringify({ ...metadata, version: targetVersion }));
+  await fs.writeFile(packagePath, JSON.stringify({ ...metadata, version: versions.target }));
   await git("add", "package.json");
   await git("commit", "-m", "next release");
   const targetSha = (await git("rev-parse", "HEAD")).stdout.trim();
@@ -89,6 +89,28 @@ async function selectedRelease() {
 afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
+});
+
+it("prepares a stable correction newer than the serving legacy beta", async () => {
+  const fixture = await selectedRelease({ serving: "2026.11.20.beta.1", target: "2026.11.20-2" });
+  await fixture.git("tag", "v2026.11.20-2", fixture.targetSha);
+  await fixture.git("push", "origin", "--tags");
+  const build = vi.spyOn(prepareGitModule, "prepareGit").mockResolvedValue({
+    ok: false,
+    reason: "fixture-build-stopped",
+    stderrTail: "Correction reached preparation",
+  });
+  const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+  expect(
+    await prepareUpdate({
+      runId,
+      runningRoot: fixture.updater,
+      runningVersion: "2026.11.20-2",
+      channel: "beta",
+      node,
+    }),
+  ).toMatchObject({ status: "failed", reason: "fixture-build-stopped" });
+  expect(build).toHaveBeenCalledOnce();
 });
 
 it("keeps the serving Git release when its published tag is withdrawn", async () => {
@@ -122,7 +144,10 @@ it("keeps the serving Git release when its published tag is withdrawn", async ()
     expect(await readTrial(fixture.prefix)).toBeNull();
     expect(build).not.toHaveBeenCalled();
   }
-  for (const explicit of [{ tag: `v${servingVersion}` }, { sha: fixture.servingSha }]) {
+  for (const explicit of [
+    { gitPin: { tag: `v${servingVersion}`, yes: true, json: true } },
+    { sha: fixture.servingSha },
+  ]) {
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
     expect(
       await prepareUpdate({

@@ -165,14 +165,18 @@ export function resolveOpenClawReleaseCohortVersion(value: string): string {
 
 /** Compares update versions, preserving monthly corrections and legacy dot-beta tags. */
 export function compareSemverStrings(a: string | null, b: string | null): number | null {
-  if (a && b) {
-    const openClawReleaseCmp = compareOpenClawReleaseVersions(a, b);
+  const normalizedA = a ? normalizeLegacyDotBetaVersion(a) : null;
+  const normalizedB = b ? normalizeLegacyDotBetaVersion(b) : null;
+  if (normalizedA && normalizedB) {
+    // Normalize tags before the calendar comparison; plain SemVer ranks numeric corrections below beta.
+    const openClawReleaseCmp = compareOpenClawReleaseVersions(
+      normalizedA.replace(/^v/iu, ""),
+      normalizedB.replace(/^v/iu, ""),
+    );
     if (openClawReleaseCmp != null) {
       return openClawReleaseCmp;
     }
   }
-  const normalizedA = a ? normalizeLegacyDotBetaVersion(a) : null;
-  const normalizedB = b ? normalizeLegacyDotBetaVersion(b) : null;
   return normalizedA && normalizedB ? compareValidSemver(normalizedA, normalizedB) : null;
 }
 

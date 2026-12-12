@@ -260,6 +260,7 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
 it.each([
   { channel: "stable", target: "implicit", tracked: true, selected: true },
   { channel: "beta", target: "implicit", tracked: true, selected: true },
+  { channel: "beta", target: "implicit", tracked: true, selected: true, legacy: true },
   { channel: "stable", target: "release-tag", tracked: true, selected: true },
   { channel: "stable", target: "sha", tracked: true, selected: true },
   { channel: "stable", target: "sha", tracked: false, selected: true },
@@ -272,10 +273,24 @@ it.each([
     const { channel, target: intent, tracked, selected } = scenario;
     const base = tempDirs.make("git-selected-preview-");
     const { checkout, source } = createGitFixture(base);
+    const legacy = "legacy" in scenario;
+    const releasedVersion = legacy ? "2026.9.1-2" : "2026.9.1";
+    const currentVersion = legacy ? "2026.9.1.beta.1" : "2026.9.3";
+    if (legacy) {
+      commitFile(
+        source,
+        "package.json",
+        JSON.stringify({ name: "openclaw", version: releasedVersion }),
+      );
+    }
     const releasedSha = git(source, "rev-parse", "HEAD");
-    git(source, "tag", "-a", "v2026.9.1", "-m", "release");
-    const tagSha = git(source, "rev-parse", "v2026.9.1");
-    commitFile(source, "package.json", '{"name":"openclaw","version":"2026.9.3"}');
+    git(source, "tag", "-a", `v${releasedVersion}`, "-m", "release");
+    const tagSha = git(source, "rev-parse", `v${releasedVersion}`);
+    commitFile(
+      source,
+      "package.json",
+      JSON.stringify({ name: "openclaw", version: currentVersion }),
+    );
     const servingSha = git(source, "rev-parse", "HEAD");
     git(source, "push", "origin", "main", "--tags");
     git(checkout, "fetch", "origin", "--tags");
@@ -334,7 +349,7 @@ it.each([
       ...(intent === "sha" || intent === "tag-sha"
         ? { sha: intent === "tag-sha" ? tagSha : releasedSha }
         : {}),
-      ...(intent === "release-tag" ? { tag: "v2026.9.1" } : {}),
+      ...(intent === "release-tag" ? { tag: `v${releasedVersion}` } : {}),
     };
     const target: Parameters<typeof previewUpdateCommand>[0]["target"] = {
       root: checkout,
@@ -374,7 +389,7 @@ it.each([
       opts,
     });
     expect(preflight?.gitTarget).toMatchObject({
-      version: channel === "dev" ? "2026.9.3" : "2026.9.1",
+      version: channel === "dev" ? currentVersion : releasedVersion,
       sha: channel === "dev" ? servingSha : releasedSha,
     });
     await previewUpdateCommand({
@@ -391,11 +406,11 @@ it.each([
       runId: historicalRun.runId,
       updateStepTimeoutMs: 5_000,
     });
-    const refused = channel !== "dev" && !opts.sha && !opts.tag;
+    const refused = !legacy && channel !== "dev" && !opts.sha && !opts.tag;
     expect(output).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        currentVersion: selected ? "2026.9.3" : VERSION,
-        targetVersion: channel === "dev" ? null : "2026.9.1",
+        currentVersion: selected ? currentVersion : VERSION,
+        targetVersion: channel === "dev" ? null : releasedVersion,
         downgradeRisk: refused || Boolean(opts.tag),
         run: historicalRun,
         ...(refused

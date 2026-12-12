@@ -24,11 +24,7 @@ import type { Trial } from "./store.js";
 
 export class ServingReleaseError extends UpdatePreMutationError<
   "installation-mismatch" | "release-selection-mismatch"
-> {
-  constructor(reason: "installation-mismatch" | "release-selection-mismatch", message: string) {
-    super(reason, message);
-  }
-}
+> {}
 
 export type ServingRelease = {
   root: string;

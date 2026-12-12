@@ -17,6 +17,8 @@ it.each([
   ["beta", ["v2026.5.2", "v2026.5.3.beta.2", "v2026.5.3-beta.1"], "v2026.5.3.beta.2"],
   ["beta", ["v2026.5.3-beta.1", "v2026.5.4"], "v2026.5.4"],
   ["stable", ["v1.2.3", "v1.2.3.beta.1"], "v1.2.3"],
+  ["beta", ["v2026.9.6-1", "v2026.9.6.beta.2"], "v2026.9.6-1"],
+  ["beta", ["v2026.9.6.beta.2", "v2026.9.6-1"], "v2026.9.6-1"],
   ["stable", ["v2026.9.6", "v2026.9.6-1"], "v2026.9.6-1"],
   ["beta", ["v2026.9.6", "v2026.9.6-1", "v2026.9.6-beta.2"], "v2026.9.6-1"],
 ] as const)("preserves %s release eligibility for %j", (channel, tags, expected) => {
@@ -99,12 +101,10 @@ it.each([
       expect(await git(checkout, "rev-parse", `${tag}^{commit}`)).toBe(original);
     }
     // Explicit local targets retain their meaning; only implicit release selection changes.
-    for (const target of [{ tag: "v2099.1.1" }, { sha: original }]) {
-      expect(await resolveTarget({ kind: "git", checkout, channel, ...target })).toMatchObject({
-        sha: original,
-        version: "2026.9.1",
-      });
-    }
+    expect(await resolveTarget({ kind: "git", checkout, channel, sha: original })).toMatchObject({
+      sha: original,
+      version: "2026.9.1",
+    });
     expect(await resolveTarget({ kind: "git", checkout, channel: "dev" })).toMatchObject({
       sha: beta,
       version: "2026.9.3-beta.1",

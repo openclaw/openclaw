@@ -11,7 +11,6 @@ import * as processExec from "../../process/exec.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { markForwarding } from "../../update/attach-launcher.js";
 import { resolvePrefix, writeTrial } from "../../update/store.js";
-import { VERSION } from "../../version.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
 import { resolveGlobalManager } from "./shared.js";
@@ -172,7 +171,7 @@ describe("update command admission with fresh state", () => {
     await program.parseAsync(["update", "--dry-run", "--json", "--no-restart"], { from: "user" });
 
     expectJson({
-      currentVersion: VERSION,
+      currentVersion: "2026.9.3",
       targetVersion: null,
       targetVersionReason: expect.stringContaining("Git"),
       switchToGit: true,
