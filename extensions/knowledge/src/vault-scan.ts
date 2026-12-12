@@ -93,7 +93,7 @@ type ScanEntryCache = {
 };
 type PublicationPreview = {
   tree: ScanTree;
-  evidence: Map<string, string>;
+  evidence: EvidenceInspector;
   data: ScanResult;
   record: LoadedRecord;
 };
@@ -221,6 +221,31 @@ function verifiesPublication(
   return sawRecord;
 }
 
+function catalogWithLinks(data: ScanResult, published: boolean): ScanResult {
+  const navigable = eligible(data, undefined, false);
+  const readLinks = documentLinkReader(
+    linkTargets(data.records, navigable),
+    published ? data : undefined,
+  );
+  const issues = [...data.issues];
+  for (const record of navigable) {
+    for (const link of readLinks(record)) {
+      if (link.status !== "resolved") {
+        issues.push({
+          path: record.path,
+          code: `${link.status}-link`,
+          message: `Document link is ${link.status}: ${link.href}`.slice(0, 1000),
+        });
+      }
+    }
+  }
+  return {
+    ...data,
+    issues,
+    records: data.records.toSorted((a, b) => a.path.localeCompare(b.path)),
+  };
+}
+
 export type Overlay = {
   record?: LoadedRecord;
   records?: LoadedRecord[];
@@ -313,7 +338,7 @@ export class VaultScanner {
   }
   async scan(overlay?: Overlay): Promise<ScanResult> {
     if (!this.cache || this.empty) {
-      return (await this.load(overlay)).data;
+      return catalogWithLinks((await this.load(overlay)).data, !overlay);
     }
     if (overlay) {
       this.cache.preview = undefined;
@@ -326,7 +351,7 @@ export class VaultScanner {
         !hit ||
         hit.installed
       ) {
-        return (await this.load(overlay)).data;
+        return catalogWithLinks((await this.load(overlay)).data, false);
       }
       const tree = this.treeStamp();
       const verified = tree && tree.stamp === hit.tree && this.verifyDirectories(tree);
@@ -336,9 +361,9 @@ export class VaultScanner {
         evidence.stamps.size === hit.evidence.size &&
         [...evidence.stamps].every(([file, stamp]) => hit.evidence.get(file) === stamp)
       ) {
-        this.cache.preview = { record, tree, data, evidence: evidence.stamps };
+        this.cache.preview = { record, tree, data, evidence };
       }
-      return data;
+      return catalogWithLinks(data, false);
     }
     // Stamp before reading so a change during the scan forces the next rescan.
     const tree = this.treeStamp(),
@@ -374,15 +399,22 @@ export class VaultScanner {
       verified &&
       published &&
       verifiesPublication(verified, published) &&
-      matchesEvidence(published.evidence)
+      matchesEvidence(published.evidence.stamps)
     ) {
       const settled = settledStamp(published.stamp);
       if (await this.verifiesInstalledRecord(published)) {
         this.cache.published = undefined;
-        const data = freeze(published.data);
+        this.observe?.(
+          published.data.records,
+          this.scope,
+          published.evidence,
+          this.cache.files,
+          verified.directories,
+        );
+        const data = freeze(catalogWithLinks(published.data, true));
         this.cache.entry = {
           tree: verified.stamp,
-          evidence: published.evidence,
+          evidence: published.evidence.stamps,
           data,
           installed: settled ? undefined : { record: published.record, stamp: published.stamp },
         };
@@ -390,9 +422,14 @@ export class VaultScanner {
       }
     }
     this.cache.published = undefined;
-    const { data, evidence } = await this.load(undefined, verified);
+    const loaded = await this.load(undefined, verified);
+    const data = catalogWithLinks(loaded.data, true);
     if (verified) {
-      this.cache.entry = { tree: verified.stamp, evidence: evidence.stamps, data: freeze(data) };
+      this.cache.entry = {
+        tree: verified.stamp,
+        evidence: loaded.evidence.stamps,
+        data: freeze(data),
+      };
     } else {
       this.cache.entry = undefined;
     }
@@ -981,19 +1018,6 @@ export class VaultScanner {
       verifiedOccurrenceExcerpts,
       checkedAt: "",
     };
-    const navigable = eligible(data, undefined, false);
-    const readLinks = documentLinkReader(
-      linkTargets(records, navigable),
-      overlay ? undefined : data,
-    );
-    for (const r of navigable) {
-      for (const link of readLinks(r)) {
-        if (link.status !== "resolved") {
-          add(r.path, `${link.status}-link`, `Document link is ${link.status}: ${link.href}`);
-        }
-      }
-    }
-    records.sort((a, b) => a.path.localeCompare(b.path));
     if (this.cache?.evidence && !overlay) {
       for (const key of this.cache.evidence.keys()) {
         if (!evidence.used.has(key)) {

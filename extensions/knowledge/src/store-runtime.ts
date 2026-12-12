@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Worker } from "node:worker_threads";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { StorageClient } from "./storage-client.js";
@@ -61,7 +62,7 @@ export class StoreRuntime {
     signal?.throwIfAborted();
     const queue = background ? this.background : this.interactive;
     const context = AsyncLocalStorage.snapshot();
-    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    const { promise, resolve, reject } = createDeferred<T>();
     const entry: LaneEntry = {
       settled: promise,
       start: async () => {
@@ -134,7 +135,7 @@ export class StoreRuntime {
     }
     const { waiters, controller, result } = read;
     const current = AsyncLocalStorage.snapshot();
-    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    const { promise, resolve, reject } = createDeferred<unknown>();
     const leave = () => {
       signal?.removeEventListener("abort", abort);
       waiters.delete(waiter);
