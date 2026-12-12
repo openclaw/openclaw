@@ -26,9 +26,11 @@ defineDiscordVoiceTests((h) => {
     botUserId?: string,
   ) => {
     h.configureVoiceStateGateway(client, states);
-    const manager = h.createManager(undefined, client, {}, "default", botUserId);
-    await manager.join({ guildId: "g1", channelId: "1001" });
-    await vi.waitFor(() => expect(h.enqueueSystemEventMock).toHaveBeenCalledOnce());
+    const manager = h.createManager(undefined, client, undefined, "default", botUserId);
+    expect(await manager.join({ guildId: "g1", channelId: "1001" })).toMatchObject({
+      ok: true,
+    });
+    expect(h.enqueueSystemEventMock).toHaveBeenCalledOnce();
     return manager;
   };
   it("refreshes an active roster from a new gateway guild snapshot", async () => {
@@ -39,7 +41,7 @@ defineDiscordVoiceTests((h) => {
     voiceStates = [voiceState("u-after", "After")];
     manager.refreshGuildRoster("g1");
 
-    await vi.waitFor(() => expect(h.enqueueSystemEventMock).toHaveBeenCalledOnce());
+    expect(h.enqueueSystemEventMock).toHaveBeenCalledOnce();
     const refreshed = eventText(0);
     expect(refreshed).toContain("Discord voice session roster");
     expect(refreshed).toContain('user_id="u-after"');

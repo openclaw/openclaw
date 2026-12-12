@@ -35,6 +35,7 @@ const { getDiscordAudioTestWorker } = await import("./audio-worker.test-support.
 const managerModule = await import("./voice-runtime.js");
 const listenersModule = await import("./listeners.js");
 const realtimeModule = await import("./realtime-session.runtime.js");
+await import("openclaw/plugin-sdk/media-understanding-runtime");
 type Manager = InstanceType<typeof managerModule.DiscordVoiceManager>;
 type ManagerParams = ConstructorParameters<typeof managerModule.DiscordVoiceManager>[0];
 type DiscordConfig = ManagerParams["discordConfig"];
@@ -427,7 +428,7 @@ function buildVoiceTestHarness() {
       createManager(
         makeVoiceConfig({ followUsers: ["u-owner"], ...voice }, overrides),
         clientOverride,
-        {},
+        undefined,
         "default",
         botUserId,
       ),

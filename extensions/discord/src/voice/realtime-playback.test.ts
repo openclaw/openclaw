@@ -33,7 +33,10 @@ defineDiscordVoiceTests(
   }) => {
     it("uses agent-proxy realtime voice by default", async () => {
       agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "agent proxy answer" }] });
-      const cfg = { auth: { order: { openai: ["openai:codex-cli"] } } } as never;
+      const cfg = {
+        auth: { order: { openai: ["openai:codex-cli"] } },
+        plugins: { enabled: false },
+      };
       const manager = createManager(
         {
           groupPolicy: "open",
@@ -80,7 +83,7 @@ defineDiscordVoiceTests(
       expect(player.play).toHaveBeenCalled();
       const stopCallsBeforeConsult = player.stop.mock.calls.length;
 
-      void bridgeParams?.onToolCall?.(
+      const consult = bridgeParams?.onToolCall?.(
         {
           itemId: "item-1",
           callId: "call-1",
@@ -90,17 +93,15 @@ defineDiscordVoiceTests(
         realtimeSessionMock,
       );
       expect(player.stop).toHaveBeenCalledTimes(stopCallsBeforeConsult);
-      await vi.waitFor(() =>
-        expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledWith("call-1", {
-          text: "agent proxy answer",
-        }),
-      );
+      await consult;
+      expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledExactlyOnceWith("call-1", {
+        text: "agent proxy answer",
+      });
 
       const commandArgs = lastAgentCommandArgs();
       expect(commandArgs.model).toBe("openai/gpt-5.5");
       expect(commandArgs.messageProvider).toBe("discord-voice");
       expect(commandArgs.toolsAllow).toBeUndefined();
-      expect(realtimeSessionMock.submitToolResult).toHaveBeenCalledTimes(1);
     });
 
     it("rejects provider control calls when agent delegation is disabled", async () => {
