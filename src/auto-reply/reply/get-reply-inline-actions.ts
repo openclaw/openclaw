@@ -370,7 +370,7 @@ export async function handleInlineActions(
         opts?.abortSignal?.throwIfAborted();
         if (opts?.runId) {
           const transcriptStart =
-            opts.onPreparedAgentRunStart && params.sessionEntry?.sessionId
+            (opts.onPreparedAgentRunStart || opts.onAgentRunStart) && params.sessionEntry?.sessionId
               ? await (
                   await import("../../config/sessions/session-transcript-watermark.js")
                 ).readSessionTranscriptStartAsync({

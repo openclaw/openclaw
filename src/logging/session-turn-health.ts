@@ -67,7 +67,10 @@ export class SessionTurnHealthWindow {
       at: event.ts,
       seq: event.seq,
       outcome,
-      durationMs: outcome === "completed" ? (event.durationMs ?? prior?.durationMs) : undefined,
+      durationMs:
+        event.type === "message.processed" && event.reason === "channel_transform"
+          ? undefined
+          : (event.durationMs ?? prior?.durationMs),
     });
   }
 

@@ -62,6 +62,32 @@ describe("session turn health", () => {
     });
   });
 
+  it("removes only the provisional reply sample when a channel transform suppresses delivery", () => {
+    const window = new SessionTurnHealthWindow();
+    const run = { type: "run.completed", outcome: "completed", ts: 100, durationMs: 25 } as const;
+    const receipt = {
+      type: "message.processed",
+      outcome: "completed",
+      channel: "telegram",
+      ts: 200,
+    } as const;
+    window.record({ ...run, runId: "delivered", seq: 1 });
+    window.record({ ...receipt, runId: "delivered", durationMs: 75, seq: 2 });
+    window.record({ ...run, runId: "suppressed", seq: 3 });
+    expect(window.snapshot(200).replyLatency.sampleCount).toBe(2);
+    window.record({
+      ...receipt,
+      runId: "suppressed",
+      durationMs: 900,
+      seq: 4,
+      reason: "channel_transform",
+    });
+    expect(window.snapshot(200)).toEqual({
+      turnErrors: 0,
+      replyLatency: { p95Ms: 75, sampleCount: 1 },
+    });
+  });
+
   it("keeps a harness failure through an aborted or blocked attempt until a completed retry", () => {
     const window = new SessionTurnHealthWindow();
     const scope = { runId: "retry", ts: 100, durationMs: 24 };

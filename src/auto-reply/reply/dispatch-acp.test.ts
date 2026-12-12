@@ -633,6 +633,36 @@ describe("tryDispatchAcpReplyCore", () => {
     },
   );
 
+  it("passes the existing ACP session's worker boundary to the legacy completion owner", async () => {
+    const { prepareAcpDispatchStart } = await vi.importActual<
+      typeof import("./dispatch-acp-manager.runtime.js")
+    >("./dispatch-acp-manager.runtime.js");
+    const watermarks = await import("../../config/sessions/session-transcript-watermark.js");
+    const scope = { agentId: "codex-acp", sessionKey, storePath: "/fixture/sessions.json" };
+    const sessionId = "acp-session";
+    const boundary = { ...scope, sessionId, generation: "existing", maxSeq: 7 };
+    using read = vi
+      .spyOn(watermarks, "readSessionTranscriptStartAsync")
+      .mockResolvedValue(boundary);
+    const onAgentRunStart = vi.fn(() => "reply-dispatch" as const);
+    const notify = await prepareAcpDispatchStart({
+      scope,
+      sessionId,
+      runId: "acp-run",
+      onAgentRunStart,
+      getResult: () => ({}),
+    });
+    expect(read).toHaveBeenCalledExactlyOnceWith({ ...scope, sessionId });
+    expect(onAgentRunStart).not.toHaveBeenCalled();
+    expect(notify()).toBe("reply-dispatch");
+    expect(onAgentRunStart).toHaveBeenCalledExactlyOnceWith(
+      "acp-run",
+      undefined,
+      expect.objectContaining({ completionSource: "reply-dispatch" }),
+      boundary,
+    );
+  });
+
   it("reports uncertain question input when ACP notice delivery fails", async () => {
     routeMocks.routeReply.mockRejectedValueOnce(new Error("synthetic notice delivery failure"));
     const registration = registerPendingAgentQuestion({

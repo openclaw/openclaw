@@ -73,11 +73,12 @@ it("settles the turn's attribution before model-routing hooks run", async () => 
 });
 
 it.each([false, true])(
-  "observes a start without a watermark (legacy callback: %s)",
+  "prepares a watermark only for an explicit callback (legacy callback: %s)",
   async (legacy) => {
+    const boundary = createTranscriptStart("legacy-start", 7);
     using read = vi
       .spyOn(transcriptWatermarks, "readSessionTranscriptStartAsync")
-      .mockRejectedValue(new Error("unavailable watermark"));
+      .mockResolvedValue(boundary);
     const observe = vi.fn();
     const onAgentRunStart = vi.fn();
     const callbacks = observeAgentRunStart(legacy ? { onAgentRunStart } : undefined, observe);
@@ -97,9 +98,9 @@ it.each([false, true])(
     if (legacy) {
       expect(onAgentRunStart).toHaveBeenCalledTimes(1);
       expect(onAgentRunStart.mock.lastCall?.[0]).toBe("observed-run");
-      expect(onAgentRunStart.mock.lastCall?.[3]).toBeNull();
+      expect(onAgentRunStart.mock.lastCall?.[3]).toEqual(boundary);
     }
-    expect(read).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(legacy ? 1 : 0);
   },
 );
 

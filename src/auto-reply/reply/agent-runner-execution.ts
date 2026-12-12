@@ -252,7 +252,9 @@ async function executeAgentTurnInternalLoop(
   const createAgentRunStartCallbacks = () => {
     let active = true;
     let preparedTranscriptStart: PreparedReplyTranscriptStart | null | undefined =
-      params.opts?.onPreparedAgentRunStart && params.sessionKey ? undefined : null;
+      (params.opts?.onPreparedAgentRunStart || params.opts?.onAgentRunStart) && params.sessionKey
+        ? undefined
+        : null;
     let transcriptStartPreparation: Promise<void> | undefined;
     const prepareAgentRunStart = () => {
       if (

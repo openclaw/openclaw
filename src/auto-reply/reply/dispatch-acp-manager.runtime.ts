@@ -22,7 +22,7 @@ export async function prepareAcpDispatchStart(params: {
 }) {
   const { agentId, sessionKey, storePath } = params.scope;
   const transcriptStart =
-    params.onPreparedAgentRunStart && params.sessionId
+    (params.onPreparedAgentRunStart || params.onAgentRunStart) && params.sessionId
       ? await (
           await import("../../config/sessions/session-transcript-watermark.js")
         ).readSessionTranscriptStartAsync({
