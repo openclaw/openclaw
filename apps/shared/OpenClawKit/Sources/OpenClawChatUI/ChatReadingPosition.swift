@@ -796,6 +796,12 @@ final class ChatReadingPosition {
         self.policy.readerSettled(geometry, topRow: self.topRow(in: collection, geometry))
     }
 
+    func timelineDidChange() {
+        guard self.policy.anchor != nil, self.policy.prepend == nil,
+              let collection = self.scroller, !self.readerOwnsScroll(collection) else { return }
+        self.sentinel?.setNeedsLayout()
+    }
+
     func imageWillResize() {
         guard self.mode == nil, self.policy.prepend == nil, self.policy.disclosure == nil,
               let collection = self.scroller, !self.readerOwnsScroll(collection),

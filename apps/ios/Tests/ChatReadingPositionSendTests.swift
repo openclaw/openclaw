@@ -69,6 +69,48 @@ struct ChatReadingPositionSendTests {
         #expect(abs(collection.contentOffset.y - (end - 100)) <= 0.5)
     }
 
+    @Test func redistribution() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        let layout = UICollectionViewFlowLayout()
+        layout.minimumLineSpacing = 0
+        layout.itemSize = CGSize(width: 300, height: 100)
+        layout.sectionInset.bottom = 80
+        let list = UICollectionView(frame: CGRect(x: 0, y: 0, width: 300, height: 150), collectionViewLayout: layout)
+        list.contentInsetAdjustmentBehavior = .never
+        list.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+        let reader = ChatReadingPosition()
+        reader.setMode(nil)
+        let marker = ChatReadingPosition.Marker()
+        marker.owner = reader
+        let source = Source(count: 2, marker: marker)
+        list.dataSource = source
+        host.view.addSubview(list)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        list.layoutIfNeeded()
+        try #require(marker.window != nil)
+        reader.register(marker, key: .cell(.row(UUID())))
+        list.contentOffset.y = 103
+        list.layoutIfNeeded()
+        reader.readerSettled()
+        let height = list.contentSize.height
+
+        layout.sectionInset = UIEdgeInsets(top: 20, left: 0, bottom: 60, right: 0)
+        layout.invalidateLayout()
+        reader.timelineDidChange()
+        list.layoutIfNeeded()
+        #expect(list.contentSize.height == height)
+        #expect(abs(list.contentOffset.y - 123) <= 0.5)
+    }
+
     @Test func `sent turn placement does not force layout`() {
         let layout = UICollectionViewFlowLayout()
         layout.itemSize = CGSize(width: 393, height: 100)
