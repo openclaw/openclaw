@@ -128,7 +128,7 @@ function resolveBoundConversationOrigin(params: {
   bindingConversation: ConversationRef & { parentConversationId?: string };
   requesterConversation?: ConversationRef;
   requesterOrigin?: DeliveryContext;
-}): DeliveryContext {
+}) {
   const conversation = params.bindingConversation;
   const conversationId = conversation.conversationId?.trim() ?? "";
   const parentConversationId = conversation.parentConversationId?.trim() ?? "";
@@ -138,25 +138,25 @@ function resolveBoundConversationOrigin(params: {
   const inferredThreadId =
     boundTarget?.threadId ??
     (parentConversationId && parentConversationId !== conversationId ? conversationId : undefined);
-  const to =
-    requesterTo &&
-    conversationId &&
-    requesterConversationId &&
-    conversationId === requesterConversationId
-      ? requesterTo
-      : boundTarget?.to;
+  const matchesRequester = Boolean(conversationId && conversationId === requesterConversationId);
   return {
-    channel: conversation.channel,
-    accountId: conversation.accountId,
-    to,
-    threadId: inferredThreadId,
+    matchesRequester,
+    origin: mergeAnnounceDeliveryContext(
+      {
+        channel: conversation.channel,
+        accountId: conversation.accountId,
+        to: requesterTo && matchesRequester ? requesterTo : boundTarget?.to,
+        threadId: inferredThreadId,
+      },
+      params.requesterOrigin,
+    ),
   };
 }
 
 export async function resolveBoundCompletionOrigin(
   targetSessionKeys: readonly string[],
   requesterOrigin?: DeliveryContext,
-): Promise<DeliveryContext | undefined> {
+) {
   const channel = requesterOrigin?.channel;
   const to = requesterOrigin?.to;
   const accountId = normalizeAccountId(requesterOrigin?.accountId);
@@ -172,14 +172,11 @@ export async function resolveBoundCompletionOrigin(
       requester: requesterConversation,
     });
     if (binding) {
-      return mergeAnnounceDeliveryContext(
-        resolveBoundConversationOrigin({
-          bindingConversation: binding.conversation,
-          requesterConversation,
-          requesterOrigin,
-        }),
+      return resolveBoundConversationOrigin({
+        bindingConversation: binding.conversation,
+        requesterConversation,
         requesterOrigin,
-      );
+      });
     }
   }
   return undefined;
@@ -200,7 +197,7 @@ export async function resolveSubagentCompletionOrigin(params: {
     requesterOrigin,
   );
   if (boundOrigin) {
-    return boundOrigin;
+    return boundOrigin.origin;
   }
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("subagent_delivery_target")) {

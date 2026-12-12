@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { formatErrorMessage as formatToolErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { computeBackoffSchedule, sleepWithAbort } from "@openclaw/retry";
+import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -92,6 +93,7 @@ type CreateMediaGenerationTaskRunParams = {
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
   inputProvenance?: InputProvenance;
+  inboundEventKind?: InboundEventKind;
   prompt: string;
   providerId?: string;
   deliveryMode?: "review";
@@ -306,6 +308,11 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
+      userRequestOrigin:
+        params.inboundEventKind === "user_request" &&
+        params.inputProvenance?.kind === "external_user"
+          ? params.requesterOrigin
+          : undefined,
       detach,
       deliveryMode: params.deliveryMode,
       deliveryQueueContext,

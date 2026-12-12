@@ -61,6 +61,7 @@ export type MediaGenerationTaskHandle = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
+  userRequestOrigin?: DeliveryContext;
   detach: boolean;
   deliveryMode?: "review";
   /** Original physical queue owner retained when accepted generation outlives its requester. */
@@ -552,16 +553,20 @@ async function wakeMediaGenerationTaskCompletionOnce(
   let threadOrigin: DeliveryContext | undefined;
   if (requesterIsSubagent) {
     const run = await getLatestSubagentRunByChildSessionKey(target.sessionKey, target.agentId);
+    const directLaunch =
+      !run || (run.spawnMode === "session" && run.expectsCompletionMessage === false);
     if (
-      !run ||
-      (run.spawnMode === "session" &&
-        run.expectsCompletionMessage === false &&
+      (directLaunch || handle.userRequestOrigin) &&
+      (!run ||
         matchesSessionGeneration({ ...target, exact: "transcript" }, run.childSessionIdentity))
     ) {
-      threadOrigin = await resolveBoundCompletionOrigin(
+      const bound = await resolveBoundCompletionOrigin(
         [target.sessionKey],
-        handle.requesterOrigin,
+        handle.userRequestOrigin ?? handle.requesterOrigin,
       );
+      if (!handle.userRequestOrigin || bound?.matchesRequester) {
+        threadOrigin = bound?.origin;
+      }
     }
   }
   const completionOrigin = threadOrigin ?? handle.requesterOrigin;

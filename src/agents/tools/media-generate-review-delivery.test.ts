@@ -105,6 +105,8 @@ async function task(
 it.each([
   ["external", true, false],
   ["run", false, false],
+  ["run-followup", true, false],
+  ["run-other-thread", false, false],
   ["bound-session", true, false],
   ["swept-session", true, false],
   ["unbound-session", false, false],
@@ -128,8 +130,19 @@ it.each([
       };
       const entry = { sessionId: "media-reviewer", lifecycleRevision: "original", updatedAt: 1 };
       await replaceSessionEntry(scope, entry);
-      const origin = { channel: "discord", to: "dm:reviewer", accountId: "default" };
-      const bound = mode === "bound-session" || mode === "swept-session";
+      const run = mode.startsWith("run");
+      const followup = mode === "run-followup" || mode === "run-other-thread";
+      const origin = {
+        channel: "discord",
+        to:
+          mode === "run-other-thread"
+            ? "channel:other-thread"
+            : run
+              ? "channel:review-thread"
+              : "dm:reviewer",
+        accountId: "default",
+      };
+      const bound = visible && mode !== "external";
       vi.spyOn(registryRead, "getLatestSubagentRunByChildSessionKey").mockResolvedValue(
         mode === "external" || mode === "swept-session"
           ? null
@@ -138,8 +151,8 @@ it.each([
               childSessionKey: reviewerKey,
               childSessionIdentity:
                 mode === "replaced-session" ? { ...entry, sessionId: "old-reviewer" } : entry,
-              spawnMode: mode === "run" ? "run" : "session",
-              expectsCompletionMessage: mode === "run",
+              spawnMode: run ? "run" : "session",
+              expectsCompletionMessage: run,
             }),
       );
       vi.spyOn(bindings, "listSessionBindingsBySessionAsync").mockImplementation(async (key) =>
@@ -176,6 +189,8 @@ it.each([
         sessionKey: reviewerKey,
         requesterAgentId: "main",
         requesterOrigin: origin,
+        inboundEventKind: followup ? "user_request" : undefined,
+        inputProvenance: { kind: "external_user" },
         prompt: "synthetic review",
         deliveryMode: "review",
       });
