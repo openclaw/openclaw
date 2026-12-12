@@ -266,7 +266,7 @@ describe("Code Mode MCP namespace model", () => {
     expect(executeTool).not.toHaveBeenCalled();
   });
 
-  it("omits a null schema default instead of injecting a value the schema rejects", async () => {
+  it("leaves an omitted argument with a null default for the server to apply", async () => {
     const runtime = createCodeModeNamespaceRuntime([
       mcpCatalogEntry({
         id: "github__list_calendars",
@@ -277,6 +277,7 @@ describe("Code Mode MCP namespace model", () => {
             user_google_email: { type: "string" },
             page_token: { type: "string", default: null },
             max_results: { type: "integer", default: null },
+            cursor: { type: ["string", "null"], default: null },
           },
           required: ["user_google_email"],
         },
@@ -294,30 +295,6 @@ describe("Code Mode MCP namespace model", () => {
     ).resolves.toEqual({ user_google_email: "user@example.com", max_results: 10 });
     const input = executeTool.mock.calls[0]?.[0]?.input as Record<string, unknown>;
     expect(Object.hasOwn(input, "page_token")).toBe(false);
-  });
-
-  it("still injects a null default when the property schema accepts null", async () => {
-    const runtime = createCodeModeNamespaceRuntime([
-      mcpCatalogEntry({
-        id: "github__list_calendars",
-        toolName: "list_calendars",
-        parameters: {
-          type: "object",
-          properties: {
-            union_value: { type: ["string", "null"], default: null },
-            keyword_value: { type: "string", nullable: true, default: null },
-            enum_value: { enum: ["keep", null], default: null },
-          },
-          required: ["union_value"],
-        },
-      }),
-    ]);
-    const executeTool = vi.fn(async ({ input }: { input: unknown }) => input);
-
-    await expect(
-      runtime.invoke("mcp", ["github", "listCalendars"], [{}], executeTool),
-    ).resolves.toEqual({ union_value: null, keyword_value: null, enum_value: null });
-    expect(executeTool).toHaveBeenCalledTimes(1);
   });
 
   it("keeps forbidden and JavaScript-keyword namespace identifiers callable and escaped", async () => {

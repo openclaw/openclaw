@@ -152,29 +152,6 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
 
 export class McpNamespaceSchemaInputError extends Error {}
 
-/**
- * True when a property schema can hold null, so a declared null default stays meaningful.
- * Unknown constraints are treated as accepting null to keep prior behavior.
- */
-function schemaAcceptsNull(descriptor: Record<string, unknown>): boolean {
-  if (descriptor.nullable === true) {
-    return true;
-  }
-  const enumValues = descriptor.enum;
-  if (Array.isArray(enumValues) && enumValues.includes(null)) {
-    return true;
-  }
-  if (Object.hasOwn(descriptor, "anyOf") || Object.hasOwn(descriptor, "oneOf")) {
-    return true;
-  }
-  const type = descriptor.type;
-  if (type === undefined) {
-    return true;
-  }
-  const types = Array.isArray(type) ? type : [type];
-  return types.some((value) => value === "null");
-}
-
 function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
   if (args.length > 1) {
     throw new Error("MCP namespace tools accept one object argument.");
@@ -188,10 +165,7 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     if (
       !isRecord(descriptor) ||
       !Object.hasOwn(descriptor, "default") ||
-      // A null default the property's own schema cannot hold would fail validation, and an
-      // omitted property means the same thing to the server: let it apply its default instead
-      // of rejecting ours. Null defaults that the schema does accept stay injected.
-      (descriptor.default === null && !schemaAcceptsNull(descriptor)) ||
+      descriptor.default === null ||
       (Object.hasOwn(input, key) && input[key] !== undefined)
     ) {
       continue;
