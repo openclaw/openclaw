@@ -48,7 +48,7 @@ import {
   scheduleFollowupDrain,
   type FollowupRun,
 } from "./queue.js";
-import { consumePendingGroupHistory } from "./queue/ambient-context.js";
+import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { isFollowupRunAborted } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -167,6 +167,7 @@ export async function runActiveReplySteer(
   if (!parked) {
     return "handled";
   }
+  retainQueuedHistory(followupRun);
   const mailbox = expectDefined(followupRun.controllerInput, "Parked steer source").mailbox;
   const owner = mailbox.owner.active;
   if (owner) {
