@@ -29,7 +29,7 @@ import {
 } from "./launchd-plist.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
-import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
+import { resolveDaemonHomeDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
 import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { hasEnvironmentFileSource, hasInlineEnvironmentSource } from "./service-managed-env.js";
@@ -90,7 +90,15 @@ export async function removeBootedOutLaunchAgentPlist(
 }
 
 function resolveLaunchAgentEnvDir(env: GatewayServiceEnv): string {
-  return path.join(resolveGatewayStateDir(env), LAUNCH_AGENT_ENV_DIR_NAME);
+  // launchd's shell must read these files before starting the Gateway runtime.
+  // macOS may deny that shell access to a removable volume hosting Gateway state.
+  return path.join(
+    resolveDaemonHomeDir(env),
+    "Library",
+    "Application Support",
+    "OpenClaw",
+    LAUNCH_AGENT_ENV_DIR_NAME,
+  );
 }
 
 export function resolveLaunchAgentEnvFilePath(env: GatewayServiceEnv, label: string): string {

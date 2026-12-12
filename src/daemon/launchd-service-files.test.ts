@@ -125,6 +125,30 @@ it("routes a node-only LaunchAgent install to its package installer", async () =
 });
 
 describe("LaunchAgent plist", () => {
+  it("publishes startup files under the account home while retaining separate Gateway state", async () => {
+    mockPlutil();
+    const { home, env, args, plistPath, wrapper, envFile } = fixture("split-state", {}, true);
+    await fs.mkdir(env.OPENCLAW_STATE_DIR, { recursive: true });
+    const environment = { ...env, OPENCLAW_PROFILE: "split-state" };
+    const startupDir = path.join(home, "Library", "Application Support", "OpenClaw", "service-env");
+    for (const marker of ["initial", "regenerated"]) {
+      await stageLaunchAgent({ ...args, environment: { ...environment, FIXTURE: marker } });
+      const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+      expect(readLaunchAgentCommandFields(job).args).toEqual([
+        "/bin/sh",
+        wrapper,
+        envFile,
+        ...programArguments,
+      ]);
+      expect(path.dirname(wrapper)).toBe(startupDir);
+      expect(path.dirname(envFile)).toBe(startupDir);
+      await expect(readLaunchAgentProgramArguments(env)).resolves.toMatchObject({
+        programArguments,
+        environment: { OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR, FIXTURE: marker },
+      });
+    }
+  });
+
   beforeEach(mockPlutil);
   it.each([undefined, "/runtime/bun", "/runtime/node", null])(
     "observes Program=%s without rewriting saved argv",
