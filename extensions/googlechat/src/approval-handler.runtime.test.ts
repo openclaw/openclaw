@@ -15,6 +15,7 @@ import type { GoogleChatCardV2 } from "./types.js";
 
 const sendGoogleChatMessage = vi.hoisted(() => vi.fn());
 const updateGoogleChatMessage = vi.hoisted(() => vi.fn());
+const getGoogleChatSpace = vi.hoisted(() => vi.fn());
 
 vi.mock("./api.js", async () => {
   const actual = await vi.importActual<typeof import("./api.js")>("./api.js");
@@ -22,6 +23,7 @@ vi.mock("./api.js", async () => {
     ...actual,
     sendGoogleChatMessage,
     updateGoogleChatMessage,
+    getGoogleChatSpace,
   };
 });
 
@@ -30,6 +32,11 @@ const { presentation, transport } = googleChatApprovalNativeRuntime;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  getGoogleChatSpace.mockResolvedValue({
+    name: "spaces/AAA",
+    spaceType: "SPACE",
+    spaceThreadingState: "THREADED_MESSAGES",
+  });
   unregisterGoogleChatManualApprovalFollowupSuppression("approval-1");
 });
 
@@ -161,6 +168,7 @@ it("delivers complete encoded overflow details before the only actionable card",
   }
   sendGoogleChatMessage.mockImplementation(async () => ({
     messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+    threadName: "spaces/AAA/threads/confirmed",
   }));
   const entry = await deliver();
   const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => JSON.stringify(payload.cardsV2));
@@ -170,11 +178,122 @@ it("delivers complete encoded overflow details before the only actionable card",
   expect(entry?.detailMessageNames).toHaveLength(pendingPayload.detailCards.length);
 });
 
+it.each([{ spaceType: "SPACE" }, { spaceType: "DIRECT_MESSAGE", sessionState: "THREAD" }])(
+  "pins the first confirmed overflow thread after a stale requested thread %o",
+  async (space) => {
+    getGoogleChatSpace.mockResolvedValue({ name: "spaces/AAA", ...space });
+    const view = createPendingView();
+    view.commandText = "&".repeat(16_384);
+    sendGoogleChatMessage.mockImplementation(async () => ({
+      messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+      threadName: "spaces/AAA/threads/confirmed",
+    }));
+    const { deliver } = await preparePendingDelivery(view);
+    const entry = await deliver();
+    const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
+    expect(sent[0].thread).toBe("threads/T1");
+    expect(sent[0].messageReplyOption).toBeUndefined();
+    for (const payload of sent.slice(1)) {
+      expect(payload.thread).toBe("spaces/AAA/threads/confirmed");
+      expect(payload.messageReplyOption).toBe("REPLY_MESSAGE_OR_FAIL");
+    }
+    expect(entry?.threadName).toBe("spaces/AAA/threads/confirmed");
+    expect(JSON.stringify(sent.at(-1).cardsV2)).toContain("buttonList");
+  },
+);
+
+it.each([undefined, "spaces/AAA/threads/wrong"])(
+  "stops controls after inconsistent overflow confirmation %s",
+  async (threadName) => {
+    const view = createPendingView();
+    view.commandText = "&".repeat(16_384);
+    sendGoogleChatMessage
+      .mockResolvedValueOnce({
+        messageName: "spaces/AAA/messages/first",
+        threadName: "spaces/AAA/threads/confirmed",
+      })
+      .mockResolvedValueOnce({ messageName: "spaces/AAA/messages/second", threadName });
+    const { deliver } = await preparePendingDelivery(view);
+    await expect(deliver()).resolves.toBeNull();
+    expect(sendGoogleChatMessage).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
+  },
+);
+
+it.each([
+  { spaceType: "DIRECT_MESSAGE" },
+  { spaceType: "GROUP_CHAT" },
+  { spaceType: "SPACE", spaceThreadingState: "UNTHREADED_MESSAGES" },
+])("keeps confirmed overflow approvals in a flat destination %o", async (space) => {
+  getGoogleChatSpace.mockResolvedValue({ name: "spaces/AAA", ...space });
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  sendGoogleChatMessage.mockImplementation(async () => ({
+    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+  }));
+  const { pendingPayload, deliver } = await preparePendingDelivery(view);
+  const entry = await deliver();
+  expect(entry?.detailMessageNames).toHaveLength(pendingPayload.detailCards.length);
+  const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
+  expect(
+    sent.every(
+      (payload) =>
+        payload.space === "spaces/AAA" &&
+        payload.thread === undefined &&
+        payload.messageReplyOption === undefined,
+    ),
+  ).toBe(true);
+  expect(JSON.stringify(sent.slice(0, -1))).not.toContain("buttonList");
+  expect(JSON.stringify(sent.at(-1)?.cardsV2)).toContain("buttonList");
+});
+
+it("requires a thread on the first confirmed overflow detail", async () => {
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  sendGoogleChatMessage.mockResolvedValueOnce({ messageName: "spaces/AAA/messages/first" });
+  const { deliver } = await preparePendingDelivery(view);
+  await expect(deliver()).resolves.toBeNull();
+  expect(sendGoogleChatMessage).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
+});
+
+it("does not confirm a decision card returned in a different overflow thread", async () => {
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  sendGoogleChatMessage.mockImplementation(async ({ cardsV2 }) => ({
+    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+    threadName: JSON.stringify(cardsV2).includes("buttonList")
+      ? "spaces/AAA/threads/wrong"
+      : "spaces/AAA/threads/confirmed",
+  }));
+  const { deliver } = await preparePendingDelivery(view);
+  await expect(deliver()).resolves.toBeNull();
+  expect(followupSuppressed()).toBe(false);
+});
+
+it("stops controls when the pinned thread is gone", async () => {
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  sendGoogleChatMessage
+    .mockResolvedValueOnce({
+      messageName: "spaces/AAA/messages/first",
+      threadName: "spaces/AAA/threads/confirmed",
+    })
+    .mockRejectedValueOnce(new GoogleChatApiError(404, "NOT_FOUND"));
+  const { deliver } = await preparePendingDelivery(view);
+  await expect(deliver()).rejects.toThrow("NOT_FOUND");
+  expect(sendGoogleChatMessage).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
+});
+
 it("does not send controls after an unconfirmed detail", async () => {
   const view = createPendingView();
   view.commandText = "&".repeat(16_384);
   sendGoogleChatMessage
-    .mockResolvedValueOnce({ messageName: "spaces/AAA/messages/detail-1" })
+    .mockResolvedValueOnce({
+      messageName: "spaces/AAA/messages/detail-1",
+      threadName: "spaces/AAA/threads/confirmed",
+    })
     .mockResolvedValueOnce(null);
   const { deliver } = await preparePendingDelivery(view);
   await expect(deliver()).resolves.toBeNull();
@@ -193,7 +312,10 @@ it("retries a rate-limited overflow part without repeating confirmed details", a
       if (calls === 2) {
         throw new GoogleChatApiError(429, "quota");
       }
-      return { messageName: `spaces/AAA/messages/${calls}` };
+      return {
+        messageName: `spaces/AAA/messages/${calls}`,
+        threadName: "spaces/AAA/threads/confirmed",
+      };
     });
     const { pendingPayload, deliver } = await preparePendingDelivery(view);
     const delivery = deliver();

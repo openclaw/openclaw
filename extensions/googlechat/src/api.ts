@@ -194,11 +194,15 @@ export async function sendGoogleChatMessage(
     space: string;
     text?: string;
     thread?: string;
+    messageReplyOption?: "REPLY_MESSAGE_OR_FAIL";
     cardsV2?: GoogleChatCardV2[];
   },
 ): Promise<{ messageName?: string; threadName?: string } | null> {
   const { account, space, text, thread, cardsV2 } = params;
   const usableThread = thread && isUsableGoogleChatThreadName(thread, space) ? thread : undefined;
+  if (params.messageReplyOption === "REPLY_MESSAGE_OR_FAIL" && !usableThread) {
+    throw new Error("Google Chat strict reply requires a usable same-space thread");
+  }
   if (
     text &&
     (!cardsV2 || cardsV2.length === 0) &&
@@ -208,7 +212,10 @@ export async function sendGoogleChatMessage(
   }
   const urlObj = new URL(`${CHAT_API_BASE}/${space}/messages`);
   if (usableThread) {
-    urlObj.searchParams.set("messageReplyOption", "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD");
+    urlObj.searchParams.set(
+      "messageReplyOption",
+      params.messageReplyOption ?? "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD",
+    );
   }
   const url = urlObj.toString();
   const result = await fetchJson<{ name?: string; thread?: { name?: string } }>(

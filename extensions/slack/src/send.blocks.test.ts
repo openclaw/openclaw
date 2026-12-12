@@ -59,7 +59,7 @@ describe("sendMessageSlack NO_REPLY literal", () => {
   });
 
   it("preserves supplied approval controls with literal accessibility text", async () => {
-    const text = "Command\n```<!date^0^shown|hidden>``` &lt;";
+    const text = "Command\n```<!date^0^shown|hidden>``` &lt;\n\nAllow Once";
     const blocks = [
       { type: "section" as const, text: { type: "plain_text" as const, text, emoji: false } },
       {
@@ -84,6 +84,63 @@ describe("sendMessageSlack NO_REPLY literal", () => {
       unfurl_links: false,
       unfurl_media: false,
     });
+  });
+  it.each([2_980, 6_080, 16_384])(
+    "keeps literal approval bytes across section boundaries (%i)",
+    async (length) => {
+      const command = `printf '%s' '${"x".repeat(length)}  <tail>&'`;
+      const text = `Exec approval required\nCommand\n${command}\n\nAllow Once`;
+      const sections = Array.from({ length: Math.ceil(text.length / 3000) }, (_, index) => ({
+        type: "section" as const,
+        text: { type: "plain_text" as const, text: text.slice(index * 3000, (index + 1) * 3000) },
+      }));
+      const controls = {
+        type: "actions" as const,
+        elements: [
+          {
+            type: "button" as const,
+            text: { type: "plain_text" as const, text: "Allow Once" },
+            action_id: "openclaw:approval_button",
+            value: "bound-approval",
+          },
+        ],
+      };
+      const blocks = [...sections, controls];
+      await send(text, { blocks, literalText: true, authoredTextPlacement: "blocks" });
+      expect(posts()).toHaveLength(1);
+      expect(postedMessage().text).toBe(
+        text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+      );
+      expect(postedMessage().blocks).toEqual(blocks);
+    },
+  );
+
+  it("keeps over-limit literal evidence complete before its controls", async () => {
+    const text = `Command\n${"&".repeat(16_384)}\n\nAllow Once`;
+    const controls = {
+      type: "actions" as const,
+      elements: [
+        {
+          type: "button" as const,
+          text: { type: "plain_text" as const, text: "Allow Once" },
+          action_id: "openclaw:approval_button",
+          value: "bound-approval",
+        },
+      ],
+    };
+    await send(text, { blocks: [controls], literalText: true, authoredTextPlacement: "blocks" });
+    expect(
+      posts()
+        .map((post) => post.text)
+        .join(""),
+    ).toBe(text.replace(/&/g, "&amp;"));
+    expect(posts().every((post) => post.text.length <= 40_000)).toBe(true);
+    expect(
+      posts()
+        .slice(0, -1)
+        .every((post) => !JSON.stringify(post.blocks).includes("openclaw:approval_button")),
+    ).toBe(true);
+    expect(posts().at(-1)?.blocks).toEqual([controls]);
   });
 });
 

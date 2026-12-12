@@ -180,6 +180,9 @@ function expectPendingActions(
   expect(payload.blocks?.[0]).toMatchObject({ block_id: "openclaw_approval_header" });
   const actions = findSlackActionsBlock(payload.blocks ?? []);
   expect(readSlackActionLabels(actions)).toEqual(labels);
+  for (const label of labels) {
+    expect(payload.text).toContain(label);
+  }
   expect(JSON.stringify(payload.blocks)).not.toContain("/approve");
   expect(decodeSlackApprovalElements(actions)).toEqual(
     decisions.map((decision) => expect.objectContaining({ approvalKind: kind, decision })),

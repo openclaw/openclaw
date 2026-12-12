@@ -49,8 +49,13 @@ import {
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { enrichSlackWebApiError } from "./errors.js";
 import { chunkSlackMrkdwnText, markdownToSlackMrkdwnChunks } from "./format.js";
-import { SLACK_EDIT_TEXT_MAX_BYTES, SLACK_TEXT_LIMIT } from "./limits.js";
+import {
+  SLACK_EDIT_TEXT_MAX_BYTES,
+  SLACK_MESSAGE_TEXT_HARD_LIMIT,
+  SLACK_TEXT_LIMIT,
+} from "./limits.js";
 import type { SlackEventScope } from "./monitor/event-scope.js";
+import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
 import { isSlackInvalidBlocksError } from "./native-data-blocks.js";
 import { buildSlackNativeDataDeliveryPlan } from "./native-data-fallback.js";
 import {
@@ -861,7 +866,7 @@ export async function sendMessageSlack(
       );
       // Slack may auto-split over-limit text while returning only one timestamp.
       // Plan explicit chunks so every delivered part remains in the receipt.
-      const orderedBlockDeliveryPlan =
+      let orderedBlockDeliveryPlan =
         blocks && usesOrderedBlockAccessibility
           ? buildSlackNativeDataDeliveryPlan({
               baseText: nativeDataFallbackBase,
@@ -869,6 +874,23 @@ export async function sendMessageSlack(
               textLimit: textChunkLimit,
             })
           : undefined;
+      if (blocks && opts.literalText && authoredTextPlacement === "blocks" && !hasNativeData) {
+        // The producer owns the complete accessibility text. Reconstructing it
+        // from Block Kit sections can insert whitespace inside an exact command.
+        const chunks = chunkTextForOutbound(trimmedMessage, textChunkLimit, {
+          preserveWhitespace: true,
+        });
+        orderedBlockDeliveryPlan = {
+          accessibilityText: trimmedMessage,
+          skipOriginalBlocks:
+            escapeSlackMrkdwn(trimmedMessage).length > SLACK_MESSAGE_TEXT_HARD_LIMIT,
+          fallbackMessages: chunks.map((text, index) =>
+            index === chunks.length - 1
+              ? { text, blocks, mrkdwn: false as const }
+              : { text, mrkdwn: false as const },
+          ),
+        };
+      }
       let pendingBlockFallback = orderedBlockDeliveryPlan?.skipOriginalBlocks
         ? orderedBlockDeliveryPlan
         : undefined;

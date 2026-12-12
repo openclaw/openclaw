@@ -15,7 +15,12 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import { resolveGoogleChatAccount, type ResolvedGoogleChatAccount } from "./accounts.js";
-import { GoogleChatApiError, sendGoogleChatMessage, updateGoogleChatMessage } from "./api.js";
+import {
+  getGoogleChatSpace,
+  GoogleChatApiError,
+  sendGoogleChatMessage,
+  updateGoogleChatMessage,
+} from "./api.js";
 import {
   buildGoogleChatApprovalActionParameters,
   googleChatApprovalControls,
@@ -333,6 +338,18 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         account,
         target: preparedTarget.to,
       });
+      // Reply options are unavailable in flat DMs/group conversations. Resolve
+      // that provider contract once before sending any overflow evidence.
+      const overflowSpace = pendingPayload.detailCards.length
+        ? await getGoogleChatSpace({ account, spaceName })
+        : undefined;
+      const flatOverflow =
+        overflowSpace?.sessionState !== "THREAD" &&
+        (overflowSpace?.spaceType === "DIRECT_MESSAGE" ||
+          overflowSpace?.spaceType === "GROUP_CHAT" ||
+          overflowSpace?.spaceThreadingState === "UNTHREADED_MESSAGES" ||
+          (!overflowSpace?.spaceType &&
+            (overflowSpace?.type === "DM" || overflowSpace?.singleUserBotDm === true)));
       // Native delivery can race the model's message tool follow-up; register before
       // the send awaits so the channel-local outbound filter can suppress duplicates.
       registerGoogleChatManualApprovalFollowupSuppression({
@@ -343,27 +360,46 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
       });
       let sent: Awaited<ReturnType<typeof sendGoogleChatMessage>>;
       const detailMessageNames: string[] = [];
-      let thread = preparedTarget.threadName;
+      let thread = flatOverflow ? undefined : preparedTarget.threadName;
       // Chat permits one write per second per space. Retry only explicit quota
       // rejections: a transport error could already have created the message.
       const sendCard = (cardsV2: GoogleChatCardV2[]) =>
-        retryAsync(() => sendGoogleChatMessage({ account, space: spaceName, cardsV2, thread }), {
-          attempts: 4,
-          minDelayMs: 1000,
-          maxDelayMs: 8000,
-          jitter: 0.2,
-          shouldRetry: (error) => error instanceof GoogleChatApiError && error.status === 429,
-        });
+        retryAsync(
+          () =>
+            sendGoogleChatMessage({
+              account,
+              space: spaceName,
+              cardsV2,
+              thread,
+              ...(!flatOverflow && detailMessageNames.length
+                ? { messageReplyOption: "REPLY_MESSAGE_OR_FAIL" as const }
+                : {}),
+            }),
+          {
+            attempts: 4,
+            minDelayMs: 1000,
+            maxDelayMs: 8000,
+            jitter: 0.2,
+            shouldRetry: (error) => error instanceof GoogleChatApiError && error.status === 429,
+          },
+        );
       try {
         for (const cardsV2 of pendingPayload.detailCards) {
           const detail = await sendCard(cardsV2);
-          if (!detail?.messageName) {
+          if (
+            !detail?.messageName ||
+            (!flatOverflow &&
+              (!detail.threadName ||
+                (detailMessageNames.length > 0 && detail.threadName !== thread)))
+          ) {
             onDeliveryUncertain?.();
             unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
             return null;
           }
           detailMessageNames.push(detail.messageName);
-          thread ??= detail.threadName;
+          if (!flatOverflow) {
+            thread = detail.threadName;
+          }
         }
         sent = await sendCard(pendingPayload.cardsV2);
       } catch (error) {
@@ -380,7 +416,10 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
         throw error;
       }
-      if (!sent?.messageName) {
+      if (
+        !sent?.messageName ||
+        (!flatOverflow && detailMessageNames.length > 0 && sent.threadName !== thread)
+      ) {
         onDeliveryUncertain?.();
         unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
         return null;

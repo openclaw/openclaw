@@ -176,7 +176,17 @@ function buildSlackApprovalPayload(input: SlackApprovalRenderInput): SlackPendin
   const metadataLines = includeMetadata
     ? metadata.map(({ label, value }) => `${label}: ${value}`)
     : [];
-  const text = [heading, description, "", bodyLabel, bodyText, ...metadataLines].join("\n");
+  const text = [
+    heading,
+    description,
+    "",
+    bodyLabel,
+    bodyText,
+    ...metadataLines,
+    ...(phase === "pending" && view.actions.length
+      ? ["", view.actions.map((action) => action.label).join(", ")]
+      : []),
+  ].join("\n");
 
   const headerDescription =
     isPlugin && phase === "pending"

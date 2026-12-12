@@ -358,6 +358,23 @@ describe("sendGoogleChatMessage", () => {
     expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(30_000);
   });
 
+  it("uses strict replies for a confirmed approval thread", async () => {
+    const fetchMock = stubSuccessfulSend("spaces/AAA/messages/123", "spaces/AAA/threads/xyz");
+    await send({ thread: "spaces/AAA/threads/xyz", messageReplyOption: "REPLY_MESSAGE_OR_FAIL" });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
+      "messageReplyOption=REPLY_MESSAGE_OR_FAIL",
+    );
+    expect(requestBody(fetchMock).thread).toEqual({ name: "spaces/AAA/threads/xyz" });
+  });
+
+  it("rejects a strict reply without a usable same-space thread before dispatch", async () => {
+    const fetchMock = stubSuccessfulSend("spaces/AAA/messages/unexpected");
+    await expect(
+      send({ thread: "spaces/BBB/threads/xyz", messageReplyOption: "REPLY_MESSAGE_OR_FAIL" }),
+    ).rejects.toThrow("same-space thread");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["a bare id", "113887189178345237288721356"],
     ["a thread from a different space", "spaces/BBB/threads/xyz"],
