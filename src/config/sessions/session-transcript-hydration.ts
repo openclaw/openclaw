@@ -490,6 +490,7 @@ export function prepareSessionTranscriptHydration(
       entryId: input.entryId,
       version: { ...input.version },
       includeEntry: input.includeEntry,
+      allowLaterAppends: input.allowLaterAppends,
     };
     return readInOwner((owner, resolvedScope) =>
       owner.readCurrentTurnEntry({ ...request, target, resolvedScope, admission }, signal),

@@ -38,6 +38,7 @@ export function readSessionTranscriptCurrentTurnEntry(
       // it names still occupies the same sequence. Replaced transcripts, rewrites and
       // invalidated entries keep failing.
       const appendedOnly =
+        options.allowLaterAppends === true &&
         !fence &&
         options.version.generation === version.generation &&
         options.version.rawSeq !== null &&

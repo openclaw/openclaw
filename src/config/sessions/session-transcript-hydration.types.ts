@@ -102,6 +102,8 @@ export type SessionTranscriptCurrentTurnEntryRequest = {
   entryId: string;
   version: SessionTranscriptContextVersion;
   includeEntry: boolean;
+  /** Keep a captured version readable when only later entries were appended after it. */
+  allowLaterAppends?: boolean;
 };
 
 export type SessionTranscriptHydrationWorkerInput = {

@@ -63,6 +63,7 @@ export async function readSessionTranscriptHydrationRequest(
       entryId: request.entryId,
       version: request.version,
       includeEntry: request.includeEntry,
+      allowLaterAppends: request.allowLaterAppends,
       readOnly: true,
       resolvedScope: request.resolvedScope,
     });

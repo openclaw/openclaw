@@ -338,6 +338,7 @@ export async function readSessionForkPin(
     entryId: entries[index]!.id,
     version,
     includeEntry: true,
+    allowLaterAppends: true,
   });
   reader.assertCurrent();
   const data = isIndexedSessionEntry(event) && event.type === "custom" ? event.data : undefined;
