@@ -128,31 +128,21 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
         totalMessages: events.length,
         omittedContent: true,
       });
-      const page = (covered: number, selected: unknown[], omitted: boolean) => ({
-        covered,
-        scannedMessages: 1,
-        events: selected,
-        omitted,
-      });
       const readReplica = (prior?: SessionActivitySummary) =>
         summaryFacts(readActivitySummaryBatchFromReplica({ scope: f.scope, previous: prior }));
       for (const [prior, expected] of [
-        [undefined, page(0, [], false)],
-        [previous(1), page(1, [events[1]], false)],
-        [previous(2), page(2, [], true)],
-        [previous(3), page(3, [events[3]], true)],
-        [{ ...previous(5), omittedContent: false }, page(5, [events[5]], false)],
-        [previous(6), page(6, [], true)],
-        [previous(7), { covered: 7, scannedMessages: 64, omitted: true }],
+        [undefined, { covered: 7, scannedMessages: 64, omitted: false }],
+        [previous(1), { covered: 7, events: events.slice(7), omitted: false }],
+        [previous(events.length), { covered: events.length, scannedMessages: 0, omitted: true }],
         [
-          { ...previous(1), formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION },
-          { covered: 1, omitted: true },
+          { ...previous(events.length), formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION },
+          { covered: events.length, events: [], omitted: true },
         ],
         ...[
           { ...previous(1), generation: "obsolete" },
           { ...previous(1), leafEntryId: "off-path" },
           previous(events.length + 1),
-        ].map((invalid) => [invalid, { previous: undefined, covered: 0 }] as const),
+        ].map((invalid) => [invalid, { previous: undefined, covered: 7 }] as const),
       ] as const) {
         const input = { scope: f.scope, previous: prior };
         const resident = readReplica(prior);
@@ -171,12 +161,12 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
           previous: previous(1),
           assertCurrent() {},
         });
-        expect(source?.notes).toEqual(["user: Small question"]);
+        expect(source?.notes).toEqual([59, 60, 61, 62, 63].map((n) => `user: Question ${n}`));
         expect(reads.counts.read).toBe(0);
         const event = source?.page.events[0]?.event;
         assert(isRecord(event) && isRecord(event.message), "Expected a selected user message");
         event.message.content = "caller mutation";
-        expect(readReplica(previous(1)).events).toEqual([events[1]]);
+        expect(readReplica(previous(1)).events).toEqual(events.slice(7));
       } finally {
         reads.restore();
       }

@@ -57,11 +57,11 @@ const ensure = async (entry = read()) => {
   expect(view()?.state).toBe("current");
   return result;
 };
-const expectPrompt = (call: number, previousRecap: string, notes: string[]) => {
+const expectPrompt = (call: number, notes: string[]) => {
   expect(complete).toHaveBeenCalledTimes(call);
-  expect(JSON.parse(complete.mock.calls[call - 1]![0].prompt)).toMatchObject({
-    previousRecap,
+  expect(JSON.parse(complete.mock.calls[call - 1]![0].prompt)).toEqual({
     messages: notes,
+    omittedContent: false,
   });
 };
 
@@ -97,7 +97,7 @@ it("keeps committed recap progress across stale requests and summarizes new acti
   // A batched ensure can retain this entry while another request finishes its recap.
   const requestedEntry = read()!;
   await ensure(requestedEntry);
-  expectPrompt(1, "Earlier work.", []);
+  expectPrompt(1, ["user: Outcome 0"]);
 
   changed.mockClear();
   const sourceReads = vi.spyOn(summarySource, "readActivitySummarySource");
@@ -118,7 +118,7 @@ it("keeps committed recap progress across stale requests and summarizes new acti
 
   await messages(1, 1);
   await notify(["archive", "unarchive", "archive"]);
-  expectPrompt(2, recap, ["assistant: Outcome 1"]);
+  expectPrompt(2, ["user: Outcome 0", "assistant: Outcome 1"]);
   expect(view()?.state).toBe("current");
   expect(read()?.activitySummary).toMatchObject({ coveredMessages: 2, totalMessages: 2 });
   const completedSourceReads = sourceReads.mock.calls.length;
@@ -148,7 +148,7 @@ it("invalidates cached projection after an offline branch change without changin
   service = createService();
   await ensure();
   expect(view()?.state).toBe("current");
-  expectPrompt(2, "", ["user: Outcome 0"]);
+  expectPrompt(2, ["user: Outcome 0"]);
   const entry = read()!;
   const list = (includeActivitySummary: boolean) =>
     listSessionFixture({

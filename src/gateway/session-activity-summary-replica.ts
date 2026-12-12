@@ -54,12 +54,12 @@ export function readActivitySummaryBatchFromReplica(
               isRecord(event.message) &&
               (event.message.role === "user" || event.message.role === "assistant"),
           );
-        const events: { event: unknown }[] = [];
+        const events: { event: unknown; seq: number }[] = [];
         let bytes = 0;
         for (let index = end - 1; index >= start; index -= 1) {
           const row = messages[index]!;
           if (bytes + row.serializedBytes <= ACTIVITY_SUMMARY_MAX_BYTES) {
-            events.push({ event: row.event });
+            events.push({ event: row.event, seq: index + 1 });
             bytes += row.serializedBytes;
           }
         }

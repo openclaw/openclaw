@@ -11,7 +11,6 @@ import {
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
-  ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
   readSessionActivitySummary,
   type SessionActivitySummary,
 } from "../config/sessions/activity-summary.js";
@@ -308,7 +307,6 @@ export function createSessionActivitySummaries(deps: {
     const { ref } = route;
     const priorBackoff = ref ? modelBackoffs.get(ref) : undefined;
     let authority: ReturnType<typeof createActivitySummaryAuthority> | undefined;
-    let partial = false;
     const ownedWork = new AsyncWorkScope();
     try {
       if (!ref) {
@@ -342,8 +340,6 @@ export function createSessionActivitySummaries(deps: {
         return;
       }
       const { previous, snapshot, watermark, covered, page, omitted, notes } = source;
-      const restyle =
-        previous && (previous.formatRevision ?? 1) < ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION;
       if (
         previous &&
         previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION &&
@@ -359,7 +355,7 @@ export function createSessionActivitySummaries(deps: {
       if (text.endsWith(OMISSION_NOTICE)) {
         text = text.slice(0, -OMISSION_NOTICE.length).trimEnd();
       }
-      const work = notes.length > 0 || Boolean(restyle && text);
+      const work = notes.length > 0;
       // The owner's authority gates model work before "updating" or a timer; execution's
       // fallback runner still picks the allowed model from this run's chain.
       const admission = work ? await recapAuthority.prepare(state.entry) : {};
@@ -415,7 +411,6 @@ export function createSessionActivitySummaries(deps: {
               config: deps.getConfig(),
               systemPrompt: ACTIVITY_RECAP_SYSTEM_PROMPT,
               prompt: JSON.stringify({
-                previousRecap: text,
                 messages: notes,
                 omittedContent: omitted,
               }),
@@ -483,10 +478,9 @@ export function createSessionActivitySummaries(deps: {
       if (modelBackoffs.get(ref) === priorBackoff) {
         modelBackoffs.delete(ref);
       }
-      partial = summary.coveredMessages < summary.totalMessages;
       // A concurrent terminal event or rewrite can leave a stale
       // optional recap until refresh. Readers compare its saved source watermark.
-      publish(state, partial || state.dirty ? "updating" : "current", true);
+      publish(state, state.dirty ? "updating" : "current", true);
     } catch (error) {
       if (current(state)) {
         if (error instanceof ActivitySummaryCancelledError) {
@@ -544,7 +538,7 @@ export function createSessionActivitySummaries(deps: {
       authority?.release();
       state.controller = undefined;
       state.inFlight = false;
-      if (current(state) && (state.retryPending || (!state.retryAt && (partial || state.dirty)))) {
+      if (current(state) && (state.retryPending || (!state.retryAt && state.dirty))) {
         schedule(state);
       }
     }

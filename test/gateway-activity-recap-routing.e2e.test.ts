@@ -32,7 +32,7 @@ it(
         }
         void text(req)
           .then((body) => {
-            if (body.includes("previousRecap") && body.includes(marker)) {
+            if (body.includes("omittedContent") && body.includes(marker)) {
               counts[provider]++;
             }
             if (body.includes(question) && body.includes(marker)) {

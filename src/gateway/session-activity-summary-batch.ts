@@ -2,13 +2,15 @@ import type {
   SessionActivitySummaryBatchInput,
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
-import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
+import {
+  ACTIVITY_SUMMARY_FORMAT_REVISION,
+  ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
+} from "../config/sessions/activity-summary.js";
 
 type Batch = NonNullable<SessionActivitySummaryBatchResult>;
 
 export const ACTIVITY_SUMMARY_MAX_BYTES = 128 * 1024;
 
-/** The worker and complete actor replica apply the same incremental summary policy. */
 export function selectActivitySummaryBatch(params: {
   previous: SessionActivitySummaryBatchInput["previous"];
   snapshot: Batch["snapshot"];
@@ -30,24 +32,33 @@ export function selectActivitySummaryBatch(params: {
   ) {
     previous = undefined;
   }
-  const covered = previous?.coveredMessages ?? 0;
-  let batchSize = Math.min(64, snapshot.totalMessages - covered);
-  const earlierOmission =
-    previous?.omittedContent &&
-    (previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION ||
-      params.readPage(covered, 0, true).hasOversizedMessages);
-  let page = params.readPage(covered, batchSize);
-  while (batchSize > 1 && page.events.length < page.scannedMessages) {
-    batchSize = Math.max(1, Math.floor(batchSize / 2));
-    page = params.readPage(covered, batchSize);
+  const { totalMessages } = snapshot;
+  if (
+    previous?.coveredMessages === totalMessages &&
+    (previous.formatRevision ?? 1) >= ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION
+  ) {
+    const omitted =
+      previous.omittedContent &&
+      (previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION ||
+        params.readPage(totalMessages, 0, true).hasOversizedMessages === true);
+    return {
+      previous,
+      snapshot,
+      watermark,
+      covered: totalMessages,
+      page: { events: [], scannedMessages: 0 },
+      omitted,
+    };
   }
-  // Shrinking leaves only individually oversized omissions; recheck legacy flags by role.
+  const count = Math.min(64, totalMessages);
+  const covered = totalMessages - count;
+  const page = params.readPage(covered, count);
   return {
     previous,
     snapshot,
     watermark,
     covered,
     page,
-    omitted: earlierOmission === true || page.hasOversizedMessages === true,
+    omitted: page.hasOversizedMessages === true,
   };
 }

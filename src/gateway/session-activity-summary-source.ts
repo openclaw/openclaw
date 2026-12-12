@@ -18,18 +18,35 @@ import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
   extractAssistantPhaseText,
   extractAssistantTextForPhase,
+  isSilentAssistantTranscriptMessage,
 } from "../shared/chat-message-content.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { readActivitySummaryBatchFromReplica } from "./session-activity-summary-replica.js";
+
+const RECAP_MESSAGE_LIMIT = 5;
 
 function withActivitySummaryNotes(source: SessionActivitySummaryBatchResult) {
   if (!source) {
     return undefined;
   }
-  const notes = source.page.events.flatMap(({ event }) => {
+  const notes: string[] = [];
+  const { events } = source.page;
+  const previousEnd = source.previous?.coveredMessages ?? 0;
+  for (let i = events.length - 1; i >= 0 && notes.length < RECAP_MESSAGE_LIMIT; i--) {
+    const { event, seq } = events[i]!;
+    if (notes.length === 0 && previousEnd < source.snapshot.totalMessages && seq <= previousEnd) {
+      break;
+    }
     const message = isRecord(event) ? event.message : undefined;
-    if (!isRecord(message) || (message.role !== "user" && message.role !== "assistant")) {
-      return [];
+    if (
+      !isRecord(message) ||
+      message.display === false ||
+      (message.role !== "user" && message.role !== "assistant")
+    ) {
+      continue;
+    }
+    if (message.role === "assistant" && isSilentAssistantTranscriptMessage(message)) {
+      continue;
     }
     const text =
       message.role === "assistant"
@@ -38,15 +55,15 @@ function withActivitySummaryNotes(source: SessionActivitySummaryBatchResult) {
         : extractTextFromChatContent(message.content);
     const cleaned = (text ?? "").replace(/\s+/gu, " ").trim();
     if (!cleaned) {
-      return [];
+      continue;
     }
     const excerpt =
       cleaned.length <= 800
         ? cleaned
         : `${sliceUtf16Safe(cleaned, 0, 395)} … ${sliceUtf16Safe(cleaned, -400)}`;
-    return [`${message.role}: ${excerpt}`];
-  });
-  return { ...source, notes };
+    notes.push(`${message.role}: ${excerpt}`);
+  }
+  return { ...source, notes: notes.toReversed() };
 }
 
 export async function readActivitySummarySource(

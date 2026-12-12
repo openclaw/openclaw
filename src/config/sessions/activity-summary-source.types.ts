@@ -22,7 +22,7 @@ export type SessionActivitySummaryBatchResult =
       watermark: { generation: string | null; maxSeq: number | null };
       covered: number;
       page: {
-        events: { event: unknown }[];
+        events: { event: unknown; seq: number }[];
         scannedMessages: number;
       };
       omitted: boolean;

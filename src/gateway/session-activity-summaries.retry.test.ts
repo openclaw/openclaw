@@ -351,10 +351,11 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     await appendWork(target);
 
     const appended = readActivitySummaryBatch({ scope: transcript, previous })!;
-    expect(appended.covered).toBe(1);
+    expect(appended.covered).toBe(0);
     expect(appended.snapshot.totalMessages).toBe(2);
-    expect(appended.page.scannedMessages).toBe(1);
+    expect(appended.page.scannedMessages).toBe(2);
     expect(appended.page.events).toMatchObject([
+      { event: { message: { role: "user", content: "Request 1" } } },
       { event: { message: { role: "assistant", content: "Verified additional work." } } },
     ]);
     expect(appended.watermark.generation).toBe(initial.watermark.generation);
@@ -523,8 +524,11 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
       await appendMessage(target, "message-3", "message-2", "Outcome 3");
       await refresh();
       expect(JSON.parse(complete.mock.calls[0]![0].prompt)).toMatchObject({
-        previousRecap: recap,
-        messages: ["assistant: Outcome 3"],
+        messages: [
+          "user: Request 0",
+          "assistant: Verified the requested work.",
+          "assistant: Outcome 3",
+        ],
         omittedContent: role !== "toolResult",
       });
       expect(loadSessionEntryReadOnly(scope(target))?.activitySummary).toMatchObject({
@@ -536,7 +540,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
   );
 
   it.each([false, true])(
-    "restyles old cached text once while retaining coverage (new work: %s)",
+    "refreshes legacy recaps from recent messages once (new work: %s)",
     async (newWork) => {
       const target = await addSession(1);
       await ensureRecap(target);
@@ -556,8 +560,9 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
         });
         await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
         expect(JSON.parse(complete.mock.calls[1]![0].prompt)).toMatchObject({
-          previousRecap: oldText,
-          messages: newWork ? ["assistant: Verified additional work."] : [],
+          messages: newWork
+            ? ["user: Request 1", "assistant: Verified additional work."]
+            : ["user: Request 1"],
         });
         restyled.resolve({ ...result, text: "Verified the change. Waiting for review." });
         await vi.waitFor(() => expect(view(target)?.state).toBe("current"));
