@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import path from "node:path";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -27,6 +28,10 @@ import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabi
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
 import { runStructuredInput } from "../harness/structured-input-execution.js";
 import { compileStructuredInputQuestions } from "../harness/structured-input.js";
+import {
+  createMemoryWriteProvenanceObserver,
+  PRIVATE_SESSION_MEMORY_WRITE_REFUSAL,
+} from "../memory-write-provenance.js";
 import {
   restartCliLiveSession,
   createCliLiveSessionCapability,
@@ -181,6 +186,28 @@ function createPluginToolPermissionHandler(params: {
             delete toolInput.edits;
           }
         }
+      }
+    }
+
+    const mutationTarget = toolInput.file_path ?? toolInput.notebook_path;
+    if (
+      params.context.privateSession &&
+      canonicalToolName !== "read" &&
+      typeof mutationTarget === "string"
+    ) {
+      const writesMemory = await createMemoryWriteProvenanceObserver({
+        mutationRoot: params.context.workspaceDir,
+        workspaceDir: params.context.workspaceDir,
+        resolveOriginClass: () => "agent",
+      })
+        .classifies(path.resolve(params.context.cwd ?? params.context.workspaceDir, mutationTarget))
+        .catch(() => undefined);
+      if (writesMemory !== false) {
+        return denyTool(
+          writesMemory
+            ? PRIVATE_SESSION_MEMORY_WRITE_REFUSAL
+            : "OpenClaw denied a native file change in this private session: its path could not be checked against memory files.",
+        );
       }
     }
 

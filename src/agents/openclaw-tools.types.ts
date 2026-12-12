@@ -55,6 +55,7 @@ export type OpenClawSharedToolsOptions = {
   getCurrentUserMessages?: () => readonly AgentMessage[];
   /** Host-resolved memory partition shared by plugin tools for this turn. */
   memoryAudience?: MemoryAudience;
+  privateSession?: boolean;
   /** Stable mutation identity supplied only for a provider-owned memory flush. */
   memoryFlush?: Pick<MemoryFlushToolRunContext, "flushId" | "resolveUserMessageExcerpt">;
   /** Trusted platform-native conversation id for the active inbound turn. */

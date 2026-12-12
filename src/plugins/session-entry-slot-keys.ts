@@ -21,6 +21,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "providerReview",
   "updatedAt",
   "incognito",
+  "privateSession",
   "archivedAt",
   "archivedBy",
   "archiveReason",

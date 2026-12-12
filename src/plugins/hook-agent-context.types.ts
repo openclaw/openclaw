@@ -48,6 +48,7 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   memoryAudience?: MemoryAudience;
   /** Rejects the audience after any captured session incarnation changes. */
   assertMemoryAudienceCurrent?: () => void;
+  privateSession?: boolean;
   /** Whether this turn's tool/runtime surface is sandboxed. */
   sandboxed?: boolean;
   workspaceDir?: string;

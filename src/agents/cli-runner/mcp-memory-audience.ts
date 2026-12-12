@@ -19,7 +19,7 @@ export async function resolveCliMcpMemoryAudience(
     | "admittedRunContext"
   > & { assertCurrent?: () => void },
   grant: { agentId: string; sessionKey: string },
-): Promise<{ memoryAudience?: MemoryAudience; release: () => void }> {
+): Promise<{ memoryAudience?: MemoryAudience; privateSession?: true; release: () => void }> {
   const storePath = run.sessionTarget?.storePath ?? run.storePath;
   return await resolveEmbeddedAttemptMemoryAudience({
     run,

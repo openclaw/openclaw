@@ -135,6 +135,33 @@ describe("session-memory hook", () => {
     }
   });
 
+  it.each(["new", "reset"] as const)(
+    "does not capture memory when /%s ends a private session",
+    async (action) => {
+      const workspaceDir = createCaseWorkspace();
+      const event = createHookEvent("command", action, "agent:main:private:ending", {
+        agentId: "main",
+        workspaceDir,
+        sessionEntry: { sessionId: "next-session" },
+        previousSessionEntry: { sessionId: "private-session", privateSession: true },
+        previousSessionMemory: {
+          status: "available",
+          content: "SYNTHETIC_PRIVATE_MEMORY_SENTINEL",
+          originClass: "agent",
+        },
+      });
+      const eventKey = `command:${action}`;
+      registerInternalHook(eventKey, handler);
+      try {
+        await triggerInternalHook(event);
+        await flushSessionMemoryWritesForTest();
+        await expectPathMissing(path.join(workspaceDir, "memory"));
+      } finally {
+        unregisterInternalHook(eventKey, handler);
+      }
+    },
+  );
+
   it("skips commands other than new", async () => {
     const tempDir = createCaseWorkspace();
     const event = createHookEvent("command", "help", "agent:main:main", {

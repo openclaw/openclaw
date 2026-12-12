@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -285,6 +288,38 @@ describe("plugin-owned CLI native tool policy", () => {
       ]),
     );
     expect(mockCallGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it("refuses native memory-file writes in a private session and allows other files", async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-private-native-"));
+    try {
+      const { context } = await createExecution({ nativeTools: ["Write", "Edit"] });
+      Object.assign(context, { workspaceDir, cwd: workspaceDir, privateSession: true });
+      expect(
+        await decideNativeTool(context, "Write", {
+          file_path: "MEMORY.md",
+          content: "synthetic private fact",
+        }),
+      ).toEqual({
+        behavior: "deny",
+        message: "Memory saving is off in this private session (/private off)",
+      });
+      expect(
+        await decideNativeTool(context, "Edit", {
+          file_path: path.join(workspaceDir, "memory", "notes.md"),
+          old_string: "before",
+          new_string: "after",
+        }),
+      ).toMatchObject({ behavior: "deny" });
+      expect(
+        await decideNativeTool(context, "Write", {
+          file_path: "notes.txt",
+          content: "ordinary file",
+        }),
+      ).toMatchObject({ behavior: "allow" });
+    } finally {
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
   });
 
   it("projects rewritten canonical file arguments back into the native Edit schema", async () => {

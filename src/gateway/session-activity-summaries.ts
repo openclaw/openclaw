@@ -15,6 +15,7 @@ import {
   readSessionActivitySummary,
   type SessionActivitySummary,
 } from "../config/sessions/activity-summary.js";
+import { isPrivateOrIncognitoEntry } from "../config/sessions/private-session.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -197,7 +198,7 @@ export function createSessionActivitySummaries(deps: {
       !entry?.sessionId ||
       !canTrack(target) ||
       entry.initializationPending ||
-      entry.incognito ||
+      isPrivateOrIncognitoEntry(entry) ||
       entry.heartbeatIsolatedBaseSessionKey ||
       readSessionListSelectionFacts(target.key, entry).isSubagent ||
       !prepareRoute(target.agentId, entry).ref

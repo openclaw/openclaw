@@ -467,6 +467,7 @@ function buildMessageCutSessionEntry(
     ...(currentEntry.incognito === true || isIncognitoSessionKey(params.canonicalSourceKey)
       ? { incognito: true as const }
       : {}),
+    ...(currentEntry.privateSession === true ? { privateSession: true as const } : {}),
   };
 }
 

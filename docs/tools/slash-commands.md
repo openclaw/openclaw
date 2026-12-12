@@ -310,6 +310,7 @@ plugins, and installed skills.
     | --- | --- |
     | `/new [model\|default]` | Archive the current session and start a fresh one; `default` clears a pinned model |
     | `/reset [soft [message]]` | Reset the current session in place. `soft` keeps the transcript, drops reused CLI backend session ids, and reruns startup |
+    | `/private [on\|off\|status]` | In a direct message, `on` starts a fresh private session that can read memory but is never saved to memory or found by other sessions; `off` seals it and starts a fresh normal session; `status` reports whether the session is private. Needs a DM routed to its own session (`session.dmScope` other than `main`). See [Private DM sessions](/concepts/session#private-dm-sessions) |
     | `/name <title>` | Name or rename the current session. Omit the title to see the current name and a suggestion |
     | `/fork [title]` | Copy the current conversation into an independent session; supported channel threads create a sibling thread |
     | `/compact [instructions]` | Compact the session context. See [Compaction](/concepts/compaction) |

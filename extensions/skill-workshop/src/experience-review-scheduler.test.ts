@@ -167,3 +167,24 @@ it("still queues reviews while Workshop proposes drafts", () => {
 it("never reviews ACP child sessions", () => {
   countedTurn(20, 0, { sessionKey: "agent:main:acp:child-1" });
 });
+
+it("never schedules an experience review for a private session", async () => {
+  scheduler.schedule({
+    event: { messages: [], success: true, modelIterations: 10 },
+    ctx: {
+      runId: "run-private",
+      sessionKey: source.sessionKey,
+      privateSession: true,
+      workspaceDir: "/workspace",
+      modelProviderId: "openai",
+      modelId: "gpt-test",
+      toolNames: ["read", "skill_workshop"],
+      agentId: "main",
+      trigger: "user",
+    },
+    config: {},
+    source,
+  });
+  expect(vi.getTimerCount()).toBe(0);
+  await fireTimers(0);
+});

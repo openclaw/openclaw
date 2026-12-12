@@ -261,6 +261,7 @@ export type PreparedCliRunContext = {
   >;
   /** Host-minted memory audience for this turn's hooks; its leases release with run cleanup. */
   memoryAudience?: MemoryAudience;
+  privateSession?: true;
   preparedBackend: CliPreparedBackend;
   /** Rebuild only process-owned resources for an accepted same-turn recovery. */
   prepareRecoveryProcess?: () => Promise<

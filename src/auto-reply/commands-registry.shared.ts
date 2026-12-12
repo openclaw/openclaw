@@ -522,6 +522,17 @@ export function buildBuiltinChatCommands(
       modelIndependent: "always",
       acceptsArgs: true,
     }),
+    defineBuiltinCommand(
+      "private",
+      "Start a private DM session that is never saved to memory.",
+      "session",
+      "standard",
+      {
+        activeRunSafe: true,
+        modelIndependent: "always",
+        ...choiceMenu("mode", "on, off, or status", ["on", "off", "status"]),
+      },
+    ),
     defineBuiltinCommand("name", "Name or rename the current session.", "session", "standard", {
       modelIndependent: "always",
       ...freeformArgs("title", "New session name (omit to see a suggestion)"),

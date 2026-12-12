@@ -43,6 +43,23 @@ describe("memory-wiki tools", () => {
     expect(page.body).toContain("Keep this human note.");
   });
 
+  it("refuses wiki_apply in a private session and leaves the page unchanged", async () => {
+    const { rootDir, config } = await harness.createVault({ initialize: true });
+    const pagePath = path.join(rootDir, "entities", "alpha.md");
+    const original =
+      "---\npageType: entity\nid: entity.alpha\ntitle: Alpha\nstatus: active\n---\n\n# Alpha\n";
+    await fs.writeFile(pagePath, original, "utf8");
+    const tool = createWikiApplyTool(config, undefined, { privateSession: true });
+    const result = await tool.execute("private-apply", {
+      op: "update_metadata",
+      lookup: "entity.alpha",
+      status: "review",
+    });
+
+    expect(result.details).toEqual({ status: "blocked" });
+    expect(await fs.readFile(pagePath, "utf8")).toBe(original);
+  });
+
   it("preserves and discloses generated metadata-list replacements", async () => {
     const { tool, pagePath } = await createApplyFixture();
     const original = parseWikiMarkdown(await fs.readFile(pagePath, "utf8"));

@@ -35,6 +35,16 @@ it.each(["dashboard", "subagent", "internal-session-effects"])("keeps %s private
   expect(logger).toBeNull();
 });
 
+it("keeps a /private session out of the payload log", () => {
+  const logger = createAnthropicPayloadLogger({
+    sessionKey: "agent:main:private:synthetic",
+    privateSession: true,
+  });
+  logger?.recordUsage([], new Error("synthetic private provider error"));
+  expect(capturedLines).toEqual([]);
+  expect(logger).toBeNull();
+});
+
 it("sanitizes credential fields and image base64 payload data before writing logs", async () => {
   const logger = expectDefined(createAnthropicPayloadLogger({}), "payload logger");
   const source = { type: "base64", media_type: "image/png", data: "QUJDRA==" };

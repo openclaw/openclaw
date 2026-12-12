@@ -450,6 +450,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         boundComputerClose: attempt.replyOperation && !attempt.oneShotCliRun ? true : undefined,
         conversationRecall: attempt.conversationRecall,
         memoryAudience: attempt.memoryAudience,
+        privateSession: attempt.privateSession === true,
         oneShotCliRun: attempt.oneShotCliRun,
         toolSearchCatalogRef,
         codeModeSkills,

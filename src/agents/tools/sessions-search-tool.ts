@@ -318,6 +318,7 @@ export function createSessionsSearchTool(opts?: {
           const visible = await resolveVisibleSessionReference({
             action: "search",
             resolvedSession: resolved,
+            cfg,
             requesterSessionKey: effectiveRequesterKey,
             requesterAgentId,
             restrictToSpawned,

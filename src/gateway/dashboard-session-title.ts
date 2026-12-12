@@ -552,7 +552,11 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     // Own this session's eligibility read too. Otherwise a read of the unnamed
     // row could return after the winning title is committed and its request evicted.
     const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-    if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
+    if (
+      entry?.sessionId !== params.sessionId ||
+      entry.privateSession === true ||
+      hasExplicitSessionName(entry)
+    ) {
       return false;
     }
     markStarted();

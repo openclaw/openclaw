@@ -60,3 +60,14 @@ it("reports the turn taint that memory provenance reads", () => {
   });
   expect(buildEmbeddedAgentHookContext(run, "main", undefined).turnTainted).toBe(true);
 });
+
+it("tells hooks a private session is private without a memory audience", () => {
+  const run = {
+    runId: "run",
+    sessionId: "session",
+    workspaceDir: "/w",
+    privateSession: true as const,
+  };
+  expect(buildEmbeddedAgentHookContext(run, "main", undefined).privateSession).toBe(true);
+  expect(build()).not.toHaveProperty("privateSession");
+});

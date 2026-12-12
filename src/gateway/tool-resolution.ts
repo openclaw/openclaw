@@ -64,6 +64,7 @@ import {
   hasSessionControlAuthority,
   prepareSandboxSessionTools,
 } from "../agents/tools/sessions-operator-authority.js";
+import { readSessionPrivateFact } from "../agents/tools/sessions-private-target.js";
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
@@ -357,7 +358,13 @@ export async function resolveGatewayScopedTools(
     admittedRunId: surface === "loopback" ? params.runId : undefined,
   };
   const swarmCollectorContext = resolveSwarmCollectorToolContext(swarmCollectorAdmission);
+  const privateSession = await readSessionPrivateFact(
+    params.cfg,
+    params.sessionKey,
+    params.agentId,
+  );
   const commonToolOptions = () => ({
+    privateSession,
     prepareHostFileMutation,
     requesterOrigin: params.requesterOrigin,
     operatorProfileId: params.operatorProfileId,

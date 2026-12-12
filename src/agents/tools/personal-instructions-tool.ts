@@ -24,7 +24,10 @@ const PersonalInstructionsSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export function createPersonalInstructionsTool(agentId: string): AnyAgentTool {
+export function createPersonalInstructionsTool(
+  agentId: string,
+  privateSession = false,
+): AnyAgentTool {
   return {
     name: "personal_instructions",
     label: "Personal Instructions",
@@ -49,6 +52,12 @@ export function createPersonalInstructionsTool(agentId: string): AnyAgentTool {
           : validateUsersPersonalFileSetParams(params))
       ) {
         throw new ToolInputError("Use get, or set with content and the hash returned by get.");
+      }
+      if (action === "set" && privateSession) {
+        return jsonResult({
+          status: "blocked",
+          message: "Memory saving is off in this private session (/private off)",
+        });
       }
       // Keep the canonical file owner on the admitted Gateway, independent of the
       // task workspace/sandbox. Never fall back to shell access or another Gateway.

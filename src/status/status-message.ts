@@ -515,7 +515,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
       ? formatDurationCompact(now - sessionStartedAt, { spaced: true })
       : undefined;
   const sessionValue = [
-    args.sessionKey ?? "unknown",
+    `${args.sessionKey ?? "unknown"}${entry?.privateSession ? " • private" : ""}`,
     sessionDuration ? `duration ${sessionDuration}` : null,
     updatedAt !== undefined ? `updated ${formatTimeAgo(now - updatedAt)}` : "no activity",
   ]

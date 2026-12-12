@@ -4,6 +4,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionToolContext } from "../../agents/tools/sessions-helpers.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
+import { isPrivateSessionHiddenFromSync } from "../../config/sessions/private-session.js";
 import { resolvePersistedSessionStoreOwner } from "../../config/sessions/session-store-owner.js";
 import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
 import { measureSessionSearchPhase } from "../../config/sessions/session-transcript-search-timing.js";
@@ -161,7 +162,18 @@ export async function searchRecallSessionTranscripts(params: {
       } else {
         row = select(key, true);
       }
-      if (!row || row.entry.incognito || row.selection.isPhantom || row.selection.isCronRun) {
+      if (
+        !row ||
+        row.entry.incognito ||
+        isPrivateSessionHiddenFromSync({
+          targetKey: key,
+          requesterKey: effectiveRequesterKey,
+          readEntry: (sessionKey) =>
+            sessionKey === key ? row.entry : select(sessionKey, true)?.entry,
+        }) ||
+        row.selection.isPhantom ||
+        row.selection.isCronRun
+      ) {
         return false;
       }
       let requesterCreated = false;

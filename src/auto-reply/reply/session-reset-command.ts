@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { DEFAULT_RESET_TRIGGERS } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isResetAuthorizedForContext } from "../command-auth.js";
@@ -12,6 +13,8 @@ import {
   RECENT_HISTORY_CONTEXT_MARKER,
 } from "./history.js";
 import { stripMentions } from "./mentions.js";
+
+const PRIVATE_SESSION_TRIGGERS = ["/private on", "/private off"] as const;
 
 type ResolvedSessionResetCommand = {
   matchedResetTriggerLower?: string;
@@ -227,6 +230,24 @@ export function resolveSessionResetCommand(
   }
 
   const normalizedResetBodyLower = normalizeLowercaseStringOrEmpty(normalizedResetBody);
+  const privateToggle = PRIVATE_SESSION_TRIGGERS.find(
+    (trigger) => trigger === normalizedResetBodyLower,
+  );
+  if (privateToggle) {
+    if (
+      params.isGroup ||
+      isSharedMainDmSession({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        sessionKey: params.ctx.SessionKey,
+      }) ||
+      resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger: privateToggle })
+        ?.payload !== ""
+    ) {
+      return result;
+    }
+    return { ...result, matchedResetTriggerLower: privateToggle, payload: "" };
+  }
   for (const trigger of params.resetTriggers) {
     const triggerLower = normalizeLowercaseStringOrEmpty(trigger);
     if (

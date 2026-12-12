@@ -66,6 +66,7 @@ function toArtifactCorpusEntry(
     ...(contentRevision ? { contentRevision } : {}),
     ...(primaryEntry?.generatedByDreamingNarrative ? { generatedByDreamingNarrative: true } : {}),
     ...(primaryEntry?.generatedByCronRun ? { generatedByCronRun: true } : {}),
+    ...(primaryEntry?.memoryExcluded ? { memoryExcluded: true } : {}),
     sessionKind: primaryEntry?.sessionKind ?? "unknown",
   };
 }
@@ -167,6 +168,7 @@ function projectSessionTranscriptCorpusEntries(
         ? { generatedByDreamingNarrative: true }
         : {}),
       ...(classification.generatedByCronRun ? { generatedByCronRun: true } : {}),
+      ...(classification.memoryExcluded ? { memoryExcluded: true } : {}),
       sessionKind: classification.sessionKind,
     };
   };

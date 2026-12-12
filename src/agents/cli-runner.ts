@@ -293,6 +293,7 @@ async function runPreparedCliAgentOwned(
     sessionKey: params.sessionKey,
     sessionId: params.sessionId,
     ...(context.memoryAudience ? { memoryAudience: context.memoryAudience } : {}),
+    ...(context.privateSession ? { privateSession: true } : {}),
     workspaceDir: params.workspaceDir,
     trigger: params.trigger,
     ...(params.config ? { config: params.config } : {}),

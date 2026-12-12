@@ -160,6 +160,17 @@ function assertRecordCurrent(record: AudienceRecord): void {
   }
 }
 
+export function isPrivateMemoryRun(options?: {
+  privateSession?: boolean;
+  memoryAudience?: { privateSession?: true };
+}): boolean {
+  return options?.privateSession === true || options?.memoryAudience?.privateSession === true;
+}
+
+function privateSessionFact(lineagePrivate: boolean): { privateSession?: true } {
+  return lineagePrivate ? { privateSession: true } : {};
+}
+
 function mintMemoryAudience(
   audience: MemoryAudience,
   sessionKey: string,
@@ -225,6 +236,7 @@ export async function resolveMemoryAudienceFromEntry(
   // Creation time of the hop that named the current ancestor. A reset keeps the
   // ancestor's node and owner, so its current incarnation serves the lineage.
   let childCreatedAt: number | undefined;
+  let lineagePrivate = false;
   // A scheduled occurrence's requester check caps owner status for the whole
   // lineage: no spawn receipt on any hop can restore what this run lost.
   const scheduledOwnerCap = params.scheduledParent?.senderIsOwner;
@@ -290,6 +302,7 @@ export async function resolveMemoryAudienceFromEntry(
       }
       record.leases.push(lease);
       childCreatedAt = entry.createdAt;
+      lineagePrivate ||= entry.privateSession === true;
 
       const parent = depth === 0 ? params.scheduledParent : undefined;
       if (parent?.sessionKey === sessionKey) {
@@ -356,7 +369,11 @@ export async function resolveMemoryAudienceFromEntry(
       if (entry.chatType === "direct" && senderIsOwner === true && scheduledOwnerCap !== false) {
         return {
           status: "granted",
-          ...mintMemoryAudience({ kind: "owner-private", agentId }, params.sessionKey, record),
+          ...mintMemoryAudience(
+            { kind: "owner-private", agentId, ...privateSessionFact(lineagePrivate) },
+            params.sessionKey,
+            record,
+          ),
         };
       }
       if (crossedAgents) {
@@ -373,7 +390,13 @@ export async function resolveMemoryAudienceFromEntry(
         return {
           status: "granted",
           ...mintMemoryAudience(
-            { kind: "conversation", agentId, sessionKey, sessionId: entry.sessionId },
+            {
+              kind: "conversation",
+              agentId,
+              sessionKey,
+              sessionId: entry.sessionId,
+              ...privateSessionFact(lineagePrivate),
+            },
             params.sessionKey,
             record,
           ),

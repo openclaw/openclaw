@@ -151,6 +151,15 @@ it("keeps the message but skips the Inbox when the recipient cannot read the ses
     expect(loadSessionEntry(scope)).not.toHaveProperty("profileInvolvement");
   }));
 
+it("records no Inbox item or involvement for a mention in a private session", () =>
+  withMentionInbox(async (f) => {
+    await f.setSession({ privateSession: true });
+    expect(await insert(f).result).toMatchObject({ ok: true });
+    expect(await f.items()).toEqual([]);
+    expect(f.push).not.toHaveBeenCalled();
+    expect(loadSessionEntry(scope)).not.toHaveProperty("profileInvolvement");
+  }));
+
 it.each([
   ["self-mention", (f: Fixture) => ({ onBehalfOfProfileId: f.bob.id })],
   [

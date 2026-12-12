@@ -30,6 +30,7 @@ export async function prepareReplySessionParentFork(params: {
     targetSessionId: params.sessionEntry.sessionId,
     storePath: params.storePath,
   };
+  const privateFact = parentEntry.privateSession === true ? { privateSession: true as const } : {};
   const decision = await resolveParentForkDecision(forkParams);
   if (decision.status === "skip") {
     // The parent branch is too large to inherit usefully. Start fresh and
@@ -38,7 +39,7 @@ export async function prepareReplySessionParentFork(params: {
       `skipping parent fork (parent too large): parentKey=${params.parentSessionKey} → sessionKey=${params.sessionKey} ` +
         `parentTokens=${decision.parentTokens} maxTokens=${decision.maxTokens}`,
     );
-    return { ...params.sessionEntry, forkedFromParent: true };
+    return { ...params.sessionEntry, ...privateFact, forkedFromParent: true };
   }
   const fork = await forkSessionFromParent(forkParams);
   if (!fork) {
@@ -61,6 +62,7 @@ export async function prepareReplySessionParentFork(params: {
       sessionId: parentEntry.sessionId,
     },
     forkedFromParent: true,
+    ...privateFact,
     totalTokens: undefined,
     totalTokensFresh: false,
     totalTokensVersion: undefined,

@@ -94,3 +94,22 @@ it.each(["legacy", "stale", "unverified"] as const)(
     }
   },
 );
+
+it.each([false, true])(
+  "reports a private session even when no audience is granted (native provider: %s)",
+  async (native) => {
+    const base = native ? spawnedChildAttempt("stale") : attempt;
+    const resolved = await resolveEmbeddedAttemptMemoryAudience({
+      ...base,
+      admission: { ...base.admission, entry: { ...base.admission.entry, privateSession: true } },
+    });
+    expect(resolved.memoryAudience).toBeUndefined();
+    expect(resolved.privateSession).toBe(true);
+    resolved.release();
+  },
+);
+
+it("does not report an ordinary session as private", async () => {
+  const resolved = await resolveEmbeddedAttemptMemoryAudience(attempt);
+  expect(resolved.privateSession).toBeUndefined();
+});

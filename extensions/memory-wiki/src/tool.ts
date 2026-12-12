@@ -135,6 +135,7 @@ type WikiToolMemoryContext = {
   conversationRecall?: OpenClawPluginToolContext["conversationRecall"];
   signal?: AbortSignal;
   memoryContext?: MemoryCallerContext;
+  privateSession?: boolean;
   /** Present while the service runs; it owns import and compile after the search. */
   refreshSources?: () => void;
 };
@@ -274,7 +275,7 @@ export function createWikiLintTool(
 export function createWikiApplyTool(
   config: ResolvedMemoryWikiConfig,
   appConfig?: OpenClawConfig,
-  { signal }: WikiToolMemoryContext = {},
+  { signal, privateSession }: WikiToolMemoryContext = {},
 ): AnyAgentTool {
   return {
     name: "wiki_apply",
@@ -283,6 +284,11 @@ export function createWikiApplyTool(
       "Apply narrow wiki mutations for syntheses and page metadata without freeform markdown surgery.",
     parameters: WikiApplySchema,
     execute: async (_toolCallId, rawParams) => {
+      if (privateSession) {
+        return textResult("Memory saving is off in this private session (/private off)", {
+          status: "blocked",
+        });
+      }
       const mutation = normalizeMemoryWikiMutationInput(rawParams);
       await syncMemoryWikiImportedSources({ config, appConfig, signal });
       const result = await applyMemoryWikiMutation({

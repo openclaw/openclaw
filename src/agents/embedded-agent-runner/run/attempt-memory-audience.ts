@@ -17,6 +17,7 @@ const retainedAudience = () => {};
 /** The run's own memory inputs, as the embedded and CLI runners receive them. */
 type AttemptMemoryRun = {
   memoryAudience?: MemoryAudience;
+  privateSession?: true;
   config?: OpenClawConfig;
   senderIsOwner?: boolean;
   admittedRunContext?: AdmittedRunContext;
@@ -35,22 +36,28 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
   sessionId: string;
   admission?: { entry: SessionEntry; storePath: string };
   assertCallerCurrent?: () => void;
-}): Promise<{ memoryAudience?: MemoryAudience; release: () => void }> {
+}): Promise<{ memoryAudience?: MemoryAudience; privateSession?: true; release: () => void }> {
   const { run } = params;
+  const privateSession =
+    run.privateSession ||
+    run.memoryAudience?.privateSession ||
+    params.admission?.entry.privateSession
+      ? ({ privateSession: true } as const)
+      : {};
   if (run.memoryAudience) {
     if (!isHostMemoryAudience(run.memoryAudience)) {
       throw new Error("Embedded run memory audience must be host-minted.");
     }
     // The delegating owner keeps custody of a supplied audience's leases.
     assertMemoryAudienceSession(run.memoryAudience, params.sessionKey);
-    return { memoryAudience: run.memoryAudience, release: retainedAudience };
+    return { memoryAudience: run.memoryAudience, ...privateSession, release: retainedAudience };
   }
   // Detached maintenance runs use their explicit delegation instead of deriving
   // access from the maintenance copy's deliberately non-owner sender bit. Only a
   // native memory provider consumes audiences; legacy owners resolve none, so
   // their turns take no session leases and read no lineage.
   if (!params.admission || resolveLoadedMemoryProviderKind(run.config ?? {}) !== "native") {
-    return { release: retainedAudience };
+    return { ...privateSession, release: retainedAudience };
   }
   const resolution = await resolveMemoryAudienceFromEntry(
     {
@@ -67,7 +74,7 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
     params.admission.entry,
   );
   if (resolution.status === "granted") {
-    return { memoryAudience: resolution.audience, release: resolution.release };
+    return { memoryAudience: resolution.audience, ...privateSession, release: resolution.release };
   }
   // A denial grants no private or conversation memory, and memory tools then
   // fail pointing at this entry. Stale lineage warns because its reason names
@@ -79,5 +86,5 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
     sessionKey: params.sessionKey,
   };
   log[resolution.kind === "stale-lineage" ? "warn" : "info"](message, meta);
-  return { release: retainedAudience };
+  return { ...privateSession, release: retainedAudience };
 }

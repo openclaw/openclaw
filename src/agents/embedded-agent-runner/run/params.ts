@@ -68,6 +68,7 @@ export type RunEmbeddedAgentParams = Pick<
   awaitSessionDiffBaseline?: () => Promise<void>;
   /** Host-minted parent audience inherited by a trusted internal child run. */
   memoryAudience?: import("../../../plugins/memory-provider-types.js").MemoryAudience;
+  privateSession?: true;
   /** Detached runs may read session identity but never write its durable transcript or metadata. */
   sessionPersistence?: "durable" | "detached";
   /** The session's last cache prewarm, which its cache-TTL clock counts; a fork passes its source's. */

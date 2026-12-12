@@ -4,8 +4,14 @@ import type { MemoryProviderHandle } from "./memory-provider-runtime-types.js";
 
 /** Host-resolved memory partition for one trusted session invocation. */
 export type MemoryAudience =
-  | { kind: "owner-private"; agentId: string }
-  | { kind: "conversation"; agentId: string; sessionKey: string; sessionId: string };
+  | { kind: "owner-private"; agentId: string; privateSession?: true }
+  | {
+      kind: "conversation";
+      agentId: string;
+      sessionKey: string;
+      sessionId: string;
+      privateSession?: true;
+    };
 
 /** Authenticated caller authority supplied by the trusted host, never inferred from IDs. */
 export type MemoryCallerAuthority =

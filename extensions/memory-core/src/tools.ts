@@ -464,7 +464,11 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                 pluginConfig: resolveMemoryDreamingPluginConfig(cfg),
                 cfg,
               });
-              if ((memory?.outcome === "ok" || memory?.outcome === "partial") && dreaming.enabled) {
+              if (
+                (memory?.outcome === "ok" || memory?.outcome === "partial") &&
+                dreaming.enabled &&
+                !options.privateSession
+              ) {
                 const recall = {
                   workspaceDir: memoryValue?.workspaceDir,
                   query,

@@ -769,7 +769,8 @@ tools do not copy those sessions into the conversation; they tell the person to
 ask again in a Draft session. Your shared sessions and the sessions created on
 your behalf can hold text that other people wrote, or that tools fetched from
 outside, and that text can reach the sandboxed run. Incognito sessions remain hidden
-from every cross-session tool. Ambient group watches still add activity notices
+from every cross-session tool. [Private DM sessions](/concepts/session#private-dm-sessions) and the
+sessions they spawn are hidden the same way from every session outside that lineage, including other private sessions; a private session and its own sub-agents can still see each other. Ambient group watches still add activity notices
 and prompt hints; they do not grant access.
 
 <a id="further-reading" />

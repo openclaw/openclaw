@@ -162,3 +162,23 @@ it.each(["auto", "bound auto", "gateway"])(
     });
   },
 );
+
+it("hands file writes in a private session to the host tools that refuse memory paths", async () => {
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
+  const nativeExecutionPolicy = await prepareTestNativeExecutionPolicy(params);
+  expect(
+    shouldEnableCodexAppServerNativeToolSurface(params, undefined, { nativeExecutionPolicy }),
+  ).toBe(true);
+  const privateParams = { ...params, privateSession: true as const };
+  const nativeToolSurfaceEnabled = shouldEnableCodexAppServerNativeToolSurface(
+    privateParams,
+    undefined,
+    { nativeExecutionPolicy },
+  );
+  expect(nativeToolSurfaceEnabled).toBe(false);
+  const tools = await buildDynamicToolsForTest(privateParams, workspaceDir, {
+    nativeToolSurfaceEnabled,
+    sandbox: null,
+  });
+  expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["write", "edit"]));
+});

@@ -244,6 +244,31 @@ describe("session deletion and native owner state", () => {
     await fs.rm(path.dirname(file), { recursive: true, force: true });
   });
 
+  it("archives a deleted session's transcript but never a private session's", async () => {
+    const privateKey = "agent:main:subagent:private-child";
+    const historicalId = "private-historical";
+    for (const [key, id, privateSession] of [
+      [privateKey, historicalId, true],
+      [privateKey, "private-current", true],
+      [sessionKey, sessionId, false],
+    ] as const) {
+      await replaceSessionEntry(
+        { sessionKey: key, storePath },
+        { sessionId: id, updatedAt: Date.now(), ...(privateSession ? { privateSession } : {}) },
+      );
+      replaceTranscriptEventsSync({ sessionKey: key, sessionId: id, storePath }, [
+        { type: "session", id },
+      ]);
+    }
+
+    const privateResult = await removeWithTranscript(privateKey);
+    const normalResult = await removeWithTranscript();
+
+    expect(read(privateKey)).toBeUndefined();
+    expect(privateResult.archivedTranscripts).toEqual([]);
+    expect(normalResult.archivedTranscripts).toHaveLength(1);
+  });
+
   // A reset leaves the older transcript and its files; deleting the chat removes both generations.
   it("removes spill files of historical transcripts the deletion removes", async () => {
     const historicalId = "historical-spill-session";

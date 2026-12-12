@@ -59,6 +59,13 @@ describe("appendRawStream", () => {
     expect(fs.existsSync(target)).toBe(false);
   });
 
+  it("does not evaluate private-session stream content or create a log file", () => {
+    const createPayload = vi.fn(() => ({ rawText: "synthetic private reply" }));
+    appendRawStream(createPayload, "agent:main:private:synthetic", true);
+    expect(createPayload).not.toHaveBeenCalled();
+    expect(fs.existsSync(target)).toBe(false);
+  });
+
   it("contains synchronous factory and JSON serialization failures", () => {
     const payload: Record<string, unknown> = {};
     payload.self = payload;

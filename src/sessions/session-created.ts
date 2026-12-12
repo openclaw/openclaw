@@ -100,6 +100,7 @@ async function enqueueSessionCreatedNotice(params: {
   if (
     cfg.session?.notifyOnCreate === false ||
     entry.incognito ||
+    entry.privateSession ||
     isIncognitoSessionKey(sessionKey) ||
     entry.visibility === "draft" ||
     entry.createdVia === "internal" ||

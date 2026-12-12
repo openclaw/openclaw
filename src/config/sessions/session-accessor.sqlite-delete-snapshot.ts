@@ -5,6 +5,7 @@ import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
+import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 
 export function sqliteSessionStateDeleteSnapshotsEqual(
@@ -91,6 +92,16 @@ export function readSessionStateDeleteSnapshot(
   };
 }
 
+export function isPrivateSessionState(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
+  snapshot: Pick<SessionStateDeleteSnapshot, "sessionKey">,
+): boolean {
+  return (
+    snapshot.sessionKey !== null &&
+    readExactSessionEntryRow(database, snapshot.sessionKey)?.entry.privateSession === true
+  );
+}
+
 export function planSessionStateDeleteIfUnreferenced(params: {
   archiveTranscript?: boolean;
   reclaimCold?: boolean;
@@ -110,17 +121,21 @@ export function planSessionStateDeleteIfUnreferenced(params: {
   if (cold && !reclaimCold) {
     return null;
   }
+  const snapshot = readSessionStateDeleteSnapshot(
+    params.database.db,
+    params.sessionId,
+    reclaimCold ? (cold ?? null) : undefined,
+  );
   return {
     agentId: params.database.agentId,
     archiveDirectory: params.archiveDirectory,
-    archiveTranscript: archiveTranscript && cold?.storage !== "file",
+    archiveTranscript:
+      archiveTranscript &&
+      cold?.storage !== "file" &&
+      !isPrivateSessionState(params.database, snapshot),
     databasePath: params.database.path,
     reason: params.reason ?? "deleted",
     sessionId: params.sessionId,
-    snapshot: readSessionStateDeleteSnapshot(
-      params.database.db,
-      params.sessionId,
-      reclaimCold ? (cold ?? null) : undefined,
-    ),
+    snapshot,
   };
 }

@@ -15,6 +15,7 @@ type EmbeddedAgentHookRun = Pick<
   | "workspaceDir"
   | "trigger"
   | "memoryAudience"
+  | "privateSession"
   | "sandbox"
   | "isTurnTainted"
 > &
@@ -34,6 +35,7 @@ export function buildEmbeddedAgentHookContext(
     sessionKey: run.sessionKey,
     sessionId: run.sessionId,
     ...buildAgentHookMemoryAudienceFields(run.memoryAudience, run.sessionKey),
+    ...(run.privateSession ? { privateSession: true } : {}),
     sandboxed: run.sandbox?.enabled === true,
     workspaceDir: run.workspaceDir,
     trigger: run.trigger,

@@ -73,6 +73,40 @@ it.each([
   expect(readError).not.toHaveBeenCalled();
 });
 
+it("withholds conversation content from observers of a /private session", async () => {
+  const llmInput = vi.fn();
+  const llmOutput = vi.fn();
+  const agentEnd = vi.fn();
+  const { runner } = createHookRunnerWithRegistry([
+    { hookName: "llm_input", handler: llmInput },
+    { hookName: "llm_output", handler: llmOutput },
+    { hookName: "agent_end", handler: agentEnd },
+  ]);
+  const context = {
+    agentId: "main",
+    sessionId: "session-1",
+    sessionKey: "agent:main:dashboard:fork-of-private",
+    runId: "run-1",
+    privateSession: true,
+  };
+  await runner.runLlmInput({ ...input, historyMessages: [...input.historyMessages] }, context);
+  await runner.runLlmOutput({ ...output, assistantTexts: [...output.assistantTexts] }, context);
+  await runner.runAgentEnd(
+    {
+      messages: [{ role: "user", content: "PRIVATE_INPUT" }],
+      success: true,
+      durationMs: 42,
+    },
+    context,
+  );
+  expect(llmInput).not.toHaveBeenCalled();
+  expect(llmOutput).not.toHaveBeenCalled();
+  expect(agentEnd).toHaveBeenCalledExactlyOnceWith(
+    { runId: "run-1", messages: [], success: true, durationMs: 42 },
+    { ...context, turnTainted: "unknown" },
+  );
+});
+
 it("preserves Incognito policy order and fail-closed behavior", async () => {
   const calls: string[] = [];
   const { runner } = createHookRunnerWithRegistry(
