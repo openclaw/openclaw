@@ -1,6 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { runRegisteredCli } from "../../test-utils/command-runner.js";
 import { registerGatewayCli } from "./register.js";
@@ -274,7 +275,11 @@ describe("gateway register option collisions", () => {
     await textProgram.parseAsync(["node", "openclaw", "gateway", "health"]);
 
     expectCallCount(1, loadGatewayHealthModule, loadHealthStyleModule);
-    expect(defaultRuntime.log).toHaveBeenCalledWith("Gateway Health");
+    expect(defaultRuntime.log).toHaveBeenCalledWith(
+      expect.toSatisfy(
+        (line: unknown) => typeof line === "string" && stripAnsi(line) === "Gateway Health",
+      ),
+    );
   });
 });
 
