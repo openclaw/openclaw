@@ -4,7 +4,6 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/sc
 import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
-import { collectCanonicalSessionLookupKeys } from "../config/sessions/main-session-key.js";
 import {
   retainPreparedSessionSharingFacts,
   projectSessionSharingEntry,
@@ -77,7 +76,6 @@ import {
   resolveTalkSessionTargetInput,
 } from "./session-sharing-target-input.js";
 import { resolveSessionMutationAuthorization } from "./session-sharing.js";
-import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 
 type SessionPrincipalRunParams = {
@@ -109,8 +107,9 @@ export async function prepareSessionSystemTurnAuthority(
     "profileId" | "sessionPrincipal" | "restored" | "participationCeiling"
   > & {
     operatorSource?: QueuedOperatorRecoverySource;
+    requiredQueuedStartScope?: "operator.write";
   },
-) {
+): Promise<(RestoredGatewayOperatorAuthority & { assertCurrent?: () => void }) | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(
     {
       agentId: params.agentId,
@@ -128,6 +127,7 @@ export async function prepareSessionSystemTurnAuthority(
     ? await restoreGatewayQueuedOperatorRecovery({
         agentId: params.agentId,
         source: params.operatorSource,
+        requiredQueuedStartScope: params.requiredQueuedStartScope,
         context: params.context,
         assertCurrent: () => params.assertCurrent?.(),
       })
@@ -432,25 +432,10 @@ export async function resolveSessionMutationAuthorizationAsync(
       (!roleProfile || aliases?.has(roleProfile)) &&
       (targets.length === 0 ||
         (resident &&
-          !cfg.session?.store &&
           targets.every(({ sessionKey, agentId }) => {
             const owner = resolveRequestedSessionAgentId(cfg, sessionKey, agentId, "read");
-            if (!owner.ok) {
-              return false;
-            }
-            const { canonicalKey } = resolveSessionStoreIdentity({
-              cfg,
-              sessionKey,
-              agentId: owner.agentId,
-            });
             return (
-              canonicalKey === sessionKey &&
-              collectCanonicalSessionLookupKeys({
-                agentId: owner.agentId,
-                canonicalKey,
-                mainKey: cfg.session?.mainKey,
-                requestedKey: sessionKey,
-              }).length === 1 &&
+              owner.ok &&
               resident.exactSharingTarget(cfg, { key: sessionKey, agentId: owner.agentId }) !==
                 undefined
             );

@@ -51,19 +51,18 @@ function sanitizeContextJsonString(value: string, preserveSuffix?: string): stri
   );
 }
 
+export function formatContextJson(payload: unknown, preserveSuffix?: string): string {
+  return JSON.stringify(
+    mapNestedStrings(payload, (value) => sanitizeContextJsonString(value, preserveSuffix)),
+  );
+}
+
 export function formatContextJsonBlock(
   label: string,
   payload: unknown,
   preserveSuffix?: string,
 ): string {
-  return [
-    label,
-    "```json",
-    JSON.stringify(
-      mapNestedStrings(payload, (value) => sanitizeContextJsonString(value, preserveSuffix)),
-    ),
-    "```",
-  ].join("\n");
+  return [label, "```json", formatContextJson(payload, preserveSuffix), "```"].join("\n");
 }
 
 /** Preserve a platform-selected window; legacy pending buffers keep their defensive tail cap. */

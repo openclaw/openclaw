@@ -241,6 +241,7 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       code: "embedded_error_payload",
       rawError,
       rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,
+      rateLimitResetAt: providerFailure?.rateLimitResetAt,
     };
   }
   if (fallbackSafeIncompleteTurn) {

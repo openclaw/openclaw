@@ -74,18 +74,23 @@ it.each(["trigger", "payload"] as const)(
         ]);
         const runtime = createCronScriptRuntime({ config, loadPluginRegistry: () => registry });
         const signal = new AbortController().signal;
-        const invoke = async (accountId: string, channel?: string) => {
+        const invoke = async (accountId: string, channel?: string, runEntry = entry) => {
           const script = `await message({ action: "send", channel: "telegram", accountId: ${JSON.stringify(accountId)}, target: "123", message: "Scheduled report" }); return { fire: false };`;
-          const jobId = `account-${entry}-${accountId}`;
+          const jobId = `account-${runEntry}-${accountId}`;
           const marker = markCronJobActive(jobId);
           const ownerSessionKey = `agent:main:telegram:${accountId}:direct:123`;
           const job: CronStoredJob = makeCronJob({
             id: jobId,
             agentId: "main",
             payload:
-              entry === "trigger"
+              runEntry === "trigger"
                 ? { kind: "agentTurn", message: "Collect the report", toolsAllow: ["message"] }
-                : { kind: "script", script, toolsAllow: ["message"] },
+                : {
+                    kind: "script",
+                    script,
+                    toolsAllow: ["message"],
+                    ...(runEntry !== entry ? { timeoutSeconds: 60 } : {}),
+                  },
             delivery: { mode: "none", channel: "slack", accountId: "delivery" },
             owner: { agentId: "main", sessionKey: ownerSessionKey, accountId },
             scheduledToolPolicy: {
@@ -115,7 +120,7 @@ it.each(["trigger", "payload"] as const)(
             },
           } satisfies Parameters<typeof runtime.evaluateTrigger>[0];
           try {
-            return await (entry === "trigger"
+            return await (runEntry === "trigger"
               ? runtime.evaluateTrigger(params)
               : runtime.executePayload(params));
           } finally {
@@ -132,6 +137,15 @@ it.each(["trigger", "payload"] as const)(
         });
         expect(sendText).not.toHaveBeenCalled();
         plugins.setActivePluginRegistry(registry);
+        if (entry === "trigger") {
+          const warmup = await invoke("work", "telegram", "payload");
+          expect(warmup, `fixture warmup: ${JSON.stringify(warmup)}`).toMatchObject({
+            kind: "completed",
+          });
+          expect(sendText).toHaveBeenCalledOnce();
+          expect(sendText.mock.calls[0]?.[0]).toMatchObject({ accountId: "work" });
+          sendText.mockClear();
+        }
         const expected =
           entry === "trigger" ? { kind: "evaluated", fire: false } : { kind: "completed" };
         for (const [accountId, channel, error, sends] of [

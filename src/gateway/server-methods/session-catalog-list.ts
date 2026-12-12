@@ -105,7 +105,10 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
     const needsPlanningEntries = selected.some(
       (provider) => provider.audience !== "session-viewers",
     );
-    const planningSelection = needsPlanningEntries ? undefined : new Map<string, Set<string>>();
+    const planningReadiness = {
+      metadataOnly: true,
+      keys: needsPlanningEntries ? undefined : new Map<string, Set<string>>(),
+    };
     const projection = requireSessionRowProjection(context);
     const diagnostics = startSessionCatalogRequestDiagnostics();
     const searchInput = normalizeOptionalString(request.search);
@@ -128,9 +131,9 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
     }
     let finishInitialProjection: (() => void) | undefined;
     try {
-      while (projection.needsSelectionPreparation({ metadataOnly: true }, planningSelection)) {
+      while (projection.needsSelectionPreparation(planningReadiness)) {
         finishInitialProjection ??= diagnostics?.startWait("projection_initial");
-        await projection.prepareSelection({ metadataOnly: true }, planningSelection);
+        await projection.prepareSelection(planningReadiness);
       }
     } finally {
       finishInitialProjection?.();
@@ -162,10 +165,12 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       );
       return { cfg, selection };
     };
-    const prepareDelivery = ({ selection }: ReturnType<typeof deliveryEntries>) =>
-      projection.needsSelectionPreparation({ metadataOnly: true }, selection)
-        ? projection.prepareSelection({ metadataOnly: true }, selection)
+    const prepareDelivery = ({ selection }: ReturnType<typeof deliveryEntries>) => {
+      const readiness = { metadataOnly: true, keys: selection };
+      return projection.needsSelectionPreparation(readiness)
+        ? projection.prepareSelection(readiness)
         : undefined;
+    };
     const projectResult = (
       catalogs: SessionCatalog[],
       instancesByCatalog: CatalogListEnumeration["instancesByCatalog"],

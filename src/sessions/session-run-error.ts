@@ -1,9 +1,13 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { temporaryAuthorizationFailureKind } from "../../packages/agent-core/src/errors.js";
 import {
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
-import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
+import {
+  TEMPORARY_AUTHORIZATION_COPY,
+  renderCodexAppServerFailureCopy,
+} from "../agents/failover/user-copy.js";
 import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
 import {
   appendSessionTranscriptReport,
@@ -21,7 +25,10 @@ import {
 import { HARNESS_UPDATE_REQUIRED_CODE, readRunFailureCause } from "../shared/run-failure-notice.js";
 import { isSkillReadRecoveryMessage } from "../skills/skill-read-error.js";
 import { sanitizeSessionRunError, truncateSessionRunError } from "./session-run-error-format.js";
-import { STATE_CONTENTION_SUMMARY } from "./session-run-error-presentation.js";
+import {
+  renderManagedWorktreeFailureCopy,
+  STATE_CONTENTION_SUMMARY,
+} from "./session-run-error-presentation.js";
 
 const RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE = "run-failed-before-reply";
 
@@ -54,11 +61,19 @@ export async function recordGatewaySessionRunFailure(
     (sanitized === PROVIDER_CYBER_POLICY_NOTICE ? sanitized : undefined);
   const error = truncateSessionRunError(sanitized, 512);
   const cause = readRunFailureCause(params.errorObservation);
+  const authKind =
+    temporaryAuthorizationFailureKind(observation?.providerErrorCode) ??
+    observation?.providerRuntimeFailureKind;
+  const authNotice =
+    authKind === "auth_unavailable" || authKind === "refresh_contention"
+      ? TEMPORARY_AUTHORIZATION_COPY[authKind]
+      : undefined;
   const content =
     params.errorKind === "state_contention"
       ? STATE_CONTENTION_SUMMARY
       : (params.notice ??
         renderAssistantRequestFailureCopy({ storageFailure }) ??
+        renderManagedWorktreeFailureCopy(sanitized) ??
         cyberPolicyNotice ??
         // A host-created update error's message is the instruction the user needs.
         (cause?.code === HARNESS_UPDATE_REQUIRED_CODE ? sanitized : undefined) ??
@@ -68,6 +83,7 @@ export async function recordGatewaySessionRunFailure(
           : undefined) ??
         (isHostMissingReplyNoticeText(sanitized) ? sanitized : undefined) ??
         (isSkillReadRecoveryMessage(sanitized.replace(/^⚠️ /u, "")) ? sanitized : undefined) ??
+        authNotice ??
         renderRecordedAssistantFailureCopy(
           {
             errorMessage: sanitized,
@@ -78,6 +94,9 @@ export async function recordGatewaySessionRunFailure(
           { includeRawFormatDetails: false },
         ) ??
         "Your request couldn't be completed.");
+  if (content === authNotice && cause?.failoverReason === "auth") {
+    delete cause.failoverReason;
+  }
   const report: CustomMessageReportAppend = {
     customType: RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE,
     content,
@@ -86,8 +105,8 @@ export async function recordGatewaySessionRunFailure(
     details: {
       runId,
       error,
-      // A missing answer is not a failure: its own sentence is the card's title, as on channels.
       ...(params.summaryAsTitle ||
+      content === authNotice ||
       isHostMissingReplyNoticeText(content) ||
       (cyberPolicyNotice && !params.notice && !params.errorKind)
         ? { summaryAsTitle: true }

@@ -496,6 +496,9 @@ describe("plugin management Gateway handlers", () => {
         expect(
           catalogMocks.overview.mock.calls.length + catalogMocks.browse.mock.calls.length,
         ).toBe(1);
+        expect(managementMocks.list).toHaveBeenCalledWith(
+          expect.objectContaining({ cachedCatalogOnly: true }),
+        );
       } finally {
         pendingInventory.resolve({ plugins: [workboard], diagnostics: [], mutationAllowed: true });
         await request;
@@ -545,12 +548,22 @@ describe("plugin management Gateway handlers", () => {
       topics: ["retrieval"],
       versions: [{ version: "1.0.0", createdAt: 100, changelog: "", tags: ["latest"] }],
     });
-    inventory([], false);
-
-    const result = await callHandler("plugins.catalog.get", {
+    const local = inventory([], false);
+    const pending = Promise.withResolvers<typeof local>();
+    managementMocks.list.mockReturnValueOnce(pending.promise);
+    const request = callHandler("plugins.catalog.get", {
       id: "ch_bWVtb3J5LXBsdXM",
       version: "1.0.0",
     });
+    try {
+      await vi.waitFor(() => expect(catalogMocks.detail).toHaveBeenCalledOnce());
+      expect(managementMocks.list).toHaveBeenCalledWith(
+        expect.objectContaining({ cachedCatalogOnly: true }),
+      );
+    } finally {
+      pending.resolve(local);
+    }
+    const result = await request;
 
     expect(catalogMocks.detail).toHaveBeenCalledWith({
       packageName: "memory-plus",

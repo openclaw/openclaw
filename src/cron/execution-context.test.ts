@@ -169,7 +169,7 @@ describe("buildScheduledExecutionContext principals", () => {
     });
   });
 
-  it("keeps account-mode jobs without an incarnation on their legacy decisions", () => {
+  it("requires admission for a recorded requester without a parent incarnation", () => {
     const stored = job({
       owner: { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" },
       scheduledToolPolicy: ACCOUNT_POLICY,
@@ -182,8 +182,8 @@ describe("buildScheduledExecutionContext principals", () => {
     });
     expect(context.placement).toBe("detached");
     expect(context.authority).toEqual({
-      owner: true,
-      basis: "legacy",
+      owner: false,
+      basis: "none",
       admissionSource: "requester-schedule",
     });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
@@ -232,12 +232,11 @@ describe("buildScheduledExecutionContext principals", () => {
       workspace: { source: "run-session" },
       sandbox: { required: false, basis: [] },
     });
-    // A recorded requester's check for this occurrence decides the memory owner bit only.
     const checked = ready(
       job({ owner: KEY_OWNER, createdActor: PROFILE_ACTOR }),
       facts({ parentRow: LIVE_ROW, requesterCheck: { owner: false } }),
     );
-    expect(checked.authority).toMatchObject({ owner: true, basis: "legacy" });
+    expect(checked.authority).toMatchObject({ owner: false, basis: "none" });
     expect(checked.resources.memory).toMatchObject({ source: "parent", owner: false });
   });
 

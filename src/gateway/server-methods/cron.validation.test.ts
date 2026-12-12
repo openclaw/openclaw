@@ -1593,7 +1593,7 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    { params: { agentId: "worker" }, messageIncludes: "can assign an automation to another agent" },
+    { params: { agentId: "worker" }, messageIncludes: "This chat can only create automations" },
     {
       params: { agentId: "ops", sessionTarget: "session:agent:worker:telegram:direct:alice" },
       messageIncludes: "invalid cron.add params: session target outside caller scope",
@@ -1608,6 +1608,31 @@ describe("cron method validation", () => {
     });
     expect(context.cron.add).not.toHaveBeenCalled();
     expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes });
+  });
+
+  it("directs an administrator’s cross-agent creation to the Automations page without saving", async () => {
+    const client = callerClient("ops");
+    const identity = client.internal!.agentRuntimeIdentity!;
+    const scope = createCronCreatorAuthorityRunScope(
+      identity.operationalRunInstance.runId,
+      { kind: "local" },
+      { source: "operator" },
+    );
+    identity.cronToolsAllowCapture = "final-executable-surface";
+    identity.cronCreatorAuthorityGrant = mintCronCreatorAuthorityGrant(scope);
+    try {
+      const { context, respond } = await invokeCronAdd(agentTurnCronParams({ agentId: "worker" }), {
+        client,
+      });
+      expect(context.cron.add).not.toHaveBeenCalled();
+      expectResponseError(respond, {
+        code: "INVALID_REQUEST",
+        messageIncludes:
+          "This chat can only create automations for the agent you’re talking to. Create it on the Automations page and choose the other agent.",
+      });
+    } finally {
+      revokeCronCreatorAuthorityRunScope(scope);
+    }
   });
 
   it.each([{ agentId: "ops", sessionKey: "agent:ops:discord:group:ops" }])(

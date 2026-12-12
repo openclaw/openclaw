@@ -133,6 +133,7 @@ export function resolveSessionColdStorageConfig(maintenance?: SessionMaintenance
   return {
     enabled: maintenance?.coldStorage?.enabled ?? true,
     afterDays: maintenance?.coldStorage?.afterDays ?? 30,
+    detachArchivedAfterDays: maintenance?.coldStorage?.detachArchivedAfterDays,
   };
 }
 

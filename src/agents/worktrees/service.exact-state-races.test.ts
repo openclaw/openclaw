@@ -996,7 +996,7 @@ describe("exact-state retirement admission and recovery", () => {
     const f = await fixture();
     await expect(
       service.remove({ id: f.record.id, reason: "ordinary", allowSnapshotLoss: true }),
-    ).rejects.toThrow("HEAD no longer owns");
+    ).rejects.toThrow("has commits the checkout HEAD lacks");
     await expect(
       service.remove({ ...f.request, exactState: { ...f.exactState, ownerId: "other-owner" } }),
     ).rejects.toThrow("owner or lifecycle changed");

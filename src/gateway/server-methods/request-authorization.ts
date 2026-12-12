@@ -30,6 +30,7 @@ import {
   type GatewaySessionAccessAuthority,
 } from "../session-access-authority.js";
 import {
+  isAgentRunStartMethod,
   isDirectSessionReadMethod,
   sessionMutationTargetFields,
 } from "../session-method-policy.js";
@@ -422,12 +423,13 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     };
     const workerSessionMutation: Awaited<
       ReturnType<typeof resolveSessionMutationAuthorizationAsync>
-    > = sessionPolicy
-      ? { error: null }
-      : await resolveSessionMutationAuthorizationAsync({
-          ...sessionAuthorizationParams,
-          assertInvocationCurrent: assertSessionInvocationCurrent,
-        });
+    > =
+      sessionPolicy && !isAgentRunStartMethod(sessionMethod, requestParams)
+        ? { error: null }
+        : await resolveSessionMutationAuthorizationAsync({
+            ...sessionAuthorizationParams,
+            assertInvocationCurrent: assertSessionInvocationCurrent,
+          });
     let transferred = false;
     try {
       const authorizeSessionAndConsume = params.consumeSessionTurn

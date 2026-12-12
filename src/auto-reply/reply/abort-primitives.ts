@@ -2,7 +2,6 @@ import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import { normalizeCommandBody } from "../commands-registry-normalize.js";
 import type { CommandNormalizeOptions } from "../commands-registry.types.js";
-import { isAbortTrigger, normalizeAbortTriggerText } from "./abort-trigger-text.js";
 
 const ABORT_MEMORY = resolveGlobalMap<string, boolean>(
   Symbol.for("openclaw.abortMemory"),
@@ -10,11 +9,12 @@ const ABORT_MEMORY = resolveGlobalMap<string, boolean>(
 );
 const ABORT_MEMORY_MAX = 2000;
 export function isAbortRequestText(text?: string, options?: CommandNormalizeOptions): boolean {
-  if (!text) {
+  if (!text?.trimStart().startsWith("/")) {
     return false;
   }
-  const normalized = normalizeCommandBody(text, options);
-  return normalizeAbortTriggerText(normalized) === "/stop" || isAbortTrigger(normalized);
+  return /^\/stop\s*[.!?！？…,，。;；:：'"’”`)\]}]*$/u.test(
+    normalizeCommandBody(text, options).toLowerCase(),
+  );
 }
 
 export function getAbortMemory(key: string): boolean | undefined {

@@ -87,6 +87,7 @@ export type ChatDetails = {
   open(source: HTMLElement): void;
   close(): void;
   focusReturnedProcess(instanceId: string, source: HTMLButtonElement): void;
+  focusTrigger(): void;
 };
 let nextId = 0;
 
@@ -540,7 +541,13 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   });
   createResizeObserver(resizeTargets, (entries) => reposition(entries));
   onSettled(() => {
-    props.setRef({ open: openFrom, close: () => close(true), focusReturnedProcess });
+    props.setRef({
+      open: openFrom,
+      close: () => close(true),
+      focusReturnedProcess,
+      focusTrigger: () =>
+        focusSource(props.mobile, props.externalTrigger ?? false)?.focus({ preventScroll: true }),
+    });
     const pane = layoutElements()?.pane;
     const stopLayout = observeChatDetailsDestination(
       pane && desktop() ? pane : undefined,

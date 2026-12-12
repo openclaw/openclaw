@@ -10,6 +10,7 @@ import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types
 import { readSessionColdChunks } from "./session-cold-storage-chunks.js";
 
 export const SESSION_RESET_COLD_FILES_SCOPE = "session-reset-cold-files";
+export const SESSION_PURGE_COLD_FILES_SCOPE = "session-purge-cold-files";
 type Store = Pick<OpenClawAgentDatabase, "db">;
 type ColdFile = Pick<SessionColdArchive, "archive_name" | "archive_sha256">;
 
@@ -69,21 +70,24 @@ export function retainSessionColdFilesForReset(
   }
 }
 
-export function readRetainedSessionColdFiles(database: Store): ColdFile[] {
+export function readRetainedSessionColdFiles(
+  database: Store,
+): (ColdFile & { legacyPurge: boolean })[] {
   const db = getNodeSqliteKysely<Pick<DB, "cache_entries">>(database.db);
-  return executeSqliteQuerySync(
-    database.db,
-    db
-      .selectFrom("cache_entries")
-      .select(["key", "blob"])
-      .where("scope", "=", SESSION_RESET_COLD_FILES_SCOPE)
-      .where("value_json", "=", sessionColdResetStoreBinding(database))
-      .orderBy("key"),
-  ).rows.map((row) => {
+  const query = db
+    .selectFrom("cache_entries")
+    .select(["key", "blob", "scope"])
+    .where("scope", "in", [SESSION_RESET_COLD_FILES_SCOPE, SESSION_PURGE_COLD_FILES_SCOPE])
+    .where("value_json", "=", sessionColdResetStoreBinding(database));
+  return executeSqliteQuerySync(database.db, query.orderBy("key")).rows.map((row) => {
     if (row.blob?.length !== 32) {
       throw new Error("Invalid retained cold file digest");
     }
-    return { archive_name: row.key, archive_sha256: Buffer.from(row.blob).toString("hex") };
+    return {
+      archive_name: row.key,
+      archive_sha256: Buffer.from(row.blob).toString("hex"),
+      legacyPurge: row.scope === SESSION_PURGE_COLD_FILES_SCOPE,
+    };
   });
 }
 
@@ -91,6 +95,8 @@ export function clearRetainedSessionColdFiles(database: Store): void {
   const db = getNodeSqliteKysely<Pick<DB, "cache_entries">>(database.db);
   executeSqliteQuerySync(
     database.db,
-    db.deleteFrom("cache_entries").where("scope", "=", SESSION_RESET_COLD_FILES_SCOPE),
+    db
+      .deleteFrom("cache_entries")
+      .where("scope", "in", [SESSION_RESET_COLD_FILES_SCOPE, SESSION_PURGE_COLD_FILES_SCOPE]),
   );
 }

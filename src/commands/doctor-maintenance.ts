@@ -624,11 +624,15 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                           expectedService: inspection,
                           retainNativeIdentity: true,
                           timeoutMs: remainingServiceInspectionMs(),
-                          assertCurrent: () => assertServiceCurrent?.(),
+                          assertCurrent: () => {
+                            assertCallerCurrent?.();
+                            assertServiceCurrent?.();
+                          },
                           assertDeadline,
                           warn,
                           onStopped: (before) => {
                             stopped = before;
+                            assertServiceCurrent = assertStopCustody;
                             // Reported when the native stop completes; preparation kept serving.
                             stoppedAtMs ??= Date.now();
                           },
@@ -637,6 +641,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                       stopped = await (state.resources
                         ? state.resources.run(stopService)
                         : stopService());
+                      assertServiceCurrent = assertUpdateAdmissionCurrent;
                       assertDoctorMaintenanceInspection(stopped, env);
                       if (stopped.serviceUpdateVerdict?.kind === "unavailable") {
                         warn(stopped.serviceUpdateVerdict.message);

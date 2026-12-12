@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
-import {
-  isOpenAIResponsesApi,
-  resolveOpenAIResponsesPromptCacheLifetimeMs,
-} from "@openclaw/ai/transports";
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import type { CompactionSettings } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
@@ -32,12 +29,14 @@ import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
+import { resolvePromptCacheLifetimeMs } from "./embedded-agent-runner/cache-ttl.js";
 import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-safety-timeout.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
@@ -74,10 +73,7 @@ import {
 import { prepareAgentCompactionWork } from "./sessions/compaction/preparation.js";
 import { createCompactionRequestBudget } from "./sessions/compaction/request-budget.js";
 import { generateSessionEntryId } from "./sessions/session-manager-id.js";
-import {
-  SessionManager,
-  type SessionEntry as TranscriptEntry,
-} from "./sessions/session-manager.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import type { NormalizedUsage } from "./usage.js";
 
@@ -159,36 +155,6 @@ export function resolvePromptCacheKeepWarmMaxPings(
   // The epsilon keeps decimal prices such as 4.8 / 0.4 from flooring to 11.
   const pings = Math.floor((write - read) / (2 * read) + 1e-9);
   return Math.min(MAX_PINGS, Math.max(1, pings));
-}
-
-/**
- * The cache-write tier the session's latest responses on this route proved: the newest write
- * wins (both tiers in one response: the shorter); a pure read keeps the earlier tier. The walk
- * stops at a compaction, reset or model change, which start another prefix.
- */
-export function readObservedPromptCacheTtlMs(
-  entries: readonly TranscriptEntry[],
-  route: Route,
-): number | undefined {
-  for (const entry of entries.toReversed()) {
-    if (entry.type === "compaction" || entry.type === "reset" || entry.type === "model_change") {
-      return undefined;
-    }
-    if (entry.type !== "message" || entry.message.role !== "assistant") {
-      continue;
-    }
-    const message = entry.message;
-    if (message.provider !== route.provider || message.model !== route.model) {
-      return undefined;
-    }
-    if ((message.usage?.cacheWrite5m ?? 0) > 0) {
-      return 5 * 60_000;
-    }
-    if ((message.usage?.cacheWrite1h ?? 0) > 0) {
-      return 60 * 60_000;
-    }
-  }
-  return undefined;
 }
 
 /** After a start, sessions active within the longest warmable lifetime may still be warm. */
@@ -360,27 +326,22 @@ async function readPlan(
     return "near context limit";
   }
   const api = resolved.model.api;
-  let ttlMs: number | undefined;
-  if (api === "anthropic-messages") {
-    ttlMs = readObservedPromptCacheTtlMs(branch, route);
-  } else if (isOpenAIResponsesApi(api) && api !== "openai-chatgpt-responses") {
-    // ChatGPT sign-in documents no cache lifetime, so it gets no pings.
-    const extraParams = resolveExtraParams({
-      cfg,
-      provider: route.provider,
-      modelId: route.model,
-      agentId: candidate.agentId,
-    });
-    // Responses routes take retention from config alone; unset means the transport's "short".
-    const retention = parseCacheRetention(extraParams?.cacheRetention) ?? "short";
-    ttlMs = resolveOpenAIResponsesPromptCacheLifetimeMs(
-      resolved.model,
-      retention,
-      extraParams?.promptCacheTtl === "12h" || extraParams?.promptCacheTtl === "30m"
-        ? extraParams.promptCacheTtl
-        : undefined,
-    );
+  if (api !== "anthropic-messages" && !isOpenAIResponsesApi(api)) {
+    return "no known warmable lifetime";
   }
+  const extraParams = resolveExtraParams({
+    cfg,
+    provider: route.provider,
+    modelId: route.model,
+    agentId: candidate.agentId,
+  });
+  const ttlMs = resolvePromptCacheLifetimeMs({
+    model: resolved.model,
+    route,
+    readBranch: () => branch,
+    retention: parseCacheRetention(extraParams?.cacheRetention),
+    promptCacheTtl: extraParams?.promptCacheTtl,
+  });
   if (ttlMs === undefined || ttlMs > MAX_WARM_TTL_MS) {
     return "no known warmable lifetime";
   }
@@ -866,10 +827,22 @@ async function processCandidate(
           lastPingAt: startedAt,
           pings,
         },
+        promptCacheExpiresAt: startedAt + series.ttlMs,
       },
     },
     // Bookkeeping: the session's activity order and maintenance stay as they were.
-    { preserveActivity: true, skipMaintenance: true, result: "none" },
+    {
+      preserveActivity: true,
+      skipMaintenance: true,
+      result: "none",
+      onCommittedSource: () =>
+        emitSessionLifecycleEvent({
+          agentId: candidate.agentId,
+          sessionKey: candidate.sessionKey,
+          reason: "metadata",
+          scope: "session-entry",
+        }),
+    },
   );
   // The summary ends the series: further pings would keep the cache warm and it would never apply.
   return !summarize && pings < series.maxPings ? startedAt + series.ttlMs - leadMs : undefined;

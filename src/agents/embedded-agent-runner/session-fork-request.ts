@@ -198,10 +198,8 @@ export type SessionForkPin = {
   prefix: string;
   tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
   personalProfile?: string;
-  /** Source session ID whose OpenAI prompt_cache_key this pin belongs to. */
+  /** Source session ID whose provider state a fork continues. */
   sessionId?: string;
-  /** Authoritative compaction/reset boundary count recorded when this pin was written. */
-  boundaryCount?: number;
 };
 
 export type SessionForkRequest = {

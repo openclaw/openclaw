@@ -154,21 +154,23 @@ export function createSessionRowMembershipReadAccess(params: {
     if (!params.isActive() || params.topologyDirty() || isIncognitoSessionKey(query.key)) {
       return null;
     }
-    const row = params.lookup(query);
-    const entry = row?.sharingEntry;
-    return row && entry
+    return toSharingTarget(params.lookup(query));
+  };
+  const toSharingTarget = (
+    row: records.Row | undefined,
+  ): (SessionSharingTarget & { generation: records.Row["generation"] }) | null =>
+    row?.sharingEntry
       ? {
           agentId: row.agentId,
           generation: row.generation,
           canonicalKey: row.key,
-          entry,
+          entry: row.sharingEntry,
           storeKey: row.key,
           storeKeys: [row.key],
           storePath: row.storeTarget.storePath,
           hasMembership,
         }
       : null;
-  };
   return {
     onMembershipChange: membership.onMembershipChange,
     readMembership(query: records.Lookup) {
@@ -226,41 +228,21 @@ export function createSessionRowMembershipReadAccess(params: {
       if (params.topologyDirty()) {
         return { status: "pending" as const };
       }
-      const target = sharingTarget(query);
+      const row = params.lookup(query);
+      const target = toSharingTarget(row);
       if (!target) {
         return { status: "missing" as const };
       }
-      if (
-        params.lookup(query)?.unresolvedDatabaseFacts === "category" ||
+      return row?.unresolvedDatabaseFacts === "category" ||
         !membership.ready(target.storePath, target.storeKey)
-      ) {
-        return { status: "pending" as const };
-      }
-      return { status: "ready" as const, target };
+        ? { status: "pending" as const }
+        : { status: "ready" as const, target };
     },
     memberAccess: (storePath: string, key: string, identity: string) =>
       readSessionMemberProfile(identity, membership.membership(storePath, key), (id) =>
         membership.access(storePath, key, id),
       ).access,
     hasMembership,
-    needsExactMembershipPreparation(
-      this: void,
-      queries: (config: OpenClawConfig) => readonly records.Lookup[],
-    ) {
-      if (params.topologyDirty()) {
-        return true;
-      }
-      if (!membership.needsPreparation) {
-        return false;
-      }
-      return queries(params.owner().state.cfg).some((query) => {
-        if (isIncognitoSessionKey(query.key)) {
-          return false;
-        }
-        const row = params.lookup(query);
-        return row !== undefined && !membership.ready(row.storeTarget.storePath, row.key);
-      });
-    },
   };
 }
 

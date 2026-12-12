@@ -358,36 +358,38 @@ describe("config schema", () => {
   });
 
   it.each([
-    { policy: { security: "full", ask: "off" }, hint: 'Replace security/ask with mode="full"' },
-    { policy: { security: "full", ask: "on-miss" }, hint: "no exact mode equivalent" },
-    { policy: { ask: "off" }, hint: "legacy policy is incomplete" },
-  ])("rejects mixed exec policy with accurate repair guidance: $policy", ({ policy, hint }) => {
-    for (const scope of ["root", "agent"]) {
-      const exec = { mode: "auto", ...policy };
-      const result = OpenClawSchema.safeParse(
-        scope === "root"
-          ? { tools: { exec } }
-          : { agents: { entries: { worker: { tools: { exec } } } } },
-      );
-      expect(result.success).toBe(false);
-      expect(result.error?.issues).toEqual([
-        expect.objectContaining({
-          path:
-            scope === "root"
-              ? ["tools", "exec", "mode"]
-              : ["agents", "entries", "worker", "tools", "exec", "mode"],
-          message: expect.stringContaining(hint),
-        }),
-      ]);
-      const message = result.error?.issues[0]?.message;
-      expect(message).toContain("same exec object");
-      expect(message).toContain("deploy script, template, or patch at this scope");
-      expect(message).toContain('run "openclaw doctor --fix"');
-      if (!hint.startsWith("Replace")) {
-        expect(message).not.toContain("the equivalent of");
+    { policy: { security: "full", ask: "off" }, mode: "ask" },
+    { policy: { security: "full", ask: "on-miss" }, mode: "allowlist" },
+    { policy: { ask: "off" }, mode: "auto" },
+    { policy: { security: "full" }, mode: "deny" },
+  ])(
+    "rejects mixed exec policy while preserving requested mode=$mode: $policy",
+    ({ policy, mode }) => {
+      for (const scope of ["root", "agent"]) {
+        const exec = { mode, ...policy };
+        const result = OpenClawSchema.safeParse(
+          scope === "root"
+            ? { tools: { exec } }
+            : { agents: { entries: { worker: { tools: { exec } } } } },
+        );
+        expect(result.success).toBe(false);
+        expect(result.error?.issues).toEqual([
+          expect.objectContaining({
+            path:
+              scope === "root"
+                ? ["tools", "exec", "mode"]
+                : ["agents", "entries", "worker", "tools", "exec", "mode"],
+            message: expect.stringContaining(`Remove security/ask and keep mode="${mode}"`),
+          }),
+        ]);
+        const message = result.error?.issues[0]?.message;
+        expect(message).toContain("same exec object");
+        expect(message).toContain("deploy script, template, or patch at this scope");
+        expect(message).toContain('run "openclaw doctor --fix"');
+        expect(message).not.toContain('mode="full"');
       }
-    }
-  });
+    },
+  );
 
   it("validates Tool Search selector fields and requires a nonempty selector", () => {
     for (const key of ["include", "exclude"]) {

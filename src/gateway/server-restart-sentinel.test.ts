@@ -35,7 +35,6 @@ import {
   expectRestartSentinelTranscriptBroadcast,
   type RestartSentinelSessionFixture as LoadedSessionEntry,
 } from "./server-restart-sentinel.test-support.js";
-import * as restartUpdateRun from "./server-restart-update-run.js";
 import { createTranscriptUpdateBroadcastHandler } from "./server-session-events.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 
@@ -43,12 +42,6 @@ type RestartSentinel = NonNullable<
   Awaited<ReturnType<typeof import("../infra/restart-sentinel.js").readRestartSentinel>>
 >;
 
-type RecordInboundSessionAndDispatchReplyParams = Parameters<
-  typeof import("../channels/turn/lifecycle.js").dispatchAssembledChannelTurn
->[0] & {
-  deliver: (payload: { text?: string; replyToId?: string | null }) => Promise<void>;
-  onDispatchError: (err: unknown, info: { kind: string }) => void;
-};
 type MarkSessionDeliveryAttemptStartedMock =
   typeof import("../infra/session-delivery-queue-storage.js").markSessionDeliveryAttemptStarted;
 type DeferSessionDeliveryMock =
@@ -59,8 +52,6 @@ type MergeSessionDeliveryPreparedMediaBlocksMock =
   typeof import("../infra/session-delivery-queue-storage.js").mergeSessionDeliveryPreparedMediaBlocks;
 type RecoverPendingSessionDeliveriesMock =
   typeof import("../infra/session-delivery-queue-recovery.js").recoverPendingSessionDeliveries;
-type DrainPendingSessionDeliveryMock =
-  typeof import("../infra/session-delivery-queue-recovery.js").drainPendingSessionDelivery;
 type AppendAssistantMessageToSessionTranscriptMock =
   typeof import("../config/sessions/transcript.js").appendAssistantMessageToSessionTranscript;
 type CreateManagedOutgoingMediaBlocksMock =
@@ -79,7 +70,6 @@ const mocks = vi.hoisted(() => {
 
   return {
     resolveSessionAgentId: vi.fn(() => "agent-from-key"),
-    reserveSubagentCompletionControllerSource: vi.fn(),
     setInitialOutboundDelivery(value: Record<string, unknown> | null) {
       state.initialOutboundDelivery = value;
     },
@@ -197,14 +187,10 @@ const mocks = vi.hoisted(() => {
     removeCronRunContinuationSessionIfIdle: vi.fn(async () => {}),
     settleCorrelatedSubagentDelivery: vi.fn(async () => {}),
     loadPendingSessionDelivery: vi.fn(),
-    drainPendingSessionDelivery: vi.fn<DrainPendingSessionDeliveryMock>(),
     recoverPendingSessionDeliveries: vi.fn<RecoverPendingSessionDeliveriesMock>(),
     resolveAgentConfig: vi.fn(() => undefined),
     resolveAgentWorkspaceDir: vi.fn(() => "/tmp/openclaw-test-workspace"),
     resolveDefaultAgentId: vi.fn(() => "main"),
-    recordInboundSessionAndDispatchReply: vi.fn(
-      async (_params: RecordInboundSessionAndDispatchReplyParams) => {},
-    ),
     logDebug: vi.fn(),
     logInfo: vi.fn(),
     logWarn: vi.fn(),
@@ -214,16 +200,6 @@ const mocks = vi.hoisted(() => {
 
 vi.unmock("./server-restart-sentinel.js");
 vi.resetModules();
-
-vi.mock(
-  "../agents/subagents/announce/subagent-announce-controller-source.js",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("../agents/subagents/announce/subagent-announce-controller-source.js")
-    >()),
-    reserveSubagentCompletionControllerSource: mocks.reserveSubagentCompletionControllerSource,
-  }),
-);
 
 vi.mock(
   "../agents/subagents/completion/subagent-completion-delivery.js",
@@ -293,11 +269,9 @@ vi.mock("../infra/session-delivery-queue-storage.js", async (importOriginal) => 
 vi.mock("../infra/session-delivery-queue-recovery.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../infra/session-delivery-queue-recovery.js")>();
-  mocks.drainPendingSessionDelivery.mockImplementation(actual.drainPendingSessionDelivery);
   mocks.recoverPendingSessionDeliveries.mockImplementation(actual.recoverPendingSessionDeliveries);
   return {
     ...actual,
-    drainPendingSessionDelivery: mocks.drainPendingSessionDelivery,
     recoverPendingSessionDeliveries: mocks.recoverPendingSessionDeliveries,
   };
 });
@@ -368,31 +342,6 @@ vi.mock("../channels/plugins/index.js", async () => {
     ),
   };
 });
-
-vi.mock("../channels/turn/lifecycle.js", () => ({
-  dispatchAssembledChannelTurn: async (params: {
-    delivery: {
-      preparePayload?: (payload: { text?: string; replyToId?: string | null }) => {
-        text?: string;
-        replyToId?: string | null;
-      };
-      deliver: (payload: { text?: string; replyToId?: string | null }) => Promise<void>;
-      onError?: (err: unknown, info: { kind: string }) => void;
-    };
-  }) => {
-    await mocks.recordInboundSessionAndDispatchReply({
-      ...params,
-      deliver: async (payload: { text?: string; replyToId?: string | null }) =>
-        params.delivery.deliver(params.delivery.preparePayload?.(payload) ?? payload),
-      onDispatchError: (err: unknown, info: { kind: string }) =>
-        params.delivery.onError?.(err, info),
-    } as unknown as RecordInboundSessionAndDispatchReplyParams);
-    return {
-      dispatched: true,
-      dispatchResult: { observedReplyDelivery: true },
-    };
-  },
-}));
 
 vi.mock("../infra/outbound/targets.js", () => ({
   resolveOutboundTarget: mocks.resolveOutboundTarget,
@@ -480,13 +429,6 @@ vi.mock("../channels/message/runtime.js", async (importOriginal) => {
   };
 });
 
-vi.mock("./server-restart-update-run.js", async () => {
-  const actual = await vi.importActual<typeof import("./server-restart-update-run.js")>(
-    "./server-restart-update-run.js",
-  );
-  return { ...actual, finalizeRestartUpdateRun: vi.fn(actual.finalizeRestartUpdateRun) };
-});
-
 // mock-isolation: These producer tests use supplied rows; worker authority has its own boundary suite.
 vi.mock("./session-utils-store-worker.js", () => ({
   loadGatewaySessionEntryReadOnlyInWorker: mocks.loadSessionEntryInWorker,
@@ -529,24 +471,11 @@ const {
   settleQueuedSessionDelivery,
 } = await import("./server-restart-sentinel.js");
 const { resetGatewayWorkAdmission } = await import("../process/gateway-work-admission.js");
-const actualRestartUpdateRun = await vi.importActual<
-  typeof import("./server-restart-update-run.js")
->("./server-restart-update-run.js");
 
-function deliverGeneratedMedia(
-  overrides: Parameters<typeof createGeneratedMediaDeliveryEntry>[0],
-  stateDir?: string,
-  resolveGatewayContext?: () => undefined,
-) {
+function deliverGeneratedMedia(overrides: Parameters<typeof createGeneratedMediaDeliveryEntry>[0]) {
   return deliverQueuedSessionDelivery({
     deps: {} as never,
-    queueContext:
-      stateDir === undefined
-        ? queueContext
-        : captureOpenClawStateWorkerContext({
-            env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-          }),
-    ...(resolveGatewayContext ? { resolveGatewayContext } : {}),
+    queueContext,
     entry: createGeneratedMediaDeliveryEntry(overrides),
   });
 }
@@ -582,9 +511,6 @@ describe("scheduleRestartSentinelWake", () => {
     sessionDeliveryPublications = await queueFixtures.observeSessionDeliveryPublications();
     clock = createGatewaySchedulerClock();
     scheduler = createTestGatewayScheduler(clock.clock);
-    vi.mocked(restartUpdateRun.finalizeRestartUpdateRun)
-      .mockReset()
-      .mockImplementation(actualRestartUpdateRun.finalizeRestartUpdateRun);
     testState = await createOpenClawTestState({
       label: "gateway-restart-sentinel",
       layout: "state-only",
@@ -670,8 +596,6 @@ describe("scheduleRestartSentinelWake", () => {
       agentId: "ops",
       sessionKey: "agent:ops:main",
     });
-    mocks.recordInboundSessionAndDispatchReply.mockReset();
-    mocks.recordInboundSessionAndDispatchReply.mockResolvedValue(undefined);
   });
 
   it("settles recovered deliveries before cron cleanup", async () => {
@@ -1016,12 +940,6 @@ describe("scheduleRestartSentinelWake", () => {
     return entry as Parameters<typeof createGeneratedMediaDeliveryEntry>[0];
   }
 
-  async function deliverProducedMedia(
-    entry: Parameters<typeof createGeneratedMediaDeliveryEntry>[0],
-  ) {
-    await deliverGeneratedMedia(entry);
-  }
-
   it("sends already-produced generated media without another agent turn", async () => {
     const entry = await enqueueGeneratedMedia({
       messageId: "image:task-1:agent-loop",
@@ -1031,7 +949,7 @@ describe("scheduleRestartSentinelWake", () => {
     });
     expect(sessionDeliveryPublications).toEqual(["sessionDelivery.enqueue"]);
 
-    await deliverProducedMedia(entry);
+    await deliverGeneratedMedia(entry);
 
     expect(mocks.sendDurableMessageBatchCore).toHaveBeenCalledTimes(1);
     expect(mocks.sendDurableMessageBatchCore.mock.calls[0]?.[0]).toMatchObject({
@@ -1055,7 +973,7 @@ describe("scheduleRestartSentinelWake", () => {
     // Legacy attempts retain their transcript key suffix, without an execution writer.
     entry.agentRunAttempt = 1;
 
-    await deliverProducedMedia(entry);
+    await deliverGeneratedMedia(entry);
 
     const keys = mocks.appendAssistantMessageToSessionTranscript.mock.calls.map(
       ([params]) => params.idempotencyKey,
@@ -1173,7 +1091,7 @@ describe("scheduleRestartSentinelWake", () => {
       },
     });
 
-    await deliverProducedMedia(entry);
+    await deliverGeneratedMedia(entry);
 
     expect(mocks.sendDurableMessageBatchCore).not.toHaveBeenCalled();
     expect(mocks.createManagedOutgoingMediaBlocks).toHaveBeenCalledWith({
@@ -1208,7 +1126,7 @@ describe("scheduleRestartSentinelWake", () => {
     await expect(deliverGeneratedMedia(entry)).rejects.toThrow(
       "synthetic crash after transcript append",
     );
-    await deliverProducedMedia(await mocks.loadPendingSessionDelivery(entry.id, queueContext));
+    await deliverGeneratedMedia(await mocks.loadPendingSessionDelivery(entry.id, queueContext));
 
     expect(mocks.createManagedOutgoingMediaBlocks).toHaveBeenCalledTimes(1);
     const appends = mocks.appendAssistantMessageToSessionTranscript.mock.calls.map(([params]) => [

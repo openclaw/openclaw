@@ -124,7 +124,7 @@ describe("health monitor account admission", () => {
     }
   });
 
-  it("resets before failed start preparation after the captured stop", async () => {
+  it.each(["stop", "prepare"])("halts recovery on %s failure", async (failure) => {
     const clock = createGatewaySchedulerClock(Date.now());
     const scheduler = createTestGatewayScheduler(clock.clock);
     vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
@@ -149,7 +149,10 @@ describe("health monitor account admission", () => {
       },
       stopAccount: async () => {
         events.push("stop");
-        failPreparation = true;
+        if (failure === "stop" && events.length === 1) {
+          throw new Error("stop failed");
+        }
+        failPreparation = failure === "prepare";
       },
     });
     const registry = createTestChannelRegistry(plugin);
@@ -160,10 +163,16 @@ describe("health monitor account admission", () => {
       reset(...args);
     });
     await manager.startChannels();
+    const start = vi.spyOn(manager, "startChannel");
     const monitor = startChannelHealthMonitor({ scheduler, channelManager: manager });
     try {
       await clock.advanceBy(60_001);
-      expect(events.slice(0, 3)).toEqual(["stop", "reset", "prepare"]);
+      if (failure === "stop") {
+        expect(events).toEqual(["stop"]);
+        expect(start).not.toHaveBeenCalled();
+      } else {
+        expect(events.slice(0, 3)).toEqual(["stop", "reset", "prepare"]);
+      }
     } finally {
       failPreparation = false;
       monitor.shutdown();

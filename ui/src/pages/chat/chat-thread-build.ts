@@ -21,6 +21,7 @@ import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
+import { fallbackSpeedLabel } from "./chat-fallback-speed.ts";
 import {
   buildCompactionActivityItem,
   buildLiveCompactionActivity,
@@ -49,6 +50,7 @@ import {
   attachCanvasToTurn,
   canvasAssistantItemKey,
   collectCanvasTurns,
+  omitOwnedCanvasPreviews,
   reconcileLiveCanvasPreviews,
 } from "./chat-thread-canvas.ts";
 import { groupChatDisplayItems, prepareChatStreamOnset } from "./chat-thread-display.ts";
@@ -224,7 +226,9 @@ export function buildChatItems(
     }
     const fallback = readModelFallbackNotice(msg);
     if (fallback) {
-      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}`;
+      const speed =
+        fallback.phase === "restored" ? fallbackSpeedLabel(fallback.requestedFastMode) : undefined;
+      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}:${speed ?? ""}`;
       if (transition === lastModelTransition) {
         // Preserve separate command rows without repeating their intervening status.
         items.push(buildActivityBoundary(item));
@@ -241,13 +245,17 @@ export function buildChatItems(
             : "chat.composer.modelFallbackEvent",
           { from: fallback.fromModel, to: fallback.toModel },
         ),
-        ...(fallback.reason
-          ? {
-              description: t("chat.composer.fallbackReason", {
-                reason: fallback.reason.replace(/_/g, " "),
-              }),
-            }
-          : {}),
+        description:
+          [
+            speed,
+            fallback.reason
+              ? t("chat.composer.fallbackReason", {
+                  reason: fallback.reason.replace(/_/g, " "),
+                })
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join(" · ") || undefined,
         timestamp: rawMessageTimestamp(msg) ?? Date.now(),
       });
       continue;
@@ -311,11 +319,24 @@ export function buildChatItems(
         }
       }
     }
-    const matchingCanvas =
+    let matchingCanvas =
       persistedCanvasSource &&
       canvasTurns[i]!.previews.find(({ preview }) =>
         canvasPreviewsMatch(preview, persistedCanvasSource.preview),
       );
+    const appViewId = persistedCanvasSource?.preview.mcpApp?.viewId;
+    if (
+      appViewId &&
+      matchingCanvas?.preview.mcpApp?.viewId === appViewId &&
+      matchingCanvas.index > i &&
+      !searchFiltering
+    ) {
+      matchingCanvas.item.message = omitOwnedCanvasPreviews(
+        matchingCanvas.item.message,
+        (preview) => preview.viewId === appViewId,
+      );
+      matchingCanvas = undefined;
+    }
     if (persistedCanvasSource && matchingCanvas) {
       // Enrich the owned display row, including a later assistant shortcode,
       // without changing transcript input or introducing a second widget card.

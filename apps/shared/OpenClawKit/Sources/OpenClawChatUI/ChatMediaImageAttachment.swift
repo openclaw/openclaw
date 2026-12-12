@@ -272,6 +272,7 @@ struct ChatMediaImageAttachment: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawChatGateway) private var gateway
     @Environment(\.imageComment) private var imageComment
+    @Environment(\.openClawReadingPosition) private var readingPosition
     #endif
 
     @State private var state: LoadState
@@ -420,6 +421,7 @@ struct ChatMediaImageAttachment: View {
             return
         }
         let size = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        if self.tileSide == nil, self.pixelSize == nil { self.readingPosition?.imageWillResize() }
         ChatMediaImageMemory.storeSize(size, for: self.artifactId)
         self.rememberedSize = size
         self.state = .loaded(image)

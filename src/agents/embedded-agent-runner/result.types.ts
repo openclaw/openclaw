@@ -2,12 +2,14 @@
 import type { ProviderRefusalReview } from "@openclaw/llm-core/diagnostics";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type {
   CliSessionBinding,
   SessionContextBudgetStatus,
   SessionSystemPromptReport,
 } from "../../config/sessions/types.js";
+import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
 import type { AgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agent-terminal-snapshot.js";
@@ -18,6 +20,13 @@ import type { NormalizedUsage } from "../usage.js";
 
 export type EmbeddedAgentMeta = {
   sessionId: string;
+  requestedFastMode?: FastMode;
+  cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
+  cyberAccessProgramFallback?: AccessProgramFallback;
+  cyberAccessProgramRepair?: {
+    previous: "standard" | "daybreak_blue" | "daybreak_red";
+    program: "standard" | "daybreak_blue" | "daybreak_red";
+  };
   sessionFile?: string;
   provider: string;
   model: string;
@@ -73,6 +82,7 @@ export type EmbeddedAgentMeta = {
    * actual context size.
    */
   lastCallUsage?: NormalizedUsage;
+  promptCacheExpiresAt?: number;
   contextBudgetStatus?: SessionContextBudgetStatus;
   /**
    * True when code mode owned the model tool surface for this run. Config
@@ -211,6 +221,7 @@ export type EmbeddedAgentRunMeta = {
     fallbackSafe?: boolean;
     /** True when the payload includes a trusted structured terminal tool summary. */
     terminalPresentation?: boolean;
+    notice?: string;
   };
   failureSignal?: EmbeddedRunFailureSignal;
   /** Bounded, sanitized unresolved Code Mode failure for operator diagnostics. */

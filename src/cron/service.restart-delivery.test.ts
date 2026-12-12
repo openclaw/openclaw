@@ -47,7 +47,7 @@ import {
 
 const transports = vi.hoisted(() => ({
   deliverOutboundPayloads:
-    vi.fn<typeof import("../infra/outbound/deliver.js").deliverOutboundPayloads>(),
+    vi.fn<typeof import("../infra/outbound/deliver.js").deliverOutboundPayloadsInternal>(),
 }));
 
 vi.mock("./isolated-agent/delivery-target.js", () => ({
@@ -87,14 +87,15 @@ it.for([
     const acknowledgment = createDeferred();
     const received: string[] = [];
     const receive = async (text: string) => {
-      received.push(text);
+      received.push(text.replace(/^\[[^\]]+\]\n/, ""));
       if (interrupted !== "before-delivery" && received.length === 1) {
         reachedInterruption.resolve();
         await acknowledgment.promise;
       }
     };
-    transports.deliverOutboundPayloads.mockImplementation(async ({ payloads }) => {
+    transports.deliverOutboundPayloads.mockImplementation(async ({ payloads, onDeliveryBatch }) => {
       await receive(payloads.map((payload) => payload.text).join("\n"));
+      onDeliveryBatch?.(true);
       return [{ channel: "telegram", messageId: `completion-${received.length}` }];
     });
     vi.stubGlobal(
