@@ -123,7 +123,13 @@ async function controlUsage(page: Page) {
     held: [] as Array<{ id: string; key?: string; deliver: () => void }>,
     requests: [] as UsageFrame[],
     responses: [] as Array<
-      UsageFrame & { ok: boolean; ms: number; contextWeight?: string; computing?: boolean }
+      UsageFrame & {
+        ok: boolean;
+        ms: number;
+        contextWeight?: string;
+        computing?: boolean;
+        totalCost: number | null;
+      }
     >,
   };
   const sent = new Map<string, UsageFrame>();
@@ -188,6 +194,10 @@ async function controlUsage(page: Page) {
                   ? "null"
                   : "present",
             computing: row?.computing === true,
+            totalCost: (() => {
+              const cost = asOptionalRecord(row?.usage)?.totalCost;
+              return typeof cost === "number" ? cost : null;
+            })(),
           });
         };
         if (state.mode === "hold") {
@@ -421,6 +431,19 @@ async function closeRing(page: Page) {
 }
 
 const totalText = (page: Page) => popover(page).locator("[data-chat-session-cost]").textContent();
+const costCell = async (page: Page) =>
+  (await popover(page).locator('[data-chat-session-cost] [role="cell"]').last().textContent()) ??
+  "";
+const dollars = (text: string) => Number(text.replace(/[^0-9.]/g, ""));
+const showsCost = async (page: Page, expected: number | null | undefined, previous?: string) => {
+  const shown = await costCell(page);
+  return (
+    expected != null &&
+    !shown.includes("≥") &&
+    (previous === undefined || dollars(shown) !== dollars(previous)) &&
+    Math.abs(dollars(shown) - expected) <= Math.max(0.01, expected * 0.01)
+  );
+};
 
 async function settle(page: Page, timeout = 30_000) {
   await popover(page).locator(".chat-context__legend").waitFor({ timeout });
@@ -616,7 +639,18 @@ suite.define(() => {
             if (refreshes) {
               usage.state.costScale += 1;
               usage.release();
-              await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toBe(knownTotal);
+              await expect
+                .poll(
+                  () =>
+                    showsCost(
+                      page,
+                      usage.state.responses.findLast(
+                        (response) => response.key === alpha.key && response.totalCost !== null,
+                      )?.totalCost,
+                    ),
+                  { timeout: 30_000 },
+                )
+                .toBe(true);
               knownTotal = await totalText(page);
             }
           });
@@ -716,19 +750,27 @@ suite.define(() => {
             usageRequestsBeforeBreakdown: usage.state.requests.length - before,
             runActive: await chatControls(page).stop.isVisible(),
           });
-          const provisional = await totalText(page);
+          const provisional = await costCell(page);
+          expect(provisional).toContain("≥");
           usage.state.costScale += 1;
           gate.resolve();
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
           usage.release();
           await settle(page);
-          await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toBe(provisional);
-          await expect.poll(() => totalText(page), { timeout: 30_000 }).not.toContain("≥");
+          const settled = () =>
+            usage.state.responses.findLast(
+              (response) =>
+                response.key === alpha.key && response.totalCost !== null && !response.computing,
+            )?.totalCost;
+          await expect
+            .poll(() => showsCost(page, settled(), provisional), { timeout: 30_000 })
+            .toBe(true);
           record({
             sample,
             scenario: "run-drift-settled",
             provisional,
-            settledTotal: await totalText(page),
+            settledCost: await costCell(page),
+            expectedCost: settled(),
             usageRequests: usage.state.requests.length - before,
             header: await header(),
           });
