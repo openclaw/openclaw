@@ -80,11 +80,11 @@ function remainingStreamText(
     return "";
   }
   const start = last.assistantMessageStartIndex ?? last.assistantMessageIndex;
-  const chars = text.match(/\s*\S/gu) ?? [];
+  const chars: string[] = text.match(/\s*\S/gu) ?? [];
   let end = chars.length;
   for (let i = blocks.length - 1; i >= 0 && end > 0; i--) {
     const block = blocks[i];
-    if (start !== undefined && (block.assistantMessageIndex ?? -1) < start) {
+    if (!block || (start !== undefined && (block.assistantMessageIndex ?? -1) < start)) {
       break;
     }
     const source = block.sourceText.replace(/\s+/gu, "");
