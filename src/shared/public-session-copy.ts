@@ -7,7 +7,7 @@ export const PUBLIC_SESSION_COPY = {
   loadingConversation: "Loading conversation",
   checkingAccess: "Checking access…",
   accessFailed: "Could not check access",
-  accessRetry: "Check your connection, then reload or log in to try again.",
+  accessRetry: "Check your connection, then reload to try again.",
   reload: "Reload",
   checkingUpdates: "Checking for updates…",
   updatesDelayed: "Updates delayed · Retrying automatically",

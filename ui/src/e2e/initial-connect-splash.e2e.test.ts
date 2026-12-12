@@ -873,6 +873,34 @@ suite.define(() => {
     expect(await page.locator(".connect-splash").count()).toBe(0);
   });
 
+  it.each([undefined, ConnectErrorDetailCodes.AUTHENTICATED_PROFILE_UNAVAILABLE])(
+    "keeps retryable connect failures (%s) in the shell through the next handshake",
+    async (detailCode) => {
+      const page = await createPage();
+      const loginGateMounted = await traceLoginGateMounts(page);
+      const gateway = await connect(page);
+      const initialConnectCount = (await gateway.getRequests("connect")).length;
+      await gateway.deferNext("connect");
+      await gateway.rejectDeferred("connect", {
+        code: "UNAVAILABLE",
+        message: "Temporarily unavailable",
+        details: detailCode ? { code: detailCode } : undefined,
+        retryable: true,
+      });
+      await gateway.waitForRequest("connect", { after: initialConnectCount });
+      const artifactDir = createControlUiE2eArtifactDir("retryable-connect-handoff");
+      const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [], {
+        animations: "disabled",
+      });
+      await writeFile(path.join(artifactDir, "pending-retry.png"), frame.png);
+      expect(await page.locator("openclaw-login-gate").count()).toBe(0);
+      await page.locator(".gateway-connection-view").waitFor();
+      expect(await loginGateMounted()).toBe(false);
+      await resolveConnect(page, gateway);
+      expect(await loginGateMounted()).toBe(false);
+    },
+  );
+
   it("keeps retryable Gateway startup in the connection shell", async () => {
     const page = await createPage();
     const loginGateMounted = await traceLoginGateMounts(page);
