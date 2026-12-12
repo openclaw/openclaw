@@ -538,6 +538,48 @@ it("retires naturally confirmed cleanup without enumerating process output regis
   ).toBe(false);
 });
 
+it("idle session Stop retries a cancelled retained owner without selecting healthy history", async () => {
+  const sessionKey = "idle-retained-cleanup";
+  const create = (runId: string) =>
+    withExecRequestTurn({ identity: { runId, sessionId: sessionKey, sessionKey } }, async () => {
+      const owners = captureExecRequestOwners({ runId, sessionId: sessionKey })!;
+      const extinction = createDeferred<ProcessExtinctionResult>();
+      const session = makeSession({ id: runId });
+      const stop = vi.fn(async () => ({ status: "uncertain" as const, reason: "denied" }));
+      Object.assign(session, withExecRequestOwners({}, owners));
+      adoptExecSurvivors(session, [], {
+        runId,
+        startedAtMs: Date.now(),
+        activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+        wait: vi.fn<ManagedRun["wait"]>(),
+        cancel: () => {},
+        waitForStop: stop,
+        waitForExtinction: () => extinction.promise,
+      });
+      markExited(session, 0, null, "completed");
+      return { owners, stop, extinction };
+    });
+  const healthy = await create("healthy-history");
+  const cancelled = await create("cancelled-history");
+  const idle = captureExecRequestCancellation({ sessionKey });
+  expect(idle.cancel()).toBe(false);
+  await idle.settle();
+  expect(healthy.stop).not.toHaveBeenCalled();
+  expect(cancelled.stop).not.toHaveBeenCalled();
+  const exact = captureExecRequestCancellation({ runId: "cancelled-history" });
+  expect(exact.cancel()).toBe(true);
+  await expect(exact.settle()).rejects.toThrow("command cleanup could not be confirmed");
+  const beforeRetry = cancelled.stop.mock.calls.length;
+  const retry = captureExecRequestCancellation({ sessionKey });
+  expect(retry.cancel()).toBe(false);
+  await expect(retry.settle()).rejects.toThrow("command cleanup could not be confirmed");
+  expect(cancelled.stop.mock.calls.length).toBeGreaterThan(beforeRetry);
+  expect(healthy.stop).not.toHaveBeenCalled();
+  expect(healthy.owners.every((owner) => !owner.signal.aborted)).toBe(true);
+  healthy.extinction.resolve();
+  cancelled.extinction.resolve();
+});
+
 it("a recovered cleanup does not clear another retained owner's failure", async () => {
   const identity = { runId: "two-cleanups", sessionId: "two-cleanups" };
   await withExecRequestTurn({ identity }, async () => {

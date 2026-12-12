@@ -947,6 +947,11 @@ it.skipIf(process.platform === "win32").each(["request Stop", "access loss"])(
       };
       const selected = await launch("selected");
       const unrelated = await launch("unrelated");
+      const idleStop = captureExecRequestCancellation({ sessionKey: scopeKey });
+      expect(idleStop.cancel()).toBe(false);
+      await idleStop.settle();
+      expect(isPidAlive(selected)).toBe(true);
+      expect(isPidAlive(unrelated)).toBe(true);
       const stopped =
         cause === "request Stop"
           ? captureExecRequestCancellation({ runId: "selected" })
