@@ -194,6 +194,9 @@ describe("DraftSubmissionFlow submit gates", () => {
 
     flow.attachmentDraft.replace([attachment("shot.png", "image/png")]);
     expect(flow.submitBlock()).toBeUndefined();
+    // A browser without a type for the file leaves classification to the Gateway.
+    flow.attachmentDraft.replace([attachment("shot", "application/octet-stream")]);
+    expect(flow.submitBlock()).toBeUndefined();
 
     flow.attachmentDraft.replace([
       attachment("shot.png", "image/png"),
