@@ -164,6 +164,13 @@ it("reports new and edited review comments, never resolved, approval or drive-by
       authorAssociation: "NONE",
       author: { login: "clawsweeper[bot]", __typename: "User", databaseId: undefined },
     },
+    {
+      ...fixture.finding,
+      id: "unrelated-app",
+      updatedAt: "2026-11-10T12:10:00Z",
+      authorAssociation: "NONE",
+      author: { login: "unrelated-app[bot]", __typename: "Bot", databaseId: 7 },
+    },
   ]);
   fixture.graph.reviews = fixture.connection([
     {
@@ -197,6 +204,21 @@ it("reports new and edited review comments, never resolved, approval or drive-by
   expect(prompts[3]).not.toContain("Batch comment 9");
   await fixture.expectQuietTicks(1);
   expect(prompts).toHaveLength(4);
+  // An App with a check on this head counts without a repository association.
+  fixture.checkRuns(1, "SUCCESS");
+  fixture.graph.comments = fixture.connection([
+    {
+      ...fixture.finding,
+      id: "app-comment",
+      body: "Coverage dropped",
+      updatedAt: "2026-11-10T15:00:00Z",
+      authorAssociation: "NONE",
+      author: { login: "github-actions[bot]", __typename: "Bot", databaseId: 8 },
+    },
+  ]);
+  expect(await fixture.tick()).toMatchObject({ status: "ok" });
+  expect(prompts[4]).toContain("- @github-actions[bot]: Coverage dropped");
+  expect(prompts[4]).not.toContain("Failing checks");
 });
 
 it("runs the current condition for a job that stored the shipped one", async () => {

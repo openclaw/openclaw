@@ -27,8 +27,8 @@ type AutoFixState = { checks?: string[]; since?: string };
 type Comment = { author: string; body: string; updatedAt: string; path?: string; url?: string };
 
 const MAX_COMMENTS = 10;
-// 130 bodies of 500 three-byte characters stay under the 256 KiB command output budget.
-const MAX_BODY = 500;
+// 130 bodies of 300 four-byte characters, plus metadata, stay under the 256 KiB command output budget.
+const MAX_BODY = 300;
 const MAX_CHECK_PAGES = 10;
 const MAX_FAILED_KEYS = 200;
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -50,7 +50,7 @@ const FEEDBACK_QUERY =
 const BODY_JQ = `walk(if type == "object" and (.body | type) == "string" then .body |= .[0:${MAX_BODY + 1}] else . end)`;
 const CHECKS_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!, $cursor: String) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { " +
-  "commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { id name status conclusion } ... on StatusContext { id context state } } } } } } } } } }";
+  "commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { id name status conclusion checkSuite { app { slug } repository { nameWithOwner } } } ... on StatusContext { id context state } } } } } } } } } }";
 const graphPullRequest = (response: unknown) =>
   isRecord(response) &&
   !response.errors &&
@@ -254,6 +254,19 @@ export async function readSessionPrAutoFixObservation(params: {
           .slice(0, MAX_FAILED_KEYS);
         const prAuthor = raw.user.login;
         const prAuthorIsBot = raw.user.type === "Bot";
+        // An App check on this repository and head is evidence of an installed integration.
+        const apps = new Set(
+          contexts.flatMap((check) =>
+            isRecord(check.checkSuite) &&
+            isRecord(check.checkSuite.app) &&
+            typeof check.checkSuite.app.slug === "string" &&
+            isRecord(check.checkSuite.repository) &&
+            String(check.checkSuite.repository.nameWithOwner).toLowerCase() ===
+              `${owner}/${repo}`.toLowerCase()
+              ? [check.checkSuite.app.slug + "[bot]"]
+              : [],
+          ),
+        );
         const comments = [
           ...nodes(pr.comments),
           // Approvals and dismissed reviews ask for nothing.
@@ -269,11 +282,13 @@ export async function readSessionPrAutoFixObservation(params: {
           const body = typeof item.body === "string" ? item.body.trim() : "";
           const updatedAt = typeof item.updatedAt === "string" ? item.updatedAt : "";
           const bot = author?.__typename === "Bot";
-          // Repository members, installed GitHub Apps and the PR's own human author count;
-          // drive-by commenters and the publishing bot itself do not.
+          // Repository members, Apps with a check on this head and the PR's own human author
+          // count; drive-by commenters and the publishing bot itself do not.
           const trusted =
             !(bot && prAuthorIsBot && login === prAuthor) &&
-            (TRUSTED_ASSOCIATIONS.has(String(item.authorAssociation)) || bot || login === prAuthor);
+            (TRUSTED_ASSOCIATIONS.has(String(item.authorAssociation)) ||
+              (bot && apps.has(login)) ||
+              (!bot && login === prAuthor));
           if (!login || !body || !updatedAt || !trusted) {
             return [];
           }
