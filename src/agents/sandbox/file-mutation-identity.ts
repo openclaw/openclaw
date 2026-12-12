@@ -44,6 +44,16 @@ export async function resolveSandboxFileIdentity(params: {
       : path.posix.normalize(containerPath);
 }
 
+export async function resolveSandboxHostFileIdentity(
+  params: Parameters<typeof resolveSandboxFileIdentity>[0],
+): Promise<string | undefined> {
+  if (!params.bridge.resolvePath({ filePath: params.filePath, cwd: params.cwd }).hostPath) {
+    return undefined;
+  }
+  const identity = await resolveSandboxFileIdentity(params);
+  return path.isAbsolute(identity) ? identity : undefined;
+}
+
 export async function resolveSandboxFileMutationQueueKey(params: {
   bridge: SandboxFsBridge;
   root: string;

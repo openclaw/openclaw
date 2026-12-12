@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { isMissingPathError, readErrorCause } from "../infra/errors.js";
 import { resolveFilesystemPathPair } from "../infra/fs-safe-filesystem-worker.js";
@@ -6,6 +7,7 @@ import {
   clearMemoryArtifactProvenance,
   normalizeMemoryArtifactRelativePath,
   recordMemoryArtifactWriteProvenance,
+  reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
 
 export type MemoryWriteProvenanceObserver = {
@@ -16,7 +18,11 @@ export type MemoryWriteProvenanceObserver = {
     contentAfter: string;
     commit: () => Promise<void>;
   }) => Promise<void>;
-  clearAfterDelete: (absolutePath: string, contentBefore: string) => Promise<void>;
+  remove: (params: {
+    absolutePath: string;
+    contentBefore: string;
+    commit: () => Promise<void>;
+  }) => Promise<void>;
 };
 
 type ProvenanceWriteOperations = {
@@ -64,11 +70,16 @@ export function withMemoryWriteProvenance<T extends ProvenanceWriteOperations>(
     ...(remove
       ? {
           remove: async (absolutePath: string) => {
-            const contentBefore = (await observer.classifies(absolutePath))
-              ? await readContentBefore(absolutePath)
-              : "";
-            await remove(absolutePath);
-            await observer.clearAfterDelete(absolutePath, contentBefore);
+            const commit = () => remove(absolutePath);
+            if (!(await observer.classifies(absolutePath))) {
+              await commit();
+              return;
+            }
+            await observer.remove({
+              absolutePath,
+              contentBefore: await readContentBefore(absolutePath),
+              commit,
+            });
           },
         }
       : {}),
@@ -91,32 +102,76 @@ function resolveMemoryRelativePath(root: string, absolutePath: string): string |
 export function createMemoryWriteProvenanceObserver(params: {
   mutationRoot: string;
   workspaceDir: string;
-  resolvePath?: (filePath: string) => Promise<string>;
+  resolveHostPath?: (filePath: string) => string | undefined | Promise<string | undefined>;
   resolveOriginClass: () => "agent" | "untrusted";
   sessionId?: string;
   sessionKey?: string;
   now?: () => number;
 }): MemoryWriteProvenanceObserver {
   const now = params.now ?? Date.now;
-  const resolvePath = params.resolvePath;
-  const resolveRelativePath = async (absolutePath: string) => {
-    // Both paths must be canonicalized by the same filesystem owner: container
-    // paths are not host paths, and aliases must retain memory quarantine.
-    const [root, target] = resolvePath
-      ? await Promise.all([resolvePath(params.mutationRoot), resolvePath(absolutePath)])
-      : await resolveFilesystemPathPair([params.mutationRoot, absolutePath]);
-    return resolveMemoryRelativePath(root, target);
+  const resolveHostPath = params.resolveHostPath;
+  const resolveAddress = async (absolutePath: string) => {
+    const [mutationRoot, hostPath] = resolveHostPath
+      ? await Promise.all([resolveHostPath(params.mutationRoot), resolveHostPath(absolutePath)])
+      : [params.mutationRoot, absolutePath];
+    if (mutationRoot === undefined || hostPath === undefined) {
+      return undefined;
+    }
+    const [root, target] = await resolveFilesystemPathPair([mutationRoot, hostPath]);
+    const relativePath = resolveMemoryRelativePath(root, target);
+    return relativePath
+      ? {
+          relativePath,
+          hostPath: target,
+          workspaceDir: resolveHostPath ? root : params.workspaceDir,
+        }
+      : undefined;
+  };
+  const readHostContent = async (hostPath: string) => {
+    try {
+      return await fs.readFile(hostPath);
+    } catch (error) {
+      if (!isMissingPathError(error) && !isMissingPathError(readErrorCause(error))) {
+        throw error;
+      }
+      return undefined;
+    }
   };
   return {
-    classifies: async (absolutePath) => (await resolveRelativePath(absolutePath)) !== undefined,
+    classifies: async (absolutePath) => (await resolveAddress(absolutePath)) !== undefined,
     write: async ({ absolutePath, contentBefore, contentAfter, commit }) => {
-      const relativePath = await resolveRelativePath(absolutePath);
-      if (!relativePath) {
+      const address = await resolveAddress(absolutePath);
+      if (!address) {
         await commit();
         return;
       }
+      const { relativePath } = address;
+      if (resolveHostPath) {
+        const before = await readHostContent(address.hostPath);
+        const reservation = await reserveMemoryArtifactWriteProvenance({
+          workspaceDir: address.workspaceDir,
+          relativePath,
+          contentBefore: before ?? new Uint8Array(),
+          contentAfter,
+          originClass: params.resolveOriginClass(),
+          observedAt: now(),
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+        });
+        try {
+          await commit();
+        } finally {
+          const after = await readHostContent(address.hostPath);
+          if (after && !before?.equals(after)) {
+            await reservation?.commit(after);
+          } else {
+            await reservation?.rollback();
+          }
+        }
+        return;
+      }
       const rollback = await recordMemoryArtifactWriteProvenance({
-        workspaceDir: params.workspaceDir,
+        workspaceDir: address.workspaceDir,
         relativePath,
         contentBefore,
         contentAfter,
@@ -139,21 +194,33 @@ export function createMemoryWriteProvenanceObserver(params: {
         throw error;
       }
     },
-    clearAfterDelete: async (absolutePath, contentBefore) => {
-      const relativePath = await resolveRelativePath(absolutePath);
-      if (!relativePath) {
+    remove: async ({ absolutePath, contentBefore, commit }) => {
+      const address = await resolveAddress(absolutePath);
+      if (!address) {
+        await commit();
         return;
       }
+      const before = resolveHostPath ? await readHostContent(address.hostPath) : contentBefore;
+      let committed = false;
       try {
-        await clearMemoryArtifactProvenance({
-          workspaceDir: params.workspaceDir,
-          relativePath,
-          contentBefore,
-        });
-      } catch (error) {
-        // The file is already gone. Retaining stale quarantine is safer than
-        // reporting the filesystem mutation as failed after it committed.
-        logWarn(`memory provenance cleanup failed for ${relativePath}: ${String(error)}`);
+        await commit();
+        committed = true;
+      } finally {
+        const removed = resolveHostPath
+          ? before !== undefined && (await readHostContent(address.hostPath)) === undefined
+          : committed;
+        if (removed && before !== undefined) {
+          const { relativePath } = address;
+          try {
+            await clearMemoryArtifactProvenance({
+              workspaceDir: address.workspaceDir,
+              relativePath,
+              contentBefore: before,
+            });
+          } catch (error) {
+            logWarn(`memory provenance cleanup failed for ${relativePath}: ${String(error)}`);
+          }
+        }
       }
     },
   };

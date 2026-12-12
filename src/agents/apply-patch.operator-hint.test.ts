@@ -154,7 +154,7 @@ it.runIf(process.platform !== "win32").each(["delete", "provenance read"] as con
     await fs.mkdir(parent, { recursive: true });
     await fs.writeFile(path.join(parent, "victim.txt"), "inside\n");
     await fs.writeFile(path.join(outside, "victim.txt"), "outside\n");
-    const clearAfterDelete = vi.fn();
+    const remove = vi.fn();
     const tool = createApplyPatchTool({
       cwd: root,
       workspaceOnly: true,
@@ -166,7 +166,7 @@ it.runIf(process.platform !== "win32").each(["delete", "provenance read"] as con
           return operation === "provenance read";
         },
         write: vi.fn(),
-        clearAfterDelete,
+        remove,
       },
     });
     const error = await captureFailure(
@@ -184,7 +184,7 @@ it.runIf(process.platform !== "win32").each(["delete", "provenance read"] as con
       containedHint,
     );
     expect(isHostRootEscapeError(error)).toBe(true);
-    expect(clearAfterDelete).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
     await expect(fs.readFile(path.join(outside, "victim.txt"), "utf8")).resolves.toBe("outside\n");
     await expect(fs.readFile(path.join(movedParent, "victim.txt"), "utf8")).resolves.toBe(
       "inside\n",

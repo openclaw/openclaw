@@ -81,7 +81,7 @@ it("does not append when cancelled during provenance preparation", async () => {
         controller.abort(cancelled);
         await commit();
       },
-      clearAfterDelete: async () => {},
+      remove: async ({ commit }) => commit(),
     },
   });
   await expect(

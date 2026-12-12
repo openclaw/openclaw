@@ -70,7 +70,7 @@ import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.j
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
+import { resolveSandboxHostFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
@@ -194,9 +194,9 @@ export function* assembleOpenClawCodingTools(
   const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
     mutationRoot: sandboxRoot ?? workspaceRoot,
     workspaceDir: sandboxRoot ?? workspaceRoot,
-    resolvePath: sandboxFsBridge
+    resolveHostPath: sandboxFsBridge
       ? (filePath) =>
-          resolveSandboxFileIdentity({
+          resolveSandboxHostFileIdentity({
             bridge: sandboxFsBridge,
             filePath,
             cwd: sandboxRoot,
