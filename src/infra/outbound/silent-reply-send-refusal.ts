@@ -27,11 +27,16 @@ const refusalScope = resolveGlobalSingleton(
   () => new AsyncLocalStorage<RefusalScope>(),
 );
 
-/** Channel data is opaque to core, so any of it counts as content the channel will send. */
-export function isSilentReplyOnlyPayload(payload: ReplyPayload): boolean {
-  return (
-    isSilentReplyText(payload.text) && !hasReplyPayloadContent({ ...payload, text: undefined })
-  );
+/**
+ * Whether the payload's text is the token and the rest of it delivers nothing. Core delivery
+ * passes the channel's own judgment of the rest; elsewhere channel data is opaque to core, so any
+ * of it counts as content.
+ */
+export function isSilentReplyOnlyPayload(
+  payload: ReplyPayload,
+  deliversWithoutText: (payload: ReplyPayload) => boolean = hasReplyPayloadContent,
+): boolean {
+  return isSilentReplyText(payload.text) && !deliversWithoutText({ ...payload, text: "" });
 }
 
 /** Runs one message-tool send; its own outbound preparation refuses token-only payloads. */
@@ -68,14 +73,16 @@ export function runOutsideSilentReplyRefusal<T>(run: () => T): T {
  * The first outbound preparation after the send is armed is that send's own batch and claims the
  * refusal. Hooks, transports and other sends started while it delivers find it claimed.
  */
-export function claimSilentReplyRefusal(): ((payload: ReplyPayload) => boolean) | undefined {
+export function claimSilentReplyRefusal():
+  | ((payload: ReplyPayload, deliversWithoutText: (payload: ReplyPayload) => boolean) => boolean)
+  | undefined {
   const scope = refusalScope.getStore();
   if (!scope?.open) {
     return undefined;
   }
   scope.open = false;
-  return (payload) => {
-    if (!isSilentReplyOnlyPayload(payload)) {
+  return (payload, deliversWithoutText) => {
+    if (!isSilentReplyOnlyPayload(payload, deliversWithoutText)) {
       return false;
     }
     scope.refused = true;
@@ -89,17 +96,29 @@ const loadCoreMessageToolParams = createLazyRuntimeSurface(
     new Set(Object.keys(MessageToolSchema.properties)),
 );
 
+// The message tool's text arguments. A channel's own handler may read any of them, not the one
+// core chose: Feishu reads `text` before `message`.
+const SEND_TEXT_ARGS = ["message", "text", "content", "SendMessage", "caption"] as const;
+
 /**
- * For a channel whose own action handler posts the send, outside core delivery preparation.
- * The handler reads the action arguments, so an object argument outside the core message-tool
- * schema, such as Discord components, may be content it renders; the send then goes through.
+ * For a send that the channel's own action handler takes, before it posts. The handler reads the
+ * action arguments, so the send goes through when any text argument holds more than the token, or
+ * when an object argument outside the core message-tool schema, such as Discord components, may be
+ * content it renders.
  */
 export async function isSilentReplyOnlyDirectSend(params: {
   args: Record<string, unknown>;
   payload: ReplyPayload;
   buffer?: string;
 }): Promise<boolean> {
-  if (params.buffer || !isSilentReplyOnlyPayload(params.payload)) {
+  if (
+    params.buffer ||
+    !isSilentReplyOnlyPayload(params.payload) ||
+    SEND_TEXT_ARGS.some((key) => {
+      const value = params.args[key];
+      return typeof value === "string" && value.trim() !== "" && !isSilentReplyText(value);
+    })
+  ) {
     return false;
   }
   const coreParams = await loadCoreMessageToolParams();

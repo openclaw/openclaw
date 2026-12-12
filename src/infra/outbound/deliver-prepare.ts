@@ -168,11 +168,15 @@ export async function prepareStructuredOutboundPayloadBatch(
   const preservePayloadMetadata = structuredPlan ? preserveTransformedPayloadMetadata : undefined;
   const copyMetadata = preservePayloadMetadata ?? ((_source, payload) => payload);
   // A message-tool send prepared down to only the silent-reply token has nothing visible to send.
+  // The channel's own normalizer judges the rest, so metadata it would not send on its own, such
+  // as a Telegram message effect, is not content.
+  const deliversWithoutText = (payload: ReplyPayload) =>
+    normalizeTransformedPayloadForDelivery(payload, handler, (_source, next) => next) !== null;
   const normalized = normalizePayloadsForChannelDelivery(
     plan,
     handler,
     preservePayloadMetadata,
-  ).filter((entry) => !refuseSilentReplyOnly?.(entry.payload));
+  ).filter((entry) => !refuseSilentReplyOnly?.(entry.payload, deliversWithoutText));
   const normalizedIndexes = new Set(normalized.map((entry) => entry.index));
   const entries: PreparedOutboundBatchEntry[] = [];
   for (const [sourceIndex] of params.payloads.entries()) {

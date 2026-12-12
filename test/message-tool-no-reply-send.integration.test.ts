@@ -1,7 +1,8 @@
-// Root-owned integration: the message tool in front of the public Telegram, Discord and Google
-// Chat plugins. Telegram and Discord sends reach the channel's own payload preparation, then core
-// delivery; Google Chat's action handler posts itself. Each channel has a loopback transport, so
-// the NO_REPLY refusal is checked against what that channel would actually post.
+// Root-owned integration: the message tool in front of the public Telegram, Discord, Google Chat,
+// Feishu and Slack plugins. Telegram and Discord sends reach the channel's own payload preparation,
+// then core delivery; the Google Chat and Feishu action handlers, and Slack's for a thread
+// broadcast, post themselves. Each channel has a loopback transport, so the NO_REPLY refusal is
+// checked against what that channel would actually post.
 import { createServer } from "node:http";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -11,7 +12,9 @@ import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { discordPlugin } from "../extensions/discord/api.js";
 import { createDiscordLoopbackRest } from "../extensions/discord/test-api.js";
+import { feishuPlugin } from "../extensions/feishu/api.js";
 import { googlechatPlugin } from "../extensions/googlechat/api.js";
+import { slackPlugin } from "../extensions/slack/api.js";
 import { telegramPlugin } from "../extensions/telegram/api.js";
 import { createMessageTool } from "../src/agents/tools/message-tool-execution.js";
 import { stubMessageSecrets } from "../src/agents/tools/message-tool-execution.test-support.js";
@@ -52,14 +55,20 @@ vi.mock("../extensions/googlechat/src/auth.js", async (importOriginal) => ({
 
 const DISCORD_CHANNEL = "323456789012345678";
 const GOOGLE_CHAT_SPACE = "spaces/AAQA1bC2dEf";
+const SLACK_CHANNEL = "C0NOREPLY01";
+const SLACK_THREAD = "1700000000.000001";
 const components = { blocks: [{ type: "text", text: "visible" }] };
 const REFUSAL = { status: "suppressed", reason: "no_reply_control_token" };
 
 const telegramPosts: Array<{ method: string; text?: unknown }> = [];
 const googleChatPosts: unknown[] = [];
+const feishuPosts: unknown[] = [];
+const slackPosts: Array<Record<string, unknown>> = [];
 let telegram: Awaited<ReturnType<typeof listenLoopback>>;
 let discord: Awaited<ReturnType<typeof createDiscordLoopbackRest>>;
 let googleChat: Awaited<ReturnType<typeof listenLoopback>>;
+let feishu: Awaited<ReturnType<typeof listenLoopback>>;
+let slack: Awaited<ReturnType<typeof listenLoopback>>;
 
 beforeAll(async () => {
   telegram = await listenLoopback(
@@ -94,15 +103,52 @@ beforeAll(async () => {
     }),
   );
   googleChatApi.loopback = googleChat.url;
+  feishu = await listenLoopback(
+    createServer((request, response) => {
+      readBody(request, (body) => {
+        if (request.url?.startsWith("/open-apis/auth/")) {
+          replyJson(response, { code: 0, tenant_access_token: "loopback-tenant", expire: 7200 });
+          return;
+        }
+        if (request.url?.startsWith("/open-apis/im/v1/messages")) {
+          feishuPosts.push((JSON.parse(body) as { content?: unknown }).content);
+        }
+        replyJson(response, { code: 0, msg: "success", data: { message_id: "om_loopback" } });
+      });
+    }),
+  );
+  slack = await listenLoopback(
+    createServer((request, response) => {
+      readBody(request, (body) => {
+        const method = request.url?.split("/").at(-1) ?? "";
+        if (method === "chat.postMessage") {
+          slackPosts.push(
+            request.headers["content-type"]?.includes("json")
+              ? (JSON.parse(body) as Record<string, unknown>)
+              : Object.fromEntries(new URLSearchParams(body)),
+          );
+        }
+        replyJson(response, {
+          ok: true,
+          channel: method === "conversations.info" ? { id: SLACK_CHANNEL } : SLACK_CHANNEL,
+          ts: `1700000000.00010${slackPosts.length}`,
+        });
+      });
+    }),
+  );
 });
 afterAll(async () => {
   await telegram.close();
   await discord.close();
   await googleChat.close();
+  await feishu.close();
+  await slack.close();
 });
 afterEach(() => {
   telegramPosts.length = 0;
   googleChatPosts.length = 0;
+  feishuPosts.length = 0;
+  slackPosts.length = 0;
   discord.requests.length = 0;
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
@@ -114,12 +160,15 @@ afterEach(() => {
 
 async function send(args: Record<string, unknown>) {
   vi.stubEnv("DISCORD_API_URL", `${discord.rest.options.baseUrl}/api/v10`);
+  vi.stubEnv("SLACK_API_URL", `${slack.url}/api/`);
   stubMessageSecrets();
   setActivePluginRegistry(
     createTestRegistry([
       { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
       { pluginId: "discord", plugin: discordPlugin, source: "test" },
       { pluginId: "googlechat", plugin: googlechatPlugin, source: "test" },
+      { pluginId: "feishu", plugin: feishuPlugin, source: "test" },
+      { pluginId: "slack", plugin: slackPlugin, source: "test" },
     ]),
   );
   const config = {
@@ -134,6 +183,13 @@ async function send(args: Record<string, unknown>) {
           },
         },
       },
+      feishu: {
+        enabled: true,
+        appId: "cli_no_reply_proof",
+        appSecret: "loopback-placeholder", // pragma: allowlist secret
+        domain: feishu.url,
+      },
+      slack: { botToken: "xoxb-no-reply-proof", appToken: "xapp-no-reply-proof" },
     },
   } satisfies OpenClawConfig;
   setRuntimeConfigSnapshot(config);
@@ -163,6 +219,13 @@ describe("message tool NO_REPLY sends through Telegram's prepared payload", () =
     ["the token beside Discord components Telegram ignores", { message: "NO_REPLY", components }],
     ["the token beside a caption Telegram ignores", { message: "NO_REPLY", caption: "Below." }],
     ["the token beside a blank location", { message: "NO_REPLY", location: "  " }],
+    // A message effect is delivery metadata: Telegram's own normalizer drops a payload that has
+    // nothing else, so it is not content beside the token.
+    ["the token with a message effect", { message: "NO_REPLY", effectId: "5104841245755180586" }],
+    [
+      "the token with a message effect beside a caption Telegram ignores",
+      { message: "NO_REPLY", caption: "Below.", effectId: "5104841245755180586" },
+    ],
   ])("refuses %s and posts nothing", async (_name, args) => {
     const result = await telegramSend(args);
 
@@ -222,5 +285,46 @@ describe("message tool NO_REPLY sends through Google Chat's own action handler",
 
     expect(result.details).toMatchObject({ ok: true, to: GOOGLE_CHAT_SPACE });
     expect(googleChatPosts).toEqual([{ text: "Deploy done." }]);
+  });
+});
+
+describe("message tool NO_REPLY sends through Feishu's own action handler", () => {
+  it("posts the text Feishu reads before the token", async () => {
+    const result = await send({
+      channel: "feishu",
+      target: "chat:oc_no_reply_proof",
+      message: "NO_REPLY",
+      text: "Deploy finished.",
+    });
+
+    expect(result.details).not.toMatchObject({ status: "suppressed" });
+    expect(feishuPosts).toEqual([expect.stringContaining("Deploy finished.")]);
+  });
+});
+
+describe("message tool NO_REPLY sends that Slack's preparation hands back to its handler", () => {
+  const slackBroadcast = (message: string) =>
+    send({
+      channel: "slack",
+      target: `channel:${SLACK_CHANNEL}`,
+      message,
+      threadId: SLACK_THREAD,
+      replyBroadcast: true,
+    });
+
+  it("refuses the bare token as a thread broadcast before the handler posts", async () => {
+    const result = await slackBroadcast("NO_REPLY");
+
+    expect(result.details).toEqual({ ...REFUSAL, message: expect.any(String) });
+    expect(slackPosts).toEqual([]);
+  });
+
+  it("posts ordinary text as a thread broadcast", async () => {
+    const result = await slackBroadcast("Deploy done.");
+
+    expect(result.details).not.toMatchObject({ status: "suppressed" });
+    expect(slackPosts).toEqual([
+      expect.objectContaining({ text: "Deploy done.", thread_ts: SLACK_THREAD }),
+    ]);
   });
 });

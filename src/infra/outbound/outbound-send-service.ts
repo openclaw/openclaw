@@ -266,17 +266,13 @@ async function deliverSendAction(params: SendActionParams): Promise<SendActionRe
             ...params.ctx,
             params: { ...params.ctx.params, message: pluginMessage },
           };
-    // Without prepareSendPayload, the plugin's own handler posts a send it takes, and core
-    // delivery never prepares it, so the parts core built for that handler decide here.
-    // (Telegram declares prepareSendPayload and declines plain text, but its handler still
-    // sends through core delivery, where the prepared-payload refusal applies.)
-    const handlerPostsSend =
+    // The plugin's own handler takes this send, with or without a prepareSendPayload hook that
+    // declined it, and only the handler knows whether it posts through core delivery. Refuse here
+    // what none of the arguments it reads could turn into content.
+    if (
       params.ctx.input.actionOrigin === "message-tool" &&
       !params.ctx.dryRun &&
-      !prepareSendPayload &&
-      pluginHandlesSend(channelPlugin.actions);
-    if (
-      handlerPostsSend &&
+      pluginHandlesSend(channelPlugin.actions) &&
       (await isSilentReplyOnlyDirectSend({
         args: pluginCtx.params,
         payload: { ...defaultPayload, text: pluginMessage },
@@ -285,18 +281,12 @@ async function deliverSendAction(params: SendActionParams): Promise<SendActionRe
     ) {
       return silentReplySendRefusal();
     }
-    // One decision per send: a handler that posts itself, and anything it starts, runs outside
-    // the core refusal; any other handler's core delivery decides.
-    if (!handlerPostsSend) {
-      armSilentReplyRefusal();
-    }
-    const runPluginSend = <T>(run: () => Promise<T>) =>
-      handlerPostsSend
-        ? runOutsideSilentReplyRefusal(() => runPluginActionHistoryScope(producerSession, run))
-        : runPluginActionHistoryScope(producerSession, run);
+    // A handler that posts through core delivery (Telegram) also gets that delivery's decision on
+    // the payload it prepared, after its own field precedence.
+    armSilentReplyRefusal();
     let pluginHandled: PluginHandledResult | null;
     try {
-      pluginHandled = await runPluginSend(() =>
+      pluginHandled = await runPluginActionHistoryScope(producerSession, () =>
         tryHandleWithPluginAction({
           ctx: pluginCtx,
           action: "send",

@@ -236,12 +236,12 @@ An explicit reply expectation selected by trusted input handling takes precedenc
 
 The terminal producer prepares the reply once and records whether it is visible or silent. Delivery and clients consume that fact and the full prepared payload without interpreting the text again; an explicit visible fact stays visible even when its text is `NO_REPLY`. `NO_REPLY.`, `"NO_REPLY"`, `{"action":"NO_REPLY"}`, and tokens attached to or trailing ordinary prose on the same line are visible text, not silent endings. When a model wraps its answer in `<final>...</final>`, `NO_REPLY` applies to the answer, not to any preceding `<think>...</think>` reasoning. Stored assistant history uses the same whole-answer check unless explicit display or delivery facts determine visibility. User text is never treated as a silence instruction.
 
-A model's `message(action=send)` that would post only `NO_REPLY` is refused, and the tool returns `status: "suppressed"` with reason `no_reply_control_token`. One check decides each send, by where the send is posted:
+A model's `message(action=send)` that would post only `NO_REPLY` is refused, and the tool returns `status: "suppressed"` with reason `no_reply_control_token`:
 
-- Through core outbound delivery, including Telegram's action runtime: delivery refuses a payload that the selected channel prepared, after its own field choices, down to only the token.
-- From the channel plugin's own action handler, for a channel without `prepareSendPayload` such as Google Chat: the send is refused before the handler runs when the text core built for it is only the token and no argument outside the core message-tool schema could carry content.
+- When the channel plugin's own action handler takes the send, as Google Chat and Feishu do and as Slack does for a thread broadcast its `prepareSendPayload` declines: the send is refused before the handler runs only when every text argument (`message`, `text`, `content`, `SendMessage`, `caption`) is blank or the token and nothing else in it, including an object argument outside the core message-tool schema, could carry content.
+- When the send reaches core outbound delivery, directly or through a handler such as Telegram's action runtime: delivery refuses a payload that the selected channel prepared, after its own field choices, down to only the token. The channel's outbound normalizer decides whether the rest of the payload is content, so delivery metadata such as a Telegram message effect is not.
 
-Media, synthesized speech, presentations, and channel data such as Discord components still deliver beside the token. Sends from other callers are not checked, including sends started while a message-tool send is delivering.
+Media, synthesized speech, presentations, and channel data that the channel sends on its own, such as Discord components, still deliver beside the token. Sends from other callers are not checked, including sends started while a message-tool send is delivering; when a channel's own handler takes the send, the first core delivery it starts counts as that send's own.
 
 Conversation policy still controls admission and default reply expectations:
 
