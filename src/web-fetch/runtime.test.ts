@@ -201,6 +201,48 @@ describe("web fetch runtime", () => {
     );
   });
 
+  it("skips sandbox provider discovery for invalid URLs, direct responses, cache hits and host policies", async () => {
+    const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
+    const guard = await import("../agents/tools/web-guarded-fetch.js");
+    const direct = vi
+      .spyOn(guard, "fetchWithWebToolsNetworkGuard")
+      .mockImplementation(async ({ url }) => ({
+        response: url.endsWith("/direct")
+          ? new Response("# direct", { headers: { "content-type": "text/markdown" } })
+          : new Response("<html></html>", { headers: { "content-type": "text/html" } }),
+        finalUrl: url,
+        release: async () => {},
+      }));
+    const hostnameAllowlistRef: { value?: string[] } = {};
+    const options = {
+      sandboxed: true,
+      agentSessionKey: "sandbox-lazy-discovery",
+      hostnameAllowlistRef,
+      ...runtimeOptions(selectedProviderConfig("firecrawl")),
+    };
+    const tool = createWebFetchTool(options)!;
+    const run = (url: string) => tool.execute("lazy", { url });
+    try {
+      await expect(run("ftp://example.com")).rejects.toThrow("Invalid URL");
+      const url = "https://example.com/direct";
+      await expect(run(url)).resolves.toMatchObject({ details: { extractor: "cf-markdown" } });
+      await expect(run(url)).resolves.toMatchObject({ details: { cached: true } });
+      // A new explicit pin overrides the previous prepared selection, including for cache scope.
+      const pinned = createWebFetchTool({
+        ...options,
+        config: selectedProviderConfig("thirdparty"),
+      })!;
+      await pinned.execute("override", { url });
+      expect(direct).toHaveBeenCalledTimes(2);
+      hostnameAllowlistRef.value = ["example.com"];
+      await expect(run("https://example.com/empty")).rejects.toThrow("no content");
+      expect(direct).toHaveBeenCalledTimes(3);
+      expect(pluginProviders).not.toHaveBeenCalled();
+    } finally {
+      direct.mockRestore();
+    }
+  });
+
   it("checks the sandbox fallback owner instead of a cold host owner before construction", async () => {
     const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
     const guard = await import("../agents/tools/web-guarded-fetch.js");
@@ -237,6 +279,8 @@ describe("web fetch runtime", () => {
         runtimeWebFetch: {
           providerConfigured: provider,
           selectedProvider: provider === "thirdparty" ? undefined : provider,
+          sandbox:
+            provider === "thirdparty" ? { providerSource: "none", diagnostics: [] } : undefined,
           providerSource: "configured",
           diagnostics: [],
         },

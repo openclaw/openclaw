@@ -912,6 +912,7 @@ describe("runtime web tools resolution", () => {
         selectedProviderKeySource: "secretRef",
       });
       expect(readFetchKey(resolvedConfig)).toBe("firecrawl-load-path-key");
+      expect(metadata.fetch.sandbox).toEqual({ providerSource: "none", diagnostics: [] });
       expect(context.warnings).not.toContainEqual(
         expect.objectContaining({ code: "WEB_FETCH_PROVIDER_INVALID_AUTODETECT" }),
       );

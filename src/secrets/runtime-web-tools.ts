@@ -740,7 +740,7 @@ export async function resolveRuntimeWebTools(params: {
       mirrorCredentialPath,
     });
     let preparedSandbox: RuntimeWebFetchMetadata | undefined;
-    if (sandboxProviders?.length) {
+    if (sandboxProviders) {
       const sandboxMetadata: RuntimeWebFetchMetadata = {
         providerSource: "none",
         diagnostics: [],
@@ -752,9 +752,8 @@ export async function resolveRuntimeWebTools(params: {
         metadata: sandboxMetadata,
         diagnostics: [],
       });
-      if (sandboxMetadata.selectedProvider) {
-        preparedSandbox = sandboxMetadata;
-      }
+      // Even an empty selection identifies a host-only pin without runtime discovery.
+      preparedSandbox = sandboxMetadata;
       selection.secretOwners.push(...sandbox.secretOwners);
       selection.unavailableProviders.push(...sandbox.unavailableProviders);
     }
