@@ -168,7 +168,7 @@ export async function waitForTestChatRun(
     const result = await client.request<{ runId: string; status: string; error?: string }>(
       "agent.wait",
       { runId, timeoutMs: 30_000 },
-      { timeoutMs: 35_000, signal },
+      { timeoutMs: null, signal },
     );
     if (!isDeepStrictEqual(result, { runId, status: "timeout" })) {
       return result;

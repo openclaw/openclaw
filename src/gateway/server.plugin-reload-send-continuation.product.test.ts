@@ -2,9 +2,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { expect } from "vitest";
-import { definePluginReloadProductTest } from "./server.plugin-reload-product-fixture.test-support.js";
+import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "../../test/vitest/vitest.timeouts.js";
+import {
+  definePluginReloadProductTest,
+  RELOAD_SEND_CONTINUATION_SCENARIOS,
+} from "./server.plugin-reload-product-fixture.test-support.js";
 
-const scenarios = ["resume", "followup", "failed-reload"] as const;
+const COLD_CHILD_STARTUP_AND_SHUTDOWN_MS = 120_000;
+
+const scenarios = RELOAD_SEND_CONTINUATION_SCENARIOS;
 const childTestNameFor = (scenario: (typeof scenarios)[number]) =>
   "settles the original " + scenario + " after external reload without a model retry";
 
@@ -20,6 +26,7 @@ await definePluginReloadProductTest(
       process.stderr.write("RELOAD_PRODUCT_STAGE scenarios-imported\n");
     },
     relayOutput: true,
+    timeoutMs: COLD_CHILD_STARTUP_AND_SHUTDOWN_MS + DEFAULT_VITEST_TEST_TIMEOUT_MS,
   },
   ({ code, output, report, binding, handoff, childPid, childTestName }) => {
     expect(code, output + "\n" + JSON.stringify(report)).toBe(0);
@@ -38,6 +45,7 @@ await definePluginReloadProductTest(
     ) as unknown;
     expect(proof).toMatchObject({
       scenario,
+      pid: childPid,
       sendStarts: 1,
       effects: scenario === "failed-reload" ? 0 : 1,
       wakes: 1,
