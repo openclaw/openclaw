@@ -104,6 +104,11 @@ function isMissingPid(pid: number): boolean {
   return false;
 }
 
+/** Platforms with an independent exit probe for a PID the signal probe cannot reach. */
+function hasDeathProbe(): boolean {
+  return process.platform === "win32" || hasLinuxProcfs();
+}
+
 function isExitedLinuxProcess(pid: number): boolean {
   if (!hasLinuxProcfs()) {
     return false;
@@ -130,7 +135,13 @@ export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
   try {
     process.kill(pid, 0);
   } catch (error) {
-    return hasErrnoCode(error, "ESRCH");
+    const code = isErrno(error) ? error.code : undefined;
+    if (code === "ESRCH") {
+      return true;
+    }
+    if (code !== "EPERM") {
+      return false;
+    }
   }
   try {
     const exited = exitedLinuxStatus(
@@ -173,7 +184,11 @@ export function isPidDefinitelyDead(pid: number): boolean {
     process.kill(pid, 0);
   } catch (error) {
     const code = isErrno(error) ? error.code : undefined;
-    if (code !== "ESRCH" && !(process.platform === "win32" && code === "EPERM")) {
+    // EPERM proves the PID exists, not that it is live: a foreign-owned zombie
+    // still answers the signal probe. Windows needs native exit evidence;
+    // Linux keeps its thread-aware procfs policy below.
+    const mayBeDead = code === "ESRCH" || (code === "EPERM" && hasDeathProbe());
+    if (!mayBeDead) {
       return false;
     }
     missing = code === "ESRCH";
