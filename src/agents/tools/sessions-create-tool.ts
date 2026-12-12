@@ -1,15 +1,13 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
-import {
-  getRpcSourceForGateway,
-  getRpcSourceIdentity,
-  isRpcSourceRegistered,
-} from "../../sessions/session-controller.rpc-sources.js";
+import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import {
   jsonResult,
@@ -48,8 +46,10 @@ function captureSessionCreationGrant(
   gateway: GatewayRequestContext,
 ) {
   const agentId = opts.requesterAgentIdOverride;
+  const sessionKey = opts.agentSessionKey;
   if (
     !agentId ||
+    !sessionKey ||
     !opts.requesterTurnRunId ||
     !opts.expectedParentSessionId ||
     opts.sandboxed ||
@@ -57,7 +57,15 @@ function captureSessionCreationGrant(
   ) {
     return undefined;
   }
-  const source = getRpcSourceForGateway(opts.requesterTurnRunId, gateway.resolveGatewayContext);
+  const config = opts.config ?? gateway.getRuntimeConfig();
+  const target = captureSessionTarget({
+    agentId,
+    sessionKey,
+    storeScope: resolveSessionStorePathCore(config.session?.store, { agentId }),
+  });
+  const sourceForRun = (runId: string) =>
+    getRpcSourceForGateway(runId, gateway.resolveGatewayContext, target);
+  const source = sourceForRun(opts.requesterTurnRunId);
   const grant = source?.adapter.createSessionsAsUser;
   const operatorSource = source?.adapter.admittedOperatorAuthority?.source;
   if (!source || !grant || !operatorSource) {
@@ -74,20 +82,16 @@ function captureSessionCreationGrant(
     isOriginalInput,
     profileId: grant.profileId,
     operatorSource,
-    commitGuard: (signal?: AbortSignal) =>
+    commitGuard: (runId: string, signal?: AbortSignal) =>
       composeSessionSourceAssertion([grant.assertCurrent, opts.assertActive], (check) => {
         signal?.throwIfAborted();
         opts.signal?.throwIfAborted();
         check();
-        const identity = getRpcSourceIdentity(source);
         if (
           gateway.resolveGatewayContext?.() !== gateway ||
           !gateway.isSessionOrchestrator?.(agentId) ||
-          !isRpcSourceRegistered(source) ||
-          !isOriginalInput() ||
-          identity.agentId !== agentId ||
-          identity.sessionKey !== opts.agentSessionKey ||
-          identity.sessionId !== opts.expectedParentSessionId
+          sourceForRun(runId) !== source ||
+          !isOriginalInput()
         ) {
           throw new ToolAuthorizationError(asUserRefusal);
         }
@@ -150,7 +154,6 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
           !grant ||
           !opts ||
           !run ||
-          run.runId !== opts.requesterTurnRunId ||
           caller?.agentId !== grant.agentId ||
           caller.sessionKey !== opts.agentSessionKey ||
           !caller.operatorAuthority?.grant.owner ||
@@ -162,7 +165,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         ) {
           return jsonResult({ status: "forbidden", error: asUserRefusal });
         }
-        const assertActive = grant.commitGuard(signal);
+        const assertActive = grant.commitGuard(run.runId, signal);
         const created = await runWithAgentToolSourceExecutionScope(assertActive, () =>
           callInProcessGatewayToolWithCreation(
             "sessions.create",
