@@ -120,6 +120,7 @@ export async function sendGatewayHello(
     handoffBootstrapProfile,
     deviceToken,
     bootstrapDeviceTokens,
+    personalNodeOwnerProfileId,
   } = state;
   // Only an upstream-verified identity owns principal recovery; owner profiles
   // attribute shared-secret/device connections without changing their recovery scope.
@@ -330,6 +331,7 @@ export async function sendGatewayHello(
       ...(role === "operator"
         ? { roleAllowsAdmin: !rolePolicy || rolePolicy.scopes.includes(ADMIN_SCOPE) }
         : {}),
+      ...(role === "node" && personalNodeOwnerProfileId ? { personalNode: true as const } : {}),
       ...(sessionCap !== undefined ? { sessionCap } : {}),
       ...(profileActivityViewerId !== undefined ? { profileActivityViewerId } : {}),
       ...(recoveryScope ? { recoveryScope } : {}),

@@ -1736,16 +1736,18 @@ async function preparePersonalMergeGateway(users: {
         expect((await connectAs(ws, path, ["operator.admin"])).ok).toBe(true);
         return rpcReq(ws, "users.merge", { sourceProfileId, targetProfileId });
       }),
-    nodeConnect: (user: string) =>
+    nodeConnect: (user: string, path = identityPath) =>
       withBrowserWs(port, headersFor(user), (ws) =>
         connectReq(ws, {
           skipDefaultAuth: true,
           client: nodeClient,
           role: "node",
           scopes: [],
-          deviceIdentityPath: identityPath,
+          deviceIdentityPath: path,
         }),
       ),
+    operatorConnect: (user: string) =>
+      withBrowserWs(port, headersFor(user), (ws) => connectAs(ws, identityPath, READ_WRITE)),
     seesNode: (user: string) =>
       withBrowserWs(port, headersFor(user), async (ws) => {
         expect((await connectAs(ws, deviceIdentityPath(user), READ_WRITE)).ok).toBe(true);
@@ -1886,4 +1888,38 @@ test("moves a personal node of an earlier merged profile when its merge head is 
   expect((await gateway.merge(profileA, profileB)).ok).toBe(true);
   expect(await gateway.storedOwner()).toBe(profileB);
   expect(await gateway.seesNode(target)).toBe(true);
+});
+
+test("tells only a personal node connection that it is personal", async () => {
+  const owner = "flag-owner@example.com";
+  const admin = "flag-admin@example.com";
+  const gateway = await preparePersonalMergeGateway({ owner, others: [], admin });
+  const helloAuth = (res: { payload?: unknown }) =>
+    (res.payload as { auth?: Record<string, unknown> } | undefined)?.auth;
+  const personal = await gateway.nodeConnect(owner);
+  expect(personal.ok, JSON.stringify(personal)).toBe(true);
+  expect(helloAuth(personal)).toMatchObject({ role: "node", personalNode: true });
+  expect(JSON.stringify(helloAuth(personal))).not.toContain(
+    (await gateway.storedOwner()) ?? "missing-owner",
+  );
+  const operator = await gateway.operatorConnect(owner);
+  expect(operator.ok, JSON.stringify(operator)).toBe(true);
+  expect(helloAuth(operator)).toMatchObject({ role: "operator" });
+  expect(helloAuth(operator)).not.toHaveProperty("personalNode");
+  const sharedPath = deviceIdentityPath("flag-shared-node");
+  const shared = loadOrCreateDeviceIdentity({ path: sharedPath });
+  const pending = await requestDevicePairing({
+    deviceId: shared.deviceId,
+    publicKey: publicKeyRawBase64UrlFromPem(shared.publicKeyPem),
+    role: "node",
+    scopes: [],
+  });
+  await approveDevicePairing(pending.request.requestId, {
+    callerScopes: ["operator.admin", "operator.pairing"],
+  });
+  expect((await getPairedDevice(shared.deviceId))?.tokens?.node?.person).toBeUndefined();
+  const sharedNode = await gateway.nodeConnect(admin, sharedPath);
+  expect(sharedNode.ok, JSON.stringify(sharedNode)).toBe(true);
+  expect(helloAuth(sharedNode)).toMatchObject({ role: "node" });
+  expect(helloAuth(sharedNode)).not.toHaveProperty("personalNode");
 });

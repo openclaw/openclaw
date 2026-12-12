@@ -8,6 +8,8 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
+- `hello-ok.auth` may carry optional `personalNode: true` on a `node` connection whose device is enrolled as an account-owned personal node. It never carries the owner's profile id. A missing field means a shared node. Additive; protocol stays v4.
+
 - `models.authSetApiKey` results may carry optional `billingRouteWarnings`: one line per configured model that storing the key moved to another billing route, such as from a subscription to a metered API key. Moves from the save's own config change, such as binding a provider connection to the key, are logged by the config write as before. `warning` keeps meaning the provider settings may not be applied yet. Additive; protocol stays v4.
 
 - Clients advertising `session-search-match-lines` may receive optional `matchLines` on scoped `sessions.search` hits: zero-based locations in the indexed message text. For the same clients, saved commentary segments in `chat.history` and `chat.startup` can carry the corresponding half-open `startLine`/`endLine` range on `openclawStreamFallback`. Clients that do not opt in retain the previous search and history response shapes. The message remains a valid navigation target without line locations.
