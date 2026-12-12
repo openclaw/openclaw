@@ -101,7 +101,7 @@ function clampNonNegativeInt(value: unknown, fallback: number): number {
   return floored >= 0 ? floored : fallback;
 }
 
-export function prefersOwnerRepair(job: CronStoredJob): boolean {
+export function hasDirectFailureAlert(job: CronStoredJob): boolean {
   // Destination selectors express alert-only intent; policy or mode-only overrides
   // still go to the owner conversation. Do not infer intent from resolved routes.
   const hasJobFailureDestination = [job.failureAlert, job.delivery?.failureDestination].some(
@@ -112,7 +112,7 @@ export function prefersOwnerRepair(job: CronStoredJob): boolean {
         route.threadId !== undefined ||
         route.accountId !== undefined),
   );
-  return !job.directFailureAlert && !hasJobFailureDestination && hasFailureRepairOwner(job);
+  return job.directFailureAlert === true || hasJobFailureDestination;
 }
 
 function hasFailureRepairOwner(
@@ -144,7 +144,7 @@ export function resolveFailureAlert(
         "id" | "owner" | "payload" | "schedule" | "agentId" | "sessionKey" | "sessionTarget"
       >
     > &
-    Partial<Pick<CronStoredJob, "createdActor">>,
+    Partial<Pick<CronStoredJob, "createdActor" | "directFailureAlert">>,
 ): ResolvedFailureAlert | null {
   const prepared = state.preparedFailureAlert;
   if (prepared) {
@@ -253,10 +253,16 @@ export function resolveFailureAlert(
       primaryAnnounceRoute?.threadId == null ||
       jobConfig?.to !== undefined);
   const threadId =
-    mode === "announce"
-      ? (normalizeOptionalThreadValue(route?.threadId) ??
-        (primaryThreadFallbackMatches ? primaryAnnounceRoute?.threadId : undefined))
-      : undefined;
+    job.directFailureAlert &&
+    primaryRecipientMatches &&
+    !alternateRoute?.to &&
+    jobConfig?.threadId == null &&
+    job.delivery?.failureDestination?.threadId == null
+      ? primaryAnnounceRoute?.threadId
+      : mode === "announce"
+        ? (normalizeOptionalThreadValue(route?.threadId) ??
+          (primaryThreadFallbackMatches ? primaryAnnounceRoute?.threadId : undefined))
+        : undefined;
   const primaryRouteMatches =
     primaryRecipientMatches &&
     accountId === primaryAnnounceRoute?.accountId &&
@@ -584,7 +590,8 @@ function maybeEmitFailureAlert(
     params.status === "error" &&
     !plainOnly &&
     // Command jobs and on-exit or stream schedules are operator-only, so they alert as before.
-    prefersOwnerRepair(params.job) &&
+    !hasDirectFailureAlert(params.job) &&
+    hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
   // One repair request per failure streak: it goes out only while no notice was sent since the
   // last success, and the incident then carries the repair signature.

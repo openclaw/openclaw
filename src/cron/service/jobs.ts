@@ -30,7 +30,7 @@ import {
   mergeCronDelivery,
   mergeCronFailureAlert,
 } from "./delivery-merge.js";
-import { prefersOwnerRepair, resolveFailureAlert } from "./failure-alerts.js";
+import { hasDirectFailureAlert, resolveFailureAlert } from "./failure-alerts.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -361,46 +361,33 @@ function retargetFailureThreads(
   };
   const alert = job.failureAlert;
   const destination = job.delivery?.failureDestination;
-  const threadId = job.delivery?.threadId;
-  let retargeted = false;
-  if (
-    job.delivery &&
+  const moveDestination =
     destination &&
     !destination.to &&
     destination.threadId != null &&
     !(patch.delivery?.failureDestination && "threadId" in patch.delivery.failureDestination) &&
-    moved(true)
-  ) {
-    job.delivery.failureDestination = { ...destination, threadId };
-    retargeted = true;
-  }
-  if (
+    moved(true);
+  const moveAlert =
     alert &&
     !alert.to &&
     alert.threadId != null &&
     !(patch.failureAlert && "threadId" in patch.failureAlert) &&
-    moved(false)
-  ) {
-    job.failureAlert = mergeCronFailureAlert(alert, { threadId: null });
-    retargeted = true;
-    const fallback = route(job);
-    if (
-      !job.delivery?.failureDestination?.to &&
-      patch.delivery?.failureDestination?.threadId == null &&
-      fallback?.to === job.delivery?.to &&
-      fallback?.threadId !== threadId
-    ) {
-      if (threadId != null) {
-        job.failureAlert = mergeCronFailureAlert(job.failureAlert, { threadId });
-      } else if (job.delivery) {
-        job.delivery.failureDestination = {
-          ...job.delivery.failureDestination,
-          threadId: undefined,
-        };
-      }
-    }
+    moved(false);
+  if (!moveDestination && !moveAlert) {
+    return;
   }
-  if (retargeted && job.failureAlert !== false && prefersOwnerRepair(job)) {
+  if (moveDestination && job.delivery) {
+    const { threadId: _threadId, ...rest } = destination;
+    job.delivery.failureDestination = Object.keys(rest).length ? rest : undefined;
+  }
+  if (moveAlert) {
+    job.failureAlert = mergeCronFailureAlert(alert, { threadId: null });
+  }
+  if (
+    job.failureAlert !== false &&
+    (!hasDirectFailureAlert(job) ||
+      route(job)?.threadId !== route({ ...job, directFailureAlert: true })?.threadId)
+  ) {
     job.directFailureAlert = true;
   }
 }
@@ -424,7 +411,12 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
-  const previousRoute = patch.delivery?.to ? { ...job } : undefined;
+  const previousRoute =
+    ((job.failureAlert && job.failureAlert.threadId != null) ||
+      job.delivery?.failureDestination?.threadId != null) &&
+    (patch.delivery || "agentId" in patch || "sessionKey" in patch)
+      ? { ...job }
+      : undefined;
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
