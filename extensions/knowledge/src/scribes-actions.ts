@@ -114,7 +114,8 @@ async function declareScribe(
   const definition = {
     name: scribeAutomationName(scribe),
     ...(scribe.supplied && {
-      description: suppliedDescription(scribe.skill, scribe.supplied.plugin),
+      description:
+        declaration.saved?.description ?? suppliedDescription(scribe.skill, scribe.supplied.plugin),
     }),
     sessionKey,
     sessionTarget: SCRIBE_SESSION_TARGET,
@@ -250,7 +251,7 @@ export async function repairScribe(
   });
 }
 
-function savedOptions(job: ScribeJob) {
+function savedOptions(job: ScribeJob, replacement?: string) {
   const savedPayload: Record<string, unknown> = job.payload ?? {};
   const {
     kind: _kind,
@@ -277,7 +278,12 @@ function savedOptions(job: ScribeJob) {
       saved[field] = job[field];
     }
   }
-  return { grant, payload, job: saved };
+  return {
+    grant,
+    payload,
+    job: saved,
+    description: replacement === undefined ? job.description : undefined,
+  };
 }
 
 // What a refused run means for the operator, by the scheduler's reason.
@@ -370,7 +376,7 @@ export async function updateScribe(
   await declareScribe(host, snapshot, agentId, {
     schedule: schedule ?? job.schedule,
     runMessage,
-    saved: savedOptions(job),
+    saved: savedOptions(job, change.runMessage),
     toolsAllow,
   });
 }

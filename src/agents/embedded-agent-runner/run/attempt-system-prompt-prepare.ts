@@ -100,7 +100,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   capabilityToolNames: Set<string>;
   effectiveTools: PromptTools;
   isRawModelRun: boolean;
-  supportsTurnInstructionReferences?: boolean;
+  readTurnInstructionReferenceSupport?: () => boolean | undefined | Promise<boolean | undefined>;
   modelToolsEnabled: boolean;
   skillsPrompt: string;
   codeModeActive?: boolean;
@@ -210,10 +210,6 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
             },
           )
         : undefined);
-
-  const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
-  // The cached directory omits run-granted tools; the turn holding the grant lists them.
-  let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
 
   // Only externally publishable origins need the admitted session's sharing facts.
   phases.mark("attempt.system-prompt.session-entry");
@@ -377,6 +373,10 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
   ] as const);
   let currentWatchedSessions = preparedWatchedSessions;
+  phases.mark("attempt.system-prompt.transcript-inputs");
+  const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
+  const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
+  let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");
   const extraPrompt = splitExtraSystemPrompt(attempt);
   const subagent = isSubagentSessionKey(attempt.sessionKey);
@@ -416,7 +416,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       : extraPrompt.persistent;
   const turnInstructions: RuntimeContextFragment[] =
     !params.isRawModelRun && extraPrompt.turn
-      ? [buildCurrentTurnInstructions(extraPrompt.turn, params.supportsTurnInstructionReferences)]
+      ? [buildCurrentTurnInstructions(extraPrompt.turn, supportsTurnInstructionReferences)]
       : [];
   const extraSystemPrompt = joinPresentTextSegments([
     subagentInstructions,

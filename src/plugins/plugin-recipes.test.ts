@@ -11,6 +11,7 @@ import {
   useNoBundledPlugins,
   writePlugin,
 } from "./loader.test-fixtures.js";
+import { validatePluginManifestRecipes } from "./manifest-recipes.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { listPluginRecipes } from "./plugin-recipes.js";
 
@@ -65,4 +66,48 @@ it("lists active plugins' recipes from the host's published inventory only", () 
   const recipes = list();
   expect(recipes).toEqual([{ pluginId: "notes-a", pluginName: "Notes A", ...recipe("daily") }]);
   expect(Object.isFrozen(recipes) && Object.isFrozen(recipes[0]!.spec)).toBe(true);
+});
+
+it("includes recipes enabled by default on the current platform", () => {
+  const root = makePluginLoaderTempDir();
+  const id = "notes-platform";
+  const { dir } = writePlugin({
+    id,
+    dir: path.join(root, id),
+    filename: "index.js",
+    body: "throw new Error('metadata only')",
+  });
+  const file = path.join(dir, "openclaw.plugin.json");
+  const recipe = { kind: "knowledge.scribe", id: "daily", version: 1, spec: {} };
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id,
+      configSchema: { type: "object", properties: {} },
+      enabledByDefaultOnPlatforms: [process.platform],
+      recipes: [recipe],
+    }),
+  );
+  delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
+  process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = root;
+  const config = {};
+  const snapshot = loadPluginMetadataSnapshot({
+    config,
+    workspaceDir: makePluginLoaderTempDir(),
+    env: process.env,
+  });
+  expect(snapshot.manifestRegistry.plugins.find((plugin) => plugin.id === id)?.origin).toBe(
+    "bundled",
+  );
+  setGatewayPluginMetadataSnapshot(snapshot, { config, env: process.env });
+  expect(listPluginRecipes({ config, kind: recipe.kind })).toMatchObject([
+    { pluginId: id, ...recipe },
+  ]);
+});
+
+it("rejects a non-finite number inside a recipe before transport", () => {
+  const recipes: unknown = JSON.parse(
+    '[{"kind":"garden.report","id":"daily","version":1,"spec":{"measurements":[1e400]}}]',
+  );
+  expect(validatePluginManifestRecipes(recipes).ok).toBe(false);
 });

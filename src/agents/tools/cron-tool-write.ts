@@ -343,8 +343,13 @@ async function prepareCronJobUpdateForGateway(
   streamExecAuthorityRequired: boolean;
 }> {
   params.operationSignal?.throwIfAborted();
-  const initialPlan = planCronJobUpdatePatch({
+  const selection = {
     patch: params.patch,
+    defaultTools: params.defaultTools,
+    toolsAllowMode: params.toolsAllowMode,
+  };
+  const initialPlan = planCronJobUpdatePatch({
+    ...selection,
     creatorToolAllowlist: params.creatorToolAllowlist,
     creatorAuthorityComplete: params.creatorAuthorityComplete,
   });
@@ -379,7 +384,7 @@ async function prepareCronJobUpdateForGateway(
   }
   let resolvedAuthority: CronCreatorToolAuthoritySnapshot | undefined;
   let finalPlan = planCronJobUpdatePatch({
-    patch: params.patch,
+    ...selection,
     creatorToolAllowlist: params.creatorToolAllowlist,
     currentJob: existingRecord,
     creatorAuthorityComplete: params.creatorAuthorityComplete,
@@ -399,7 +404,7 @@ async function prepareCronJobUpdateForGateway(
     });
     params.operationSignal?.throwIfAborted();
     finalPlan = planCronJobUpdatePatch({
-      patch: params.patch,
+      ...selection,
       creatorToolAllowlist: resolvedAuthority.tools,
       currentJob: existingRecord,
       creatorAuthorityComplete: true,
@@ -434,6 +439,8 @@ export async function updateCronJobFromAgentTool(params: {
   id: string;
   expectedConfigRevision?: string;
   patch: Record<string, unknown>;
+  defaultTools?: readonly string[];
+  toolsAllowMode?: unknown;
   /** Refuses a command or on-exit edit this turn may not make; defaults to refusing every one. */
   assertCommandEdit?: (patch: Record<string, unknown>) => void;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;

@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePluginActivationStateShared } from "./config-activation-shared.js";
 import { normalizePluginsConfigWithResolverCore } from "./config-normalization-shared.js";
 import { resolveMemorySlotDecision } from "./config-state.js";
+import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { hasKind } from "./slots.js";
@@ -53,7 +54,9 @@ export function* iterateActivePluginRecords(params: {
       channelIds: record.channels,
       config: normalizedPlugins,
       rootConfig: params.config,
-      ...(params.enabledByDefault ? { enabledByDefault: record.enabledByDefault } : {}),
+      ...(params.enabledByDefault
+        ? { enabledByDefault: isPluginEnabledByDefaultForPlatform(record) }
+        : {}),
     });
     if (!activationState.activated || (params.isAvailable && !params.isAvailable(record))) {
       continue;

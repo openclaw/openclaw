@@ -227,7 +227,8 @@ export const SCRIBE_ID = /^([a-z0-9][a-z0-9._-]{0,63}:)?[a-z][a-z0-9-]{0,47}$/;
 /** Catalog entry for `id`, or undefined for an unknown id. */
 export const scribeById = (id: string) => SCRIBES.find((scribe) => scribe.id === id);
 /** Display name of a scribe's conversation; the page finds the session by it. */
-export const scribeLabel = (scribe: ScribeDefinition) => `Scribe · ${scribe.title}`;
+export const scribeLabel = (scribe: ScribeDefinition) =>
+  scribe.supplied ? `Scribe · ${scribe.id} · ${scribe.title}` : `Scribe · ${scribe.title}`;
 export const AUTOMATION_PREFIX = "Knowledge scribe · ";
 export const suppliedDescription = (skill: string, plugin: string) =>
   `Follows the ${skill} skill from ${plugin}.`;
@@ -845,6 +846,20 @@ export function checkRunMessage(
       return { state: "outdated", current: generate(options), options };
     }
   }
+  if (scribe.supplied) {
+    const block =
+      message
+        .split("\n\n")
+        .find((part) => part.startsWith("Settings:\n"))
+        ?.split("\n") ?? [];
+    const named = choices.find((options) => {
+      let at = 0;
+      return workSettings(ongoingSetup(scribe, options), {
+        access: CURRENT_WORDING.access,
+      }).every((line) => (at = block.indexOf(`- ${line}`, at) + 1) > 0);
+    });
+    return { state: "differs", current: generate(named ?? defaultOptions(scribe)) };
+  }
   // A replaced part counts only where the message lacks its current text (which may contain it).
   const current = wordingParts(scribe, CURRENT_WORDING);
   const replaced = earlier.some((wording) =>
@@ -856,21 +871,12 @@ export function checkRunMessage(
         !message.includes(current[part]!),
     ),
   );
-  const block =
-    message
-      .split("\n\n")
-      .find((part) => part.startsWith("Settings:\n"))
-      ?.split("\n") ?? [];
-  const named = choices.find((options) => {
-    let at = 0;
-    return workSettings(ongoingSetup(scribe, options), {
-      access: CURRENT_WORDING.access,
-    }).every((line) => (at = block.indexOf(`- ${line}`, at) + 1) > 0);
-  });
+  const named = choices.find((options) =>
+    workSettings(ongoingSetup(scribe, options), { access: CURRENT_WORDING.access }).every((line) =>
+      message.includes(`- ${line}`),
+    ),
+  );
   const target = named ?? scheduled ?? defaultOptions(scribe);
-  if (scribe.supplied) {
-    return { state: "differs", current: generate(target) };
-  }
   // An edited message that keeps the current work step but names no run amount, where the current
   // wording adds one, is offered the amount; one that names its own amount keeps it.
   const missingAmount =

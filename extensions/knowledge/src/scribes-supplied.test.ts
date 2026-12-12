@@ -345,3 +345,41 @@ it.each([
     toolsAllowExact: true,
   });
 });
+
+it("separates a supplied conversation from the built-in Memory scribe", async () => {
+  const w = fixture({ supplied: recipes("Notes A", scribe(WORK, { title: "Learn from Memory" })) });
+  w.ui.s.scribe = "notes-a:daily";
+  buttonNamed(await w.render(), "Set up…").click();
+  buttonNamed(w.page.querySelector("dialog")!, "Start").click();
+  await flush();
+  expect(w.create).toHaveBeenCalledWith(
+    expect.objectContaining({ displayName: expect.stringContaining("notes-a") }),
+  );
+});
+
+it("keeps the approved skill on the detail and when rescheduling a pending replacement", async () => {
+  const saved = parse("Notes A", scribe())!;
+  const job = {
+    ...savedJob(saved, [...saved.supplied!.tools]),
+    description: "Follows the daily-notes skill from Notes A.",
+  };
+  const w = fixture({
+    jobs: [job],
+    sessions: { "Scribe · Daily notes": { key: "s-a", displayName: "Scribe · Daily notes" } },
+    supplied: recipes("Notes A", scribe("Follow weekly-notes.", { skill: "weekly-notes" })),
+  });
+  w.ui.s.scribe = saved.id;
+  const detail = await w.render();
+  expect.soft(detail.textContent).toContain("daily-notes skill · ships with Notes A");
+  detail.querySelector<HTMLButtonElement>('[aria-label="Change schedule"]')!.click();
+  const dialog = w.page.querySelector("dialog")!;
+  dialog.querySelector<HTMLInputElement>("#scribe-schedule-custom")!.click();
+  buttonNamed(dialog, "Save schedule").click();
+  await flush();
+  const patch = w.calls.find(([method]) => method === "cron.update")?.[1]?.patch;
+  expect(patch).toMatchObject({
+    schedule: { expr: "0 9 * * *" },
+    payload: { message: job.payload.message },
+  });
+  expect(patch).toMatchObject({ description: job.description });
+});

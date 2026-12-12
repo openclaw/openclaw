@@ -28,10 +28,17 @@ export function validatePluginManifestRecipes(
     if (typeof id !== "string" || !ID.test(id) || seen.has(`${kind} ${id}`)) {
       return { ok: false, error: "id must be a short lowercase id, unique within its kind" };
     }
-    if (!isRecord(spec) || JSON.stringify(spec).length > MAX_SPEC_LENGTH) {
+    let finite = true;
+    const encoded = JSON.stringify(spec, (_key, item: unknown) => {
+      if (typeof item === "number" && !Number.isFinite(item)) {
+        finite = false;
+      }
+      return item;
+    });
+    if (!isRecord(spec) || !finite || encoded.length > MAX_SPEC_LENGTH) {
       return {
         ok: false,
-        error: `spec must be an object of at most ${MAX_SPEC_LENGTH} characters`,
+        error: `spec must be an object of at most ${MAX_SPEC_LENGTH} characters with finite numbers`,
       };
     }
     seen.add(`${kind} ${id}`);

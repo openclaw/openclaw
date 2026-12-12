@@ -34,6 +34,7 @@ import {
   updateScribe,
 } from "./scribes-actions.js";
 import {
+  SUPPLIED_DESCRIPTION,
   hasEditableSettings,
   scribeById,
   scribeLabel,
@@ -702,13 +703,16 @@ function detail(
     ],
     [t("knowledge.scribes.facts.store"), storeName],
   );
-  const plugin = scribe.supplied?.plugin ?? scribe.unavailable?.plugin;
-  if (scribe.skill) {
+  const saved =
+    scribe.supplied && job?.description ? SUPPLIED_DESCRIPTION.exec(job.description) : undefined;
+  const skill = saved?.[1] ?? scribe.skill;
+  const plugin = saved?.[2] ?? scribe.supplied?.plugin ?? scribe.unavailable?.plugin;
+  if (skill) {
     facts.push([
       t("knowledge.scribes.facts.follows"),
       plugin
-        ? t("knowledge.scribes.suppliedSkill", { skill: scribe.skill, plugin })
-        : t("knowledge.scribes.skill", { skill: scribe.skill }),
+        ? t("knowledge.scribes.suppliedSkill", { skill, plugin })
+        : t("knowledge.scribes.skill", { skill }),
     ]);
   }
   if (scribe.supplied && Array.isArray(job?.payload?.toolsAllow)) {
