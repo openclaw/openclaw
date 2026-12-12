@@ -48,14 +48,17 @@ import {
   withStableDeliveryPreparation,
   type StableDeliveryPreparationOwner,
 } from "./delivery-queue-preparation.js";
-import { isOrdinaryFinalText, resolveMaxRetries } from "./delivery-queue-recovery-policy.js";
+import {
+  isOrdinaryFinalText,
+  resolveFinalTextRecoveryMaxAttempts,
+  resolveMaxRetries,
+} from "./delivery-queue-recovery-policy.js";
 import { recoverLiveFinalDelivery, withActiveDeliveryClaim } from "./delivery-queue-recovery.js";
 import {
   findDeliveryIntentOwner,
   loadPendingDelivery,
   reserveDeliveryAttempt,
 } from "./delivery-queue-storage.js";
-import { FINAL_TEXT_RECOVERY_MAX_ATTEMPTS } from "./delivery-queue-types.js";
 import { createMessageSentEmitter } from "./message-sent-hook.js";
 import {
   emitOutboundAuditLifecycle,
@@ -558,7 +561,7 @@ async function runOutboundDeliveryWithQueue(
         queueOwner.claimId = producerClaimId;
       }
       let claimedDeliveryParams = deliveryParams;
-      let maxAttempts = FINAL_TEXT_RECOVERY_MAX_ATTEMPTS;
+      let maxAttempts = resolveFinalTextRecoveryMaxAttempts(deliveryParams);
       if (queued?.created !== true) {
         const queuedEntry = await loadPendingDelivery(
           queueId,

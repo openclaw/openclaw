@@ -5,7 +5,7 @@ import {
   hasLiveDeliveryQueueClaim,
   type DeliveryQueueEntryState,
 } from "./delivery-queue-sqlite.types.js";
-import { FINAL_TEXT_RECOVERY_MAX_ATTEMPTS } from "./outbound/delivery-queue-types.js";
+import { resolveFinalTextRecoveryMaxAttempts } from "./outbound/delivery-queue-recovery-policy.js";
 import { generateSecureUuid } from "./secure-random.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
@@ -154,7 +154,7 @@ export function claimDeliveryQueueEntryPlatformSendInDatabase(
         platformSendStartedAt: undefined,
         recoveryState: "producer_claimed",
         ...(reconciledForReplay && params.allowUnknownSendReplay === true
-          ? { maxRetries: Math.min(entry.maxRetries ?? Infinity, FINAL_TEXT_RECOVERY_MAX_ATTEMPTS) }
+          ? { maxRetries: resolveFinalTextRecoveryMaxAttempts(entry) }
           : {}),
       };
     },

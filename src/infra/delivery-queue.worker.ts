@@ -59,6 +59,7 @@ import {
   encodeOutboundDeliverySnapshot,
   projectOutboundDelivery,
 } from "./outbound/delivery-queue-projection.js";
+import { resolveFinalTextRecoveryMaxAttempts } from "./outbound/delivery-queue-recovery-policy.js";
 import type { AckDeliveryOptions } from "./outbound/delivery-queue-settlement.types.js";
 import {
   loadOutboundDeliveryInDatabase,
@@ -69,7 +70,6 @@ import type {
   OutboundDeliverySnapshot,
 } from "./outbound/delivery-queue-storage.types.js";
 import {
-  FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
   hasActiveDeliveryOwner,
   type QueuedDelivery,
   type DeliveryFailureSettlement,
@@ -167,7 +167,7 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
           ambiguousTransportError: input.ambiguousTransportError,
           maxRetries:
             entry.retryAmbiguousFinalText === true && input.ambiguousTransportError === true
-              ? FINAL_TEXT_RECOVERY_MAX_ATTEMPTS
+              ? resolveFinalTextRecoveryMaxAttempts(entry)
               : entry.maxRetries,
           availableAt: undefined,
           producerClaimId: undefined,
