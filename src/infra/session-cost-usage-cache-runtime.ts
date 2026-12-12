@@ -68,6 +68,7 @@ type UsageCostRefreshState = {
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
   completion?: Promise<void>;
+  error?: unknown;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   storePath: string;
@@ -363,6 +364,9 @@ export async function runUsageReportAfterRefresh<
     );
   } else if (params.publicationDeadline !== undefined && refresh.completion) {
     await waitForUsageCostPublication(refresh.completion, remaining(), signal);
+    if (refresh.error !== undefined) {
+      handleMissing(refresh.error);
+    }
   } else {
     return first;
   }
@@ -781,7 +785,6 @@ async function runQueuedUsageCostRefresh(
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
   let recoveredPartialFailure = false;
-  let failure: unknown;
   const offActivity = observeAgentRunActivity(state.agentId, (busy) => {
     state.agentBusy = busy;
     if (!busy) {
@@ -942,7 +945,7 @@ async function runQueuedUsageCostRefresh(
           continue;
         }
         if (signal?.aborted || !partialBatch) {
-          failure = error;
+          state.error = error;
           return;
         }
         const waiting = state.readingSessionFiles.size;
@@ -956,7 +959,7 @@ async function runQueuedUsageCostRefresh(
         }
         if (state.readingSessionFiles.size === waiting) {
           if (recoveredPartialFailure) {
-            failure = error;
+            state.error = error;
             return;
           }
           recoveredPartialFailure = true;
@@ -971,7 +974,7 @@ async function runQueuedUsageCostRefresh(
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {
       completion.reject(
-        failure ?? new Error("Usage refresh ended before the requested session was refreshed"),
+        state.error ?? new Error("Usage refresh ended before the requested session was refreshed"),
       );
     }
     // Remove synchronously with completion; a late request must enqueue a new owner.

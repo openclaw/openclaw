@@ -208,16 +208,25 @@ describe("actor memory usage", () => {
       await append(5);
       await runUsageCostWorker(prepareUsageCostWorker({ agentId }), { kind: "refresh" });
       await append(7);
-      const summary = await loadCostUsageSummaryFromCache({
-        agentId,
-        startMs: Date.UTC(2026, 9, 1),
-        endMs: Date.UTC(2026, 9, 2),
-        publicationDeadline: createUsageCostPublicationDeadline(),
-      });
-      expect(summary).toMatchObject({
+      const report = () =>
+        loadCostUsageSummaryFromCache({
+          agentId,
+          startMs: Date.UTC(2026, 9, 1),
+          endMs: Date.UTC(2026, 9, 2),
+          publicationDeadline: createUsageCostPublicationDeadline(),
+        });
+      await expect(report()).resolves.toMatchObject({
         totals: { totalCost: 0.06 },
         cacheStatus: { status: "fresh" },
       });
+
+      await append(9);
+      const restore = failSessionActorMemoryPublication(sessionKey);
+      try {
+        await expect(report()).rejects.toMatchObject({ name: "SessionActorStorageCommittedError" });
+      } finally {
+        restore();
+      }
     });
   });
 
