@@ -29,7 +29,7 @@
     "@openclaw/slack": "workspace:*",
     "@openclaw/whatsapp": "workspace:*",
     "openclaw": "workspace:*",
-    "vite": "8.3.5"
+    "vite": "8.3.7"
   },
   "peerDependencies": {
     "openclaw": ">=2026.12.10"
