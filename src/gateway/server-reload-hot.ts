@@ -104,8 +104,7 @@ export function createGatewayReloadHandlers(
       withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
         mrReload.refreshModelRuntimeAfterHotReload({
           config,
-          agentIds: modelRuntime.agentIds,
-          preservePluginGenerations: modelRuntime.scope.preservePluginGenerations,
+          ...modelRuntime.scope,
           pluginMetadataSnapshot: params.getPluginMetadataSnapshot?.(),
           ...(isPublicationCurrent ? { isPublicationCurrent } : {}),
         }),

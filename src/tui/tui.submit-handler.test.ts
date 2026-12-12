@@ -59,7 +59,11 @@ describe("submit admission and ownership", () => {
       pendingSubmit: { phase: "accepted", runId: "run-accepted", draftText: null },
       historyLoaded: true,
     });
-    expect(h.resolveMessageAdmission("please stop")).toEqual({ status: "allowed" });
+    expect(h.resolveMessageAdmission("please stop")).toEqual({
+      status: "blocked",
+      reason: "pending",
+    });
+    expect(h.resolveMessageAdmission("/stop")).toEqual({ status: "allowed" });
   });
 
   it.each([
