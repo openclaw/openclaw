@@ -420,7 +420,7 @@ private struct ToolSheetStep {
     }
 
     var subtitle: String? {
-        if self.item.commandPreview != nil { return nil }
+        if self.item.commandText != nil { return nil }
         if self.item.addressedSessionKey != nil {
             return self.item.namesChatInTitle ? nil : self.chatName ?? self.item.callLabel
         }

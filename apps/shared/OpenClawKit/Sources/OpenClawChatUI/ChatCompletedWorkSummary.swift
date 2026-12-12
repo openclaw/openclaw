@@ -101,12 +101,11 @@ enum ChatCompletedWorkSummary {
         init(_ item: ChatToolActivityItem) {
             let call = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
             let name = call.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-            if item.commandPreview != nil {
+            if ChatToolActivityItem.commandToolNames.contains(name) || item.commandText != nil {
                 self = .commands
                 return
             }
             switch name {
-            case "exec", "bash", "shell", "run_command", "run_terminal_cmd": self = .commands
             case "read", "read_file", "readfile", "notebookread", "notebook_read", "skills_read": self = .reads
             case "edit", "apply_patch", "applypatch", "patch", "edit_file", "multiedit", "multi_edit",
                  "notebookedit", "notebook_edit", "write", "write_file", "create_file": self = .changes
