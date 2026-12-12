@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { open, readFile, writeFile } from "node:fs/promises";
+import fsSync from "node:fs";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as fsSafe from "../../infra/fs-safe.js";
-import { readWorkspaceFilePrefix, updateWorkspaceFile } from "./workspace-fs.js";
+import { listWorkspacePath, readWorkspaceFilePrefix, updateWorkspaceFile } from "./workspace-fs.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(vi.restoreAllMocks);
@@ -93,3 +94,30 @@ it.each([
     }
   },
 );
+
+it.runIf(process.platform === "linux")(
+  "lists valid entries and reports a non-UTF-8 entry name instead of failing",
+  async () => {
+    const tempDir = tempDirs.make("openclaw-workspace-fs-non-utf8-");
+    await mkdir(path.join(tempDir, "ui"));
+    await writeFile(path.join(tempDir, "ui", "valid.txt"), "ok");
+    fsSync.writeFileSync(
+      Buffer.concat([Buffer.from(path.join(tempDir, "ui") + path.sep), Buffer.from([0xff])]),
+      "unaddressable",
+    );
+
+    const listing = await listWorkspacePath(tempDir, "ui");
+
+    expect(listing?.entries.map((entry) => entry.name)).toEqual(["valid.txt"]);
+    expect(listing?.skipped).toEqual(["\\xff"]);
+  },
+);
+
+it("still rejects a requested directory path that is itself invalid", async () => {
+  const tempDir = tempDirs.make("openclaw-workspace-fs-invalid-request-");
+  await mkdir(path.join(tempDir, "ui"));
+
+  await expect(listWorkspacePath(tempDir, "ui\0escape")).rejects.toMatchObject({
+    code: "invalid-path",
+  });
+});
