@@ -157,8 +157,20 @@ client-local state after an explicitly selected Gateway fails; intentional
 offline behavior remains available only for an implicitly selected local
 Gateway.
 
-Git and local directory installs expect `SKILL.md` at the source root. The
-install slug comes from `SKILL.md` frontmatter `name` when it is valid, then
+Git and local directory installs expect `SKILL.md` at the source root. ClawHub
+registry archives use `SKILL.md`, `skill.md`, `skills.md`, and `SKILL.MD` as root
+markers. After selecting a root, including a pinned GitHub skill directory, the
+installer renames a lone singular case variant such as `Skill.md` to `SKILL.md`
+and preserves a separate `skills.md`. A plural-only marker gets a canonical copy.
+On case-sensitive filesystems, a flat registry archive containing only an
+unlisted case variant is still refused before normalization. Conflicting singular
+case variants are refused before replacing an installed skill.
+Run `openclaw skills update <slug>` for an already-installed legacy skill. You can
+use `@owner/<slug>` when that owner matches the recorded install; add `--global`
+if it was installed globally.
+
+For Git and local directory installs, the install slug comes from `SKILL.md`
+frontmatter `name` when it is valid, then
 the source directory or repository name; use `--as <slug>` to override it.
 `--version` is ClawHub-only. Skill installs do not support npm package specs
 or zip/archive paths, and `openclaw skills update` updates ClawHub-tracked

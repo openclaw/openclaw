@@ -91,10 +91,116 @@ describe("skills-clawhub", () => {
 
   beforeEach(async () => {
     workspaceDir = await hub.tempDirs.make("openclaw-clawhub-workspace-");
-    resetClawHubSkillTestMocks(workspaceDir);
+    await resetClawHubSkillTestMocks(workspaceDir);
   });
 
   registerRemoteClawHubTests(() => workspaceDir);
+
+  it.each(["SKILL.md", "skill.md", "skills.md", "SKILL.MD", "Skill.md"])(
+    "installs the exact canonical filename from %s",
+    async (marker) => {
+      const source = path.join(workspaceDir, "extracted-skill");
+      await fs.unlink(path.join(source, "SKILL.md"));
+      await fs.writeFile(path.join(source, marker), "# Legacy skill\n");
+      mocks.install.mockImplementationOnce(async ({ sourceDir, targetDir }) => {
+        await fs.cp(sourceDir, targetDir, { recursive: true });
+        return { ok: true, targetDir };
+      });
+
+      const result = await install("agentreceipt");
+      expect(result.ok).toBe(true);
+      const files = await fs.readdir(path.join(workspaceDir, "skills/agentreceipt"));
+      expect(files).toContain("SKILL.md");
+      expect(files.filter((name) => name.toLowerCase() === "skill.md")).toEqual(["SKILL.md"]);
+      if (marker === "skills.md") {
+        expect(files).toContain(marker);
+      }
+      expect(
+        await fs.readFile(path.join(workspaceDir, "skills/agentreceipt/SKILL.md"), "utf8"),
+      ).toBe("# Legacy skill\n");
+    },
+  );
+
+  it.for(["SKILL.md", "Skill.md"])(
+    "refuses conflicting %s and SKILL.MD before installation",
+    async (marker, context) => {
+      const source = path.join(workspaceDir, "extracted-skill");
+      await fs.unlink(path.join(source, "SKILL.md"));
+      await fs.writeFile(path.join(source, marker), "# Selected\n");
+      await fs.writeFile(path.join(source, "SKILL.MD"), "# Conflicting\n");
+      if ((await fs.readdir(source)).length !== 2) {
+        context.skip();
+        return;
+      }
+      expect(await install("agentreceipt")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("conflicting root filenames"),
+      });
+      expect(mocks.install).not.toHaveBeenCalled();
+      expect(await fs.readFile(path.join(source, marker), "utf8")).toBe("# Selected\n");
+    },
+  );
+
+  it("preserves a plural file beside one singular marker", async () => {
+    const source = path.join(workspaceDir, "extracted-skill");
+    const intermediate = path.join(source, "renaming");
+    await fs.rename(path.join(source, "SKILL.md"), intermediate);
+    await fs.rename(intermediate, path.join(source, "SKILL.MD"));
+    await fs.writeFile(path.join(source, "skills.md"), "# Separate plural file\n");
+    mocks.install.mockImplementationOnce(async ({ sourceDir, targetDir }) => {
+      await fs.cp(sourceDir, targetDir, { recursive: true });
+      return { ok: true, targetDir };
+    });
+
+    expect((await install("agentreceipt")).ok).toBe(true);
+    const target = path.join(workspaceDir, "skills/agentreceipt");
+    expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("# Test skill\n");
+    expect(await fs.readFile(path.join(target, "skills.md"), "utf8")).toBe(
+      "# Separate plural file\n",
+    );
+    expect(await fs.readdir(target)).not.toContain("SKILL.MD");
+  });
+
+  it("preserves a case-alias resource directory beside a plural marker", async (context) => {
+    const source = path.join(workspaceDir, "extracted-skill");
+    await fs.unlink(path.join(source, "SKILL.md"));
+    await fs.mkdir(path.join(source, "SKILL.MD"));
+    await fs.writeFile(path.join(source, "SKILL.MD/resource.txt"), "resource\n");
+    await fs.writeFile(path.join(source, "skills.md"), "# Plural skill\n");
+    if ((await fs.stat(path.join(source, "SKILL.md")).catch(() => null))?.isDirectory()) {
+      context.skip();
+      return;
+    }
+    mocks.install.mockImplementationOnce(async ({ sourceDir, targetDir }) => {
+      await fs.cp(sourceDir, targetDir, { recursive: true });
+      return { ok: true, targetDir };
+    });
+
+    expect((await install("agentreceipt")).ok).toBe(true);
+    const target = path.join(workspaceDir, "skills/agentreceipt");
+    expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("# Plural skill\n");
+    expect(await fs.readFile(path.join(target, "skills.md"), "utf8")).toBe("# Plural skill\n");
+    expect(await fs.readFile(path.join(target, "SKILL.MD/resource.txt"), "utf8")).toBe(
+      "resource\n",
+    );
+  });
+
+  it("reports a directory blocking the canonical skill file before installation", async () => {
+    const source = path.join(workspaceDir, "extracted-skill");
+    await fs.unlink(path.join(source, "SKILL.md"));
+    await fs.mkdir(path.join(source, "SKILL.md"));
+    await fs.writeFile(path.join(source, "SKILL.md/resource.txt"), "resource\n");
+    await fs.writeFile(path.join(source, "skills.md"), "# Plural skill\n");
+
+    expect(await install("agentreceipt")).toMatchObject({
+      ok: false,
+      error: "ClawHub skill has a directory where SKILL.md must go. Choose another version.",
+    });
+    expect(mocks.install).not.toHaveBeenCalled();
+    expect(await fs.readFile(path.join(source, "SKILL.md/resource.txt"), "utf8")).toBe(
+      "resource\n",
+    );
+  });
 
   it.each(["directory receipt", "ClawHub receipt", "rollback failure"] as const)(
     "preserves incomplete recovery from %s",
@@ -439,7 +545,9 @@ describe("skills-clawhub", () => {
     }
     expect(result.warning).toBeUndefined();
 
-    expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe("/tmp/extracted-skill");
+    expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe(
+      path.join(workspaceDir, "extracted-skill"),
+    );
     expect(mocks.policy.mock.calls[0]?.[0]).toMatchObject({
       origin: {
         registry: "https://clawhub.internal.example",
@@ -754,6 +862,27 @@ describe("skills-clawhub", () => {
     expect(origin.sourceUrl).toBeUndefined();
   });
 
+  it("reports a missing GitHub skill directory without its extraction path", async () => {
+    const commit = "b".repeat(40);
+    hub.mockGitHubInstallResolution({
+      slug: "aiq-deploy",
+      repo: "NVIDIA/skills",
+      path: "skills/missing",
+      commit,
+      contentHash: "hash-aiq-deploy",
+      sourceUrl: `https://github.com/NVIDIA/skills/tree/${commit}/skills/missing`,
+    });
+    mocks.extract.mockImplementationOnce(async (params) =>
+      params.onExtracted(path.join(workspaceDir, "extracted-skill")),
+    );
+    expect(await install("aiq-deploy")).toMatchObject({
+      ok: false,
+      error:
+        "ClawHub skill source directory is missing. Check the skill reference or choose another version.",
+    });
+    expect(mocks.install).not.toHaveBeenCalled();
+  });
+
   it("installs GitHub-backed ClawHub skills from the pinned resolver source path", async () => {
     const commit = "b".repeat(40);
     const paddedCommit = `  ${commit.toUpperCase()}\n`;
@@ -765,9 +894,12 @@ describe("skills-clawhub", () => {
       contentHash: "hash-aiq-deploy",
       sourceUrl: `https://github.com/NVIDIA/skills/tree/${commit}/skills/aiq-deploy`,
     });
+    const extractedRoot = path.join(workspaceDir, "extracted-github-repo");
+    await fs.mkdir(path.join(extractedRoot, "skills/aiq-deploy"), { recursive: true });
+    await fs.writeFile(path.join(extractedRoot, "skills/aiq-deploy/SKILL.md"), "# AIQ Deploy\n");
     mocks.extract.mockImplementationOnce(async (params) => {
       expect(params.rootMarkers).toBeUndefined();
-      return await params.onExtracted("/tmp/extracted-github-repo");
+      return await params.onExtracted(extractedRoot);
     });
     mocks.install.mockResolvedValueOnce({
       ok: true,
@@ -786,7 +918,7 @@ describe("skills-clawhub", () => {
     expect(mocks.verdict).not.toHaveBeenCalled();
     expect(mocks.github).toHaveBeenCalledWith({ repo: "NVIDIA/skills", commit });
     expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe(
-      "/tmp/extracted-github-repo/skills/aiq-deploy",
+      path.join(extractedRoot, "skills/aiq-deploy"),
     );
     expect(mocks.policy.mock.calls[0]?.[0]).toMatchObject({
       origin: {
@@ -838,8 +970,11 @@ describe("skills-clawhub", () => {
         sourceUrl: `https://github.com/openclaw/skills/tree/${commit}/skills/weather`,
       },
     });
+    const extractedRoot = path.join(workspaceDir, "extracted-github-repo");
+    await fs.mkdir(path.join(extractedRoot, "skills/weather"), { recursive: true });
+    await fs.writeFile(path.join(extractedRoot, "skills/weather/SKILL.md"), "# Weather\n");
     mocks.extract.mockImplementationOnce(async (params) => {
-      return await params.onExtracted("/tmp/extracted-github-repo");
+      return await params.onExtracted(extractedRoot);
     });
     hub.mockInstalledSkillFile("# Weather\n");
 

@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -22,7 +25,7 @@ import {
   type ClawHubSkillDetail,
   type ClawHubSkillInstallResolutionResponse,
 } from "../../infra/clawhub-skills.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { formatErrorMessage, isMissingPathError } from "../../infra/errors.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import type { PackageDirInstallTransaction } from "../../infra/install-package-dir.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -49,6 +52,45 @@ import type { ClawHubSkillFileState } from "./skill-tree-digest.js";
 import type { ClawHubSkillLockEntry, ClawHubSkillRef } from "./workspace-types.js";
 
 const log = createSubsystemLogger("skills");
+
+async function prepareClawHubSkillRoot(rootDir: string): Promise<string> {
+  const canonical = path.join(rootDir, "SKILL.md");
+  const entries = await fs.readdir(rootDir, { withFileTypes: true }).catch((error: unknown) => {
+    if (isMissingPathError(error)) {
+      throw new Error(
+        "ClawHub skill source directory is missing. Check the skill reference or choose another version.",
+      );
+    }
+    throw error;
+  });
+  const files = entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+  const singular = files.filter((name) => name.toLowerCase() === "skill.md");
+  const marker = singular[0] ?? (files.includes("skills.md") ? "skills.md" : undefined);
+  if (singular.length > 1) {
+    throw new Error("ClawHub skill has conflicting root filenames. Publish one SKILL.md file.");
+  }
+  if (marker && marker !== "SKILL.md") {
+    const canonicalEntry = await fs.lstat(canonical).catch((error: unknown) => {
+      if (isMissingPathError(error)) {
+        return null;
+      }
+      throw error;
+    });
+    if (canonicalEntry?.isDirectory()) {
+      throw new Error(
+        "ClawHub skill has a directory where SKILL.md must go. Choose another version.",
+      );
+    }
+  }
+  if (marker === "skills.md") {
+    await fs.copyFile(path.join(rootDir, marker), canonical, constants.COPYFILE_EXCL);
+  } else if (marker && marker !== "SKILL.md") {
+    const intermediate = path.join(rootDir, `.openclaw-skill-${randomUUID()}`);
+    await fs.rename(path.join(rootDir, marker), intermediate);
+    await fs.rename(intermediate, canonical);
+  }
+  return rootDir;
+}
 
 export type Logger = {
   info?: (message: string) => void;
@@ -427,9 +469,11 @@ export async function performClawHubSkillInstall(
           const result = await installExtractedSkillRoot({
             workspaceDir: installParams.workspaceDir,
             slug: installParams.slug,
-            extractedRoot: github
-              ? path.join(rootDir, ...normalizeGitHubSourcePath(github.path).split("/"))
-              : rootDir,
+            extractedRoot: await prepareClawHubSkillRoot(
+              github
+                ? path.join(rootDir, ...normalizeGitHubSourcePath(github.path).split("/"))
+                : rootDir,
+            ),
             mode: installParams.force ? "update" : "install",
             beforePersistentApply: installParams.beforePersistentApply,
             beforePersistentEffect: installParams.beforePersistentEffect,
