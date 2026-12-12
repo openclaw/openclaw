@@ -473,6 +473,8 @@ async function checkContracts(action: "list" | "runs", input: Parameters<typeof 
   const updateApproval: typeof approval = "saved" in updated ? undefined : updated.streamExecutionApproval;
   const warning: string | undefined = "saved" in updated ? undefined : updated.deliveryPreview?.detail;
   const details = await automations({ action: "get", jobId: id });
+  const pause: false | { after?: number } | undefined = details.authFailurePause;
+  const authErrors: number | undefined = addedJob.state.consecutiveAuthErrors;
   // @ts-expect-error Get does not return a write-time delivery preview.
   details.deliveryPreview;
   const run = await automations({ action: "run", jobId: id });

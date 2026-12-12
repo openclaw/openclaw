@@ -28,7 +28,7 @@ import type {
 import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
-import { cloneCronJobForMutation } from "./jobs-mutation.js";
+import { cloneCronJobForMutation, resetJobFailureState } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   normalizeStreamScheduleBounds,
@@ -54,14 +54,28 @@ import { describeCronHostExecutionRestriction } from "./state.js";
 
 type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
 
-function resetJobFailureState(job: CronStoredJob): void {
-  delete job.state.autoDisabled;
-  job.state.consecutiveErrors = 0;
-  job.state.scheduleErrorCount = 0;
-  if (job.schedule.kind === "stream") {
-    job.state.streamRestartExhausted = undefined;
-    job.state.streamConsecutiveFailures = 0;
-    job.state.streamError = undefined;
+function setJobAuthFailurePause(
+  job: CronStoredJob,
+  policy: CronJobPatch["authFailurePause"],
+): void {
+  if (policy == null) {
+    delete job.authFailurePause;
+  } else {
+    job.authFailurePause = structuredClone(policy);
+  }
+  if (!policy) {
+    if (job.state.autoDisabled?.reason === "auth-failures") {
+      delete job.state.autoDisabled;
+    }
+    delete job.state.consecutiveAuthErrors;
+  }
+}
+
+function setExplicitJobEnabled(job: CronStoredJob, enabled: boolean): void {
+  job.enabled = enabled;
+  if (!enabled && job.state.autoDisabled?.reason === "auth-failures") {
+    delete job.state.autoDisabled;
+    delete job.state.consecutiveAuthErrors;
   }
 }
 
@@ -238,6 +252,7 @@ export function createJob(
   delete initialState.oneShotEnded;
   delete initialState.runningScheduleChangeId;
   delete initialState.autoDisabled;
+  delete initialState.consecutiveAuthErrors;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
   delete initialState.scriptOffer;
@@ -284,6 +299,9 @@ export function createJob(
         : structuredClone(input.payload),
     delivery: resolveInitialCronDelivery(input),
     failureAlert: input.failureAlert,
+    ...(input.authFailurePause !== undefined
+      ? { authFailurePause: structuredClone(input.authFailurePause) }
+      : {}),
     ...(input.trigger ? { trigger: structuredClone(input.trigger) } : {}),
     state: {
       ...initialState,
@@ -360,7 +378,7 @@ export function applyJobPatch(
     }
   }
   if (typeof patch.enabled === "boolean") {
-    job.enabled = patch.enabled;
+    setExplicitJobEnabled(job, patch.enabled);
   }
   const hasDeleteAfterRunPatch = typeof patch.deleteAfterRun === "boolean";
   if (hasDeleteAfterRunPatch) {
@@ -451,6 +469,9 @@ export function applyJobPatch(
     const implicitMode = patch.delivery.mode ?? resolveCronDeliveryMode(job);
     job.delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode);
   }
+  if ("authFailurePause" in patch) {
+    setJobAuthFailurePause(job, patch.authFailurePause);
+  }
   if ("failureAlert" in patch) {
     job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);
   }
@@ -498,6 +519,7 @@ export function applyJobPatch(
     delete statePatch.oneShotEnded;
     delete statePatch.runningScheduleChangeId;
     delete statePatch.autoDisabled;
+    delete statePatch.consecutiveAuthErrors;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
     delete statePatch.scriptOffer;
@@ -605,6 +627,7 @@ export function applyDeclarativeJobSpec(
   } else {
     delete job.pacing;
   }
+  setJobAuthFailurePause(job, input.authFailurePause);
   if (input.activeHours !== undefined) {
     job.activeHours = structuredClone(input.activeHours);
   } else {
@@ -665,7 +688,7 @@ export function applyDeclarativeJobSpec(
     ) {
       resetJobFailureState(job);
     }
-    job.enabled = input.enabled;
+    setExplicitJobEnabled(job, input.enabled);
   }
   assertCronJobStateTimestamps(input.state ?? {});
   validateFullJob(

@@ -54,6 +54,11 @@ const createDefaulted = (payload: UnknownRecord, overrides: UnknownRecord = {}) 
   normalizeCreate({ name: "test", schedule: EVERY_SCHEDULE, payload, ...overrides });
 const normalizePatch = (raw: UnknownRecord) =>
   normalizeCronJobPatch(raw) as unknown as UnknownRecord;
+it("drops a null auth pause on create but preserves a patch clear", () => {
+  expect(createAgent({ authFailurePause: null })).not.toHaveProperty("authFailurePause");
+  expect(normalizePatch({ authFailurePause: null })).toEqual({ authFailurePause: null });
+});
+
 const child = (record: UnknownRecord, key: string) => record[key] as UnknownRecord;
 const provenance = (source: string, channelRequester: unknown) => ({
   version: 1,

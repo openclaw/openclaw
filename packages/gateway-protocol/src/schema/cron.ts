@@ -415,8 +415,20 @@ const CronDeliveryTraceSchema = closedObject({
   delivered: Type.Optional(Type.Boolean()),
 });
 
+const CronAuthFailurePauseSchema = Type.Union([
+  Type.Literal(false),
+  closedObject({
+    after: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  }),
+]);
+
 const CronAutoDisabledSchema = closedObject({
-  reason: stringLiteralUnion(["consecutive-failures", "schedule-errors", "account-unavailable"]),
+  reason: stringLiteralUnion([
+    "consecutive-failures",
+    "schedule-errors",
+    "account-unavailable",
+    "auth-failures",
+  ]),
   atMs: CronDateTimestampMsSchema,
   consecutiveErrors: Type.Integer({ minimum: 1 }),
 });
@@ -467,6 +479,7 @@ export const CronJobStateSchema = closedObject({
   lastErrorReason: Type.Optional(FailoverReasonSchema),
   lastDurationMs: Type.Optional(Type.Integer({ minimum: 0 })),
   consecutiveErrors: Type.Optional(Type.Integer({ minimum: 0 })),
+  consecutiveAuthErrors: Type.Optional(Type.Integer({ minimum: 0 })),
   // Report-only schedule-computation error counter behind auto-disable;
   // callers cannot patch this field.
   scheduleErrorCount: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -501,6 +514,7 @@ const CronJobStatePatchSchema = closedObject(
     "lastDiagnosticSummary",
     "scheduleErrorCount",
     "autoDisabled",
+    "consecutiveAuthErrors",
     "deliverySuppressionReason",
     "streamSourceIdentity",
     "sourceIdentity",
@@ -556,6 +570,7 @@ export const CronJobSchema = closedObject({
   wakeMode: CronWakeModeSchema,
   payload: CronPayloadSchema,
   delivery: Type.Optional(CronDeliverySchema),
+  authFailurePause: Type.Optional(CronAuthFailurePauseSchema),
   failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
   state: CronJobStateSchema,
   nextRunAtMs: Type.Optional(CronDateTimestampMsSchema),
@@ -653,6 +668,7 @@ export const CronAddParamsSchema = closedObject({
   wakeMode: CronWakeModeSchema,
   payload: CronPayloadSchema,
   delivery: Type.Optional(CronDeliverySchema),
+  authFailurePause: Type.Optional(CronAuthFailurePauseSchema),
   failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
 });
 
@@ -700,6 +716,7 @@ const CronJobPatchSchema = closedObject({
   wakeMode: Type.Optional(CronWakeModeSchema),
   payload: Type.Optional(CronPayloadPatchSchema),
   delivery: Type.Optional(CronDeliveryPatchSchema),
+  authFailurePause: Type.Optional(Type.Union([CronAuthFailurePauseSchema, Type.Null()])),
   failureAlert: Type.Optional(
     Type.Union([Type.Literal(false), CronFailureAlertPatchSchema, Type.Null()]),
   ),

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronSession } from "./isolated-agent/session.js";
 import { toPublicCronJob } from "./public-job.js";
@@ -178,6 +179,94 @@ it("creates, no-ops, and converges in place while preserving state and enablemen
   });
   expect(await cron.update(created.id, { displayName: null })).not.toHaveProperty("displayName");
 });
+
+it("clears a saved auth pause policy through cron.update", async () => {
+  const { cron, storePath } = await setup();
+  const { id } = await add(cron, declaration({ authFailurePause: { after: 3 } }));
+  await cron.update(id, { authFailurePause: null });
+  expect(await storedJob(storePath, id)).not.toHaveProperty("authFailurePause");
+});
+
+it.each(["disable", "omit policy", "false policy"] as const)(
+  "keeps the job disabled after a declaration opts out (%s) and Run now",
+  async (optOut) => {
+    const { storePath } = await makeStorePath();
+    const deps = cronTestDeps({ storePath, log: logger });
+    const runner = vi.fn(deps.runIsolatedAgentJob).mockResolvedValueOnce({
+      status: "error",
+      error: "Sign-in failed",
+      errorClassification: { kind: "reason", reason: "auth" },
+    });
+    const cron = new CronService({ ...deps, runIsolatedAgentJob: runner });
+    services.add(cron);
+    const input = declaration({ authFailurePause: { after: 1 }, delivery: { mode: "none" } });
+    const { id } = await add(cron, input);
+    await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
+
+    await add(cron, input, { enabledExplicit: false });
+    expect(await storedJob(storePath, id)).toMatchObject({
+      enabled: false,
+      state: { autoDisabled: { reason: "auth-failures" }, consecutiveAuthErrors: 1 },
+    });
+
+    if (optOut === "disable") {
+      await add(cron, { ...input, enabled: false }, { enabledExplicit: true });
+    } else {
+      const { authFailurePause: _omitted, ...withoutPolicy } = input;
+      await add(
+        cron,
+        optOut === "omit policy" ? withoutPolicy : { ...input, authFailurePause: false },
+        { enabledExplicit: false },
+      );
+    }
+    const disabled = await storedJob(storePath, id);
+    expect.soft(disabled.state.autoDisabled).toBeUndefined();
+    expect.soft(disabled.state.consecutiveAuthErrors).toBeUndefined();
+    await expect(cron.run(id, "force")).resolves.toMatchObject({ ran: true });
+    expect(runner).toHaveBeenCalledTimes(2);
+    const afterRun = await storedJob(storePath, id);
+    expect(afterRun.enabled).toBe(false);
+    expect(afterRun.state.nextRunAtMs).toBeUndefined();
+  },
+);
+
+it.each(["auth-failures", "schedule-errors", "account-unavailable"] as const)(
+  "an unchanged %s pause is a declarative no-op when enablement is omitted",
+  async (reason) => {
+    const { storePath } = await makeStorePath();
+    const input = declaration(reason === "auth-failures" ? { authFailurePause: {} } : {});
+    const writer = createCronService(storePath);
+    const { id } = await add(writer, input);
+    writer.stop();
+    const job = await storedJob(storePath, id);
+    job.enabled = false;
+    job.state = {
+      autoDisabled: { reason, atMs: Date.now(), consecutiveErrors: 2 },
+      ...(reason === "auth-failures" ? { consecutiveAuthErrors: 2 } : {}),
+    };
+    await writeCronStoreSnapshot({ storePath, jobs: [job] });
+    const before = await storedJob(storePath, id);
+    const cron = createCronService(storePath);
+    const database = openOpenClawStateDatabase().db;
+    database.exec(`
+      CREATE TRIGGER reject_unchanged_pause_write BEFORE UPDATE ON cron_jobs
+      WHEN NEW.job_id = '${id.replaceAll("'", "''")}'
+      BEGIN SELECT RAISE(ABORT, 'unchanged paused declaration rewrote its row'); END
+    `);
+    try {
+      for (let sync = 0; sync < 2; sync++) {
+        expect(await add(cron, input, { enabledExplicit: false })).toMatchObject({
+          id,
+          created: false,
+          updated: false,
+        });
+        expect(await storedJob(storePath, id)).toEqual(before);
+      }
+    } finally {
+      database.exec("DROP TRIGGER IF EXISTS reject_unchanged_pause_write");
+    }
+  },
+);
 
 it.each(["auto-disabled", "stream-exhausted"] as const)(
   "resets %s state when a declaration explicitly re-enables the job",

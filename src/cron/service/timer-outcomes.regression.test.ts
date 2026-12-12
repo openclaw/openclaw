@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import {
   createCronRegressionState as createCronServiceState,
@@ -22,6 +23,7 @@ import {
   needsCronTimerMaintenance,
   resolveJobErrorBackoffUntilMs,
 } from "./jobs-scheduling.js";
+import { applyJobPatch } from "./jobs.js";
 import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
@@ -100,6 +102,140 @@ function outcomeFixture(
     );
   return { state, job, apply, deferredNotifications };
 }
+
+const authFailure = {
+  status: "error",
+  error: "Provider rejected the credential",
+  errorClassification: { kind: "reason", reason: "auth" },
+} as const;
+
+it.each([undefined, false, {}, { after: 3 }] as const)(
+  "applies the auth pause only at the opted-in threshold (%j)",
+  (authFailurePause) => {
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+      authFailurePause,
+      failureAlert: { after: 1, cooldownMs: 0 },
+    });
+    const threshold =
+      (authFailurePause && "after" in authFailurePause && authFailurePause.after) || 2;
+    for (let attempt = 1; attempt <= threshold; attempt++) {
+      deferredNotifications.length = 0;
+      apply({
+        ...authFailure,
+        errorClassification: { kind: "reason", reason: attempt % 2 ? "auth" : "auth_permanent" },
+      });
+      const paused = Boolean(authFailurePause) && attempt === threshold;
+      expect(job.enabled).toBe(!paused);
+      expect(job.state.consecutiveAuthErrors).toBe(authFailurePause ? attempt : undefined);
+      expect(Boolean(job.state.autoDisabled)).toBe(paused);
+      if (paused) {
+        expect(job.state.autoDisabled).toMatchObject({
+          reason: "auth-failures",
+          consecutiveErrors: threshold,
+        });
+        expect(job.state.nextRunAtMs).toBeUndefined();
+        expect(deferredNotifications.map((n) => n.kind)).toEqual(["auto-disabled"]);
+      } else {
+        expect(job.state.nextRunAtMs).toBeDefined();
+        expect(deferredNotifications.some((n) => n.kind === "auto-disabled")).toBe(false);
+      }
+    }
+  },
+);
+
+it.each(["rate_limit", "timeout", "unknown", "success"] as const)(
+  "%s breaks the auth streak without pausing",
+  (reason) => {
+    const { job, apply } = outcomeFixture(startedAt, { authFailurePause: {} });
+    apply(authFailure);
+    const other =
+      reason === "success"
+        ? ({ status: "ok" } as const)
+        : {
+            ...authFailure,
+            errorClassification: { kind: "reason", reason } as const,
+          };
+    apply(other);
+    apply(other);
+    expect(job.state.consecutiveAuthErrors ?? 0).toBe(0);
+    apply(authFailure);
+    expect(job.enabled).toBe(true);
+    expect(job.state.consecutiveAuthErrors).toBe(1);
+  },
+);
+
+it("continues scheduling when an existing marker prevents a new auth pause", () => {
+  const marker = { reason: "schedule-errors", atMs: startedAt - 1, consecutiveErrors: 3 } as const;
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    authFailurePause: { after: 1 },
+    failureAlert: { after: 1, channel: "telegram", to: "123" },
+    state: { autoDisabled: marker },
+  });
+  apply(authFailure);
+  expect(job.enabled).toBe(true);
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt);
+  expect(job.state.autoDisabled).toEqual(marker);
+  expect(deferredNotifications.map((n) => n.kind)).toEqual(["failure-alert"]);
+});
+
+it("starts a new failure alert incident after an auth pause and resume", () => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    authFailurePause: {},
+    failureAlert: { after: 1, cooldownMs: 60_000, channel: "telegram", to: "123" },
+  });
+  apply(authFailure);
+  expect(deferredNotifications.map((n) => n.kind)).toEqual(["failure-alert"]);
+  apply(authFailure);
+  expect(job.state.autoDisabled?.reason).toBe("auth-failures");
+  applyJobPatch(job, { enabled: true });
+  apply(authFailure);
+  expect(deferredNotifications.map((n) => n.kind)).toEqual([
+    "failure-alert",
+    "auto-disabled",
+    "failure-alert",
+  ]);
+});
+
+it("pauses once across service restarts and leaves the next scheduled tick idle", async () => {
+  const { storePath } = timerRegressionFixtures.makeStorePath();
+  let now = startedAt;
+  const job = createDueIsolatedJob({ id: "auth-pause", nowMs: now, nextRunAtMs: now });
+  job.schedule = { kind: "every", everyMs: 60_000, anchorMs: now };
+  await saveCronStore(storePath, {
+    version: 1,
+    jobs: [{ ...job, authFailurePause: {}, failureAlert: false }],
+  });
+  const enqueueSessionEvent = vi.fn();
+  const run = vi.fn(async () => authFailure);
+  const freshService = () =>
+    createCronServiceState({
+      storePath,
+      nowMs: () => now,
+      runIsolatedAgentJob: run,
+      enqueueSessionEvent,
+    });
+  const readJob = async () => (await loadCronStore(storePath)).jobs[0];
+  await onTimer(freshService());
+  const first = await readJob();
+  expect(first).toMatchObject({ enabled: true, state: { consecutiveAuthErrors: 1 } });
+  expect(enqueueSessionEvent).not.toHaveBeenCalled();
+  const nextRunAtMs = first?.state.nextRunAtMs;
+  assert(
+    typeof nextRunAtMs === "number",
+    "expected the first auth failure to schedule another run",
+  );
+  now = nextRunAtMs;
+  await onTimer(freshService());
+  expect(await readJob()).toMatchObject({
+    enabled: false,
+    state: { autoDisabled: { reason: "auth-failures", consecutiveErrors: 2 } },
+  });
+  now += 86_400_000;
+  await onTimer(freshService());
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(enqueueSessionEvent).toHaveBeenCalledTimes(1);
+  expect(enqueueSessionEvent.mock.calls[0]?.[0]).toContain("2 consecutive authentication failures");
+});
 
 function restartFailure() {
   return {
@@ -881,20 +1017,26 @@ it("tells an unrouted job's agent session once per sign-in outage and keeps it s
   expect(deferredNotifications.filter((notice) => notice.kind === "auto-disabled")).toHaveLength(2);
 });
 
-it("tells an unrouted one-shot's agent session that its run ended without an account", () => {
-  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
-    delivery: { mode: "none" },
-    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
-  });
-  apply({
-    status: "error",
-    error: "No account is signed in.",
-    errorClassification: { kind: "reason", reason: "auth" },
-  });
-  expect(job.enabled).toBe(false);
-  const notices = deferredNotifications.filter((notice) => notice.kind === "auto-disabled");
-  expect(notices).toHaveLength(1);
-  expect(notices[0]?.kind === "auto-disabled" ? notices[0].text : "").toContain(
-    "This one-time run has ended; sign in, then run it again.",
-  );
-});
+it.each([undefined, { after: 1 }])(
+  "reports a terminal one-shot auth failure, not an auth pause (%j)",
+  (authFailurePause) => {
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+      authFailurePause,
+      delivery: { mode: "none" },
+      schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    });
+    apply({
+      status: "error",
+      error: "No account is signed in.",
+      errorClassification: { kind: "reason", reason: "auth" },
+    });
+    expect(job.enabled).toBe(false);
+    expect(job.state.autoDisabled).toBeUndefined();
+    expect(job.state.oneShotEnded).toBe(true);
+    const notices = deferredNotifications.filter((notice) => notice.kind === "auto-disabled");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.kind === "auto-disabled" ? notices[0].text : "").toContain(
+      "This one-time run has ended; sign in, then run it again.",
+    );
+  },
+);

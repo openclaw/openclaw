@@ -410,6 +410,9 @@ export function normalizeCronJobInput(
   if (options.applyDefaults) {
     // Defaults apply only on create; patch normalization must preserve omitted
     // fields so partial updates do not rewrite unrelated cron settings.
+    if (next.authFailurePause === null) {
+      delete next.authFailurePause;
+    }
     if (!next.wakeMode) {
       next.wakeMode = "now";
     }

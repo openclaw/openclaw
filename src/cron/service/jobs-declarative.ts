@@ -28,6 +28,7 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     streamOperatorSource: job.streamOperatorSource,
     pacing: job.pacing,
     activeHours: job.activeHours,
+    authFailurePause: job.authFailurePause,
     idleOnly: job.idleOnly,
     cyberAccessProgram: job.cyberAccessProgram,
     trigger: job.trigger,
@@ -40,10 +41,14 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     runtimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired,
     delivery: job.delivery,
     displayName: job.displayName,
+    autoDisabled:
+      includeEnabled ||
+      (!job.authFailurePause && job.state.autoDisabled?.reason === "auth-failures")
+        ? job.state.autoDisabled
+        : undefined,
     ...(includeEnabled
       ? {
           enabled: job.enabled,
-          autoDisabled: job.state.autoDisabled,
           streamRestartExhausted: job.state.streamRestartExhausted,
         }
       : {}),

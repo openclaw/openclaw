@@ -8,8 +8,10 @@ import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
 import type { CronJob, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
+import { autoDisableCronJob } from "./auto-disable.js";
 import {
   finalizeCronFailureNotifications,
+  isSignInFailure,
   resolveFailureIncident,
   resolveFailureAlert,
 } from "./failure-alerts.js";
@@ -239,6 +241,32 @@ export function applyJobResult(
     result.status === "ok"
       ? result.nextCheck
       : undefined;
+  let pausedForAuth = false;
+  if (job.authFailurePause && ownsSchedule && isJobEnabled(job)) {
+    if (
+      runFailed &&
+      isSignInFailure(result.errorReason) &&
+      (!isOneShotSchedule || oneShotNextCheck !== undefined || preserveOneShotSchedule)
+    ) {
+      const count = normalizeConsecutiveErrors(job.state.consecutiveAuthErrors) + 1;
+      job.state.consecutiveAuthErrors = count;
+      if (count >= (job.authFailurePause.after ?? 2)) {
+        pausedForAuth = autoDisableCronJob({
+          job,
+          atMs: result.endedAt,
+          consecutiveErrors: count,
+          reason: "auth-failures",
+          deferredNotifications: opts.deferredNotifications,
+        });
+        if (pausedForAuth) {
+          resolveFailureIncident(job);
+          delete job.state.lastFailureNotificationId;
+        }
+      }
+    } else if (runFailed || result.status === "ok") {
+      delete job.state.consecutiveAuthErrors;
+    }
+  }
   const restartRetryAtMs = result.interruptedByRestart
     ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
     : undefined;
@@ -270,6 +298,7 @@ export function applyJobResult(
     }
     if (
       ownsSchedule &&
+      isJobEnabled(job) &&
       result.status === "error" &&
       previousScheduleState.pacedNextRunAtMs !== undefined
     ) {
@@ -277,7 +306,7 @@ export function applyJobResult(
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
     }
     // A parent pause is not a failure: its own notice below replaces the skipped-run alert.
-    if (!result.parentUnavailable) {
+    if (!result.parentUnavailable && !pausedForAuth) {
       finalizeCronFailureNotifications(state, {
         job,
         alertConfig,
@@ -331,6 +360,9 @@ export function applyJobResult(
     return shouldDelete;
   };
 
+  if (pausedForAuth) {
+    return finish();
+  }
   if (!ownsSchedule) {
     // The completed invocation still owns its outcome, but the latest durable
     // operator edit owns enablement, cadence, pacing, and future retry policy.
@@ -678,6 +710,7 @@ export function applyTriggerNoFireResult(
     // A non-firing evaluation is successful scheduler work, not a payload run;
     // reset error streaks, but preserve delivery history and its alert cooldown.
     job.state.consecutiveErrors = 0;
+    delete job.state.consecutiveAuthErrors;
     job.state.scheduleErrorCount = 0;
     applyTriggerEvaluationState(job, result.triggerEval, result.endedAt);
     resolveFailureIncident(job, { triggerOnly: true });

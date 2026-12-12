@@ -17,6 +17,18 @@ export class CronHumanOwnerUnavailableError extends Error {
   }
 }
 
+export function cronJobHasSeparateExecutionAuthorization(job: CronStoredJob): boolean {
+  return Boolean(
+    job.requiresOperatorSource ||
+    job.runtimeAuthority ||
+    job.streamOperatorSource ||
+    job.streamSandbox ||
+    job.payload.kind === "command" ||
+    job.schedule.kind === "stream" ||
+    job.schedule.kind === "on-exit",
+  );
+}
+
 type RecordedJobOwner = Pick<CronStoredJob, "ownerProfileId" | "createdActor">;
 
 function refuseUnavailableOwnerCatalog(): never {
