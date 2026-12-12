@@ -45,7 +45,9 @@ it.for([
   async ({ split, missing }, { onTestFinished }) => {
     const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-images-").make();
     vi.stubEnv("OPENCLAW_STATE_DIR", dir);
-    onTestFinished(() => vi.unstubAllEnvs());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     onTestFinished(closePluginTestAdmissions);
     const { context } = await createExecution({ config: {}, timeoutMs: 60_000 });
     const run = context.params.admittedRunContext.operationalRunInstance;
@@ -76,11 +78,13 @@ it.for([
         { r: 0, g: 0, b: 255 },
       ].map(async (color) => {
         const png = createSolidPngBuffer(1, 1, color);
-        return { ...(await saveMediaBuffer(png, "image/png")), data: png.toString("base64") };
+        return Object.assign(await saveMediaBuffer(png, "image/png"), {
+          data: png.toString("base64"),
+        });
       }),
     );
-    const append = (text: string, selected: typeof images, steer = false) =>
-      SessionManager.appendMessageToTranscriptAsync(parent, {
+    const append = (text: string, selected: typeof images, steer = false) => {
+      const message = {
         ...makeUserMessage(text, Date.now()),
         __openclaw: {
           ...(steer ? { steerTargetRunId: run.runId } : {}),
@@ -92,7 +96,9 @@ it.for([
             slots: selected.map((_, factIndex) => ({ kind: "inline" as const, factIndex })),
           },
         },
-      });
+      };
+      return SessionManager.appendMessageToTranscriptAsync(parent, message);
+    };
     const opener = await append("Original screenshots", images.slice(0, split));
     await append("Use these instead", images.slice(split), true);
     const sessionKey = "agent:main:fork";
