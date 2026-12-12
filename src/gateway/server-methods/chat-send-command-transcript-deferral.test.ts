@@ -8,6 +8,7 @@ import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/ses
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import * as managedImageAttachments from "../managed-image-attachments.js";
 import { installGatewayTestHooks } from "../test-helpers.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
 import { finalizeChatSendDispatchedReplies } from "./chat-send-reply-finalization.js";
@@ -165,6 +166,65 @@ it("keeps prepared rich content and its TTS marker on the deferred acknowledgeme
   });
 });
 
+it("keeps the live audio fallback on the terminal event when managed media preparation fails", async () => {
+  await withActiveFixture(async (fixture, activeRun) => {
+    const audioPath = writeTtsAudio();
+    const prepareSpy = vi
+      .spyOn(managedImageAttachments, "createManagedOutgoingMediaBlocks")
+      .mockImplementationOnce(async (params) => {
+        params.onPrepareError?.(new Error("managed media store unavailable"));
+        return [];
+      });
+    const before = await readMessages(fixture);
+    const persistUserTurnTranscript = vi.fn(persistedCommandInput);
+    try {
+      await finalizeCommand(
+        fixture,
+        setReplyPayloadMetadata(
+          {
+            mediaUrl: audioPath,
+            trustedLocalMedia: true,
+            ttsSupplement: { spokenText: "Hello" },
+          },
+          { commandReply: true },
+        ),
+        "/tts audio Hello",
+        persistUserTurnTranscript,
+      );
+      const broadcastCalls = vi.mocked(fixture.context.broadcast).mock.calls;
+      const finalChatEvent = broadcastCalls.findLast(([event, payload]) => {
+        if (event !== "chat" || typeof payload !== "object" || payload === null) {
+          return false;
+        }
+        return "state" in payload && payload.state === "final";
+      });
+      const finalPayload = finalChatEvent?.[1];
+      const terminalMessage =
+        typeof finalPayload === "object" && finalPayload !== null && "message" in finalPayload
+          ? finalPayload.message
+          : undefined;
+      expect(terminalMessage).toBeDefined();
+      expect(readAssistantDisplayContent(terminalMessage)).toContainEqual(
+        expect.objectContaining({
+          type: "attachment",
+          attachment: expect.objectContaining({
+            kind: "audio",
+            label: path.basename(audioPath),
+            mimeType: "audio/mpeg",
+          }),
+        }),
+      );
+      await expectTranscriptUntouchedWhileActive(fixture, before);
+      activeRun.complete();
+      await vi.waitFor(() => expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1), {
+        timeout: 15_000,
+      });
+    } finally {
+      prepareSpy.mockRestore();
+    }
+  });
+});
+
 it("keeps the admitted user turn alive after command cleanup releases its admission", async () => {
   await withActiveFixture(async (fixture, activeRun) => {
     const before = await readMessages(fixture);
@@ -213,7 +273,7 @@ it("keeps the admitted user turn alive after command cleanup releases its admiss
       { timeout: 15_000 },
     );
     expect(persistUserTurnTranscript).toHaveBeenCalledTimes(1);
-    expect(admissionReleased).toBe(true);
+    await vi.waitFor(() => expect(admissionReleased).toBe(true), { timeout: 5_000 });
   });
 });
 

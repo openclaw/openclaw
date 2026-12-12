@@ -379,14 +379,18 @@ export async function finalizeChatSendDispatchedReplies(
           releaseDeferredPersistence?.();
           throw error;
         }
-        message = {
+        const liveAssistantContent = broadcastAssistantContent?.length
+          ? broadcastAssistantContent.map((block) => ({ ...block }))
+          : assistantContent;
+        const liveDisplayReply = extractAssistantDisplayText(liveAssistantContent) ?? displayReply;
+        message = applyAssistantDeliveryDirectives({
           role: "assistant",
-          ...(assistantContent?.length ? { content: assistantContent } : {}),
-          ...(displayReply ? { text: displayReply } : {}),
+          ...(liveAssistantContent?.length ? { content: liveAssistantContent } : {}),
+          ...(liveDisplayReply ? { text: liveDisplayReply } : {}),
           timestamp: Date.now(),
           ...(ttsSupplementMarker ? { openclawTtsSupplement: ttsSupplementMarker } : {}),
           __openclaw: { id: deferredReplyEventId },
-        };
+        });
       }
     } else {
       if (contextFreeCommand) {
