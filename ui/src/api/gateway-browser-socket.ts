@@ -131,7 +131,6 @@ export function createBrowserGatewaySocket(
     socket,
     "error",
     () => {
-      // Some transports emit error without close; keep the opening deadline armed.
       if (openingTimer !== undefined) {
         if (openingErrorReported) {
           return;
@@ -162,9 +161,7 @@ export function createBrowserGatewaySocket(
       } catch (error) {
         try {
           console.warn(error);
-        } catch {
-          // A diagnostic must not interrupt transport retirement.
-        }
+        } catch {}
       }
       finishClose(1006, reason);
     }
