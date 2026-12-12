@@ -206,6 +206,7 @@ export async function prepareCodexAttemptTurnRequest(
     if (!inferenceRoute) {
       assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
     }
+    const messageToolAvailable = toolBridge.callableTools.some((tool) => tool.name === "message");
     const turnStartParams = await buildTurnStartParams(runtimeParams, {
       threadId: resourceState.thread.threadId,
       cwd: resourceState.codexExecutionCwd,
@@ -225,7 +226,7 @@ export async function prepareCodexAttemptTurnRequest(
           }),
       preserveNativeTurnSettings: usesSupervisionConnection,
       parentLocalEgress: inferenceRoute !== undefined,
-      messageToolAvailable: toolBridge.callableTools.some((tool) => tool.name === "message"),
+      messageToolAvailable,
       requireExplicitMessageTarget: attemptTools.requireExplicitMessageTarget,
       sessionStatusAvailable: toolBridge.callableTools.some(
         (tool) => tool.name === "session_status",
@@ -373,9 +374,14 @@ export async function prepareCodexAttemptTurnRequest(
             authorizedModel,
           }
         : undefined;
+    const sourceDeliveryPolicy =
+      turnStartParams.additionalContext?.openclaw_source_delivery?.value?.trim();
     if (inferenceRoute) {
+      resourceState.unproxiedSourceDeliveryPolicy = undefined;
       resourceState.releaseInferenceContext?.();
       const inferenceThread = resourceState.thread;
+      // Native compaction drops turn/start client developer messages; keep this turn's
+      // source-delivery rules (including mid-turn `final=false` status replies) on the relay.
       const inferenceInstructions = joinPresentSections(
         usesSupervisionConnection
           ? undefined
@@ -387,6 +393,9 @@ export async function prepareCodexAttemptTurnRequest(
               workspaceBootstrapContext.personalPersonaInstructions,
             ) ?? undefined),
         turnState.promptBuild.turnDeveloperInstructions,
+        sourceDeliveryPolicy
+          ? `<openclaw_source_delivery>${sourceDeliveryPolicy}</openclaw_source_delivery>`
+          : undefined,
         buildCodexConversationTurnInstructions(
           runtimeParams,
           attemptTools.toolBridge.availableSpecs,
@@ -415,10 +424,16 @@ export async function prepareCodexAttemptTurnRequest(
         ...turnStartParams.responsesapiClientMetadata,
         [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
       };
-    } else if (workspaceBootstrapContext.personaFiles?.some((file) => file.personalUser)) {
-      embeddedAgentLog.warn(
-        "Personal USER.md was omitted: this Codex connection has no parent-only inference relay. Shared workspace persona is still delivered.",
-      );
+    } else {
+      resourceState.unproxiedSourceDeliveryPolicy =
+        messageToolAvailable || runtimeParams.sourceReplyDeliveryMode === "message_tool_only"
+          ? sourceDeliveryPolicy
+          : undefined;
+      if (workspaceBootstrapContext.personaFiles?.some((file) => file.personalUser)) {
+        embeddedAgentLog.warn(
+          "Personal USER.md was omitted: this Codex connection has no parent-only inference relay. Shared workspace persona is still delivered.",
+        );
+      }
     }
     const continuation = await prepareCodexProviderReviewContinuation({
       acknowledgment: params.providerReviewAcknowledgment,
