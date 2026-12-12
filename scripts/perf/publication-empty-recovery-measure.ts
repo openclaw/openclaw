@@ -199,6 +199,7 @@ try {
       requestForClaimV2: unexpected,
       getCommittedRuntimeConfig: () => ({}),
       signal: new AbortController().signal,
+      isExecuting: () => false,
       processRow: async (row) => {
         processed++;
         maxActive = Math.max(maxActive, ++active);
