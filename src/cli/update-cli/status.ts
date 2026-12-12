@@ -308,6 +308,7 @@ async function inspectUpdateStatus(
               ({ readPreferredGitChannelTarget }) =>
                 readPreferredGitChannelTarget({
                   root: git.root,
+                  sourceFallback: root ?? undefined,
                   sha: currentSha,
                   channel: gitTargetChannel,
                   timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),

@@ -399,6 +399,7 @@ export async function readGitReleaseSource(params: {
   root: string;
   channel: UpdateChannel;
   tag?: string;
+  sourceFallback?: string;
   step: ReturnType<typeof createGitStepFactory>;
 }) {
   const probe = params.step("git-release-root");
@@ -407,7 +408,7 @@ export async function readGitReleaseSource(params: {
     params.tag || params.channel === "stable" || params.channel === "beta"
       ? await resolveGitReleaseCheckout(
           params.root,
-          params.root,
+          params.sourceFallback ?? params.root,
           probe.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
           probe.runCommand,
         )
@@ -859,6 +860,7 @@ export async function readGitRemoteChannelTarget(params: {
 /** Observe the preferred release without entering candidate admission or changing installed refs. */
 export async function readPreferredGitChannelTarget(params: {
   root: string;
+  sourceFallback?: string;
   channel: PreferredGitChannelTarget["channel"];
   sha: string;
   timeoutMs: number;

@@ -29,11 +29,13 @@ it("selects an early preferred remote from complete metadata while keeping bound
   const results: UpdateStepResult[] = [];
   const runCommand = vi.fn(async (argv: string[]) =>
     createCommandResult({
-      stdout: argv.includes("--git-common-dir")
-        ? path.resolve("fixture/.git")
-        : argv.includes("remote")
-          ? remotes.join("\n")
-          : "preferred\n",
+      stdout: argv.includes("--show-prefix")
+        ? `${path.resolve("fixture/.git")}\nfalse\ntrue\n\n`
+        : argv.includes("--git-common-dir")
+          ? path.resolve("fixture/.git")
+          : argv.includes("remote")
+            ? remotes.join("\n")
+            : "preferred\n",
     }),
   );
   const step = createGitStepFactory("/fixture", (name, argv, cwd) => ({

@@ -100,12 +100,51 @@ it.each([true, false])(
   async (standard) => {
     const common = path.resolve(standard ? "checkout/.git" : "bare.git");
     await expect(
-      resolveGitReleaseCheckout("/release", "/fallback", 1000, async () =>
-        createCommandResult({ stdout: `${common}\n` }),
+      resolveGitReleaseCheckout("/release", "/fallback", 1000, async (argv) =>
+        createCommandResult({
+          stdout: argv.includes("--show-prefix") ? `${common}\nfalse\ntrue\n\n` : `${common}\n`,
+        }),
       ),
     ).resolves.toBe(standard ? path.dirname(common) : "/fallback");
   },
 );
+
+it.each([
+  { bare: "true", inside: "false", prefix: "", expected: "/admitted" },
+  { bare: "false", inside: "true", prefix: "nested/", expected: "/admitted" },
+])(
+  "retains admitted fallback for non-root worktree facts %j",
+  async ({ bare, inside, prefix, expected }) => {
+    const common = path.resolve("checkout/.git");
+    expect(
+      await resolveGitReleaseCheckout("/serving", "/admitted", 1000, async (argv) =>
+        createCommandResult({
+          stdout: argv.includes("--show-prefix")
+            ? `${common}\n${bare}\n${inside}\n${prefix}\n`
+            : `${common}\n`,
+        }),
+      ),
+    ).toBe(expected);
+  },
+);
+
+it.each([
+  { code: 1 },
+  { stdout: "malformed\n" },
+  { stdoutTruncatedBytes: 1 },
+  { outputLimitExceeded: true },
+])("refuses incomplete parent worktree proof %j", async (failure) => {
+  const common = path.resolve("checkout/.git");
+  await expect(
+    resolveGitReleaseCheckout("/serving", "/admitted", 1000, async (argv) =>
+      createCommandResult(
+        argv.includes("--show-prefix")
+          ? { stdout: `${common}\nfalse\ntrue\n\n`, ...failure }
+          : { stdout: `${common}\n` },
+      ),
+    ),
+  ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+});
 
 it("does not choose another release authority after common-directory inspection fails", async () => {
   const runCommand = vi.fn(async (_argv: string[]) =>

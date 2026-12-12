@@ -61,32 +61,65 @@ export async function resolveGitReleaseCheckout(
   timeoutMs: number,
   runCommand: CommandRunner = runCommandWithTimeout,
 ) {
-  const res = await runCommand(
-    ["git", "-C", release, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs, terminateOnOutputLimit: true },
-  ).catch((error: unknown) => {
-    if (
-      error instanceof UpdatePreMutationError ||
-      hasCommandProcessCleanupError(error) ||
-      isAbortError(error) ||
-      readCommandProcessFailure(error)?.termination === "signal"
-    )
-      throw error;
-    throw new UpdatePreMutationError(
+  const deadline = performance.now() + timeoutMs;
+  const unavailable = (cause?: unknown) =>
+    new UpdatePreMutationError(
       "git-target-lookup-failed",
       "Git could not inspect the release checkout's common directory. Check repository access and retry the update.",
-      { cause: error },
+      { cause },
     );
-  });
-  assertCompleteGitMetadata(res);
-  const commonDir = res.stdout.trim();
-  if (res.code !== 0 || !commonDir || !path.isAbsolute(commonDir)) {
-    throw new UpdatePreMutationError(
-      "git-target-lookup-failed",
-      "Git could not inspect the release checkout's common directory. Check repository access and retry the update.",
-    );
-  }
-  return path.basename(commonDir) === ".git" ? path.dirname(commonDir) : fallback;
+  const read = async (root: string, args: string[]) => {
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) throw unavailable();
+    const result = await runCommand(["git", "-C", root, ...args], {
+      timeoutMs: remaining,
+      terminateOnOutputLimit: true,
+    }).catch((error: unknown) => {
+      if (
+        error instanceof UpdatePreMutationError ||
+        hasCommandProcessCleanupError(error) ||
+        isAbortError(error) ||
+        readCommandProcessFailure(error)?.termination === "signal"
+      )
+        throw error;
+      throw unavailable(error);
+    });
+    assertCompleteGitMetadata(result);
+    if (result.code !== 0) throw unavailable();
+    return result.stdout;
+  };
+  const commonDir = (
+    await read(release, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+  ).replace(/\r?\n$/u, "");
+  if (!commonDir || !path.isAbsolute(commonDir)) throw unavailable();
+  if (path.basename(commonDir) !== ".git") return fallback;
+  const candidate = path.dirname(commonDir);
+  // A bare repository can itself be named .git. Only Git's positive worktree facts
+  // make its parent an update source; otherwise keep the admitted checkout.
+  const lines = (
+    await read(candidate, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+      "--is-bare-repository",
+      "--is-inside-work-tree",
+      "--show-prefix",
+    ])
+  ).split(/\r?\n/u);
+  if (
+    lines.length !== 5 ||
+    lines[4] !== "" ||
+    !path.isAbsolute(lines[0]!) ||
+    !["true", "false"].includes(lines[1]!) ||
+    !["true", "false"].includes(lines[2]!)
+  )
+    throw unavailable();
+  return updateInstallRootsMatch(lines[0]!, commonDir) &&
+    lines[1] === "false" &&
+    lines[2] === "true" &&
+    lines[3] === ""
+    ? candidate
+    : fallback;
 }
 
 /** Git's storage format determines whether an object ID is complete. */

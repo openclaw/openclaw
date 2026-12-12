@@ -5,6 +5,8 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import * as updateCheck from "../../infra/update-check.js";
 import { readPreferredGitChannelTarget } from "../../infra/update-runner-git-target.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import * as processExec from "../../process/exec.js";
+import * as installationIdentity from "../../update/installation-identity.js";
 import * as shared from "./shared.js";
 import { updateStatusCommand } from "./status.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
@@ -31,7 +33,7 @@ vi.mock("../../daemon/service.js", () => ({
 afterEach(cleanupUpdateCommandTest);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it.each(["checkout", "linked"])(
+it.each(["checkout", "linked", "bare"] as const)(
   "reports fresh native release preferences from a %s without changing it",
   async (kind) => {
     const base = tempDirs.make("openclaw-status-channel-target-");
@@ -53,17 +55,39 @@ it.each(["checkout", "linked"])(
     const sha = await git(source, "rev-parse", "HEAD");
     await git(source, "commit", "--allow-empty", "-m", "next release");
     const nextSha = await git(source, "rev-parse", "HEAD");
-    await git(base, "clone", "--origin", "upstream", source, checkout);
+    if (kind === "bare") {
+      const bare = path.join(base, "bare", ".git");
+      await fs.mkdir(path.dirname(bare));
+      await git(base, "clone", "--bare", "--origin", "upstream", source, bare);
+      await git(bare, "worktree", "add", "--detach", checkout, sha);
+      await git(
+        checkout,
+        "config",
+        "remote.upstream.fetch",
+        "+refs/heads/*:refs/remotes/upstream/*",
+      );
+      await git(checkout, "config", "branch.main.remote", "upstream");
+      await git(checkout, "config", "branch.main.merge", "refs/heads/main");
+    } else {
+      await git(base, "clone", "--origin", "upstream", source, checkout);
+    }
     await git(checkout, "checkout", "--detach", sha);
-    if (kind === "linked") {
+    let serving = root;
+    if (kind !== "checkout") {
       const alternate = path.join(base, "alternate.git");
       await git(base, "clone", "--bare", source, alternate);
       await git(alternate, "tag", "v2099.1.1", nextSha);
       await git(checkout, "remote", "add", "alternate", alternate);
       await git(checkout, "config", "extensions.worktreeConfig", "true");
-      root = path.join(base, "release");
-      await git(checkout, "worktree", "add", "--detach", root, sha);
-      await git(root, "config", "--worktree", "branch.main.remote", "alternate");
+      serving = path.join(base, "release");
+      await git(checkout, "worktree", "add", "--detach", serving, sha);
+      await git(serving, "config", "--worktree", "branch.main.remote", "alternate");
+      if (kind === "linked") root = serving;
+      else
+        vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+          root: serving,
+          version: "2026.9.1",
+        });
     }
     // Refresh a moved annotated tag privately; the installed tag stays unchanged.
     await git(source, "tag", "-f", "-a", "v2026.9.1", sha, "-m", "corrected release");
@@ -76,12 +100,32 @@ it.each(["checkout", "linked"])(
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     const read = async (config: object) => {
       await fs.writeFile(configPath, JSON.stringify(config));
-      const refs = await git(root, "show-ref");
-      const gitConfig = await git(root, "config", "--show-origin", "--list");
+      const bookkeeping = await Promise.all(
+        [...new Set([root, serving, checkout])].map(async (cwd) => {
+          const fetchHead = await git(
+            cwd,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "FETCH_HEAD",
+          );
+          const bytes = `retained FETCH_HEAD for ${path.basename(cwd)}\n`;
+          await fs.writeFile(fetchHead, bytes);
+          return {
+            cwd,
+            fetchHead,
+            bytes,
+            refs: await git(cwd, "show-ref"),
+            config: await git(cwd, "config", "--show-origin", "--list"),
+          };
+        }),
+      );
       await updateStatusCommand({ json: true });
-      const currentRefs = await git(root, "show-ref");
-      expect(currentRefs).toBe(refs);
-      expect(await git(root, "config", "--show-origin", "--list")).toBe(gitConfig);
+      for (const snapshot of bookkeeping) {
+        expect(await git(snapshot.cwd, "show-ref")).toBe(snapshot.refs);
+        expect(await git(snapshot.cwd, "config", "--show-origin", "--list")).toBe(snapshot.config);
+        expect(await fs.readFile(snapshot.fetchHead, "utf8")).toBe(snapshot.bytes);
+      }
       expect(await git(root, "rev-parse", "HEAD")).toBe(sha);
       return runtime.writeJson.mock.lastCall?.[0];
     };
@@ -139,9 +183,42 @@ it.each(["checkout", "linked"])(
     await expectNoTarget();
     const failedDev = await read({ update: { channel: "dev" } });
     expect(failedDev).toMatchObject({
-      update: { git: { root, sha, fetchOk: false }, error: { status: "failed" } },
+      update: { git: { root: serving, sha, fetchOk: false }, error: { status: "failed" } },
       availability: { available: false },
     });
+    await git(root, "remote", "set-url", "upstream", source);
+    for (const phase of ["snapshot", "fetch"] as const) {
+      let entered = false;
+      const actual = processExec.runCommandWithTimeout;
+      const command = vi
+        .spyOn(processExec, "runCommandWithTimeout")
+        .mockImplementation(async (argv, options) => {
+          const snapshot = argv.includes("--format=%(objectname) %(refname)");
+          const fetch = argv.includes("fetch") && argv.some((arg) => arg.startsWith("--git-dir="));
+          if (!entered && (phase === "snapshot" ? snapshot : fetch)) {
+            entered = true;
+            throw new Error(`fixture ${phase} launch failed`);
+          }
+          return actual(argv, options);
+        });
+      try {
+        const failed = await read({ update: { channel: "dev" } });
+        expect(entered).toBe(true);
+        expect(failed).toMatchObject({
+          update: {
+            git: {
+              root: serving,
+              sha,
+              dirty: false,
+              error: expect.stringContaining("source inspection"),
+            },
+          },
+          availability: { available: false },
+        });
+      } finally {
+        command.mockRestore();
+      }
+    }
     await git(root, "remote", "remove", "upstream");
     if (kind === "linked") {
       await git(root, "remote", "remove", "alternate");
