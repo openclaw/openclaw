@@ -850,6 +850,17 @@ async function runQueuedUsageCostRefresh(
             rebuildRows,
             env: state.env,
             sessionActor: state.sessionActor,
+          }).catch((error: unknown) => {
+            if (!(error instanceof MissingUsageTranscriptsError)) {
+              throw error;
+            }
+            for (const file of error.sessionFiles) {
+              state.pendingSessionFiles.delete(file);
+              state.readingSessionFiles.get(file)?.reject(error);
+              state.readingSessionFiles.delete(file);
+              state.dirtySessionFiles.delete(file);
+              state.pendingRebuildRows.delete(file);
+            }
           });
           if (signal?.aborted) {
             return;
@@ -936,27 +947,11 @@ async function runQueuedUsageCostRefresh(
           state.runningSessionFiles = new Set();
           continue;
         }
-        if (signal?.aborted || !partialBatch) {
+        if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
           state.error = error;
           return;
         }
-        const waiting = state.readingSessionFiles.size;
-        if (error instanceof MissingUsageTranscriptsError) {
-          for (const file of error.sessionFiles) {
-            state.pendingSessionFiles.delete(file);
-            state.readingSessionFiles.get(file)?.reject(error);
-            state.readingSessionFiles.delete(file);
-            state.dirtySessionFiles.delete(file);
-            state.pendingRebuildRows.delete(file);
-          }
-        }
-        if (state.readingSessionFiles.size === waiting) {
-          if (recoveredPartialFailure) {
-            state.error = error;
-            return;
-          }
-          recoveredPartialFailure = true;
-        }
+        recoveredPartialFailure = true;
         state.fullRefreshRequested = true;
         for (const file of state.readingSessionFiles.keys()) {
           state.pendingSessionFiles.set(file, null);
