@@ -471,7 +471,7 @@ describe("scenario-flow-runner", () => {
   );
 
   it("keeps live goal followthrough inside the active-goal context limit", async () => {
-    const { result, state, hasContinued } = runGoalFlow();
+    const { result, state, hasContinued } = runGoalFlow({ sessionCompletedAt: 1020 });
     expect((await result).status).toBe("pass");
     const start = state
       .getSnapshot()
@@ -492,6 +492,10 @@ describe("scenario-flow-runner", () => {
     const { result, hasContinued } = runGoalFlow({ goalStatus: "complete" });
     await expect(result).rejects.toThrow("goal closed before continue");
     expect(hasContinued()).toBe(false);
+  });
+
+  it("rejects DONE and a correct artifact when the staged goal is still active", async () => {
+    await expect(runGoalFlow().result).rejects.toThrow("goal lacks recorded completion");
   });
 
   it("rejects an artifact written after the ready preview but before the first goal turn settles", async () => {
@@ -584,6 +588,7 @@ describe("scenario-flow-runner", () => {
     },
     {
       name: "retained DONE 1030 -> write 1035 -> wording edit retaining DONE 1040",
+      sessionCompletedAt: 1070,
       artifactAt: 1035,
       deliveries: [{ at: 1030, text: goalDone }],
       edits: [{ messageIndex: 0, at: 1040, text: `${goalDone}: verified.` }],
@@ -591,6 +596,7 @@ describe("scenario-flow-runner", () => {
     },
     {
       name: "no receipt: retained DONE 1030 -> write 1035 -> duplicate DONE 1070",
+      sessionCompletedAt: 1070,
       artifactAt: 1035,
       deliveries: [
         { at: 1030, text: goalDone },
