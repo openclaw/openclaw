@@ -449,8 +449,10 @@ the Gateway broadcasts `update.run.changed` with `runId`, `phase`, `status`, and
 The Gateway's `update.status` reports current automatic-update policy and any live
 campaign independently of checkout discovery. Installation details can arrive
 later; reading status does not start scheduling or clear an active campaign. If
-the update channel cannot be resolved, `schedule` remains absent rather than
-claiming the scheduler is idle.
+the update channel cannot be resolved, captured installation and schedule facts
+remain visible without an `effectiveChannel`; a cold observation uses
+`schedule.channel: "unknown"`. The schedule remains absent when no installation,
+schedule, or campaign facts are available.
 
 A recent cached check can skip another registry lookup, but still publishes the
 installation details already discovered at startup. A current package install

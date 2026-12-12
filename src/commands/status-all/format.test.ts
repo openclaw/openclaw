@@ -256,3 +256,18 @@ it("keeps unknown Git channel evidence in the status projection", () => {
     label: expect.stringContaining("Git inspection failed"),
   });
 });
+
+it("retains unknown installation discovery errors in the status channel label", () => {
+  expect(
+    resolveStatusUpdateChannelInfo({
+      update: {
+        installKind: "unknown",
+        error: { status: "failed", message: "classification timed out" },
+      },
+    }),
+  ).toMatchObject({
+    channel: null,
+    source: "unknown",
+    label: expect.stringContaining("classification timed out"),
+  });
+});

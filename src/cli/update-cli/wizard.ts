@@ -49,7 +49,10 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
     root: context.root,
     timeoutMs: timeoutMs ?? 3500,
   });
-  const { identity: updateStatus } = reconcileUpdateChannelIdentity(context, freshIdentity);
+  const { identity: updateStatus, error: identityError } = reconcileUpdateChannelIdentity(
+    context,
+    freshIdentity,
+  );
   if (updateStatus.installKind === "host") {
     reportHostOwnedUpdate(updateStatus.installOwner ?? null, {});
   }
@@ -67,6 +70,7 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
     configChannel,
     currentVersion: context.currentVersion,
     installKind: updateStatus.installKind,
+    installError: identityError,
     gitTag: updateStatus.git?.tag ?? null,
     gitBranch: updateStatus.git?.branch ?? null,
     gitError: updateStatus.git?.error,

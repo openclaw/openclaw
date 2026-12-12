@@ -187,3 +187,31 @@ it("keeps known identity separate from a later inspection failure", () => {
     }).channel,
   ).toBe("stable");
 });
+
+it("keeps failed unknown discovery informational without inventing channel authority", () => {
+  const failed = { installKind: "unknown" as const, installError: "classification timed out" };
+  expect(resolveUpdateChannelDisplay(failed)).toMatchObject({
+    channel: null,
+    source: "unknown",
+    label: expect.stringContaining(failed.installError),
+  });
+  expect(resolveUpdateChannelDisplay({ ...failed, configChannel: "stable" })).toMatchObject({
+    channel: "stable",
+    source: "config",
+  });
+  expect(
+    resolveUpdateChannelDisplay({ ...failed, currentVersion: "2026.12.1-beta.1" }),
+  ).toMatchObject({ channel: "beta", source: "installed-version" });
+  expect(resolveUpdateChannelDisplay({ installKind: "unknown" })).toMatchObject({
+    channel: "stable",
+    source: "default",
+  });
+  expect(
+    resolveUpdateChannelDisplay({
+      ...failed,
+      installKind: "git",
+      gitTag: "v2026.12.1",
+      gitIdentityKnown: true,
+    }),
+  ).toMatchObject({ channel: "stable", source: "git-tag" });
+});

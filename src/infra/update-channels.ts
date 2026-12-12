@@ -195,6 +195,7 @@ export function resolveUpdateChannelDisplay(params: {
   configChannel?: UpdateChannel | null;
   currentVersion?: string | null;
   installKind: UpdateInstallKind;
+  installError?: string | null;
   gitTag?: string | null;
   gitBranch?: string | null;
   gitError?: string | null;
@@ -221,6 +222,9 @@ export function resolveUpdateChannelDisplay(params: {
       return { channel: null, source: "unknown", label: `unknown (${error.message})` };
     }
     throw error;
+  }
+  if (channelInfo.source === "default" && params.installKind === "unknown" && params.installError) {
+    return { channel: null, source: "unknown", label: `unknown (${params.installError})` };
   }
   const sourceLabel =
     channelInfo.source === "git-tag"

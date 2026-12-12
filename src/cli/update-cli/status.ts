@@ -371,7 +371,7 @@ async function inspectUpdateStatus(
           : undefined;
   const updateAvailability = resolveUpdateAvailability(update, currentVersion, availabilitySource);
 
-  const channelError = updateInspectionError ?? update.git?.error;
+  const channelError = updateInspectionError ?? update.git?.error ?? update.error?.message;
   const channelInfo =
     !channelContext && !configChannel
       ? { channel: null, source: "unknown", label: "unknown (serving installation unavailable)" }
@@ -382,6 +382,7 @@ async function inspectUpdateStatus(
             updateInspectionError && channelContext
               ? channelContext.installKind
               : update.installKind,
+          installError: update.error?.message,
           gitTag: update.git?.tag ?? null,
           gitBranch: update.git?.branch ?? null,
           gitError: channelError,

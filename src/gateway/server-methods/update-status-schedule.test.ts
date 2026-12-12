@@ -148,8 +148,12 @@ async function requestStatus(
   } as never);
   return respond;
 }
-async function status(config: OpenClawConfig, params: { refreshCheckout?: boolean } = {}) {
-  const respond = await requestStatus(() => config, params);
+async function status(
+  config: OpenClawConfig,
+  params: { refreshCheckout?: boolean } = {},
+  logGateway?: { warn: ReturnType<typeof vi.fn> },
+) {
+  const respond = await requestStatus(() => config, params, logGateway);
   expect(respond).toHaveBeenCalledWith(true, expect.any(Object));
   return respond.mock.calls[0]![1];
 }
@@ -261,57 +265,80 @@ it("reports exhausted Git discovery without retrying from status reads and clear
   expect(install).toHaveBeenCalledTimes(2);
 });
 
-it.each([
-  { state: "cold", enabled: true },
-  { state: "cached", enabled: false },
-  { state: "campaign", enabled: true },
-] as const)(
-  "retains unavailable configless Git observation ($state)",
-  async ({ state, enabled }) => {
-    const failed = createDevGitStatus({ branch: null, upstream: null, fetchOk: null });
-    const observed: UpdateCheckResult = {
-      ...failed,
-      error: { status: "failed", message: "Git discovery timed out", timeoutMs: 120_000 },
-      git: { ...failed.git, error: "Git discovery timed out" },
-    };
-    install.mockResolvedValueOnce(discovered(observed));
-    await lifecycle.initialize();
-    if (state === "cached") {
-      stalePackageSchedule("beta");
-    } else if (state === "campaign") {
-      announcePackageCampaign();
-    }
-    const cached = getUpdateSchedule();
-    const campaign = campaignOwner.getState();
-    const config = makeConfig(null, enabled);
-    for (let read = 0; read < 2; read++) {
-      const result = await status(config);
-      expect(result).not.toHaveProperty("effectiveChannel");
-      expect(result.schedule).toMatchObject({
-        channel: state === "cold" ? "unknown" : state === "cached" ? "beta" : "stable",
-        autoEnabled: enabled,
-        install: { kind: "git", git: { status: "unavailable", reason: "git-unavailable" } },
-      });
-      expect(result.schedule.target).toEqual(cached?.target);
-      expect(result.schedule.campaign).toEqual(campaign);
-      expect(getUpdateSchedule()).toBe(cached);
-      expect(campaignOwner.getState()).toBe(campaign);
-    }
-    const { getUpdateEffectiveChannel } = await import("../../infra/update-startup.js");
-    await expect(getUpdateEffectiveChannel(observed)).rejects.toMatchObject({
-      reason: "git-target-lookup-failed",
+it.each(
+  (
+    [
+      { state: "cold", enabled: true },
+      { state: "cached", enabled: false },
+      { state: "campaign", enabled: true },
+    ] as const
+  ).flatMap((scenario) => (["git", "unknown"] as const).map((kind) => ({ ...scenario, kind }))),
+)("retains unavailable configless $kind observation ($state)", async ({ state, enabled, kind }) => {
+  const failed = createDevGitStatus({ branch: null, upstream: null, fetchOk: null });
+  const observed: UpdateCheckResult = {
+    ...failed,
+    installKind: kind,
+    error: { status: "failed", message: "Git discovery timed out", timeoutMs: 120_000 },
+    git: kind === "git" ? { ...failed.git, error: "Git discovery timed out" } : undefined,
+  };
+  install.mockResolvedValueOnce(discovered(observed));
+  await lifecycle.initialize();
+  if (state === "cached") {
+    stalePackageSchedule("beta");
+  } else if (state === "campaign") {
+    announcePackageCampaign();
+  }
+  const cached = getUpdateSchedule();
+  const campaign = campaignOwner.getState();
+  const config = makeConfig(null, enabled);
+  const warn = vi.fn();
+  for (let read = 0; read < 2; read++) {
+    const result = await status(config, {}, { warn });
+    expect(result).not.toHaveProperty("effectiveChannel");
+    expect(result.schedule).toMatchObject({
+      channel: state === "cold" ? "unknown" : state === "cached" ? "beta" : "stable",
+      autoEnabled: enabled,
+      install: { kind, git: { status: "unavailable", reason: "git-unavailable" } },
     });
-    expect(install).toHaveBeenCalledOnce();
-    expect((await status(makeConfig("beta", enabled))).effectiveChannel).toBe("beta");
-    expect(install).toHaveBeenCalledOnce();
-    if (state === "cold") {
-      install.mockResolvedValueOnce(installAt("package", "/openclaw", { packageManager: "npm" }));
-      await status(makeConfig("dev"), { refreshCheckout: true });
-      expect((await status(config)).effectiveChannel).toBe("stable");
-      expect(install).toHaveBeenCalledTimes(2);
-    }
-  },
-);
+    expect(result.schedule.target).toEqual(cached?.target);
+    expect(result.schedule.campaign).toEqual(campaign);
+    expect(getUpdateSchedule()).toBe(cached);
+    expect(campaignOwner.getState()).toBe(campaign);
+  }
+  const { getUpdateEffectiveChannel } = await import("../../infra/update-startup.js");
+  await expect(getUpdateEffectiveChannel(observed)).resolves.toBeUndefined();
+  expect(warn).not.toHaveBeenCalled();
+  expect(install).toHaveBeenCalledOnce();
+  expect((await status(makeConfig("beta", enabled))).effectiveChannel).toBe("beta");
+  expect(install).toHaveBeenCalledOnce();
+  if (state === "cold") {
+    install.mockResolvedValueOnce(installAt("package", "/openclaw", { packageManager: "npm" }));
+    await status(makeConfig("dev"), { refreshCheckout: true });
+    expect((await status(config)).effectiveChannel).toBe("stable");
+    expect(install).toHaveBeenCalledTimes(2);
+  }
+});
+it("logs unexpected resolution errors despite a captured failed observation", async () => {
+  install.mockResolvedValueOnce(
+    installAt("unknown", "/openclaw", {
+      error: { status: "failed", message: "captured timeout", timeoutMs: 120_000 },
+    }),
+  );
+  await lifecycle.initialize();
+  const startup = await import("../../infra/update-startup.js");
+  const unexpected = vi
+    .spyOn(startup, "getUpdateEffectiveChannel")
+    .mockRejectedValueOnce(new Error("unexpected resolution failure"));
+  const warn = vi.fn();
+  try {
+    await status(makeConfig(null), {}, { warn });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "update.status install identity failed: unexpected resolution failure",
+    );
+  } finally {
+    unexpected.mockRestore();
+  }
+});
 
 it.each(["replace", "remove"])("uses current channel after history lookup (%s)", async (change) => {
   let config = makeConfig();
@@ -325,13 +352,20 @@ it.each(["replace", "remove"])("uses current channel after history lookup (%s)",
       commitsBehind: 1,
     },
   });
+  const published = getUpdateSchedule();
   history.mockImplementationOnce(async () => {
     config = makeConfig(change === "replace" ? "beta" : null, true);
     return { activeRun: undefined, lastRun: undefined };
   });
   const respond = await requestStatus(() => config);
   if (change === "remove") {
-    expect(respond).toHaveBeenCalledWith(true, { sentinel: null, updateAvailable: null });
+    expect(respond).toHaveBeenCalledWith(true, {
+      sentinel: null,
+      updateAvailable: null,
+      schedule: { ...published, autoEnabled: true },
+    });
+    expect(respond.mock.calls[0]![1]).not.toHaveProperty("effectiveChannel");
+    expect(getUpdateSchedule()).toBe(published);
     return;
   }
   expectPartialReply(respond, {
