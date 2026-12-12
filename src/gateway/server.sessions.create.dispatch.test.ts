@@ -29,7 +29,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createMentionInbox } from "./mention-inbox.js";
-import * as chatInputAdmission from "./server-methods/chat-send-goal-admission.js";
+import * as chatInputAdmission from "./server-methods/chat-send-local-input.js";
 import * as chatSession from "./server-methods/chat-send-session.js";
 import { identifiedClient } from "./server-methods/sessions-sharing.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
