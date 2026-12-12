@@ -89,6 +89,16 @@ export function normalizeToolPolicyName(name: string): string {
   return TOOL_NAME_ALIASES.get(normalized) ?? normalized;
 }
 
+export function findConfiguredToolAlias(entries: readonly string[] | undefined, name: string) {
+  const canonical = normalizeToolPolicyName(name);
+  if (!entries || entries.some((entry) => normalizeLowercaseStringOrEmpty(entry) === canonical)) {
+    return undefined;
+  }
+  return entries
+    .find((entry) => TOOL_NAME_ALIASES.get(normalizeLowercaseStringOrEmpty(entry)) === canonical)
+    ?.trim();
+}
+
 export function couldNormalizeToolNamePrefixToAllowedTool(
   prefix: string,
   allowedToolNames: Set<string>,

@@ -59,6 +59,27 @@ describe("explainToolAvailability", () => {
     expect(await explainOne(cfg)).toMatchObject({ available: false, block });
   });
 
+  it("explains a denied automation by the alias in the operator's config", async () => {
+    const report = await explainOne({ tools: { deny: ["cron"] } }, "automations");
+    expect(report).toMatchObject({
+      available: false,
+      block: {
+        stage: "deny",
+        source: "tools.deny",
+        detail: 'tools.deny denies "automations" through its alias "cron".',
+        fix: 'Remove the entry matching "cron" from tools.deny.',
+      },
+    });
+  });
+
+  it("reports the canonical deny when both the alias and tool name appear", async () => {
+    const report = await explainOne({ tools: { deny: ["cron", "automations"] } }, "automations");
+    expect(report).toMatchObject({
+      available: false,
+      block: { stage: "deny", detail: 'tools.deny denies "automations".' },
+    });
+  });
+
   it("matches plugin-ID and group:plugins entries only for plugin-owned tools", async () => {
     const allowedByPlugin = { tools: { allow: ["read", "acme-memory"] } };
     expect(await explainOne(allowedByPlugin, "memory_save", "acme-memory")).toMatchObject({

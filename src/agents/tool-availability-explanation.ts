@@ -27,6 +27,7 @@ import { resolveSandboxConfigForAgent } from "./sandbox/config.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
+import { findConfiguredToolAlias, normalizeToolPolicyName } from "./tool-policy-shared.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 /** The stage that removed a tool, in the order an operator should address them. */
@@ -169,11 +170,15 @@ function describePolicyBlock(params: {
       source?.kind === "config" && source.path
         ? `${source.path}.deny`
         : step.label.replace(/\.allow$/, ".deny");
+    const deniedTool = JSON.stringify(normalizeToolPolicyName(params.toolName));
+    const alias = findConfiguredToolAlias(step.policy?.deny, params.toolName);
     return {
       stage: "deny",
       source: path,
-      detail: `${path} denies ${tool}.`,
-      fix: `Remove the entry matching ${tool} from ${path}.`,
+      detail: alias
+        ? `${path} denies ${deniedTool} through its alias ${JSON.stringify(alias)}.`
+        : `${path} denies ${deniedTool}.`,
+      fix: `Remove the entry matching ${alias ? JSON.stringify(alias) : deniedTool} from ${path}.`,
     };
   }
   if (source && (source === sources.profile || source === sources.providerProfile)) {
