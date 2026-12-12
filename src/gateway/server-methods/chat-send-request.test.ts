@@ -1,7 +1,14 @@
 import { createHmac } from "node:crypto";
+import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
+import { validateChatSendParams } from "../../../packages/gateway-protocol/src/index.js";
+import { ChatSendParamsSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
 import { applyChatSendParticipation, normalizeChatSendRequest } from "./chat-send-request.js";
+import {
+  compareChatSendSubmittedInput,
+  type ChatSendRetryComparison,
+} from "./chat-send-retry-comparison.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 type Client = GatewayRequestHandlerOptions["client"];
@@ -201,6 +208,73 @@ it("keeps chat context out of authored text while preserving the model payload",
   expect(other.requestIdentity).not.toBe(value.requestIdentity);
 });
 
+it("binds the confirmed completed goal into the goal start, not the request identity", async () => {
+  const intent = { ...goalIntent(), expectedCompletedGoal: { id: "old-goal", updatedAt: 2 } };
+  const first = await normalizeValue({ message: "Fresh objective", intent }, null);
+  expect(first.goalStart).toEqual({
+    objective: "Fresh objective",
+    expectedCompletedGoal: intent.expectedCompletedGoal,
+  });
+  const other = await normalizeValue({ message: "Other objective", intent }, null);
+  expect(other.requestIdentity).not.toBe(first.requestIdentity);
+});
+
+it("replays a goal-mode send whose identity was persisted by the stable release", async () => {
+  const value = await normalizeValue({ message: "Fresh objective", intent: goalIntent() }, null);
+  const stableIdentity = createHmac("sha256", Buffer.alloc(32, 7))
+    .update(JSON.stringify(["Fresh objective", []]))
+    .digest("hex");
+  const session = {
+    agentId: "main",
+    storePath: "/state/sessions",
+    sessionKey: "agent:main:main",
+    clientRunId: "goal-send",
+    entry: { sessionId: "session", updatedAt: 1, lifecycleRevision: "lifecycle" },
+  };
+  const submitted = {
+    role: "user",
+    content: "Fresh objective",
+    timestamp: 1,
+    __openclaw: { chatRequestIdentity: stableIdentity },
+  } as unknown as ChatSendRetryComparison["submitted"];
+  expect(
+    compareChatSendSubmittedInput(value, session, {
+      ...session,
+      sessionId: "session",
+      lifecycleRevision: "lifecycle",
+      submitted,
+      source: "pending",
+    }),
+  ).toBe(false);
+});
+
+it.each([
+  [{ id: "completed-goal", updatedAt: 2 }, true],
+  [null, false],
+  [[], false],
+  [{}, false],
+  [{ id: "completed-goal" }, false],
+  [{ updatedAt: 2 }, false],
+  [{ id: "", updatedAt: 2 }, false],
+  [{ id: 1, updatedAt: 2 }, false],
+  [{ id: null, updatedAt: 2 }, false],
+  [{ id: [], updatedAt: 2 }, false],
+  [{ id: {}, updatedAt: 2 }, false],
+  [{ id: "completed-goal", updatedAt: "2" }, false],
+  [{ id: "completed-goal", updatedAt: null }, false],
+  [{ id: "completed-goal", updatedAt: [] }, false],
+  [{ id: "completed-goal", updatedAt: {} }, false],
+  [{ id: "completed-goal", updatedAt: 2, status: "complete" }, false],
+  [{ id: "completed-goal", updatedAt: 2, arbitrary: true }, false],
+] as const)(
+  "keeps canonical and compiled completed-goal shape closed for %j",
+  (expectedCompletedGoal, valid) => {
+    const params = requestParams({ intent: { ...goalIntent(), expectedCompletedGoal } });
+    expect(Value.Check(ChatSendParamsSchema, params)).toBe(valid);
+    expect(validateChatSendParams(params)).toBe(valid);
+  },
+);
+
 it.each([
   { message: "/stop", workContext: { page: "chat" } },
   { workContext: { page: "chat", selection: "x".repeat(641) } },
@@ -283,7 +357,7 @@ it.each(["/stop", "  résumé\n\n  preserve spacing  "])(
       stopCommand: false,
       turnKind: "main",
       suppressCommandInterpretation: true,
-      goalOperation: { action: "start", objective: message, operationId: "request-1" },
+      goalStart: { objective: message },
     });
   },
 );
@@ -355,6 +429,38 @@ it("accepts an attachment-only request after attachment normalization", async ()
     rawMessage: "",
     normalizedAttachments: [{ mimeType: "text/plain", content: "aGVsbG8=" }],
   });
+});
+
+it("accepts only an explicit Scribe start from the operator UI, without general binding authority", async () => {
+  const start = { toolBindings: { knowledge_scribe: "memory" } };
+  const plain = {
+    message: "Scribe · Learn from Memory: use knowledge_memory_import_progress.",
+    idempotencyKey: "knowledge:scribe:memory:agent:main:main:attempt",
+  };
+  const ordinary = await normalizeValue(plain);
+  expect(ordinary.toolBindings).toBeUndefined();
+  const run = await normalizeValue({ ...plain, ...start });
+  expect(run.toolBindings).toEqual(start.toolBindings);
+  expect(run.requestIdentity).not.toBe(ordinary.requestIdentity);
+  expect(applyChatSendParticipation(run)).toMatchObject({ ok: false });
+  await expectRejected({ toolBindings: { ...start.toolBindings, browser: {} } });
+  await expectRejected({ toolBindings: { knowledge_scribe: "other" } });
+  const selected = {
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } },
+  };
+  expect((await normalizeValue({ ...plain, ...selected })).toolBindings).toEqual(
+    selected.toolBindings,
+  );
+  await expectRejected({
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"], agentId: "other" },
+    },
+  });
+  await expectRejected(start, { ...humanClient(), internal: { syntheticClient: true } });
+  await expectRejected(
+    { toolBindings: { ...toolBindings, ...start.toolBindings } },
+    copilotClient(["run-tool-bindings"]),
+  );
 });
 
 const missingBinding = "browser copilot runs require an explicit browser tool binding";

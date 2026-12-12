@@ -2,21 +2,10 @@
   --session-hovercard-shift-x: 0;
   --session-hovercard-shift-y: 0;
 
-  position: fixed;
-  inset: auto;
-  z-index: 1990;
   width: min(320px, calc(100vw - 24px));
   max-height: min(580px, calc(100vh - 24px));
   padding: 0;
-  margin: 0;
   overflow: auto;
-  border: 1px solid transparent;
-  border-radius: var(--menu-radius);
-  background: var(--menu-surface);
-  box-shadow: var(--menu-shadow);
-  backdrop-filter: var(--menu-backdrop);
-  corner-shape: superellipse(1.5);
-  color: var(--text);
   pointer-events: none;
   opacity: 0;
   transform: translate3d(var(--session-hovercard-shift-x), var(--session-hovercard-shift-y), 0)

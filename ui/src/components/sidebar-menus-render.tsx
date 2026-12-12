@@ -5,6 +5,7 @@ import { isRailSectionPin } from "../app-navigation.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { patchSettings } from "../app/settings.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
 import { openEditor } from "../lib/editor-links.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -49,8 +50,8 @@ import {
   renderSidebarSessionGroupMenuForMenus,
   renderSidebarSessionSortMenuForMenus,
 } from "./app-sidebar-session-menu-renderers.tsx";
-import { canRetryGatewayStatus } from "./gateway-status.ts";
 import "../styles/sidebar-menus.css";
+import { canRetryGatewayStatus } from "./gateway-status.ts";
 import { sessionMenuReasons } from "./session-menu-access.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 import {
@@ -286,7 +287,7 @@ function renderSidebarMenus(
             onCancel={() => projected.closeAgentCreateDialog()}
             onCreate={(identity) => {
               projected.closeAgentCreateDialog();
-              void import("../app/create-agent.ts")
+              void retryControlUiImport(() => import("../app/create-agent.ts"))
                 .then(({ createApplicationAgent }) => createApplicationAgent(context, identity))
                 .catch((error: unknown) =>
                   showToast({
@@ -356,6 +357,7 @@ function renderSidebarMenus(
     <Show when={projected.sessionMenu} keyed>
       {(menu) => {
         const context = () => view.sessionDataContext;
+        const trigger = projected.triggers.get("session") ?? null;
         const pluginActionSignal = () => projected.pluginActionLifetime.signal;
         const currentSession = () => view.findSidebarMenuSessionByKey(menu.session.key);
         // Read again at dispatch: session updates can arrive before the menu rerenders.
@@ -369,7 +371,8 @@ function renderSidebarMenus(
             currentPluginSession() ??
             Object.values(view.sessionData.sessionResultsByAgent)
               .flatMap((result) => result.sessions)
-              .find((candidate) => candidate.key === menu.session.key);
+              .find((candidate) => candidate.key === menu.session.key) ??
+            view.pinnedSessions.observedRow(menu.session.key);
           return row?.sessionId === menu.session.sessionId ? row : undefined;
         };
         // Appearance editing keeps this menu open. Refresh its row without adopting
@@ -485,7 +488,7 @@ function renderSidebarMenus(
             selectionCount={rows().length}
             compact={isMobileNavLayout()}
             anchor={menu}
-            trigger={projected.triggers.get("session") ?? null}
+            trigger={trigger}
             disabled={false}
             actionDisabledReasons={actionDisabledReasons()}
             navigationAllowed={Boolean(context())}
@@ -597,7 +600,7 @@ function renderSidebarMenus(
                   }
                   break;
                 default:
-                  void runSessionAction(view.sessionOrganizer, session(), action);
+                  void runSessionAction(view.sessionOrganizer, session(), action, trigger);
               }
             }}
           />

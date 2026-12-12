@@ -451,6 +451,11 @@ export async function resolvePreferredNodePath(
   return undefined;
 }
 
+/** A stale service Node should prefer the supported Node running the CLI, even under nvm. */
+export function resolveReplacementServiceNode(env: NodeJS.ProcessEnv) {
+  return resolvePreferredNodePath({ env, runtime: "node", preferCurrentExecPath: true });
+}
+
 export async function resolvePreferredBunPath(
   params: Pick<RuntimePathOptions, "env" | "runtime">,
 ): Promise<string | undefined> {

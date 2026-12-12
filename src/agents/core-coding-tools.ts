@@ -1,6 +1,7 @@
 import path from "node:path";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
+import { createSkillReadPathResolver } from "../skills/runtime/resource-root.js";
 import {
   resolvePromptSkillReadRoots,
   type SkillReadResources,
@@ -47,7 +48,7 @@ import type { SandboxContext } from "./sandbox/types.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./sandbox/workspace-mounts.js";
 import { createLsTool, type LsOperations } from "./sessions/tools/ls.js";
 import { resolveOwnSpillFile, type SpillOwner } from "./sessions/tools/private-temp-file.js";
-import { createReadTool } from "./sessions/tools/read.js";
+import { createReadTool, createSkillRootReadTool } from "./sessions/tools/read.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";
 import { bindAgentToolReplaySafety } from "./tool-replay-safety.js";
@@ -219,10 +220,15 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       ? undefined
       : (options.skillReadResources?.hostRoots ??
         resolvePromptSkillReadRoots(options.skillsSnapshot));
+  const resolveSelectedSkillRead =
+    options.workspaceOnly && skillReadRoots?.length
+      ? createSkillReadPathResolver(skillReadRoots, [options.codingRoot, options.containmentRoot])
+      : () => undefined;
   const attachmentReadRoot = !sandboxRoot ? options.attachmentReadRoot : undefined;
+  const skillReadRootPaths = skillReadRoots?.map((root) => root.directoryPath);
   const hostReadRoots = attachmentReadRoot
-    ? [...(skillReadRoots ?? []), attachmentReadRoot]
-    : skillReadRoots;
+    ? [...(skillReadRootPaths ?? []), attachmentReadRoot]
+    : skillReadRootPaths;
   const needsReadOnlyWorkspaceSkillMounts =
     options.shellTools !== "disabled" || (options.includeBaseCodingTools && options.workspaceOnly);
   const readOnlyWorkspaceSkillMounts =
@@ -336,11 +342,15 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           imageSanitization: options.imageSanitization,
           modelHasVision: options.modelHasVision,
         })
-      : createReadTool(options.codingRoot, {
-          maxBytes: resolveAdaptiveReadMaxBytes(options),
-          modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
-          modelHasVision: options.modelHasVision,
-        });
+      : createSkillRootReadTool(
+          options.codingRoot,
+          {
+            maxBytes: resolveAdaptiveReadMaxBytes(options),
+            modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
+            modelHasVision: options.modelHasVision,
+          },
+          resolveSelectedSkillRead,
+        );
     const guarded = options.workspaceOnly
       ? wrapToolWorkspaceRootGuardWithOptions(
           read,

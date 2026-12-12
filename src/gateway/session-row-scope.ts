@@ -347,6 +347,15 @@ export function prepareSessionRowScopes(
   const agents = new Map(
     [...new Set([...ownerAgentIds, ...agentIds])].map((agentId) => [agentId, capture({ agentId })]),
   );
+  const sharingStores = new Map<string, string | null>();
+  for (const owners of aliases.values()) {
+    for (const [agentId, store] of owners) {
+      const previous = sharingStores.get(agentId);
+      if (previous !== store) {
+        sharingStores.set(agentId, previous === undefined ? store : null);
+      }
+    }
+  }
   // These lists belong to this topology, not to individual row publications or readers.
   const preparedPaths = new Map(
     [...new Set([...filenames.keys(), ...aliases.keys()])].map((locator) => {
@@ -387,6 +396,13 @@ export function prepareSessionRowScopes(
   };
   return {
     select,
+    singleAgentStore(agentId: string) {
+      const store = sharingStores.get(agentId);
+      const scope = agents.get(agentId);
+      return store && scope && !(scope instanceof Error) && scope.paths.has(store)
+        ? store
+        : undefined;
+    },
     physicalPaths(this: void, locator: string, agentId?: string) {
       // Resident physical locators were normalized when the topology was prepared.
       let normalized = preparedPaths.has(locator) ? locator : residentPath(path.resolve(locator));
@@ -464,27 +480,31 @@ export function createSessionRowEntrySelector(owner: {
   }
   /** Read clean singleton keys directly; dirty rows and collisions keep selection's acquisition rules. */
   function withExactEntrySelection<T>(
-    consume: (select: (key: string) => records.SelectionRow | undefined) => T,
+    consume: (
+      select: (key: string, agentQualified?: boolean) => records.SelectionRow | undefined,
+    ) => T,
   ) {
     const task = getMainThreadTaskName();
     const state = withSelection((current) => current);
     const scope = state.scope.select({});
     let selected = 0;
-    const result = consume((key) => {
+    const result = consume((key, agentQualified) => {
       const ids = state.byKey.get(`key:${key}`);
       if (!ids) {
         return undefined;
       }
-      if (ids.size === 1) {
-        const id = expectDefined(ids.values().next().value, "indexed row");
-        const row = state.rows.get(id);
-        if (!state.dirty.has(id) && row?.unresolvedDatabaseFacts !== "category") {
-          if (!records.hasEntry(row)) {
-            return undefined;
-          }
-          selected++;
-          return isSelectionRowInScope(state.cfg, scope, row) ? row : undefined;
+      const id = expectDefined(ids.values().next().value, "indexed row");
+      const row = state.rows.get(id);
+      // Every row in an exact-key bucket shares the key's parsed namespace.
+      if (agentQualified && row?.selection.parsedKey === null) {
+        return undefined;
+      }
+      if (ids.size === 1 && !state.dirty.has(id) && row?.unresolvedDatabaseFacts !== "category") {
+        if (!records.hasEntry(row)) {
+          return undefined;
         }
+        selected++;
+        return isSelectionRowInScope(state.cfg, scope, row) ? row : undefined;
       }
       const rows = withSelection((current) =>
         selectSessionRowEntries(current, { key, sortBy: null }, current.dirty),

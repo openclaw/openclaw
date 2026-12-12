@@ -63,6 +63,7 @@ import {
   projectChatTerminalMessage,
   scheduleLiveTextFlush,
 } from "./server-chat-live-text.js";
+import { createNodeToolPayloadSender } from "./server-chat-node-tool-payload.js";
 import { isChatAbortMarkerCurrent } from "./server-chat-state.js";
 import type {
   ChatRunEntry,
@@ -548,7 +549,13 @@ export function createAgentEventHandler({
           };
           // Admit the error terminal before persistence cleanup retires its claim.
           // The transcript barrier still checks its captured owner at actual delivery.
-          if (terminalState === "error" && terminalPersistence) {
+          const publishReplayConflictEarly =
+            finished?.chatSend === true &&
+            evt.replayAdmissionConflict === true &&
+            evt.data.executionSettled === true &&
+            !opts?.failureNotice &&
+            !terminalSuppressErrorNotice;
+          if (terminalState === "error" && terminalPersistence && !publishReplayConflictEarly) {
             void terminalPersistence.then(publish, publish).catch((publicationError: unknown) => {
               logError(
                 `gateway: terminal chat publication failed: ${formatErrorMessage(publicationError)}`,
@@ -710,18 +717,19 @@ export function createAgentEventHandler({
     delivery: ChatDelivery,
     input: NonNullable<ReturnType<typeof resolveAssistantTextInput>>,
     source: AgentEventRuntimePayload["assistantSource"],
+    appendBase: string | undefined,
     isCurrent?: () => boolean,
   ) => {
     const { clientRunId, sourceRunId } = delivery;
     const run = chatRunState.getOrCreate(clientRunId);
-    const previousRawText = run.rawBuffer ?? "";
-    const mergedRawText = chatRunState.updateBuffer(clientRunId, input, source);
-    if (!mergedRawText && !previousRawText) {
+    const hadRawText = Boolean(run.rawBuffer);
+    const hasRawText = chatRunState.updateBuffer(clientRunId, input, source, appendBase) > 0;
+    if (!hasRawText && !hadRawText) {
       return;
     }
     const now = Date.now();
     run.bufferIsCurrent = isCurrent;
-    if (!mergedRawText) {
+    if (!hasRawText) {
       broadcastChatDelta(delivery, "");
       return;
     }
@@ -871,37 +879,13 @@ export function createAgentEventHandler({
     }
   };
 
-  const sendNodeToolPayload = (
-    event: AgentEventRuntimePayload,
-    sessionKey: string,
-    agentId: string | undefined,
-    payload: AgentEventPayload,
-  ) => {
-    const deliveryKeys = resolveSessionDeliveryKeys(sessionKey, agentId).filter(
-      nodeHasSessionSubscribers,
-    );
-    const firstDeliveryKey = deliveryKeys[0];
-    if (!firstDeliveryKey) {
-      return;
-    }
-    const verbose = resolveToolVerboseLevel(event, sessionKey, agentId);
-    if (verbose === "off") {
-      return;
-    }
-    let channelPayload = payload;
-    if (verbose !== "full") {
-      const data = { ...event.data };
-      delete data.result;
-      delete data.partialResult;
-      channelPayload = { ...payload, data };
-    }
-    const nodePayload = {
-      ...channelPayload,
-      ...sessionLifecyclePublisher.buildSnapshot(sessionKey, undefined, agentId),
-    };
-    // Registration is demand only; each send still validates its pairing generation.
-    nodeSendToSession(firstDeliveryKey, "agent", nodePayload, { sessionKeys: deliveryKeys });
-  };
+  const sendNodeToolPayload = createNodeToolPayloadSender({
+    resolveSessionDeliveryKeys,
+    nodeHasSessionSubscribers,
+    resolveToolVerboseLevel,
+    buildSessionEventSnapshot: sessionLifecyclePublisher.buildSnapshot,
+    nodeSendToSession,
+  });
 
   const handleEvent = (event: AgentEventPayload) => {
     const evt = event as AgentEventRuntimePayload;
@@ -1059,10 +1043,7 @@ export function createAgentEventHandler({
         return;
       }
       const assistantLiveChatInput = evt.assistantProjection
-        ? resolveAssistantTextInput({
-            ...evt.assistantProjection,
-            managedMediaUrls: evt.data.managedMediaUrls,
-          })
+        ? resolveAssistantTextInput(evt.assistantProjection, evt.data.managedMediaUrls)
         : evt.stream === "assistant"
           ? resolveAssistantTextInput(evt.data)
           : undefined;
@@ -1075,11 +1056,13 @@ export function createAgentEventHandler({
         const input = suppressAssistant
           ? { ...assistantLiveChatInput, text: "", delta: "" }
           : assistantLiveChatInput;
+        const appendBase =
+          !suppressAssistant && !evt.assistantProjection ? evt.assistantAppendBase : undefined;
         if (isControlUiVisible || hasSessionMessageSubscribers) {
-          emitChatDelta(chatDelivery, input, evt.assistantSource, isCurrent);
+          emitChatDelta(chatDelivery, input, evt.assistantSource, appendBase, isCurrent);
         } else {
           // Joining a hidden run still needs the display prefix preceding its next delta.
-          chatRunState.updateBuffer(clientRunId, input, evt.assistantSource);
+          chatRunState.updateBuffer(clientRunId, input, evt.assistantSource, appendBase);
           chatRunState.getOrCreate(clientRunId).bufferIsCurrent = isCurrent;
         }
       }
@@ -1090,6 +1073,9 @@ export function createAgentEventHandler({
     }
     if (isToolEvent) {
       const toolPhase = typeof evt.data?.phase === "string" ? evt.data.phase : "";
+      if (toolPhase === "widget_preview" && (isAborted || !isControlUiVisible)) {
+        return;
+      }
       if (toolPhase === "start") {
         updateRunToolErrorSummary?.({ runId: evt.runId, clientRunId, summary: undefined });
       } else if (toolPhase === "result") {

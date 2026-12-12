@@ -90,6 +90,22 @@ export function buildCliVisibleReplyGuidance(
   });
 }
 
+/** The local Claude plugin delivers current facts privately, outside its reusable system prompt. */
+export function splitCliRuntimeFacts(
+  systemPrompt: string,
+  run: {
+    runtimeFactsInTurn?: boolean;
+    backendId: string;
+    privateContext: boolean;
+    hookResult?: ResolvedPromptBuildHookResult;
+  },
+) {
+  return run.runtimeFactsInTurn ||
+    (run.backendId === "claude-cli" && run.privateContext && !run.hookResult?.systemPrompt?.trim())
+    ? splitSystemPromptRelocatableBoundary(systemPrompt)
+    : undefined;
+}
+
 export async function prepareCliTurnPromptContext(
   params: Parameters<typeof buildMediaTaskRuntimeContext>[0] & {
     backend: CliBackendConfig;
@@ -102,6 +118,7 @@ export async function prepareCliTurnPromptContext(
     nativeDelegationTools?: readonly string[];
     requesterProfileId?: string;
     configuredTimezone?: string;
+    userMessage?: Parameters<typeof buildTemporalContextText>[0]["userMessage"];
     prompt: string;
     privateContext: boolean;
     backendId: string;
@@ -116,20 +133,16 @@ export async function prepareCliTurnPromptContext(
   promptContext?: CliBackendPromptContext;
   promptForHooks?: string;
 }> {
-  // The local Claude plugin delivers current facts privately, outside its reusable system prompt.
-  const runtimeFacts =
-    params.runtimeFactsInTurn ||
-    (params.backendId === "claude-cli" &&
-      params.privateContext &&
-      !params.hookResult?.systemPrompt?.trim())
-      ? splitSystemPromptRelocatableBoundary(params.systemPrompt)
-      : undefined;
+  const runtimeFacts = splitCliRuntimeFacts(params.systemPrompt, params);
   let systemPrompt = runtimeFacts?.remainingPrompt ?? params.systemPrompt;
   const prependContext = params.prependContext
     .filter((value): value is string => Boolean(value?.trim()))
     .join("\n\n");
-  // Optional context failures must not erase Runtime facts or delivery instructions.
-  let appendContext = [runtimeFacts?.relocatable, params.deliveryGuidance]
+  const turnContext = params.runtimeContextFragments?.length
+    ? labelRuntimeContextText(projectRuntimeContextFragments(params.runtimeContextFragments))
+    : undefined;
+  // Optional context failures must not erase Runtime facts, delivery or this turn's instructions.
+  let appendContext = [runtimeFacts?.relocatable, params.deliveryGuidance, turnContext]
     .filter((value): value is string => Boolean(value?.trim()))
     .join("\n\n");
   try {
@@ -148,9 +161,7 @@ export async function prepareCliTurnPromptContext(
       runtimeFacts?.relocatable,
       ...params.context,
       params.deliveryGuidance,
-      params.runtimeContextFragments?.length
-        ? labelRuntimeContextText(projectRuntimeContextFragments(params.runtimeContextFragments))
-        : undefined,
+      turnContext,
       buildProactiveSubagentOrchestrationSection({
         enabled: params.thinkLevel === "ultra",
         hasSessionsSpawn: params.capabilityToolNames.has("sessions_spawn"),
@@ -159,6 +170,7 @@ export async function prepareCliTurnPromptContext(
       labelRuntimeContextText(
         buildTemporalContextText({
           configuredTimezone: params.configuredTimezone,
+          userMessage: params.userMessage,
           sessionStatusAvailable: params.capabilityToolNames.has("session_status"),
         }),
       ),
