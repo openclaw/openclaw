@@ -100,12 +100,11 @@ export class GatewaySpeechPlayback {
     const audio = this.prepare(client);
     const generation = this.generation;
     const controller = new AbortController();
-    const cancelled = new Promise<undefined>((resolve) => {
-      this.cancel = () => {
-        controller.abort();
-        resolve(undefined);
-      };
-    });
+    const { promise: cancelled, resolve } = Promise.withResolvers<undefined>();
+    this.cancel = () => {
+      controller.abort();
+      resolve(undefined);
+    };
     try {
       // Lazy so the synthesis loop stays out of the boot bundle; this class is imported at boot.
       const { synthesizeAndPlay } = await retryControlUiImport(
