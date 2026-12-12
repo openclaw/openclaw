@@ -3,6 +3,11 @@ import { SHARED_AUTH_STORE_STATE_KEY } from "../../agents/auth-profiles/path-res
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { writePersistedAuthProfileStoreRaw } from "../../agents/auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
+import { buildEmbeddedRunnerAssistant } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import {
+  createProviderRateLimitRequest,
+  getProviderRateLimitState,
+} from "../../llm/provider-rate-limit.js";
 import { getActiveSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -89,6 +94,19 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
     },
   };
   await state.writeAuthProfiles(localStore);
+  // The provider's Retry-After floor is also held in process, independent of stored health.
+  const limitedModel = {
+    id: "m1",
+    provider: "local-provider",
+    baseUrl: "https://rate-limit-proof.invalid/v1",
+  };
+  createProviderRateLimitRequest(limitedModel, { apiKey: "tok" }).observe?.(
+    buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage: "429 Too Many Requests; Retry-After: 3600 seconds",
+    }),
+  );
+  expect(getProviderRateLimitState(limitedModel, { apiKey: "tok" })).toBeDefined();
 
   // Normal refresh without the flag keeps transient cooldowns
   await expect(
@@ -96,6 +114,7 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
   ).resolves.toEqual({ refreshed: true });
   let localPersisted = loadPersistedAuthProfileStore(state.agentDir());
   expect(localPersisted?.usageStats?.[localProfileId]?.cooldownReason).toBe("rate_limit");
+  expect(getProviderRateLimitState(limitedModel, { apiKey: "tok" })).toBeDefined();
 
   // Refresh with clearTransientCooldowns clears rate_limit in both shared and local stores
   await expect(
@@ -109,6 +128,7 @@ it("clears transient cooldowns on refresh when clearTransientCooldowns is set fo
   localPersisted = loadPersistedAuthProfileStore(state.agentDir());
   expect(localPersisted?.usageStats?.[localProfileId]?.cooldownReason).toBeUndefined();
   expect(localPersisted?.usageStats?.[localProfileId]?.cooldownUntil).toBeUndefined();
+  expect(getProviderRateLimitState(limitedModel, { apiKey: "tok" })).toBeUndefined();
   expect(localPersisted?.usageStats?.[localProfileId]?.disabledReason).toBe("billing");
 
   let sharedPersisted: AuthProfileStore | null = null;
