@@ -2,6 +2,8 @@ import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion"
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
 
+export const RUN_FAILURE_FALLBACK_SUMMARY = "Your request couldn't be completed.";
+
 // Saved session failures retain this guidance as text, including across reconnects.
 export const SESSION_REFRESH_GUIDANCE =
   "Your message didn't run because the conversation changed. Refresh the conversation, then send it again.";
