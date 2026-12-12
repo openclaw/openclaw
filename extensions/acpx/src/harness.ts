@@ -438,13 +438,12 @@ export function createAcpAgentHarness(params: {
       const runtime = await runtimeFor(input.workspaceDir);
       generation.signal.throwIfAborted();
       const { runAcpHarnessAttempt } = await import("./harness-attempt.js");
-      const config =
-        contained || params.agent === "vibe"
-          ? resolveAcpxPluginConfig({
-              rawConfig: params.api.pluginConfig,
-              workspaceDir: input.workspaceDir,
-            })
-          : undefined;
+      const config = contained
+        ? resolveAcpxPluginConfig({
+            rawConfig: params.api.pluginConfig,
+            workspaceDir: input.workspaceDir,
+          })
+        : undefined;
       return await runAcpHarnessAttempt({
         input,
         runtime,
@@ -453,9 +452,6 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
-        // Vibe cannot reload an empty session before its first prompt.
-        attachToolsOnCreate:
-          params.agent === "vibe" && !Object.hasOwn(config?.agents ?? {}, "vibe"),
         ...(contained && config
           ? {
               containment: {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { win32 } from "node:path";
 import type {
   AcpPermissionHandler,
   AcpRuntimeOptions,
@@ -107,7 +108,6 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
-  attachToolsOnCreate?: boolean;
   containment?: {
     stateDir: string;
     agentProcessEnvAllow?: readonly string[];
@@ -302,7 +302,11 @@ export async function runAcpHarnessAttempt(params: {
           ]
         : [];
     }
-    if (params.attachToolsOnCreate && !mcpServers) {
+    // Vibe cannot reload empty history. Offer tools at creation, including for pinned paths.
+    const stockVibe =
+      params.agent === "vibe" &&
+      /^vibe-acp(?:\.exe)?$/i.test(win32.basename(params.command[0] ?? ""));
+    if (stockVibe && !mcpServers) {
       await attachTools();
       assertActive();
     }
@@ -389,8 +393,11 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
-    if (supportsToolAttachment && !mcpServers) {
-      await attachTools();
+    // A connected ACP client retains the previous turn’s expired tool grant until reattached.
+    if (supportsToolAttachment && (!mcpServers || (stockVibe && status.lastRequestId))) {
+      if (!mcpServers) {
+        await attachTools();
+      }
       await runtime.close({
         handle,
         reason: "native-tools-reattach",
