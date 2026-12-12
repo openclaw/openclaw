@@ -14,6 +14,9 @@ const HELLO_FRAME_BRANCH = "anyOf/0";
 /** Union branch that carries the error frame. */
 const ERROR_FRAME_BRANCH = "anyOf/1";
 const MAX_DIAGNOSTIC_VALUE_CHARS = 64;
+/** A rejected frame is small; the probe list stays bounded anyway. */
+const MAX_DIVERGENCE_PROBES = 64;
+const MAX_DIVERGENCE_DEPTH = 4;
 
 export type WorkerAdmissionResponseValidation =
   | { ok: true; frame: WorkerAdmissionResponseFrame; ignoredKeys: readonly string[] }
@@ -28,6 +31,13 @@ export type WorkerAdmissionResponseValidation =
  * every field the worker reads is still valid. Known fields stay strictly validated; only unknown
  * keys are dropped before validation — payload-level keys and keys inside the nested `policy`
  * object, the two objects this schema closes. Everything below those stays strict.
+ *
+ * A second, subtler skew is handled the same way: the generated predicate that fronts the schema can
+ * lag the schema itself (a nested closed object gains a property while the compiled allowlist keeps
+ * the old key set). TypeBox then reports no error at all, and the frame is rejected with an empty
+ * reason ("without a diagnosable field" in the caller's warning). Since such a frame satisfies the
+ * schema — the contract both sides generate from — it is admitted and the lagging key is reported as
+ * an ignored key so the drift stays visible instead of killing the worker.
  */
 export function validateWorkerAdmissionResponseFrameTolerant(
   frame: unknown,
@@ -40,7 +50,23 @@ export function validateWorkerAdmissionResponseFrameTolerant(
       ignoredKeys: pruned.ignoredKeys,
     };
   }
-  return { ok: false, ignoredKeys: pruned.ignoredKeys, error: validationProblem(pruned.frame) };
+  // Read the diagnostic state before any further validation call replaces it.
+  const errors = validateWorkerAdmissionResponseFrame.errors;
+  if (!errors?.length) {
+    const laggingKey = findPredicateOnlyRejection(pruned.frame);
+    if (laggingKey) {
+      return {
+        ok: true,
+        frame: pruned.frame as WorkerAdmissionResponseFrame,
+        ignoredKeys: [...pruned.ignoredKeys, laggingKey],
+      };
+    }
+  }
+  return {
+    ok: false,
+    ignoredKeys: pruned.ignoredKeys,
+    error: validationProblem(errors, pruned.frame),
+  };
 }
 
 /**
@@ -48,13 +74,15 @@ export function validateWorkerAdmissionResponseFrameTolerant(
  * expectation and the value that was actually sent. The Gateway masks its own wire reason, so this
  * text is the only visible diagnostic.
  */
-function validationProblem(frame: unknown): string | undefined {
-  const errors = validateWorkerAdmissionResponseFrame.errors;
+function validationProblem(errors: ValidationError[] | null, frame: unknown): string | undefined {
   const problem = firstRelevantProblem(errors, frame);
-  if (!problem) {
-    return undefined;
+  if (problem) {
+    return describeProblem(problem, frame);
   }
-  return describeProblem(problem, frame);
+  const laggingKey = findPredicateOnlyRejection(frame);
+  return laggingKey
+    ? `the compiled frame check rejects a frame the schema accepts; remove ${JSON.stringify(laggingKey)} to pass — the generated predicate lags the schema`
+    : undefined;
 }
 
 /**
@@ -77,24 +105,94 @@ function firstRelevantProblem(
   );
 }
 
+/** TypeBox reports these keywords as a single field or as a list of fields, depending on version. */
+function failingProperties(error: ValidationError, keyword: string): string[] {
+  const params = error.params as Record<string, unknown> | undefined;
+  const additional = keyword === "additionalProperties";
+  const single = additional ? params?.additionalProperty : params?.missingProperty;
+  if (typeof single === "string" && single) {
+    return [single];
+  }
+  const many = additional ? params?.additionalProperties : params?.requiredProperties;
+  return Array.isArray(many)
+    ? many.filter((value): value is string => typeof value === "string" && value.length > 0)
+    : [];
+}
+
 function describeProblem(error: ValidationError, frame: unknown): string {
   const path =
     typeof error.instancePath === "string" && error.instancePath ? error.instancePath : "/";
   const keyword = typeof error.keyword === "string" ? error.keyword : "";
   if (keyword === "additionalProperties" || keyword === "required") {
-    const property =
-      keyword === "additionalProperties"
-        ? error.params?.additionalProperty
-        : error.params?.missingProperty;
-    if (typeof property === "string" && property) {
-      const expectation =
-        keyword === "additionalProperties" ? "unexpected property" : "missing required property";
-      return `${path} ${expectation} ${JSON.stringify(property)}`;
+    const expectation =
+      keyword === "additionalProperties" ? "unexpected property" : "missing required property";
+    const properties = failingProperties(error, keyword);
+    if (properties.length > 0) {
+      return `${path} ${expectation} ${properties.map((value) => JSON.stringify(value)).join(", ")}`;
     }
   }
   const message = (typeof error.message === "string" && error.message) || keyword || "invalid";
   const actual = renderValue(readAtPath(frame, path));
   return actual === undefined ? `${path} ${message}` : `${path} ${message} (got ${actual})`;
+}
+
+/**
+ * Name the key that makes the compiled predicate reject a frame the schema accepts.
+ *
+ * The predicate is generated from the schema, so a frame that satisfies the schema can only be
+ * rejected because the generated key allowlist lags it. TypeBox reports nothing in that case, so the
+ * culprit is found by removing single keys until the predicate accepts the frame again.
+ */
+function findPredicateOnlyRejection(frame: unknown): string | undefined {
+  // Deepest keys first: dropping an outer object would also hide the fields below it, so the
+  // innermost key that makes the predicate pass is the one worth naming.
+  const paths = collectKeyPaths(frame).sort((left, right) => right.length - left.length);
+  for (const path of paths.slice(0, MAX_DIVERGENCE_PROBES)) {
+    const probe = omitAtPath(frame, path);
+    if (probe !== undefined && validateWorkerAdmissionResponseFrame(probe)) {
+      return path.join(".");
+    }
+  }
+  return undefined;
+}
+
+/** Own-property paths of nested objects, bounded in depth, that a removal probe can name. */
+function collectKeyPaths(value: unknown, prefix: string[] = [], out: string[][] = []): string[][] {
+  if (prefix.length >= MAX_DIVERGENCE_DEPTH || !isRecord(value)) {
+    return out;
+  }
+  for (const key of Object.keys(value)) {
+    const path = [...prefix, key];
+    out.push(path);
+    collectKeyPaths(value[key], path, out);
+  }
+  return out;
+}
+
+function omitAtPath(frame: unknown, path: string[]): unknown | undefined {
+  if (!isRecord(frame) || path.length === 0) {
+    return undefined;
+  }
+  let probe: unknown;
+  try {
+    probe = JSON.parse(JSON.stringify(frame)) as unknown;
+  } catch {
+    return undefined;
+  }
+  let current = probe as Record<string, unknown>;
+  for (const segment of path.slice(0, -1)) {
+    const next = current[segment];
+    if (!isRecord(next)) {
+      return undefined;
+    }
+    current = next;
+  }
+  const last = path[path.length - 1];
+  if (last === undefined || !Object.hasOwn(current, last)) {
+    return undefined;
+  }
+  delete current[last];
+  return probe;
 }
 
 function readAtPath(value: unknown, path: string): unknown {
