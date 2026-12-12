@@ -24,6 +24,8 @@ type ReplyOperationRecoveryContext = {
     options?: { persistTerminal?: true },
   ) => Promise<{ failures: unknown[]; fenced: boolean }>;
   preserveCleanupOutcome: () => void;
+  isUnstartedWithoutProducerFence: () => boolean;
+  releaseSourceClaim: () => void;
   settleResult: () => void;
   clearState: () => void;
   closeWatchdog: () => void;
@@ -62,11 +64,15 @@ export function createReplyOperationRecovery(context: ReplyOperationRecoveryCont
         persistTerminal: params.persistTerminal,
       });
       params.failures.push(...failures);
-      if (fenced && canFence()) {
+      const unstarted = failures.length === 0 && context.isUnstartedWithoutProducerFence();
+      if ((fenced || unstarted) && canFence()) {
         // Revoked writers cannot commit; raw producer cleanup remains independently retained.
         context.settleResult();
         context.clearState();
         context.settleOwner();
+        if (unstarted) {
+          context.releaseSourceClaim();
+        }
         retired = true;
       }
     }

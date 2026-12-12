@@ -40,6 +40,7 @@ import {
   bindSessionControllerTarget,
   captureSessionTarget,
 } from "./session-controller.lifecycle.js";
+import { releaseSessionControllerClaim } from "./session-controller.mailbox-claim.js";
 import {
   prepareReplyOperationAdmission,
   installReplyOperationAdmission,
@@ -52,6 +53,7 @@ import {
   clearReplyRunState,
   evictReplyOperationByOperation,
   getAttachedBackend,
+  hasReplyOperationExecutionStarted,
   isReplyOperationAbortable,
   addSessionControllerEntryAlias,
   operationsByUpstreamAbortSignal,
@@ -86,6 +88,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     params.agentId ?? admitted.owner.target?.agentId,
   );
   let state = initialReplyOperationState();
+  let leftQueued = false;
   const completedResult = { kind: "completed" } as const;
   let staleExpiryReason: replyRunSettle.ReplyOperationStaleReason | undefined;
   let terminalRecovery = false;
@@ -177,6 +180,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         (transition.state.phase === "waiting_for_global_lane") ||
       state.result !== transition.state.result;
     state = transition.state;
+    leftQueued ||= state.result === null && state.phase !== "queued";
     if (installed && changedProgress) {
       notifyGatewayWorkMetricsChanged(owner.aliases);
     }
@@ -256,6 +260,19 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       terminalProducerFences.revokeAll(isCurrent, options),
     preserveCleanupOutcome: () => {
       cleanupPreservesOutcome ||= state.abortFrozen && !state.result;
+    },
+    isUnstartedWithoutProducerFence: () =>
+      !leftQueued &&
+      terminalProducerFences.size === 0 &&
+      executionCleanups.size === 0 &&
+      !executionCustody.held &&
+      !getAttachedBackend(operation) &&
+      !hasReplyOperationExecutionStarted(operation),
+    releaseSourceClaim: () => {
+      const claim = owner.mailbox?.claim;
+      if (claim?.operation === operation) {
+        releaseSessionControllerClaim(claim);
+      }
     },
     settleResult: () => {
       if (!state.result) {
