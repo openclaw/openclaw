@@ -533,20 +533,23 @@ describe("launchd install", () => {
     expect(state.serviceRunning).toBe(true);
   });
 
-  it("starts an unloaded demand-only Gateway during launcher repair", async () => {
-    setLegacyGatewayLaunchAgentPlist(
-      PLIST,
-      ["<key>RunAtLoad</key><false/>", "<key>KeepAlive</key><false/>"],
-      PREVIOUS_ARGS,
-    );
-    Object.assign(state, {
-      serviceLoaded: false,
-      serviceRunning: false,
-      bootstrapStartsService: false,
-    });
-    await repairDirectGateway();
-    expect(state.serviceRunning).toBe(true);
-  });
+  it.each(["unloaded", "waiting"])(
+    "starts a demand-only Gateway during launcher repair when %s",
+    async (prior) => {
+      setLegacyGatewayLaunchAgentPlist(
+        PLIST,
+        ["<key>RunAtLoad</key><false/>", "<key>KeepAlive</key><false/>"],
+        PREVIOUS_ARGS,
+      );
+      Object.assign(state, {
+        serviceLoaded: prior === "waiting",
+        serviceRunning: false,
+        bootstrapStartsService: false,
+      });
+      await repairDirectGateway();
+      expect(state.serviceRunning).toBe(true);
+    },
+  );
 
   it("requires a confirmed service match before staging a launcher repair", async () => {
     setGatewayPlist(PREVIOUS_ARGS);

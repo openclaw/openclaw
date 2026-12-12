@@ -201,9 +201,9 @@ export async function installLaunchAgent(
           previousJob: wasLoaded ? probe : null,
           restoreLoaded: wasRestorable,
           enabled: wasEnabled,
-          startAfterBootstrap:
-            (probe.state === "running" && needsKickstart) ||
-            (!wasLoaded && Boolean(launcherRepair)),
+          startAfterBootstrap: launcherRepair
+            ? !wasLoaded || (needsKickstart && !(probe.state === "stopped" && probe.idle))
+            : probe.state === "running" && needsKickstart,
         };
       },
       async () => false,
@@ -266,7 +266,11 @@ export async function installLaunchAgent(
     assertGatewayServiceUpdateCurrent();
     if (launcherRepair) {
       const installed = await probeLaunchAgentState(serviceTarget);
-      const keptIdle = previousJob?.state === "stopped" && installed.state === "stopped";
+      const keptIdle =
+        previousJob?.state === "stopped" &&
+        previousJob.idle &&
+        installed.state === "stopped" &&
+        installed.idle;
       if (installed.state !== "running" && !keptIdle) {
         throw new Error(
           "The repaired Gateway did not start. Run openclaw gateway status --deep to inspect it.",
