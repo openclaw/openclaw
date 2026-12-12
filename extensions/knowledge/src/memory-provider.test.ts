@@ -130,7 +130,6 @@ async function stubProvider(
   const runtime = {
     vaultId: randomUUID(),
     client: { call: async (op: string) => call(op) },
-    recallRead: async (op: string) => call(op),
     enqueue: (check: any, operation: any) => {
       check();
       return operation();
@@ -140,6 +139,7 @@ async function stubProvider(
     policy: { operatorRead: false },
     incarnation: 0,
     assertLive(_epoch: number) {},
+    recallRead: async (_vaultId: string, op: string) => call(op),
     async ensure() {},
     prepareStorageCode() {},
     async open(principal: any, _options: { provision: boolean }): Promise<unknown> {

@@ -320,10 +320,15 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   throw new Error("Knowledge relies on the host to apply project-key filtering.");
                 }
                 const limit = integer(request.limit, 48, 200);
-                const candidates = await runtime.recallRead("memoryCandidates", guarded, {
-                  kind: request.kind,
-                  limit,
-                });
+                const candidates = await stores.recallRead(
+                  runtime.vaultId,
+                  "memoryCandidates",
+                  guarded,
+                  {
+                    kind: request.kind,
+                    limit,
+                  },
+                );
                 const result = {
                   hits: candidates.records.map((record) => ({
                     reference: reference(record, runtime.vaultId),

@@ -1,17 +1,7 @@
 import type { Worker } from "node:worker_threads";
-import type { VaultAccess } from "./access.js";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { StorageClient } from "./storage-client.js";
-import type { StorageOperations } from "./storage-host.js";
-
-type RecallOperation =
-  | "memoryCandidates"
-  | "memoryIndex"
-  | "gateIndex"
-  | "gateCandidates"
-  | "search";
-type RecallInput<Op extends RecallOperation> = Parameters<StorageOperations[Op]>[2];
 
 const retired = () =>
   new KnowledgeRestartError(
@@ -61,31 +51,6 @@ export class StoreRuntime {
       () => undefined,
       () => undefined,
     );
-    return result;
-  }
-  async recallRead<Op extends RecallOperation>(
-    op: Op,
-    access: VaultAccess,
-    ...input: RecallInput<Op> extends undefined ? [] : [RecallInput<Op>]
-  ) {
-    access.assertCurrent();
-    const result = await this.client.call(
-      op,
-      {
-        agentId: access.agentId,
-        scope: access.scope,
-        assertCurrent: () => {
-          if (this.retired) {
-            throw retired();
-          }
-        },
-      },
-      ...input,
-    );
-    if (this.retired) {
-      throw retired();
-    }
-    access.assertCurrent();
     return result;
   }
   /** Settles once every operation queued so far has finished or failed. */

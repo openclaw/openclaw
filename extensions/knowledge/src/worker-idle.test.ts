@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import { expect, it, vi } from "vitest";
@@ -8,8 +9,11 @@ import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
 import { attachWorkspaceFile } from "./attachment-file.js";
 import { RegistryClient } from "./registry-client.js";
 import { StoreRuntime } from "./store-runtime.js";
+import { parsePolicy } from "./stores-config.js";
+import { Stores } from "./stores.js";
 import {
   afterTest,
+  apiFor,
   createVault,
   hostApi,
   plainAccess,
@@ -98,14 +102,20 @@ it("unwatched storage keeps a queued multi-RPC upload and its verified catalog a
 });
 
 it("finishes an admitted project recall while withholding its result from an expired caller", async () => {
-  const { config, root } = await createVault(dirs.make("knowledge-recall-expiry-"), {
+  const base = dirs.make("knowledge-recall-expiry-");
+  const { config, root } = await createVault(base, {
     writesEnabled: false,
   });
-  const runtime = new StoreRuntime(config);
-  const current = plainAccess();
+  const api = apiFor(base, config, { policy: { operatorRead: false } });
+  const stores = new Stores(api, parsePolicy(api.pluginConfig), () => {});
+  afterTest(() => stores.stop());
+  const opened = await stores.open(() => plainAccess(), { provision: false });
+  if (opened.kind !== "ready") {
+    throw new Error(opened.message);
+  }
+  const { runtime, access: current } = opened;
   const catalog = () =>
     runtime.enqueue(current.assertCurrent, () => runtime.client.call("catalog", current));
-  afterTest(() => runtime.retire());
   const initial = await catalog();
   const file = path.join(root, "private", "release.md");
   const raw = `---\n${JSON.stringify({
@@ -134,29 +144,40 @@ it("finishes an admitted project recall while withholding its result from an exp
       if (!active) {
         throw new Error("caller expired");
       }
+      current.assertCurrent();
     },
   };
   const worker = workerOf(runtime.client)!;
   const post = worker.postMessage.bind(worker);
-  const admission = vi.spyOn(worker, "postMessage").mockImplementationOnce((...args) => {
-    post(...args);
-    active = false;
-  });
+  const admission = vi.spyOn(worker, "postMessage");
+  const expireAfterDispatch = () => {
+    active = true;
+    admission.mockImplementationOnce((...args) => {
+      post(...args);
+      active = false;
+    });
+  };
   afterTest(() => admission.mockRestore());
   const request = { kind: "project" as const, limit: 48 };
   const recall = (access = current) =>
     runtime.enqueue(access.assertCurrent, () =>
-      runtime.recallRead("memoryCandidates", access, request),
+      stores.recallRead(runtime.vaultId, "memoryCandidates", access, request),
     );
+  expireAfterDispatch();
   await expect(recall(expired)).rejects.toThrow("caller expired");
   const settledAt = new Date().toISOString();
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await delay(5);
   const observed = await catalog();
   expect(observed.checkedAt > initial.checkedAt).toBe(true);
   expect(observed.checkedAt <= settledAt).toBe(true);
   expect((await recall()).records.map((record) => record.id)).toEqual(["synthetic_release"]);
   await writeFile(path.join(root, "private", "duplicate.md"), raw);
   expect((await recall()).records).toEqual([]);
+
+  await writeFile(path.join(root, "vault.json"), "{}");
+  await expect(recall()).rejects.toThrow("Knowledge store identity or storage is unavailable");
+  expireAfterDispatch();
+  await expect(recall(expired)).rejects.toThrow("caller expired");
 });
 
 it("registry retirement preserves facts, excludes pending RPCs and joins exit before demand restart", async () => {
