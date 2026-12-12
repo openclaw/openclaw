@@ -21,6 +21,8 @@ import {
 import {
   conflictsWithTemplatePath,
   isCanonicalClawHubPackageName,
+  hasFiveCronFields,
+  isTemplateMcpEndpoint,
   isTemplatePackageManagerArtifactPinned,
   isExactSemVer,
   isPortableTemplateAvatar,
@@ -297,7 +299,11 @@ const bootstrapFilesSchema = z
   .strict();
 
 const workspaceFileSchema = z
-  .object({ source: packageRelativePath, path: packageRelativePath })
+  .object({
+    source: packageRelativePath,
+    path: packageRelativePath,
+    executable: z.literal(true).optional(),
+  })
   .strict();
 
 const workspaceSchema = z
@@ -414,8 +420,7 @@ const remoteMcpServerSchema = z
   .strict()
   .superRefine((server, ctx) => {
     const url = new URL(server.url);
-    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    if (!isTemplateMcpEndpoint(url)) {
       ctx.addIssue({
         code: "custom",
         path: ["url"],
@@ -451,7 +456,7 @@ export const cronJobSchema = z
   })
   .strict()
   .superRefine((job, ctx) => {
-    if (job.schedule.cron.trim().split(/\s+/).length !== 5) {
+    if (!hasFiveCronFields(job.schedule.cron)) {
       ctx.addIssue({
         code: "custom",
         path: ["schedule", "cron"],

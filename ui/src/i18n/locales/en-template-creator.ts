@@ -5,6 +5,8 @@ import { en } from "./en.ts";
 const enTemplateCreator = {
   templatesDraft: {
     reviewTitle: "Review your template",
+    binaryFilesSkipped:
+      "This copy skips non-text files, such as compiled programs. Portraits are handled separately.",
     name: "Name",
     description: "Description",
     input: "Input",

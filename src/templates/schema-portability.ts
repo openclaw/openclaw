@@ -5,16 +5,17 @@ import {
 } from "../shared/avatar-limits.js";
 import { isSupportedLocalAvatarExtension } from "../shared/avatar-policy.js";
 
-const EXACT_VERSION_PATTERN =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+export {
+  isExactSemVer,
+  hasFiveCronFields,
+  isTemplateMcpEndpoint,
+  isTemplatePackageManagerArtifactPinned,
+} from "../../scripts/lib/template-portability.mjs";
+
 const PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const WINDOWS_INVALID_PATH_CHARS = /[<>:"|?*]/;
 const WINDOWS_RESERVED_PATH_SEGMENT = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const BASE64_PAYLOAD_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
-export function isExactSemVer(value: string): boolean {
-  return EXACT_VERSION_PATTERN.test(value);
-}
 
 export function isCanonicalClawHubPackageName(value: string): boolean {
   return PACKAGE_NAME_PATTERN.test(value);
@@ -98,62 +99,4 @@ export function isValidTemplateTimezone(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-function packageManagerArtifacts(command: string, args: string[]): string[] | undefined {
-  const executable = command
-    .split(/[\\/]/)
-    .at(-1)
-    ?.replace(/\.(?:cmd|exe)$/i, "")
-    .toLowerCase();
-  let start = 0;
-  if (executable === "pnpm" || executable === "yarn") {
-    if (args[0] !== "dlx") {
-      return undefined;
-    }
-    start = 1;
-  } else if (executable !== "npx" && executable !== "pnpx" && executable !== "bunx") {
-    return undefined;
-  }
-  const selected: string[] = [];
-  let positional: string | undefined;
-  for (let index = start; index < args.length; index += 1) {
-    const value = args[index];
-    if (!value) {
-      continue;
-    }
-    if (value === "--") {
-      positional = args[index + 1] ?? "";
-      break;
-    }
-    if (value === "-p" || value === "--package") {
-      selected.push(args[index + 1] ?? "");
-      index += 1;
-      continue;
-    }
-    if (value.startsWith("--package=")) {
-      selected.push(value.slice("--package=".length));
-      continue;
-    }
-    if (positional === undefined && !value.startsWith("-")) {
-      positional = value;
-      break;
-    }
-  }
-  return selected.length > 0 ? selected : [positional ?? ""];
-}
-
-export function isTemplatePackageManagerArtifactPinned(
-  command: string,
-  args: string[],
-): boolean | undefined {
-  const artifacts = packageManagerArtifacts(command, args);
-  if (artifacts === undefined) {
-    return undefined;
-  }
-  return artifacts.every((artifact) => {
-    const separator = artifact.lastIndexOf("@");
-    const scopedSlash = artifact.startsWith("@") ? artifact.indexOf("/") : -1;
-    return separator > 0 && separator > scopedSlash && isExactSemVer(artifact.slice(separator + 1));
-  });
 }

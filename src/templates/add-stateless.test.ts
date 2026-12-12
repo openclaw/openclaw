@@ -150,6 +150,7 @@ describe("stateless Template Add", () => {
     await writeFile(path.join(skill, "check.sh"), "#!/bin/sh\nprintf template-script-ok\n", {
       mode: 0o755,
     });
+    await writeFile(path.join(root, "run.sh"), "#!/bin/sh\nprintf workspace-script-ok\n");
     await mkdir(path.join(root, "undeclared"));
     await writeFile(
       path.join(root, "undeclared", "SKILL.md"),
@@ -165,7 +166,7 @@ describe("stateless Template Add", () => {
     );
     await writeFile(
       path.join(root, "CLAW.md"),
-      "---\nschemaVersion: 1\nagent: { id: incident-agent }\nskills:\n  - path: bundles/incident-guide\n---\nHelp triage incidents.\n",
+      "---\nschemaVersion: 1\nagent: { id: incident-agent }\nworkspace: {files: [{source: run.sh, path: scripts/run.sh, executable: true}]}\nskills:\n  - path: bundles/incident-guide\n---\nHelp triage incidents.\n",
     );
     const built = await buildTemplateProject(root, path.join(stateDir, "template.tgz"));
     await using artifact = await extractBuiltTemplateArtifact(built.artifact);
@@ -187,6 +188,9 @@ describe("stateless Template Add", () => {
         0,
       );
       expect(execFileSync(script, { encoding: "utf8" })).toBe("template-script-ok");
+      expect(
+        execFileSync(path.join(plan.agent.workspace, "scripts/run.sh"), { encoding: "utf8" }),
+      ).toBe("workspace-script-ok");
     }
     const loaded = await prepareWorkspaceSkillEntries(plan.agent.workspace, {
       config,

@@ -144,6 +144,7 @@ export type TemplateAddPlanAction = {
   source?: string;
   /** Bytes other than a declared workspace source: the CLAW.md body, or the whole manifest file. */
   sourceKind?: "templateMarkdownBody" | "templateManifest";
+  executable?: true;
   digest?: string;
   details?: Record<string, unknown>;
   automation?: CronJobCreate;
