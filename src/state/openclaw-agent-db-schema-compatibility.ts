@@ -12,6 +12,7 @@ import {
   STARTUP_ADDITIVE_AGENT_COLUMN_DEFINITIONS,
 } from "./openclaw-agent-db-additive-columns.js";
 import { SESSION_PARTICIPANTS_TABLE } from "./openclaw-agent-db-contract.js";
+import { SESSION_GOAL_OPERATIONS_TABLE } from "./openclaw-agent-goal-operations-schema.js";
 import {
   SESSION_PENDING_INPUTS_TABLE,
   SESSION_INPUT_COMPLETIONS_TABLE,
@@ -34,7 +35,7 @@ export const AGENT_SCHEMA_COMPATIBILITY = {
     MEMORY_INDEX_CHUNK_RECALL_METADATA_TABLE,
     CONTEXT_ENGINE_TURN_OUTBOX_TABLE,
     "message_tool_run_outcomes",
-    "session_goal_operations",
+    SESSION_GOAL_OPERATIONS_TABLE,
     SESSION_PENDING_INPUTS_TABLE,
     SESSION_INPUT_COMPLETIONS_TABLE,
     SESSION_PARTICIPANTS_TABLE,
