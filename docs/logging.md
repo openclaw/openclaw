@@ -836,9 +836,13 @@ holder sample.
 within `diagnosticEpoch`, PID and thread. Operations use the fixed boundary
 labels `lifecycle`, `mutation` and `compaction`. Mutations also include the bounded
 `mutationKind` (for example, `create`, `delete`, or `worktree-cleanup`);
-queue samples include `holderMutationKind`. Existing request traces appear in `operationTraceId`/`operationSpanId`
-and separate `holderTraceId`/`holderSpanId` fields when present. Missing trace
-fields remain unknown; no new trace or audit execution identity is created.
+queue samples include `holderMutationKind`. Existing request traces appear in
+`operationTraceId`/`operationSpanId` and separate
+`holderTraceId`/`holderSpanId` fields when present. An operation that starts
+without a trace gets a generated diagnostic trace root, and its mutation body
+runs inside that scope, so nested records such as `managed worktree preparation`
+carry the same `traceId`. This is diagnostic correlation only, not an audit or
+authorization identity.
 
 `identityHash` is a salted digest of the already-normalized store/session
 identity. It correlates only inside the same JavaScript runtime isolate and

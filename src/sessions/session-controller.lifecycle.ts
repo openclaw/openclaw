@@ -287,7 +287,7 @@ export async function runSessionMutation<T>(
     const runObserved = () => {
       stopCompetitionWait?.();
       diagnostic?.mark("run");
-      return run();
+      return diagnostic ? diagnostic.run(run) : run();
     };
     try {
       signal?.throwIfAborted();
