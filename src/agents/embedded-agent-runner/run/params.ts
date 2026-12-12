@@ -208,10 +208,14 @@ export type RunEmbeddedAgentParams = Pick<
    * Completed visible text that an assistant message wrote before its tool calls, for
    * providers without explicit text phases. Run-local: live surfaces already show it inline.
    */
-  onCommentaryText?: (payload: { itemId: string; text: string }) => void | Promise<void>;
+  onCommentaryText?: (payload: {
+    itemId: string;
+    text: string;
+  }) => boolean | void | Promise<boolean | void>;
   onBlockReplyFlush?: (context: BlockReplyFlushContext) => void | Promise<void>;
   /** Source-owned final receipt/custody for this input, never mere callback or preview acceptance. */
   resolveReplyDelivery?: ReplyDeliveryObserver;
+  blockStreamingEnabled?: boolean;
   blockReplyBreak?: "text_end" | "message_end";
   blockReplyChunking?: BlockReplyChunking;
   onReasoningStream?: (payload: ReasoningStreamPayload) => void | Promise<void>;
@@ -222,7 +226,7 @@ export type RunEmbeddedAgentParams = Pick<
   onAgentToolResult?: (event: { toolName: string; result: unknown; isError: boolean }) => void;
   /** Reports a committed generic recovery compaction before its retry starts. */
   onAutoCompactionSucceeded?: (count: number) => void;
-  onAgentEvent?: (evt: EmbeddedAgentEvent) => void | Promise<void>;
+  onAgentEvent?: (evt: EmbeddedAgentEvent) => boolean | void | Promise<boolean | void>;
   onToolStreamBoundary?: () => void | Promise<void>;
   /**
    * Emit lifecycle "finishing" when the attempt ends; the caller owns the

@@ -142,7 +142,7 @@ it.each(["settled", "pending"] as const)(
         if (preparationState === "pending") {
           retiredEvent = Promise.resolve(
             params.onAgentEvent?.({ stream: "compaction", data: { phase: "start" } }),
-          );
+          ).then(() => {});
           await entered.promise;
         } else {
           await params.onExecutionStarted?.();

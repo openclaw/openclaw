@@ -28,6 +28,7 @@ import type { McpAppChannelView } from "./mcp-ui-resource.js";
 import type { ReplyDeliveryState } from "./reply-completion.js";
 import { ToolActivityPresentation } from "./tool-activity-presentation.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
+import type { WithheldPreToolRecord } from "./withheld-pre-tool-text.js";
 
 /** Per-tool metadata tracked between tool start/update/end events. */
 export type ToolCallSummary = {
@@ -196,6 +197,7 @@ export class EmbeddedAgentSubscribeState {
   assistantMessageStartIndex = 0;
   /** Physical message whose pre-tool text already reached onCommentaryText. */
   commentaryMessageStartIndex = -1;
+  withheldPreToolRecord?: WithheldPreToolRecord = undefined;
   /** Input snapshot for the physical assistant message, shared by all its blocks. */
   declare assistantReplyToId?: string;
   lastAssistantStreamContentIndex?: number = undefined;

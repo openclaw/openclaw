@@ -17,7 +17,11 @@ import {
   handleMessageStart,
   handleMessageEnd,
 } from "./embedded-agent-subscribe.handlers.messages.lifecycle.js";
-import { isSubscribeTranscriptOnlyOpenClawAssistantMessage } from "./embedded-agent-subscribe.handlers.messages.stream.js";
+import {
+  isSubscribeTranscriptOnlyOpenClawAssistantMessage,
+  shouldSuppressDeterministicApprovalOutput,
+  shouldSuppressSourceReplyOutput,
+} from "./embedded-agent-subscribe.handlers.messages.stream.js";
 import { handleMessageUpdate } from "./embedded-agent-subscribe.handlers.messages.update.js";
 import { handleToolExecutionEnd } from "./embedded-agent-subscribe.handlers.tools.completion.js";
 import { handleToolExecutionUpdate } from "./embedded-agent-subscribe.handlers.tools.progress.js";
@@ -30,19 +34,29 @@ import {
   emitWidgetInputPreview,
 } from "./embedded-agent-widget-preview.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
+import { extractToolCallsFromAssistant } from "./tool-call-id.js";
+import { hasEligiblePreToolText, type WithheldPreToolRecord } from "./withheld-pre-tool-text.js";
 
 /** Create the serialized event dispatcher for subscribed embedded-agent sessions. */
 export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscribeContext) {
   const widgetInputs = createWidgetInputPreviewCapture();
   let assistantSource: AgentAssistantSourceReceipt | undefined;
   let assistantReplyToId: string | undefined;
+  let withheldRecord: WithheldPreToolRecord | undefined;
   const scheduleEvent = (evt: AgentSessionEvent, handler: () => unknown): void | Promise<void> => {
+    const record =
+      evt.type === "message_start" || evt.type === "message_update" || evt.type === "message_end"
+        ? withheldRecord
+        : undefined;
     // Tool-result delivery must settle before later assistant or terminal events;
     // suppression flags would discard those events instead of preserving order.
     const run = () => {
       try {
         if (evt.type !== "message_update") {
           ctx.flushAssistantStream();
+        }
+        if (record) {
+          ctx.state.withheldPreToolRecord = record;
         }
         return handler();
       } catch (err) {
@@ -97,6 +111,7 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
           ctx.params.getUserTranscriptContexts?.(),
           ctx.params.messageChannel,
         );
+        withheldRecord = ctx.params.withheldPreToolTracker?.openRecord();
       }
       bindAgentAssistantSource(evt.message, assistantSource);
       if (evt.type === "message_end" && assistantReplyToId) {
@@ -105,6 +120,30 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
           ...evt.message.openclawDelivery,
           sourceMessageId: assistantReplyToId,
         };
+      }
+      if (
+        evt.type === "message_end" &&
+        ctx.params.withheldPreToolTracker &&
+        withheldRecord &&
+        evt.message.stopReason === "toolUse" &&
+        !ctx.params.suppressLiveStreamOutput &&
+        ctx.params.messageChannel !== "webchat" &&
+        !ctx.params.silentExpected &&
+        ctx.params.sourceReplyDeliveryMode !== "message_tool_only" &&
+        !(
+          ctx.params.blockStreamingEnabled !== false &&
+          ctx.params.onBlockReply &&
+          !ctx.state.deferBlockReplyDelivery
+        ) &&
+        !shouldSuppressDeterministicApprovalOutput(ctx.state) &&
+        !shouldSuppressSourceReplyOutput(ctx, evt.message) &&
+        hasEligiblePreToolText(evt.message)
+      ) {
+        ctx.params.withheldPreToolTracker.registerEligible(
+          withheldRecord,
+          evt.message,
+          extractToolCallsFromAssistant(evt.message).map((c) => c.id),
+        );
       }
     }
     // Model facts advance before persistence, independently of queued reply delivery.
@@ -134,9 +173,13 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
           ctx.noteLastAssistant(evt.message);
         });
         return;
-      case "tool_execution_start":
-        void scheduleEvent(evt, () => handleToolExecutionStart(ctx, evt));
+      case "tool_execution_start": {
+        const task = scheduleEvent(evt, () => handleToolExecutionStart(ctx, evt));
+        if (task) {
+          ctx.params.withheldPreToolTracker?.trackPending(withheldRecord, task);
+        }
         return;
+      }
       case "tool_execution_update":
         void scheduleEvent(evt, () => handleToolExecutionUpdate(ctx, evt));
         return;

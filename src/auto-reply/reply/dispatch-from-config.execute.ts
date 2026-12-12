@@ -223,6 +223,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
               onPartialReply: deferFinalTtsText
                 ? undefined
                 : wrapProgressCallback(params.replyOptions?.onPartialReply, {
+                    declinedResult: false,
                     onForward: async () => {
                       await explicitFollowupStartNotice;
                       if (

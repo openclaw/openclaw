@@ -190,6 +190,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
       allowWhenToolSummariesHidden?: boolean;
       forwardWhenSourceDeliverySuppressed?: boolean;
       requiresToolSummaryVisibility?: boolean;
+      declinedResult?: Result;
       onForward?: (...args: Args) => Promise<void> | void;
       onVisible?: (...args: Args) => Promise<void> | void;
       waitForDirectBlockReplyDelivery?: boolean;
@@ -208,7 +209,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
       }
       try {
         if (isDispatchOperationAborted()) {
-          return undefined;
+          return options?.declinedResult;
         }
         state.getDispatchReplyOperation()?.recordActivity();
         markProgress();
@@ -217,7 +218,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
             state.getDispatchAbortOperation()?.abortSignal,
           );
           if (isDispatchOperationAborted()) {
-            return undefined;
+            return options?.declinedResult;
           }
         }
         if ((await shouldForwardProgressCallback(options)) && !isDispatchOperationAborted()) {
@@ -226,7 +227,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
             await options?.onForward?.(...args);
           }
           if (isDispatchOperationAborted()) {
-            return undefined;
+            return options?.declinedResult;
           }
           state.assertProgressCurrent();
           const callbackResult = callback(...args);
@@ -237,8 +238,9 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
           }
           state.assertProgressCurrent();
           await options?.onVisible?.(...args);
+          return result;
         }
-        return undefined;
+        return options?.declinedResult;
       } finally {
         start?.resolve();
       }
@@ -304,6 +306,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     forwardWhenSourceDeliverySuppressed: true,
     requiresToolSummaryVisibility: true,
     waitForDirectBlockReplyDelivery: true,
+    declinedResult: false,
     onForward: (payload) =>
       preserveProgressCallbackStartOrder && shouldDeliverDurableCommentaryProgress(payload)
         ? noteCommentaryProgress(payload)

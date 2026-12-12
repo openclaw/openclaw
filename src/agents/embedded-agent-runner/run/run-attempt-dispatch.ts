@@ -644,6 +644,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onCommentaryText: params.onCommentaryText,
     onBlockReply: params.onBlockReply,
     onBlockReplyFlush: params.onBlockReplyFlush,
+    blockStreamingEnabled: params.blockStreamingEnabled,
     blockReplyBreak: params.blockReplyBreak,
     blockReplyChunking: params.blockReplyChunking,
     onReasoningStream: params.onReasoningStream,
@@ -651,7 +652,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onReasoningEnd: params.onReasoningEnd,
     onToolResult: params.onToolResult,
     onAgentToolResult: params.onAgentToolResult,
-    onAgentEvent: async (event) => params.onAgentEvent?.(event),
+    onAgentEvent: params.onAgentEvent ? async (event) => params.onAgentEvent?.(event) : undefined,
     // Normalize the shipped harness alias once; attempt internals consume only the canonical flag.
     deferTerminalLifecycle: params.deferTerminalLifecycle ?? params.deferTerminalLifecycleEnd,
     onDeferredLifecycleOwner: params.onDeferredLifecycleOwner,

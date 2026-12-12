@@ -53,6 +53,7 @@ import { convertToLlm } from "../../sessions/messages.js";
 import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
+import { createWithheldPreToolTracker } from "../../withheld-pre-tool-text.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
 import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import { log } from "../logger.js";
@@ -454,6 +455,7 @@ export function installEmbeddedAttemptContextGuards(input: {
     attempt.onToolOutcome?.({ ...result, toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.() }),
   );
 
+  const withheldPreToolTracker = createWithheldPreToolTracker();
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
     const hydrated = await hydratePromptMediaMessages(messages, {
@@ -484,7 +486,7 @@ export function installEmbeddedAttemptContextGuards(input: {
       messages: modelContext,
       imagesBlocked: settingsManager.getBlockImages(),
     });
-    return modelContext;
+    return withheldPreToolTracker.annotateOutgoingMessages(modelContext, signal);
   };
 
   return {
@@ -506,7 +508,9 @@ export function installEmbeddedAttemptContextGuards(input: {
     },
     getAfterTurnCheckpoint: () => afterTurnCheckpoint,
     recordCacheTouch: cacheTouch.recordCacheTouch,
+    withheldPreToolTracker,
     remove: () => {
+      withheldPreToolTracker.clear();
       activeSession.agent.transformContext = previousContextTransform;
       providerToolResultObserver.set(activeSession.agent, previousProviderToolResult);
       removeToolResultGuard();

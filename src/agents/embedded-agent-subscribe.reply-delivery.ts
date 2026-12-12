@@ -32,10 +32,12 @@ import type {
 import type { EmbeddedAgentEvent } from "./embedded-agent-subscribe.shared-types.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
 import type { AgentMessage } from "./runtime/index.js";
+import type { WithheldPreToolRecord } from "./withheld-pre-tool-text.js";
 
 type AssistantStreamDelivery = {
   assistantSource?: AgentAssistantSourceReceipt;
   assistantProjection?: AgentAssistantProjection;
+  withheldRecord?: WithheldPreToolRecord;
   data: AssistantStreamData;
   eventData?: AssistantStreamData;
   emitPartialReply: boolean;
@@ -116,8 +118,18 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         drainPartialReply(scope);
       }
     };
+    const record = scope.delivery.withheldRecord;
+    const hasVisibleText = Boolean(data.text?.trim());
     runBestEffortCallback({
-      callback: () => params.onPartialReply?.(data),
+      callback: () => {
+        const onPartialReply = params.onPartialReply;
+        if (!onPartialReply) {
+          return;
+        }
+        return hasVisibleText && params.withheldPreToolTracker
+          ? params.withheldPreToolTracker.observe(record, () => onPartialReply(data))
+          : onPartialReply(data);
+      },
       label: "assistant partial reply",
       log,
       pending: pendingPartialReplyTasks,
@@ -167,6 +179,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     event: EmbeddedAgentEvent,
     assistantSource: AgentAssistantSourceReceipt | undefined,
     assistantProjection?: AgentAssistantProjection,
+    withheldRecord?: WithheldPreToolRecord,
   ) => {
     const owned = {
       runId: params.runId,
@@ -182,10 +195,14 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       return;
     }
     if (params.onAgentEvent) {
+      const onAgentEvent = params.onAgentEvent;
       runBestEffortCallback({
         label: "assistant agent event",
         log,
-        callback: () => params.onAgentEvent?.(event),
+        callback: () =>
+          withheldRecord && params.withheldPreToolTracker
+            ? params.withheldPreToolTracker.observe(withheldRecord, () => onAgentEvent(event))
+            : onAgentEvent(event),
       });
     }
   };
@@ -219,6 +236,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
           },
           delivery.assistantSource,
           delivery.assistantProjection,
+          delivery.withheldRecord,
         );
       }
     } else if (eventData) {
@@ -312,6 +330,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     const delivery = {
       assistantSource,
       assistantProjection,
+      withheldRecord: state.withheldPreToolRecord,
       data,
       eventData,
       emitPartialReply: options?.emitPartialReply === true,

@@ -220,11 +220,15 @@ function emitPreToolCommentary(ctx: ToolHandlerContext): void {
   if (!text) {
     return;
   }
+  const record = ctx.state.withheldPreToolRecord;
+  const payload = { itemId: `commentary-${ctx.params.runId}-${messageIndex}`, text };
   runBestEffortCallback({
     label: "pre-tool commentary",
     log: ctx.log,
     callback: () =>
-      onCommentaryText({ itemId: `commentary-${ctx.params.runId}-${messageIndex}`, text }),
+      ctx.params.withheldPreToolTracker
+        ? ctx.params.withheldPreToolTracker.observe(record, () => onCommentaryText(payload))
+        : onCommentaryText(payload),
   });
 }
 

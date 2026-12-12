@@ -158,10 +158,13 @@ export function createAgentRunEventHandler(params: {
       params.messageToolDeliveryState.completed = true;
     }
 
-    if (
-      evt.stream === "item" &&
-      (!suppressProgressAfterMessageToolDelivery || completedMessageToolDelivery)
-    ) {
+    if (evt.stream === "item") {
+      if (
+        (suppressProgressAfterMessageToolDelivery && !completedMessageToolDelivery) ||
+        !params.turn.opts?.onItemEvent
+      ) {
+        return false;
+      }
       const itemSummary = readStringValue(evt.data.summary);
       const itemProgressText = readStringValue(evt.data.progressText);
       const itemMeta = readStringValue(evt.data.meta);
@@ -169,7 +172,7 @@ export function createAgentRunEventHandler(params: {
         typeof evt.data.commandBearing === "boolean" ? evt.data.commandBearing : undefined;
       const itemApprovalId = readStringValue(evt.data.approvalId);
       const itemApprovalSlug = readStringValue(evt.data.approvalSlug);
-      await params.turn.opts?.onItemEvent?.({
+      return await params.turn.opts.onItemEvent({
         itemId: readStringValue(evt.data.itemId),
         kind: readStringValue(evt.data.kind),
         title: readStringValue(evt.data.title),

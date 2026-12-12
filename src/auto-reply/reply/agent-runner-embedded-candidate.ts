@@ -258,6 +258,7 @@ export async function runEmbeddedFallbackCandidate(
           }
           turn.followupRun.run.scheduledAutomation?.onLaneWait?.({ waiting: waiting !== false });
         },
+        blockStreamingEnabled: turn.blockStreamingEnabled,
         blockReplyBreak: turn.resolvedBlockStreamingBreak,
         blockReplyChunking: turn.blockReplyChunking,
         // Subscriber callbacks are detached. Stage channel presentation before typing I/O.
@@ -278,14 +279,13 @@ export async function runEmbeddedFallbackCandidate(
           turn.opts?.onItemEvent &&
           shouldBridgePreambleEvents(turn.opts) &&
           !turn.blockStreamingEnabled
-            ? async ({ itemId, text }) => {
-                await turn.opts?.onItemEvent?.({
+            ? ({ itemId, text }) =>
+                turn.opts?.onItemEvent?.({
                   itemId,
                   kind: "preamble",
                   phase: "end",
                   progressText: text,
-                });
-              }
+                })
             : undefined,
         onReasoningStream:
           turn.typingSignals.shouldStartOnReasoning || turn.opts?.onReasoningStream

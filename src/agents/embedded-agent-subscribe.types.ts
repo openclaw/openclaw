@@ -13,6 +13,7 @@ import type { AgentSession } from "./sessions/index.js";
 import type { ToolSearchCatalogRef } from "./tool-search-types.js";
 import type { RunToolUsageRecorder } from "./tool-usage-recorder.js";
 import type { NormalizedUsage } from "./usage.js";
+import type { WithheldPreToolTracker } from "./withheld-pre-tool-text.js";
 export type { BlockReplyChunking } from "./embedded-agent-subscribe.shared-types.js";
 
 export type SubscribeEmbeddedAgentSessionParams = Pick<
@@ -39,6 +40,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "onReasoningEnd"
   | "onBlockReply"
   | "onBlockReplyFlush"
+  | "blockStreamingEnabled"
   | "blockReplyBreak"
   | "blockReplyChunking"
   | "onPartialReply"
@@ -61,6 +63,7 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "internalEvents"
 > & {
   session: AgentSession;
+  withheldPreToolTracker?: WithheldPreToolTracker;
   /** Attempt-owned runtime/transcript pairs, including consumed steering inputs. */
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   /** Created only by the opted-in embedded attempt; absent for incognito and other harnesses. */

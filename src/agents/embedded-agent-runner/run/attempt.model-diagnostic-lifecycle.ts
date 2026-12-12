@@ -82,7 +82,7 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   onOutputDelta?: (kind: ModelOutputDeltaKind) => void;
   onTerminal?: () => void;
   onSucceeded?: (startedAt: number) => void;
-  onAgentEvent?: (event: EmbeddedAgentEvent) => void | Promise<void>;
+  onAgentEvent?: (event: EmbeddedAgentEvent) => boolean | void | Promise<boolean | void>;
   suppressPluginHooks?: boolean;
   requestTimeoutMs?: number;
   priority?: "interactive" | "background";

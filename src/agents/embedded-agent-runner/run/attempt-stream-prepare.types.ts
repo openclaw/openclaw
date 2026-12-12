@@ -3,6 +3,7 @@ import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import type { ToolSearchCatalogRef } from "../../tool-search-types.js";
 import type { ToolSearchCatalogToolExecutor } from "../../tool-search.js";
+import type { WithheldPreToolTracker } from "../../withheld-pre-tool-text.js";
 import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import type { AttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import type { prepareEmbeddedAttemptAgentSession } from "./attempt-session-prepare.js";
@@ -50,6 +51,7 @@ export type PrepareEmbeddedAttemptStreamInput = {
   getRunState: () => StreamRunState;
   onBlockReply: EmbeddedRunAttemptParams["onBlockReply"];
   onBlockReplyFlush: EmbeddedRunAttemptParams["onBlockReplyFlush"];
+  withheldPreToolTracker?: WithheldPreToolTracker;
   diagnosticOwner: DiagnosticEmbeddedRunOwner;
   trajectoryRecorder?: Parameters<
     typeof createEmbeddedAttemptDeferredLifecycleOwner

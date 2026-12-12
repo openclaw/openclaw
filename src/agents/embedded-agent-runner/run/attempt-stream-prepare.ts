@@ -346,6 +346,8 @@ function prepareStream(
     onReasoningStream: attempt.onReasoningStream,
     streamReasoningInNonStreamModes: attempt.streamReasoningInNonStreamModes,
     onReasoningEnd: attempt.onReasoningEnd,
+    blockStreamingEnabled: attempt.blockStreamingEnabled,
+    withheldPreToolTracker: input.withheldPreToolTracker,
     blockReplyBreak: attempt.blockReplyBreak,
     blockReplyChunking: attempt.blockReplyChunking,
     onPartialReply: attempt.onPartialReply,

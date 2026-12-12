@@ -2,8 +2,8 @@ import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { EmbeddedAgentEvent } from "./embedded-agent-subscribe.shared-types.js";
 
 /** Shares callback ordering across every model call and subscription in one run. */
-export function serializeAgentEventCallback(
-  callback: ((event: EmbeddedAgentEvent) => void | Promise<void>) | undefined,
+export function serializeAgentEventCallback<T extends boolean | void = void>(
+  callback: ((event: EmbeddedAgentEvent) => T | Promise<T>) | undefined,
 ) {
   if (!callback) {
     return undefined;
@@ -12,7 +12,7 @@ export function serializeAgentEventCallback(
   return (event: EmbeddedAgentEvent) => {
     const result = pending ? pending.then(() => callback(event)) : callback(event);
     if (!isPromiseLike(result)) {
-      return undefined;
+      return result;
     }
     const task = Promise.resolve(result);
     const settled = task.then(
