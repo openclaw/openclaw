@@ -20,7 +20,6 @@ import {
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { readSessionGoalOperationInDatabase } from "./goals-operation-receipts.js";
 import type {
   SessionColdArchive,
   SessionColdExternalization,
@@ -399,7 +398,7 @@ export function mutateSessionColdTranscriptInWorker(
         }
       } else {
         if (plan.guard?.kind === "turn") {
-          const { sessionKey, options, goalOperation } = plan.guard;
+          const { sessionKey, options } = plan.guard;
           const kernel = createSessionTranscriptTurnKernel(
             {
               agentId: plan.guard.agentId,
@@ -421,16 +420,7 @@ export function mutateSessionColdTranscriptInWorker(
           if (
             (plan.guard.requireActive &&
               resolveSessionWorkStartError(sessionKey, selected?.entry)) ||
-            (!kernel.resolveExpectedEntry(selected) &&
-              !(
-                selected?.entry.sessionId === options.expectedSessionId &&
-                goalOperation &&
-                readSessionGoalOperationInDatabase(database, {
-                  sessionKey,
-                  expectedSessionId: options.expectedSessionId,
-                  operation: goalOperation,
-                })
-              ))
+            !kernel.resolveExpectedEntry(selected)
           ) {
             return { ...result, turnRebound: sqliteSessionTranscriptTurnRebound(selected, "") };
           }
