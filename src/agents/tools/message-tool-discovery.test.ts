@@ -78,12 +78,13 @@ function catalog(channels: PreparedMessageToolCatalog["channels"]): PreparedMess
   return { version: 1, channels, getChannel: (id) => channels.find((entry) => entry.id === id) };
 }
 function discover(params: MessageToolDiscoveryParams) {
-  const { actions, schema } = resolveMessageToolDiscovery(params);
+  const { actions, channelActions, schema } = resolveMessageToolDiscovery(params);
   return {
     actions,
+    channelActions,
     schema,
     properties: expectDefined(asOptionalRecord(schema.properties), "message schema properties"),
-    description: buildMessageToolDescription(actions),
+    description: buildMessageToolDescription(actions, channelActions),
   };
 }
 
@@ -676,5 +677,115 @@ describe("channel-owned message tool fields", () => {
       expect(properties, field).toHaveProperty(field);
     }
     expect(properties).not.toHaveProperty("targetAuthorUuid");
+  });
+});
+
+describe("multi-channel action attribution in tool description", () => {
+  it("names channel-specific actions when bound channels support different actions", () => {
+    const { actions, channelActions, description } = discover({
+      cfg: {
+        bindings: [
+          { agentId: "main", match: { channel: "slack" } },
+          { agentId: "main", match: { channel: "whatsapp" } },
+        ],
+      },
+      agentId: "main",
+      currentChannelProvider: "whatsapp",
+      preparedMessageToolCatalog: catalog([
+        channel("slack", ["send", "react", "read", "member-info", "channel-info"]),
+        channel("whatsapp", ["send", "react", "poll", "upload-file"]),
+      ]),
+    });
+
+    expect(actions).toEqual([
+      "channel-info",
+      "member-info",
+      "poll",
+      "react",
+      "read",
+      "send",
+      "upload-file",
+    ]);
+    expect(channelActions).toEqual({
+      slack: ["channel-info", "member-info", "react", "read", "send"],
+      whatsapp: ["poll", "react", "send", "upload-file"],
+    });
+    expect(description).toContain(
+      "Channel-specific actions: slack (channel-info, member-info, read); whatsapp (poll, upload-file).",
+    );
+  });
+
+  it("omits channel-specific attribution when only one channel or identical actions are in scope", () => {
+    const single = discover({
+      cfg: { bindings: [{ agentId: "main", match: { channel: "whatsapp" } }] },
+      agentId: "main",
+      currentChannelProvider: "whatsapp",
+      preparedMessageToolCatalog: catalog([channel("whatsapp", ["send", "react", "poll"])]),
+    });
+    expect(single.description).not.toContain("Channel-specific actions:");
+
+    const identical = discover({
+      cfg: {
+        bindings: [
+          { agentId: "main", match: { channel: "slack" } },
+          { agentId: "main", match: { channel: "whatsapp" } },
+        ],
+      },
+      agentId: "main",
+      currentChannelProvider: "whatsapp",
+      preparedMessageToolCatalog: catalog([
+        channel("slack", ["send", "react"]),
+        channel("whatsapp", ["send", "react"]),
+      ]),
+    });
+    expect(identical.description).not.toContain("Channel-specific actions:");
+  });
+
+  it("does not label core send as channel-specific when a bound channel relies on core send", () => {
+    const { description } = discover({
+      cfg: {
+        bindings: [
+          { agentId: "main", match: { channel: "slack" } },
+          { agentId: "main", match: { channel: "whatsapp" } },
+        ],
+      },
+      agentId: "main",
+      currentChannelProvider: "whatsapp",
+      preparedMessageToolCatalog: catalog([
+        channel("slack", ["send", "react", "read", "member-info"]),
+        // WhatsApp's real describeMessageTool omits "send" and relies on core send.
+        channel("whatsapp", ["react", "poll", "upload-file"]),
+      ]),
+    });
+
+    expect(description).toContain(
+      "Channel-specific actions: slack (member-info, read); whatsapp (poll, upload-file).",
+    );
+    expect(description).not.toContain("slack (member-info, read, send)");
+  });
+
+  it("preserves channel attribution when an allowlist empties another bound channel", () => {
+    const { actions, channelActions, description } = discover({
+      cfg: {
+        bindings: [
+          { agentId: "main", match: { channel: "slack" } },
+          { agentId: "main", match: { channel: "whatsapp" } },
+        ],
+        tools: { message: { actions: { allow: ["read", "member-info"] } } },
+      },
+      agentId: "main",
+      currentChannelProvider: "whatsapp",
+      preparedMessageToolCatalog: catalog([
+        channel("slack", ["send", "react", "read", "member-info"]),
+        channel("whatsapp", ["react", "poll", "upload-file"]),
+      ]),
+    });
+
+    expect(actions).toEqual(["member-info", "read"]);
+    expect(channelActions).toEqual({
+      slack: ["member-info", "read"],
+      whatsapp: [],
+    });
+    expect(description).toContain("Channel-specific actions: slack (member-info, read).");
   });
 });
