@@ -330,6 +330,8 @@ export async function markRequesterTurnYieldedInRuns(params: {
   runs: Map<string, SubagentRunRecord>;
   transfer: RequesterInitialTransfer;
   preparedAuthority: PreparedRequesterCronAuthority | null;
+  /** Runs inside the cohort reservation, before the commit; a throw claims nothing. */
+  beforeClaim?: () => Promise<void>;
 }): Promise<number> {
   const requesterSessionKey = params.requesterSessionKey.trim();
   const requesterTurnRunId = params.requesterTurnRunId.trim();
@@ -355,6 +357,7 @@ export async function markRequesterTurnYieldedInRuns(params: {
           batch: selectedEntries,
           runs: params.runs,
         });
+        await params.beforeClaim?.();
       },
       mutate: (entries) => {
         for (const entry of entries) {
