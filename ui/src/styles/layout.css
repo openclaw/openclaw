@@ -446,6 +446,10 @@ html.openclaw-native-macos.openclaw-native-web-chrome
       )
     );
   }
+
+  .content.content--systems {
+    padding-top: var(--rail-header-height);
+  }
 }
 
 .macos-titlebar-controls--history-only {
