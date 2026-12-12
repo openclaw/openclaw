@@ -750,6 +750,27 @@ struct ChatReadingPositionTests {
             rows: [final]) == nil)
     }
 
+    @Test func `the same saved message becomes the answer without moving the reader`() {
+        let id = UUID()
+        let geometry = Self.geometry(offset: 400, content: 2000)
+        let original = Self.row(.cell(.row(id)), y: 510)
+        var policy = ChatReadingPolicy()
+        policy.readerSettled(geometry, topRow: original)
+        let unrelated = policy.resumeAnswer("run", id: UUID())
+        #expect(!unrelated)
+        let resumed = policy.resumeAnswer("run", id: id)
+        #expect(resumed)
+        let repeated = policy.resumeAnswer("run", id: id)
+        #expect(!repeated)
+        let moved = Self.row(.answer("run"), y: 635)
+        #expect(Self.layout(&policy, geometry, rows: [moved]) == ChatReadingWrite(y: 525, reason: .anchor))
+
+        policy.readerSettled(geometry, topRow: original)
+        policy.olderPageWillPrepend(geometry, rows: [original])
+        let prepending = policy.resumeAnswer("run", id: id)
+        #expect(!prepending)
+    }
+
     @Test func `a held row that leaves the List re-anchors without moving`() {
         var policy = ChatReadingPolicy()
         policy.readerSettled(Self.geometry(offset: 0, content: 2000), topRow: Self.row(Self.key(), y: 0))

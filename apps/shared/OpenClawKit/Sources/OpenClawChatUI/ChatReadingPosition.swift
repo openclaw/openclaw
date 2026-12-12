@@ -347,6 +347,12 @@ struct ChatReadingPolicy {
         }
     }
 
+    mutating func resumeAnswer(_ run: String, id: UUID) -> Bool {
+        guard self.prepend == nil, self.anchor?.key == .cell(.row(id)) else { return false }
+        self.anchor?.key = .answer(run)
+        return true
+    }
+
     /// A disclosure is a user content edit: the rows above the tapped header, and so the header,
     /// stay put while its row grows or shrinks below it, even while following.
     mutating func disclosureWillToggle(_ geometry: ChatReadingGeometry, topRow: ChatReadingRow?) {
@@ -1274,6 +1280,11 @@ final class ChatReadingPosition {
         // A sent turn's row registers after the layout pass that added it; that pass found no
         // row to place, so place it now instead of leaving it under the composer.
         var awaited = key == self.policy.sentTurn?.key
+        if case let .answer(run) = key, case let .row(id)? = marker.listID,
+           self.policy.resumeAnswer(run, id: id)
+        {
+            awaited = true
+        }
         if case let .turn(id) = self.policy.mode, key == .cell(.row(id)) { awaited = true }
         if awaited { self.sentinel?.setNeedsLayout() }
     }
