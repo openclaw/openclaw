@@ -1,7 +1,17 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { formatNodeSecurityWarning } from "../../node-version.mjs";
+import { identityEntryAuthenticationClassifier } from "../channels/message-access/runtime-identity.js";
 import type { OpenClawConfig } from "../config/config.js";
+import { parseExplicitElevatedAllowEntry } from "../config/elevated-allow-from.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
+
+const classifyElevatedEntryAuthentication = identityEntryAuthenticationClassifier({
+  authentication: "mutable",
+  normalizeEntry: (entry) => {
+    const parsed = parseExplicitElevatedAllowEntry(entry);
+    return parsed?.mutable ? parsed.value : null;
+  },
+});
 
 export function collectNodeRuntimeSecurityFindings(): SecurityAuditFinding[] {
   const nodeSecurityWarning = process.versions.bun
@@ -45,6 +55,18 @@ export function collectElevatedFindings(cfg: OpenClawConfig): SecurityAuditFindi
         severity: "warn",
         title: "Elevated exec allowlist is large",
         detail: `tools.elevated.allowFrom.${provider} has ${normalized.length} entries; consider tightening elevated access.`,
+      });
+    }
+    const mutableEntries = normalized.filter(
+      (entry) => classifyElevatedEntryAuthentication(entry) === "mutable",
+    );
+    if (mutableEntries.length > 0) {
+      findings.push({
+        checkId: `tools.elevated.allowFrom.${provider}.mutable_entries`,
+        severity: "warn",
+        title: "Elevated exec allowlist uses mutable sender identities",
+        detail: `tools.elevated.allowFrom.${provider} matches sender-set names, usernames, or tags: ${mutableEntries.map((entry) => JSON.stringify(entry)).join(", ")}.`,
+        remediation: `Replace these entries in tools.elevated.allowFrom.${provider} with stable sender IDs.`,
       });
     }
   }

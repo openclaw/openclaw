@@ -389,15 +389,39 @@ describe("security audit exec surface findings", () => {
     });
   });
 
-  it("flags tools.elevated allowFrom wildcard as critical", async () => {
+  it("lists mutable sender entries in the elevated allowlist warning", async () => {
+    const mutableEntries = ["name:Alice", "username:alice", "tag:Alice#1234"];
     const findings = await collectSecurityAuditFindings({
-      agents: { entries: { main: {} } },
-      tools: { elevated: { allowFrom: { whatsapp: ["*"] } } },
+      tools: { elevated: { allowFrom: { telegram: [...mutableEntries, "123456"] } } },
     });
-    requireFinding(findings, "tools.elevated.allowFrom.whatsapp.wildcard", {
-      severity: "critical",
+    const finding = requireFinding(findings, "tools.elevated.allowFrom.telegram.mutable_entries", {
+      severity: "warn",
     });
+    for (const entry of mutableEntries) {
+      expect(finding.detail).toContain(entry);
+    }
+    expect(finding.detail).not.toContain("123456");
   });
+
+  it.each([
+    { entry: "123456", expected: [] },
+    {
+      entry: "*",
+      expected: [{ checkId: "tools.elevated.allowFrom.telegram.wildcard", severity: "critical" }],
+    },
+  ])(
+    "audits elevated allowlist entry $entry without a mutable-entry warning",
+    async ({ entry, expected }) => {
+      const findings = await collectSecurityAuditFindings({
+        tools: { elevated: { allowFrom: { telegram: [entry] } } },
+      });
+      expect(
+        findings
+          .filter((finding) => finding.checkId.startsWith("tools.elevated.allowFrom."))
+          .map(({ checkId, severity }) => ({ checkId, severity })),
+      ).toEqual(expected);
+    },
+  );
 
   it("flags per-agent skill allowlists combined with host exec and a global mcporter registry", async () => {
     const { stateDir, registry } = await registryFixture();
