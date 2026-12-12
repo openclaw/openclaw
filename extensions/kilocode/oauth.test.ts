@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
@@ -26,6 +27,12 @@ const REFRESH_3 = "c".repeat(43);
 const FENCE_REFRESH = `openclaw-oauth-refresh-fence:v1:${"0".repeat(32)}:failed:refresh:${"d".repeat(64)}`;
 const FENCE_ACCESS = `openclaw-oauth-refresh-fence:v1:${"0".repeat(32)}:failed:access:${"e".repeat(64)}`;
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature";
+
+function jwtAccessToken(claims: Record<string, unknown>) {
+  const encode = (value: Record<string, unknown>) =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${encode({ alg: "HS256", typ: "JWT" })}.${encode(claims)}.signature`;
+}
 
 const release = vi.fn(async () => {});
 const requestAt = (index: number) => guardedFetch.mock.calls[index]![0];
@@ -80,7 +87,9 @@ function profilePayload(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function storedCredential(overrides: Partial<OAuthCredential> = {}): OAuthCredential {
+function storedCredential(
+  overrides: Partial<OAuthCredential> & { organizationId?: string } = {},
+): OAuthCredential {
   return {
     type: "oauth",
     provider: "kilocode",
@@ -96,6 +105,7 @@ function storedCredential(overrides: Partial<OAuthCredential> = {}): OAuthCreden
     accountId: "account-123",
     email: "ada@example.com",
     displayName: "Ada Lovelace (Acme)",
+    organizationId: "org-456",
     ...overrides,
   } as OAuthCredential;
 }
@@ -287,6 +297,7 @@ describe("loopback login", () => {
     expect(login.displayName).toBe("Ada Lovelace (Acme)");
     expect(login.email).toBe("ada@example.com");
     expect(login.accountId).toBe("account-123");
+    expect(login.organizationId).toBe("org-456");
     expect(login.profileId).toMatch(/^kilocode:[a-f0-9]{32}$/u);
     expect(login).not.toHaveProperty("profileAccess");
     expect(server.complete).toHaveBeenCalledWith(expect.objectContaining({ status: 200 }));
@@ -321,13 +332,37 @@ describe("loopback login", () => {
 
   it("keeps the inference sign-in when the profile read fails transiently", async () => {
     mockLoopbackServer();
+    const inferenceAccess = jwtAccessToken({ sub: "account-789", org: "org-999" });
+    const payload = issuedTokens();
+    payload.issued_tokens = payload.issued_tokens.map((entry) =>
+      entry.scope === "kilo-gateway:inference"
+        ? { ...entry, access_token: inferenceAccess }
+        : entry,
+    );
+    reply(payload);
+    reply({ error: "temporarily_unavailable" }, 503);
+    const { ctx } = authContext();
+    const login = await loginKilocodeOAuth(ctx);
+    const digest = createHash("sha256").update("account-789\norg-999").digest("hex").slice(0, 32);
+    expect(login.access).toBe(inferenceAccess);
+    expect(login.profileId).toBe(`kilocode:oauth-${digest}`);
+    expect(login.profileId).not.toBe("kilocode:default");
+    expect(login.accountId).toBe("account-789");
+    expect(login.organizationId).toBe("org-999");
+    expect(login).not.toHaveProperty("profileAccess");
+  });
+
+  it("uses the OAuth-only fallback slot when the profile read fails and the access token is opaque", async () => {
+    mockLoopbackServer();
     reply(issuedTokens());
     reply({ error: "temporarily_unavailable" }, 503);
     const { ctx } = authContext();
     const login = await loginKilocodeOAuth(ctx);
     expect(login.access).toBe("inference-access");
-    expect(login.profileId).toBe("kilocode:default");
+    expect(login.profileId).toBe("kilocode:oauth");
+    expect(login.profileId).not.toBe("kilocode:default");
     expect(login.accountId).toBeUndefined();
+    expect(login.organizationId).toBe("");
     expect(login).not.toHaveProperty("profileAccess");
   });
 
@@ -343,6 +378,7 @@ describe("loopback login", () => {
     const { ctx } = authContext();
     const login = await loginKilocodeOAuth(ctx);
     expect(login.displayName).toBe("Kilo account (Personal)");
+    expect(login.organizationId).toBe("");
     expect(login.email).toBeUndefined();
   });
 
@@ -508,6 +544,32 @@ describe("device code login", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(guardedFetch).toHaveBeenCalledTimes(4);
   });
+
+  it("maps a 503 poll failure to provider_unavailable without replaying the device code", async () => {
+    reply(devicePayload);
+    reply({ error: "server_error" }, 503);
+    const { ctx } = authContext({ isRemote: true });
+    const pending = loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const error = await pending;
+    expect(error).toMatchObject({ reason: "provider_unavailable" });
+    expect(guardedFetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(guardedFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("maps a 429 poll failure to rate_limited without replaying the device code", async () => {
+    reply(devicePayload);
+    reply({ error: "temporarily_unavailable" }, 429, { "Retry-After": "0" });
+    const { ctx } = authContext({ isRemote: true });
+    const pending = loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const error = await pending;
+    expect(error).toMatchObject({ reason: "rate_limited" });
+    expect(guardedFetch).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("refresh", () => {
@@ -521,6 +583,7 @@ describe("refresh", () => {
       refresh: REFRESH_2,
       expires: Date.now() + 540_000,
       accountId: "account-123",
+      organizationId: "org-456",
       email: "ada@example.com",
       displayName: "Ada Lovelace (Acme)",
     });
@@ -613,7 +676,7 @@ describe("refresh", () => {
 
 describe("revoke", () => {
   const revokeContext = (credential: OAuthCredential) => ({
-    profileId: "kilocode:default",
+    profileId: "kilocode:oauth",
     credential,
     config: {},
     signal: new AbortController().signal,
@@ -621,7 +684,9 @@ describe("revoke", () => {
 
   it("posts the refresh token to /revoke and succeeds only on HTTP 200", async () => {
     guardedFetch.mockResolvedValueOnce({ response: new Response(null, { status: 200 }), release });
-    await expect(revokeKilocodeOAuth(revokeContext(storedCredential()))).resolves.toBeUndefined();
+    await expect(
+      revokeKilocodeOAuth(revokeContext(storedCredential({ access: JWT }))),
+    ).resolves.toBeUndefined();
     expect(requestAt(0).url).toBe("https://uts.kiloapps.io/revoke");
     expect(formAt(0)).toEqual({ token: REFRESH_1, client_id: CLIENT_ID });
     expect(headersAt(0)).not.toHaveProperty("Authorization");
@@ -637,7 +702,6 @@ describe("revoke", () => {
   it.each([
     ["fence marker", storedCredential({ refresh: FENCE_REFRESH, access: FENCE_ACCESS })],
     ["JWT refresh token", storedCredential({ refresh: JWT })],
-    ["JWT access token", storedCredential({ access: JWT })],
   ])("never sends a %s to /revoke", async (_label, credential) => {
     await expect(revokeKilocodeOAuth(revokeContext(credential))).rejects.toThrow(
       /uts\.kiloapps\.io\/signin\/apps/u,
@@ -654,16 +718,16 @@ describe("gateway guard", () => {
         ...base,
         model: { baseUrl: "https://api.kilo.ai/api/gateway/" },
       }),
-    ).resolves.toMatchObject({
-      apiKey: "inference-access",
-      baseUrl: "https://api.kilo.ai/api/gateway",
-    });
+    ).resolves.toBeUndefined();
     await expect(
       prepareKilocodeRuntimeAuth({
         ...base,
         model: { baseUrl: "https://ai-gateway.kilo.ai/api/v1" },
       }),
-    ).resolves.toMatchObject({ baseUrl: "https://ai-gateway.kilo.ai/api/v1" });
+    ).resolves.toBeUndefined();
+    await expect(prepareKilocodeRuntimeAuth({ ...base, model: {} })).rejects.toThrow(
+      /approved Kilo Gateway/u,
+    );
     await expect(
       prepareKilocodeRuntimeAuth({ ...base, model: { baseUrl: "https://evil.example/api/v1" } }),
     ).rejects.toThrow(/approved Kilo Gateway/u);
@@ -678,7 +742,7 @@ describe("gateway guard", () => {
         ...base,
         model: {
           baseUrl: "https://ai-gateway.kilo.ai/api/v1",
-          headers: { "X-KiloCode-OrganizationId": "org-123" },
+          headers: { "x-kilocode-organizationid": "org-123" },
         },
       }),
     ).rejects.toThrow(/OrganizationId/u);
@@ -721,8 +785,8 @@ describe("plugin wiring", () => {
     guardedFetch.mockResolvedValueOnce({ response: new Response(null, { status: 200 }), release });
     await expect(
       method.revoke!({
-        profileId: "kilocode:default",
-        credential: storedCredential(),
+        profileId: "kilocode:oauth",
+        credential: storedCredential({ access: JWT }),
         config: {},
         signal: new AbortController().signal,
       }),
@@ -765,10 +829,26 @@ describe("plugin wiring", () => {
         issuer: ISSUER,
         tokenEndpoint: "https://uts.kiloapps.io/token",
         accountId: "account-123",
+        organizationId: "org-456",
         displayName: "Ada Lovelace (Acme)",
       },
     });
     expect(result.profiles[0]!.credential).not.toHaveProperty("profileAccess");
     expect(JSON.stringify(result)).not.toContain("profile-access");
+  });
+
+  it("does not match an Organization credential to a Personal credential with the same accountId", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const personal = storedCredential({ organizationId: "" });
+    const organization = storedCredential({ organizationId: "org-456" });
+    expect(method.matchesPersonalAccount!(personal, organization)).toBe(false);
+    expect(method.matchesPersonalAccount!(organization, personal)).toBe(false);
+    expect(
+      method.matchesPersonalAccount!(organization, storedCredential({ organizationId: "org-456" })),
+    ).toBe(true);
+    expect(method.matchesPersonalAccount!(personal, storedCredential({ organizationId: "" }))).toBe(
+      true,
+    );
   });
 });

@@ -39,6 +39,14 @@ function normalizeKilocodeStopAfterCaller(
   return value;
 }
 
+function kilocodeOrganizationId(credential: object): string {
+  if (!("organizationId" in credential)) {
+    return "";
+  }
+  const value: unknown = credential.organizationId;
+  return typeof value === "string" ? value : "";
+}
+
 export default defineSingleProviderPluginEntry({
   id: PROVIDER_ID,
   name: "Kilo Gateway Provider",
@@ -76,7 +84,8 @@ export default defineSingleProviderPluginEntry({
           credential.issuer === KILOCODE_OAUTH_ISSUER &&
           existing.issuer === KILOCODE_OAUTH_ISSUER &&
           credential.accountId !== undefined &&
-          credential.accountId === existing.accountId,
+          credential.accountId === existing.accountId &&
+          kilocodeOrganizationId(credential) === kilocodeOrganizationId(existing),
         run: async (ctx) => {
           const login = await (await loadOAuth()).loginKilocodeOAuth(ctx);
           ctx.assertCurrent?.();
@@ -90,6 +99,7 @@ export default defineSingleProviderPluginEntry({
             deviceAuthorizationEndpoint: KILOCODE_OAUTH_DEVICE_URL,
             authorizationScope: KILOCODE_OAUTH_SCOPE,
             grantedScope: login.grantedScope,
+            organizationId: login.organizationId,
             ...(login.accountId ? { accountId: login.accountId } : {}),
             ...(login.refreshExpiresAt !== undefined
               ? { refreshExpiresAt: login.refreshExpiresAt }

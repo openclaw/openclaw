@@ -73,6 +73,7 @@ export type KilocodeOAuthLogin = {
   profileId: string;
   profileName: string;
   accountId?: string;
+  organizationId: string;
   email?: string;
   displayName?: string;
 };
@@ -88,6 +89,7 @@ type TokenSet = {
 
 type Identity = {
   accountId: string;
+  organizationId: string;
   email?: string;
   displayName: string;
   profileId: string;
@@ -115,6 +117,39 @@ class LoopbackUnavailableError extends Error {}
 
 function isUtsRefreshToken(value: string): boolean {
   return UTS_REFRESH_TOKEN_PATTERN.test(value);
+}
+
+function storedOrganizationId(credential: OAuthCredential): string {
+  if (!("organizationId" in credential)) {
+    return "";
+  }
+  const value: unknown = credential.organizationId;
+  return typeof value === "string" ? value : "";
+}
+
+function profileDigest(accountId: string, organizationId: string): string {
+  return createHash("sha256").update(`${accountId}\n${organizationId}`).digest("hex").slice(0, 32);
+}
+
+function decodeInferenceIdentity(
+  access: string,
+): { accountId: string; organizationId: string } | undefined {
+  const parts = access.split(".");
+  if (parts.length !== 3 || !parts[1]) {
+    return undefined;
+  }
+  try {
+    const claims = asOptionalRecord(
+      JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as unknown,
+    );
+    const accountId = readNonBlankString(claims?.sub);
+    if (!accountId) {
+      return undefined;
+    }
+    return { accountId, organizationId: readNonBlankString(claims?.org) ?? "" };
+  } catch {
+    return undefined;
+  }
 }
 
 function resolveRetryAfterMs(headers: Headers): number {
@@ -308,12 +343,10 @@ async function fetchProfileIdentity(params: {
       organizationName = orgName;
     }
     const label = name ?? email ?? "Kilo account";
-    const digest = createHash("sha256")
-      .update(`${accountId}\n${organizationId}`)
-      .digest("hex")
-      .slice(0, 32);
+    const digest = profileDigest(accountId, organizationId);
     return {
       accountId,
+      organizationId,
       ...(email ? { email } : {}),
       displayName: `${label} (${organizationName ?? "Personal"})`,
       profileId: `kilocode:${digest}`,
@@ -337,13 +370,33 @@ async function finishLogin(
   });
   assertCurrent();
   const { profileAccess: _profileAccess, ...rest } = tokens;
+  if (identity) {
+    return {
+      ...rest,
+      profileId: identity.profileId,
+      profileName: identity.profileName,
+      accountId: identity.accountId,
+      organizationId: identity.organizationId,
+      ...(identity.email ? { email: identity.email } : {}),
+      ...(identity.displayName ? { displayName: identity.displayName } : {}),
+    };
+  }
+  const jwtIdentity = decodeInferenceIdentity(tokens.access);
+  if (jwtIdentity) {
+    const profileName = `oauth-${profileDigest(jwtIdentity.accountId, jwtIdentity.organizationId)}`;
+    return {
+      ...rest,
+      profileId: `kilocode:${profileName}`,
+      profileName,
+      accountId: jwtIdentity.accountId,
+      organizationId: jwtIdentity.organizationId,
+    };
+  }
   return {
     ...rest,
-    profileId: identity?.profileId ?? "kilocode:default",
-    profileName: identity?.profileName ?? "default",
-    ...(identity?.accountId ? { accountId: identity.accountId } : {}),
-    ...(identity?.email ? { email: identity.email } : {}),
-    ...(identity?.displayName ? { displayName: identity.displayName } : {}),
+    profileId: "kilocode:oauth",
+    profileName: "oauth",
+    organizationId: "",
   };
 }
 
@@ -540,6 +593,12 @@ async function pollDeviceCode(params: {
       };
     }
   }
+  if (result.status === 429) {
+    return { kind: "terminal", error: new ProviderAuthFailure("rate_limited") };
+  }
+  if (result.status >= 500 && result.status < 600) {
+    return { kind: "terminal", error: new ProviderAuthFailure("provider_unavailable") };
+  }
   const code = readNonBlankString(result.record?.error);
   switch (code) {
     case "authorization_pending":
@@ -556,11 +615,11 @@ async function pollDeviceCode(params: {
         kind: "terminal",
         error: new ProviderAuthFailure("device_code_expired"),
       };
+    case "temporarily_unavailable":
+    case "server_error":
+      return { kind: "terminal", error: new ProviderAuthFailure("provider_unavailable") };
     default:
-      return {
-        kind: "terminal",
-        error: new ProviderAuthFailure("device_code_expired"),
-      };
+      return { kind: "terminal", error: new ProviderAuthFailure("grant_rejected") };
   }
 }
 
@@ -761,6 +820,7 @@ export async function refreshKilocodeOAuthCredential(
           ? { refreshExpiresAt: tokens.refreshExpiresAt }
           : {}),
         grantedScope: tokens.grantedScope,
+        ...{ organizationId: storedOrganizationId(credential) },
       };
     } catch (cause) {
       throw createOAuthRefreshError(
@@ -833,7 +893,6 @@ export async function revokeKilocodeOAuth(ctx: {
     refresh.startsWith(FENCE_PREFIX) ||
     ctx.credential.access.startsWith(FENCE_PREFIX) ||
     JWT_SHAPE.test(refresh) ||
-    JWT_SHAPE.test(ctx.credential.access) ||
     !isUtsRefreshToken(refresh) ||
     ctx.credential.clientId !== KILOCODE_OAUTH_CLIENT_ID
   ) {
@@ -910,34 +969,12 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
       "Kilo Gateway OAuth sign-in does not allow an X-KiloCode-OrganizationId header.",
     );
   }
-  const baseUrl = assertKilocodeOAuthGatewayBase(ctx.model.baseUrl);
-  const sanitized: Record<string, string | null> = {};
-  if (headers) {
-    for (const [name, value] of Object.entries(headers)) {
-      if (typeof value === "string" || value === null) {
-        sanitized[name] = value;
-      }
-    }
+  if (ctx.model.baseUrl === undefined) {
+    throw new Error(
+      "Kilo Gateway OAuth sign-in requires an approved Kilo Gateway base URL; refusing to route the OAuth bearer to an unknown base URL.",
+    );
   }
-  return {
-    apiKey: ctx.apiKey,
-    ...(baseUrl ? { baseUrl } : {}),
-    ...(headers ? { request: { headers: sanitized } } : {}),
-  };
+  assertKilocodeOAuthGatewayBase(ctx.model.baseUrl);
+  return undefined;
 }
 
-export function isKilocodeOAuthCredential(
-  credential: OAuthCredential,
-  existing: OAuthCredential,
-): boolean {
-  return (
-    credential.provider === "kilocode" &&
-    existing.provider === "kilocode" &&
-    credential.clientId === KILOCODE_OAUTH_CLIENT_ID &&
-    existing.clientId === KILOCODE_OAUTH_CLIENT_ID &&
-    credential.issuer === KILOCODE_OAUTH_ISSUER &&
-    existing.issuer === KILOCODE_OAUTH_ISSUER &&
-    credential.accountId !== undefined &&
-    credential.accountId === existing.accountId
-  );
-}
