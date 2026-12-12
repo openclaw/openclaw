@@ -165,6 +165,9 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     if (
       !isRecord(descriptor) ||
       !Object.hasOwn(descriptor, "default") ||
+      // A null default can fail the property's own schema, and an omitted property means
+      // the same thing to the server: let it apply its default instead of rejecting ours.
+      descriptor.default === null ||
       (Object.hasOwn(input, key) && input[key] !== undefined)
     ) {
       continue;
