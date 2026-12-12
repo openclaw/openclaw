@@ -621,7 +621,7 @@ export async function runWorkerEmbeddedTurn(
           timedOut: false,
           attempt,
           allowEmptyStopContinuation: !answer.silent,
-          payloadCount: answer.visibleText ? 1 : 0,
+          payloadCount: answer.visibleText || answer.hasMedia ? 1 : 0,
         });
         if (continuation && terminalAssistant?.stopReason === "stop") {
           if (continuation.disableTools) {
