@@ -163,10 +163,13 @@ suite.define(() => {
       await page.reload();
       await expect.poll(() => actions.isChecked()).toBe(false);
       expect(await moderate.isChecked()).toBe(true);
-      deny.push("discord_*");
+      deny.push("discord_a*", "DiScOrD", "group:plugins", "discord_a*");
       hash += "-admin";
       await page.reload();
-      await page.getByText("Blocked by a global rule").first().waitFor();
+      const pluginBlock = page.getByText("DiScOrD, group:plugins", { exact: true });
+      const withWildcard = page.getByText("discord_a*, DiScOrD, group:plugins", { exact: true });
+      await expect.poll(() => withWildcard.count()).toBe(2);
+      expect(await pluginBlock.count()).toBe(2);
       expect(await page.getByRole("switch", { name: /^Allow /u }).count()).toBe(0);
       expect(await gateway.getRequests("config.set")).toHaveLength(0);
     });

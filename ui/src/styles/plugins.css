@@ -1148,6 +1148,14 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     gap: 6px;
   }
 }
+.plugin-tool-block {
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+.plugin-tool-block code {
+  display: block;
+  white-space: normal;
+}
 .plugin-tool-dialog {
   --openclaw-modal-width: 760px;
 }

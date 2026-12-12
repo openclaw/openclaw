@@ -393,6 +393,18 @@ function PluginOverview(props: DetailProps): JSX.Element {
       })),
   );
   const toolsByLabel = createMemo(() => Map.groupBy(tools(), (tool) => tool.label));
+  const denyRules = createMemo(() => {
+    const pluginId = props.pluginId.toLowerCase();
+    return Array.from(new Set(props.toolBlocks?.entries), (entry) => {
+      const name = normalizeToolPolicyName(entry);
+      return {
+        entry,
+        name,
+        coversPlugin: name === "group:plugins" || name === pluginId,
+        allows: createToolPolicyMatcher({ deny: [entry] }),
+      };
+    });
+  });
   function toolRow(tool: PluginToolPreview) {
     const { label, description, parameters } = tool;
     const disambiguate = label !== tool.id && toolsByLabel().get(label)!.length > 1;
@@ -410,15 +422,12 @@ function PluginOverview(props: DetailProps): JSX.Element {
     ) {
       return { name, description, onOpen };
     }
-    const matches = (entry: string) => normalizeToolPolicyName(entry) === id;
-    const broaderBlock = createMemo(() => {
-      const others = props.toolBlocks?.entries?.filter((entry) => !matches(entry)) ?? [];
-      return (
-        others.some((entry) =>
-          ["group:plugins", props.pluginId.toLowerCase()].includes(normalizeToolPolicyName(entry)),
-        ) || !createToolPolicyMatcher({ deny: others })(id)
-      );
-    });
+    const blockingRules = createMemo(() =>
+      denyRules()
+        .filter((rule) => rule.name !== id && (rule.coversPlugin || !rule.allows(id)))
+        .map((rule) => rule.entry)
+        .join(", "),
+    );
     return {
       name,
       description,
@@ -434,13 +443,18 @@ function PluginOverview(props: DetailProps): JSX.Element {
               {t("pluginsPage.toolDetails")}
             </button>
           )}
-          {broaderBlock() ? (
-            <span class="muted">{t("pluginsPage.toolBlockedByRule")}</span>
+          {blockingRules() ? (
+            <span class="muted plugin-tool-block">
+              {t("pluginsPage.toolBlockedByRule")}
+              <code dir="ltr" translate="no">
+                {blockingRules()}
+              </code>
+            </span>
           ) : (
             <Switch
               ariaLabel={t("pluginsPage.allowTool", { name })}
               checked={Boolean(
-                props.toolBlocks?.entries && !props.toolBlocks.entries.some(matches),
+                props.toolBlocks?.entries && !denyRules().some((rule) => rule.name === id),
               )}
               pending={!props.toolBlocks?.entries && !props.configError}
               saving={props.toolBlocks?.saving}
