@@ -23,6 +23,7 @@ import {
 } from "./mcp-oauth-provider.js";
 import { createMcpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
+  hasMcpOAuthIssuer,
   isStoredMcpOAuthAccessTokenUsable,
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
@@ -131,7 +132,8 @@ export async function resolveMcpOAuthAccessToken(
       admitted = true;
       const store = await readMcpOAuthStore(storeKey, context);
       await lease.assertOwned();
-      const tokens = store.tokens;
+      // Unstamped tokens are treated as missing: they require a new sign-in.
+      const tokens = hasMcpOAuthIssuer(store.tokens) ? store.tokens : undefined;
       const rejectedCurrentToken = params.rejectedAccessToken === tokens?.access_token;
       const challengeAppliesToCurrentState = !tokens?.access_token || rejectedCurrentToken;
       if (params.authorizationChallenge === true && challengeAppliesToCurrentState) {

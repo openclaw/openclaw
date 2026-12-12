@@ -11,7 +11,7 @@ import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lea
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
-import { projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
+import { hasMcpOAuthIssuer, projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
@@ -190,6 +190,7 @@ export async function createMcpOAuthClientProvider(params: {
         params.login.assertCurrent();
         if (
           store.tokens?.access_token &&
+          hasMcpOAuthIssuer(store.tokens) &&
           // Only an earlier attempt's fenced claim makes these tokens unusable; this attempt's own
           // failed refresh still reports instead of starting authorization.
           (!store.refreshClaim || store.refreshClaim === params.refreshBoundary?.claim) &&
@@ -214,6 +215,11 @@ export async function createMcpOAuthClientProvider(params: {
         assertAuthorizationRedirectAllowed();
       }
       const clientInformation = store.clientInformation;
+      if (clientInformation && !hasMcpOAuthIssuer(clientInformation)) {
+        // An unstamped client cannot prove its issuer; only a login may register a new one.
+        assertAuthorizationRedirectAllowed();
+        return undefined;
+      }
       // Re-register when the callback changes and no usable token is bound to the stored
       // client. Working tokens keep their original registration; tokens that need sign-in
       // stay unusable until a callback replaces them. Metadata-document clients have no
@@ -259,7 +265,9 @@ export async function createMcpOAuthClientProvider(params: {
           "uncertainRefresh",
         );
       }
-      return canReuseStoredTokens(store) ? store.tokens : undefined;
+      return hasMcpOAuthIssuer(store.tokens) && canReuseStoredTokens(store)
+        ? store.tokens
+        : undefined;
     },
     async saveTokens(tokens) {
       params.refreshBoundary?.assertTokens(tokens);
