@@ -266,6 +266,19 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     });
   }
 
+  it("refreshes the installed legacy profile unit in place", async () => {
+    env = { HOME: root, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_PROFILE: "work" };
+    const legacy = path.join(root, ".config/systemd/user/openclaw-work.service");
+    const canonical = path.join(root, ".config/systemd/user/openclaw-gateway-work.service");
+    await writeFixtureFile(legacy, previousUnit);
+    managerDefinition(legacy);
+
+    await expect(stage()).resolves.toEqual({ unitPath: legacy });
+    expect(await read(legacy)).toContain("/srv/openclaw/dist/index.js");
+    expect(await read(`${legacy}.bak`)).toBe(previousUnit);
+    await missing(canonical);
+  });
+
   function afterTemporaryWrite(file: string, fault: () => void | Promise<void>, aliased = false) {
     const writeFile = fs.writeFile.bind(fs);
     vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
