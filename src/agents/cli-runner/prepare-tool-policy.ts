@@ -1,3 +1,4 @@
+import { type ToolGrant, isExactToolGrant } from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { hashCliSessionText } from "../cli-session.js";
 import {
@@ -8,11 +9,8 @@ import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
-import {
-  attachToolAllowlistIntersection,
-  expandToolGroups,
-  readToolAllowlistIntersection,
-} from "../tool-policy.js";
+import { copyToolGrant } from "../tool-policy-shared.js";
+import { expandToolGroups } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
@@ -40,11 +38,11 @@ export async function resolveCliRuntimeToolPolicy(input: {
   skipsTurnPreparation: boolean;
 }): Promise<{
   params: RunCliAgentParams;
-  runtimeToolsAllowPolicy: string[] | undefined;
+  runtimeToolsAllowPolicy: ToolGrant | undefined;
   managedNativeTools: readonly string[];
 }> {
   let { params } = input;
-  let runtimeToolsAllowPolicy: string[] | undefined;
+  let runtimeToolsAllowPolicy: ToolGrant | undefined;
   let managedNativeTools: string[] = [];
   if (params.toolsAllow !== undefined) {
     if (params.cliToolAvailability !== undefined) {
@@ -53,16 +51,12 @@ export async function resolveCliRuntimeToolPolicy(input: {
     if (resolveCliRuntimeToolsAllow(params.toolsAllow) === undefined) {
       params = { ...params, toolsAllow: undefined };
     } else {
-      runtimeToolsAllowPolicy = [...params.toolsAllow];
-      const restrictions = readToolAllowlistIntersection(params.toolsAllow);
-      if (restrictions) {
-        attachToolAllowlistIntersection(
-          runtimeToolsAllowPolicy,
-          restrictions.map((list) => list.slice()),
-        );
-      }
-      const fallbackOpenClawTools = expandToolGroups(params.toolsAllow);
+      runtimeToolsAllowPolicy = copyToolGrant(params.toolsAllow);
+      const cap = params.toolsAllow;
+      const exact = isExactToolGrant(cap);
+      const fallbackOpenClawTools = exact ? [...cap.allow] : expandToolGroups(cap);
       if (
+        !exact &&
         fallbackOpenClawTools.includes("write") &&
         !fallbackOpenClawTools.includes("apply_patch")
       ) {

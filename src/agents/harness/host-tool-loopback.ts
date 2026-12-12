@@ -16,6 +16,7 @@ import {
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import {
   normalizeAcceptedSessionSpawnResult,
   type AcceptedSessionSpawn,
@@ -115,6 +116,7 @@ export async function openHarnessToolLoopback(params: {
   assertActive();
   const run = {
     ...attempt,
+    toolsAllow: readToolGrant(attempt),
     model: attempt.modelId,
     elevatedLevel: attempt.bashElevated?.defaultLevel,
     runtimePolicySessionKey: attempt.sandboxSessionKey,
@@ -158,7 +160,7 @@ export async function openHarnessToolLoopback(params: {
     const projection = await prepareCliMcpToolProjection(run, {
       agentId,
       context,
-      runtimeToolsAllowPolicy: attempt.toolsAllow ? [...attempt.toolsAllow] : undefined,
+      runtimeToolsAllowPolicy: run.toolsAllow,
       defaultMediatedToolNames: hostOwnedTools,
       scope: {
         cfg: params.config,

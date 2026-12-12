@@ -8,6 +8,7 @@ import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-h
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
 import { transformProviderSystemPrompt } from "../../plugins/provider-runtime.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { toolGrantPolicy } from "../../shared/tool-grant.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
 import { createBundleMcpToolRuntime } from "../agent-bundle-mcp-tools.js";
@@ -425,7 +426,7 @@ export async function buildPreparedCompactionRuntime(
     const allowedToolNames = collectAllowedToolNames({
       tools: effectiveTools.filter(isAgentToolExecutionAvailable),
     });
-    const promptPolicyRestricted = toolPolicyRestrictsTools({ allow: params.toolsAllow });
+    const promptPolicyRestricted = toolPolicyRestrictsTools(toolGrantPolicy(params.toolsAllow));
     // Compaction execution retains its existing tool objects. Only the model-visible endpoint
     // prompt is narrowed to the caller's policy so private capability guidance cannot leak.
     const promptTools = applyEmbeddedAttemptToolsAllow(effectiveTools, params.toolsAllow, {
