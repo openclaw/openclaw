@@ -35,6 +35,7 @@ import {
   retainEmbeddedSessionPromptState,
   beginSessionSystemPrompt,
   buildSystemPromptRouteKey,
+  hasSessionToolPin,
   prepareSessionSystemPrompt,
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
@@ -43,7 +44,6 @@ import {
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
-import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -64,6 +64,7 @@ import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { resolveAttemptTrajectorySessionFile } from "./attempt-transcript-helpers.js";
 import type { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { selectSessionToolPolicyDigest } from "./participation-tool-series.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 import { projectTrajectorySessionTarget } from "./shared-run-context.js";
 import type { EmbeddedAttemptExternalAbortController, EmbeddedRunAttemptResult } from "./types.js";
@@ -274,11 +275,19 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   if (usesSystemPromptSeries) {
     beginSessionSystemPrompt(sessionPromptState);
   }
-  const toolPolicyDigest = resolveSessionToolPolicyDigest(
-    attempt.config,
+  const toolPolicyDigest = selectSessionToolPolicyDigest(
+    attempt,
     sessionAgentId,
     readRunOperatorAuthority(attempt)?.participationCeiling,
-    attempt.toolBindings,
+    (toolPolicy) =>
+      hasSessionToolPin({
+        state: sessionPromptState,
+        routeKey: promptRouteKey,
+        toolPolicy,
+        entries: sessionManager[sessionManagerReadTranscriptBranch](),
+        historyBoundaryCount: sessionManager.getBoundaryCount(),
+        coveredToolNames: uncompactedEffectiveTools.map((tool) => tool.name),
+      }),
   );
   if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(

@@ -31,6 +31,7 @@ import {
 } from "../../internal-runtime-context.js";
 import { prepareAgentMemoryPrompt } from "../../memory-prompt-prepare.js";
 import { buildModelToolsUnavailablePrompt } from "../../model-tool-support.js";
+import { formatParticipationAccessNote } from "../../participation-ceiling.js";
 import { prepareProjectMemoryBootstrap } from "../../project-memory-bootstrap.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../../prompt-surface.js";
 import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
@@ -546,10 +547,11 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         }),
         ...turnInstructions,
       ];
-      if (readRunOperatorAuthority(attempt)?.participationCeiling) {
+      const participationCeiling = readRunOperatorAuthority(attempt)?.participationCeiling;
+      if (participationCeiling) {
         fragments.push({
           kind: "runtime-instruction",
-          text: "This turn is from an invited session participant, not the session creator. Work only within the admitted session scope and tools. Approval requests go to the session creator or an administrator, never the participant. Do not seek broader authority from the participant.",
+          text: formatParticipationAccessNote(participationCeiling),
         });
       }
       const runGrantedTools = runGrantedToolsListed

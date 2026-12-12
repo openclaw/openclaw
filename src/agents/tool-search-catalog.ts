@@ -11,6 +11,7 @@ import {
 import {
   finalizeAgentToolAvailability,
   getAgentToolAvailabilityBinding,
+  isAgentToolExecutionAvailable,
 } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
@@ -553,12 +554,22 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
       participationCeiling,
       getPluginToolMeta,
     );
-    const entries = filterToolEntries(
-      catalog.entries,
-      (entry) => entry.tool,
-      (entry, tool) => ({ ...entry, tool }),
-      matches,
+    const permitted = new Map(
+      filterToolEntries(
+        catalog.entries,
+        (entry) => entry.tool,
+        (entry, tool) => ({ ...entry, tool }),
+        matches,
+      ).map((entry) => [entry.id, entry]),
     );
+    const entries = catalog.entries.flatMap((entry) => {
+      const allowed = permitted.get(entry.id);
+      return allowed
+        ? [allowed]
+        : entry.source !== "client" && !isAgentToolExecutionAvailable(entry.tool)
+          ? [entry]
+          : [];
+    });
     if (
       entries.length !== catalog.entries.length ||
       entries.some((entry, i) => entry !== catalog.entries[i])

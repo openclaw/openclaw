@@ -521,7 +521,17 @@ Or keep the defaults and add browser access:
 
 Both lists use ordinary tool-policy names, groups, and wildcards. Core, plugin,
 and MCP tools are eligible when otherwise offered and authorized; there is no
-fixed upper allowlist. Agent tool policy and each tool's authorization checks
+fixed upper allowlist.
+
+A participant's turn lists the same tools as the session owner's turn, and
+tool search shows the session's whole catalog. The participant tool list
+applies when a tool is called: a call to a listed tool outside it never runs
+and returns a refusal. The refusal's `participation.status` is `requestable`
+when the invitation is the only reason for the refusal, or `not_grantable` for
+tools no participant can use, such as `openclaw`. A tool that sender, group,
+agent, sandbox, run, or owner-only policy also denies keeps that ordinary
+refusal, which the session creator cannot waive. Each participant turn also tells the
+agent which tools that participant can call. Agent tool policy and each tool's authorization checks
 still apply. Listing a tool does not make an unavailable or agent-denied tool
 available. The `openclaw` tool is always denied, and participants cannot mutate
 Gateway configuration, roles, or membership, or restart the Gateway, even with
@@ -555,7 +565,9 @@ child rows or source bindings never restore owner authority. The retained spawn
 record can require current completion custody; it cannot reconstruct that custody
 or serve as a second restart mechanism.
 
-Include the discovery tools when the participant needs deferred tools. Explicitly
+Include the discovery tools when the participant needs deferred tools. Without
+`tool_search`, `tool_describe`, and `dispatch_action`, tools the session defers
+to search are listed but cannot be reached. Explicitly
 allowing tools delegates the agent's or Gateway's capabilities intentionally.
 Existing role and scope checks use the admitted participant, not the session
 creator. Plugin JavaScript, MCP servers, desktop access, and channel credentials
