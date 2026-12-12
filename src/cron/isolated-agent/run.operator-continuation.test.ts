@@ -45,7 +45,6 @@ import {
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
@@ -658,10 +657,7 @@ it.each([
           expect(JSON.stringify(offered)).toContain('"inspect"');
           expect(JSON.stringify(offered)).toContain("merge");
           for (const args of [
-            ...(scheduledOperator &&
-            operatorScopeSatisfied("operator.write", scheduledOperator.scopes)
-              ? [{ action: "inspect" }]
-              : []),
+            { action: "inspect" },
             {
               action: "merge",
               requestId: publication.requestId,

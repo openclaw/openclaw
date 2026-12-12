@@ -1,3 +1,4 @@
+import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { listMappedModelThinkingLevels } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -18,10 +19,11 @@ import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import { modelKey as legacyModelKey } from "../shared/model-key.js";
 import {
   BASE_THINKING_LEVELS,
+  isProviderThinkLevel,
   normalizeThinkLevel,
   THINKING_LEVEL_RANKS,
 } from "./thinking.shared.js";
-import type { ThinkLevel, ThinkingCatalogEntry } from "./thinking.shared.js";
+import type { ProviderThinkLevel, ThinkLevel, ThinkingCatalogEntry } from "./thinking.shared.js";
 export {
   isSessionDefaultDirectiveValue,
   normalizeElevatedLevel,
@@ -142,7 +144,7 @@ function normalizeThinkingProfile(
   const byId = new Map<ThinkLevel, RankedThinkingLevelOption>();
   for (const raw of profile.levels) {
     const id = normalizeThinkLevel(raw.id);
-    if (!id) {
+    if (!id || id === "persistent") {
       continue;
     }
     const level = {
@@ -213,9 +215,11 @@ function appendCatalogAdvancedThinkingLevels(
 }
 
 /** Resolve only provider-owned effort choices, before adding harness modes. */
-function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThinkingProfile {
+function resolveModelThinkingProfile(
+  params: ThinkingProfileParams,
+  candidate: ThinkingCatalogEntry | undefined,
+): ResolvedThinkingProfile {
   const providerRaw = normalizeOptionalString(params.provider);
-  const candidate = resolveThinkingCatalogEntry(params);
   // Prepared catalogs retain the logical model identity and name its runtime policy owner.
   const provider = providerRaw
     ? normalizeProviderId(normalizeOptionalString(candidate?.thinkingPolicyProvider) ?? providerRaw)
@@ -304,7 +308,7 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
       modelProfileDefaultThinkingLevel === undefined
         ? undefined
         : normalizeThinkLevel(providerProfile?.requestedDefaultLevel);
-    return requestedDefaultLevel === undefined || requestedDefaultLevel === "ultra"
+    return requestedDefaultLevel === undefined || !isProviderThinkLevel(requestedDefaultLevel)
       ? normalized
       : { ...normalized, requestedDefaultLevel };
   }
@@ -344,14 +348,15 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
     rowOwned && hasProfileDefaultOrigin(compat)
       ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
       : undefined;
-  return requestedDefaultLevel === undefined || requestedDefaultLevel === "ultra"
+  return requestedDefaultLevel === undefined || !isProviderThinkLevel(requestedDefaultLevel)
     ? normalized
     : { ...normalized, requestedDefaultLevel };
 }
 
 /** Ultra is a harness mode, independent of a model's native reasoning controls. */
 export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedThinkingProfile {
-  const profile = resolveModelThinkingProfile(params);
+  const model = resolveThinkingCatalogEntry(params);
+  const profile = resolveModelThinkingProfile(params, model);
   const runtime = normalizeOptionalLowercaseString(params.agentRuntime);
   const hostUltra = runtime === "openclaw" || runtime === "auto" || runtime === "claude-cli";
   // Codex owns Ultra inference and cannot omit effort for an empty native ladder.
@@ -359,6 +364,24 @@ export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedT
     runtime === "codex" && profile.levels.some(({ id }) => id !== "off" && id !== "ultra");
   if (hostUltra || nativeUltra) {
     appendProfileLevel(profile, "ultra");
+  }
+  if (
+    model &&
+    params.configuredReasoning !== false &&
+    model.configuredReasoning !== false &&
+    model.reasoning !== false &&
+    model.compat?.supportsReasoningEffort !== false &&
+    (runtime === "codex"
+      ? model.compat?.supportedReasoningEfforts?.includes("persistent")
+      : runtime === "openclaw" &&
+        model.compat?.thinkingLevels?.includes("persistent") &&
+        supportsNativeOpenAIResponsesEndpoint({
+          provider: model.provider,
+          api: model.api ?? "",
+          baseUrl: model.baseUrl,
+        }))
+  ) {
+    appendProfileLevel(profile, "persistent");
   }
   return profile;
 }
@@ -369,7 +392,10 @@ export function resolveProviderThinkingLevel(
     catalog?: (ThinkingCatalogEntry | Model)[];
     level?: ThinkLevel;
   },
-): Exclude<ThinkLevel, "ultra"> | undefined {
+): ProviderThinkLevel | undefined {
+  if (params.level === "persistent") {
+    return undefined;
+  }
   if (params.level !== "ultra") {
     return params.level;
   }
@@ -388,11 +414,11 @@ export function resolveProviderThinkingLevel(
         ? compat
         : undefined,
   }));
-  const profile = resolveModelThinkingProfile({ ...params, catalog });
+  const query = { ...params, catalog };
+  const profile = resolveModelThinkingProfile(query, resolveThinkingCatalogEntry(query));
   return profile.levels
-    .filter(
-      (entry): entry is RankedThinkingLevelOption & { id: Exclude<ThinkLevel, "ultra"> } =>
-        entry.id !== "ultra",
+    .filter((entry): entry is RankedThinkingLevelOption & { id: ProviderThinkLevel } =>
+      isProviderThinkLevel(entry.id),
     )
     .toSorted((a, b) => b.rank - a.rank)[0]?.id;
 }
@@ -497,13 +523,16 @@ export function resolveSupportedThinkingLevelFromProfile(
   if (profile.levels.some((entry) => entry.id === level)) {
     return level;
   }
+  if (level === "persistent") {
+    return profile.defaultLevel ?? "off";
+  }
   if (level === "adaptive" && profile.defaultLevel && profile.defaultLevel !== "off") {
     return profile.defaultLevel;
   }
   const requestedRank = THINKING_LEVEL_RANKS[level];
   // A fallback or default must never opt into proactive orchestration.
   const ranked = profile.levels
-    .filter((entry) => entry.id !== "ultra")
+    .filter((entry) => isProviderThinkLevel(entry.id))
     .toSorted((a, b) => b.rank - a.rank);
   return (
     ranked.find((entry) => entry.id !== "off" && entry.rank <= requestedRank)?.id ??
