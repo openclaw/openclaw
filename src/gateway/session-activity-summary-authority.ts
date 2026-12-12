@@ -82,7 +82,6 @@ export function createActivitySummaryAuthority({
       if (!profileId) {
         return { config: captureConfig() };
       }
-      const standaloneConfig = session ? undefined : captureConfig();
       const refuse = (reason: ActivitySummaryRefusal["reason"]) => ({ refused: { reason } });
       const prepared = await prepareUserProfileCatalog();
       catalog = prepared;
@@ -117,7 +116,7 @@ export function createActivitySummaryAuthority({
         }
       }
       // Keep the selected primary, but bind fallback destinations when admission completes.
-      const cfg = standaloneConfig ?? captureConfig();
+      const cfg = captureConfig();
       let authority = admitted?.authority;
       if (!authority) {
         const assignedRole = original.role || null;
