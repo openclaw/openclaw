@@ -114,6 +114,14 @@
               "chatTypes": {
                 "type": "array",
                 "items": { "type": "string", "enum": ["direct", "group", "channel"] }
+              },
+              "sessionIds": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "groups": {
+                "type": "array",
+                "items": { "type": "string" }
               }
             }
           }

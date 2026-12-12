@@ -93,4 +93,28 @@ describe("memory-core manifest config schema", () => {
 
     expect(result.ok).toBe(false);
   });
+
+  it("accepts session id and group exclusions, including empty lists", () => {
+    for (const excludeSessions of [
+      { sessionIds: ["session-1", "agent:main:main"], groups: ["Private"] },
+      { sessionIds: [], groups: [] },
+    ]) {
+      const result = validateJsonSchemaValue({
+        schema: manifest.configSchema,
+        cacheKey: "memory-core.manifest.session-admission-ids-groups",
+        value: { memoryPolicy: { excludeSessions } },
+      });
+      expect(result.ok).toBe(true);
+    }
+  });
+
+  it("rejects unknown session exclusion keys", () => {
+    const result = validateJsonSchemaValue({
+      schema: manifest.configSchema,
+      cacheKey: "memory-core.manifest.session-admission-unknown-key",
+      value: { memoryPolicy: { excludeSessions: { sessionKeys: ["agent:main:main"] } } },
+    });
+
+    expect(result.ok).toBe(false);
+  });
 });

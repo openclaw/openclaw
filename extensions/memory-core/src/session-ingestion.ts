@@ -54,6 +54,8 @@ export type SessionAdmissionPolicy = {
   hookExternalContentSources: string[];
   channels: string[];
   chatTypes: string[];
+  sessionIds: string[];
+  groups: string[];
 };
 
 export type SessionIngestionMessage = {
@@ -190,6 +192,8 @@ export function resolveAdmissionPolicy(
     hookExternalContentSources: normalizeTrimmedStringList(exclusions.hookExternalContentSources),
     channels: normalizeTrimmedStringList(exclusions.channels),
     chatTypes: normalizeTrimmedStringList(exclusions.chatTypes),
+    sessionIds: normalizeTrimmedStringList(exclusions.sessionIds),
+    groups: normalizeTrimmedStringList(exclusions.groups),
   };
   return Object.values(policy).some((entries) => entries.length > 0) ? policy : undefined;
 }
@@ -218,6 +222,14 @@ export async function sessionExclusionReasons(
       continue;
     }
     if (!policy) {
+      continue;
+    }
+    if (policy.sessionIds.includes(sessionId)) {
+      reasons.set(source, `sessionId:${sessionId}`);
+      continue;
+    }
+    if (sessionKey !== undefined && policy.sessionIds.includes(sessionKey)) {
+      reasons.set(source, `sessionKey:${sessionKey}`);
       continue;
     }
     const storePath = source.buildOptions.storePath;
@@ -257,7 +269,9 @@ export async function sessionExclusionReasons(
             ? `channel:${entry.channel}`
             : entry.chatType && policy.chatTypes.includes(entry.chatType)
               ? `chatType:${entry.chatType}`
-              : undefined;
+              : entry.group && policy.groups.includes(entry.group)
+                ? `group:${entry.group}`
+                : undefined;
       if (reason) {
         reasons.set(source, reason);
       }
