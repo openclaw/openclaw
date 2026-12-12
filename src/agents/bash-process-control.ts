@@ -249,11 +249,20 @@ export function captureExecRequestCancellation(
     ...(options?.includeIndependentServices ? (session.accessLossOwners ?? []) : []),
   ];
   const residualOwners = [
-    ...initialSessions.flatMap((session) =>
-      !session.exited || session.finalizing || session.requestCleanup?.active
-        ? sessionOwners(session)
-        : [],
-    ),
+    ...initialSessions.flatMap((session) => {
+      if (session.exited && !session.finalizing && !session.requestCleanup?.active) {
+        return [];
+      }
+      const owners = sessionOwners(session);
+      return !session.adopted && (!session.exited || session.finalizing)
+        ? owners
+        : owners.filter(
+            (owner) =>
+              target.runId !== undefined ||
+              owner.signal.aborted ||
+              options?.includeIndependentServices,
+          );
+    }),
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
     ),
