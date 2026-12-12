@@ -19,12 +19,17 @@ import { resolveDefaultGatewayHttpDeny } from "../gateway/tool-resolution-author
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { collectCoreInsecureOrDangerousFlags } from "./core-dangerous-config-flags.js";
 import { DEFAULT_GATEWAY_HTTP_TOOL_DENY } from "./dangerous-tools.js";
+import {
+  resolveGatewayDiagnosticBind,
+  type GatewayDiagnosticBind,
+} from "./gateway-diagnostic-bind.js";
 
 type CollectDangerousConfigFlags = (cfg: OpenClawConfig) => string[];
 
 type CollectGatewayConfigFindingsOptions = {
   collectDangerousConfigFlags?: CollectDangerousConfigFlags;
   gatewayAuthOverride?: Pick<GatewayAuthConfig, "mode" | "token" | "password">;
+  gatewayBind?: GatewayDiagnosticBind;
 };
 
 export function collectGatewayConfigFindings(
@@ -35,7 +40,8 @@ export function collectGatewayConfigFindings(
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
 
-  const bind = typeof cfg.gateway?.bind === "string" ? cfg.gateway.bind : "loopback";
+  const { mode: bind, assumption } =
+    options.gatewayBind ?? resolveGatewayDiagnosticBind(cfg.gateway);
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
   const auth = resolveGatewayAuthForConfig({
     config: cfg,
@@ -117,7 +123,8 @@ export function collectGatewayConfigFindings(
       title: "Gateway HTTP /tools/invoke re-enables dangerous tools",
       detail:
         `gateway.tools.allow includes ${reenabledOverHttp.join(", ")} which removes them from the default HTTP deny list. ` +
-        "This can allow remote session spawning / control-plane actions via HTTP and increases the damage from remote code execution if the gateway is reachable.",
+        "This can allow remote session spawning / control-plane actions via HTTP and increases the damage from remote code execution if the gateway is reachable." +
+        assumption,
       remediation:
         "Remove these entries from gateway.tools.allow (recommended). " +
         "If you keep them enabled, keep gateway.bind loopback-only (or tailnet-only), restrict network exposure, and treat the gateway token/password as full-admin.",
@@ -128,7 +135,7 @@ export function collectGatewayConfigFindings(
       checkId: "gateway.bind_no_auth",
       severity: "critical",
       title: "Gateway binds beyond loopback without auth",
-      detail: `gateway.bind="${bind}" but no gateway.auth token/password is configured.`,
+      detail: `gateway.bind="${bind}" but no gateway.auth token/password is configured.${assumption}`,
       remediation: `Set gateway.auth (token recommended) or bind to loopback.`,
     });
   }
@@ -152,7 +159,8 @@ export function collectGatewayConfigFindings(
       detail:
         "gateway.bind is loopback and gateway.trustedProxies is empty. " +
         "If you expose the Control UI through a reverse proxy, configure trusted proxies " +
-        "so local-client checks cannot be spoofed.",
+        "so local-client checks cannot be spoofed." +
+        assumption,
       remediation:
         "Set gateway.trustedProxies to your proxy IPs or keep the Control UI local-only.",
     });
@@ -165,7 +173,8 @@ export function collectGatewayConfigFindings(
       title: "Gateway auth missing on loopback",
       detail:
         "gateway.bind is loopback but no gateway auth secret is configured. " +
-        "If the Control UI is exposed through a reverse proxy, unauthenticated access is possible.",
+        "If the Control UI is exposed through a reverse proxy, unauthenticated access is possible." +
+        assumption,
       remediation: "Set gateway.auth (token recommended) or keep the Control UI local-only.",
     });
   }
@@ -181,7 +190,8 @@ export function collectGatewayConfigFindings(
       title: "Non-loopback Control UI missing allowed origins",
       detail:
         "Control UI is enabled on a non-loopback bind without an effective browser-origin allowlist. " +
-        "Set explicit allowed origins, or omit the list to use gateway.publicOrigin.",
+        "Set explicit allowed origins, or omit the list to use gateway.publicOrigin." +
+        assumption,
       remediation:
         "Set gateway.publicOrigin with gateway.controlUi.allowedOrigins omitted, or configure a list of full trusted origins (for example https://control.example.com). " +
         "If your deployment intentionally relies on Host-header origin fallback, set gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true.",
@@ -194,7 +204,8 @@ export function collectGatewayConfigFindings(
       severity: exposed ? "critical" : "warn",
       title: "Control UI allowed origins contains wildcard",
       detail:
-        'gateway.controlUi.allowedOrigins includes "*" which means allow any browser origin for Control UI/WebChat requests. This disables origin allowlisting and should be treated as an intentional allow-all policy.',
+        'gateway.controlUi.allowedOrigins includes "*" which means allow any browser origin for Control UI/WebChat requests. This disables origin allowlisting and should be treated as an intentional allow-all policy.' +
+        assumption,
       remediation:
         'Replace wildcard origins with explicit trusted origins (for example https://control.example.com). Do not use "*" outside tightly controlled local testing.',
     });
@@ -207,7 +218,8 @@ export function collectGatewayConfigFindings(
       title: "DANGEROUS: Host-header origin fallback enabled",
       detail:
         "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true enables Host-header origin fallback " +
-        "for Control UI/WebChat websocket checks and weakens DNS rebinding protections.",
+        "for Control UI/WebChat websocket checks and weakens DNS rebinding protections." +
+        assumption,
       remediation:
         "Disable gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback and configure explicit gateway.controlUi.allowedOrigins.",
     });
@@ -225,7 +237,8 @@ export function collectGatewayConfigFindings(
       title: "X-Real-IP fallback is enabled",
       detail:
         "gateway.allowRealIpFallback=true trusts X-Real-IP when trusted proxies omit X-Forwarded-For. " +
-        "Misconfigured proxies that forward client-supplied X-Real-IP can spoof source IP and local-client checks.",
+        "Misconfigured proxies that forward client-supplied X-Real-IP can spoof source IP and local-client checks." +
+        assumption,
       remediation:
         "Keep gateway.allowRealIpFallback=false (default). Only enable this when your trusted proxy " +
         "always overwrites X-Real-IP and cannot provide X-Forwarded-For.",
@@ -240,7 +253,8 @@ export function collectGatewayConfigFindings(
       title: "mDNS full mode can leak host metadata",
       detail:
         'discovery.mdns.mode="full" publishes cliPath/sshPort in local-network TXT records. ' +
-        "This can reveal usernames, filesystem layout, and management ports.",
+        "This can reveal usernames, filesystem layout, and management ports." +
+        assumption,
       remediation:
         'Prefer discovery.mdns.mode="minimal" (recommended) or "off", especially when gateway.bind is not loopback.',
     });
@@ -460,7 +474,8 @@ export function collectGatewayConfigFindings(
           weakenedFields
             .map((field) => `${field}=${policy[field]} (default: ${defaults[field]})`)
             .join(", ") +
-          ".",
+          "." +
+          assumption,
         remediation:
           "Remove the weakened gateway.auth.rateLimit overrides, or configure limits at least as strict as the defaults.",
       });

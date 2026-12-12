@@ -27,9 +27,14 @@ import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { GATEWAY_CONTROL_PLANE_TOOLS } from "./dangerous-tools.js";
+import {
+  resolveGatewayDiagnosticBind,
+  type GatewayDiagnosticBind,
+} from "./gateway-diagnostic-bind.js";
 
-type GatewayAuthAuditOptions = {
+type GatewayExposureAuditOptions = {
   gatewayAuthOverride?: Pick<GatewayAuthConfig, "mode" | "token" | "password">;
+  gatewayBind?: GatewayDiagnosticBind;
 };
 
 type GatewayAuthSharedSecretLabel = "gateway auth token" | "gateway auth password";
@@ -49,9 +54,8 @@ function isProbablySyncedPath(p: string): boolean {
   );
 }
 
-function isGatewayRemotelyExposed(cfg: OpenClawConfig): boolean {
-  const bind = typeof cfg.gateway?.bind === "string" ? cfg.gateway.bind : "loopback";
-  if (bind !== "loopback") {
+function isGatewayRemotelyExposed(cfg: OpenClawConfig, bind: GatewayDiagnosticBind): boolean {
+  if (bind.mode !== "loopback") {
     return true;
   }
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
@@ -348,7 +352,7 @@ export function collectSyncedFolderFindings(params: {
 export function collectHooksHardeningFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
-  options: GatewayAuthAuditOptions = {},
+  options: GatewayExposureAuditOptions = {},
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   if (cfg.hooks?.enabled !== true) {
@@ -417,7 +421,8 @@ export function collectHooksHardeningFindings(
         .map((prefix) => prefix.trim())
         .filter((prefix) => prefix.length > 0)
     : [];
-  const remoteExposure = isGatewayRemotelyExposed(cfg);
+  const gatewayBind = options.gatewayBind ?? resolveGatewayDiagnosticBind(cfg.gateway);
+  const remoteExposure = isGatewayRemotelyExposed(cfg, gatewayBind);
 
   if (allowedAgentIds === undefined) {
     findings.push({
@@ -425,7 +430,8 @@ export function collectHooksHardeningFindings(
       severity: remoteExposure ? "critical" : "warn",
       title: "Hook agent routing allows any configured agent",
       detail:
-        "hooks.allowedAgentIds is unset or includes '*', so authenticated hook callers may route to any configured agent id, including the default agent when agentId is omitted.",
+        "hooks.allowedAgentIds is unset or includes '*', so authenticated hook callers may route to any configured agent id, including the default agent when agentId is omitted." +
+        gatewayBind.assumption,
       remediation:
         'Set hooks.allowedAgentIds to an explicit allowlist (for example, ["hooks", "main"]) or [] to deny hook agent routing.',
     });
@@ -437,7 +443,8 @@ export function collectHooksHardeningFindings(
       severity: remoteExposure ? "critical" : "warn",
       title: "External hook payloads may override sessionKey",
       detail:
-        "hooks.allowRequestSessionKey=true allows `/hooks/agent` callers to choose the session key. Treat hook token holders as full-trust unless you also restrict prefixes.",
+        "hooks.allowRequestSessionKey=true allows `/hooks/agent` callers to choose the session key. Treat hook token holders as full-trust unless you also restrict prefixes." +
+        gatewayBind.assumption,
       remediation:
         "Set hooks.allowRequestSessionKey=false (recommended) or constrain hooks.allowedSessionKeyPrefixes.",
     });
@@ -449,7 +456,8 @@ export function collectHooksHardeningFindings(
       severity: remoteExposure ? "critical" : "warn",
       title: "Request sessionKey override is enabled without prefix restrictions",
       detail:
-        "hooks.allowRequestSessionKey=true and hooks.allowedSessionKeyPrefixes is unset/empty, so request payloads can target arbitrary session key shapes.",
+        "hooks.allowRequestSessionKey=true and hooks.allowedSessionKeyPrefixes is unset/empty, so request payloads can target arbitrary session key shapes." +
+        gatewayBind.assumption,
       remediation:
         'Set hooks.allowedSessionKeyPrefixes (for example, ["hook:"]) or disable request overrides.',
     });
@@ -488,7 +496,7 @@ export function collectGatewayHttpSessionKeyOverrideFindings(
 export function collectGatewayHttpNoAuthFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  options: GatewayAuthAuditOptions = {},
+  options: GatewayExposureAuditOptions = {},
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
@@ -512,14 +520,16 @@ export function collectGatewayHttpNoAuthFindings(
     adminHttpRpcEnabled ? "/api/v1/admin/rpc" : null,
   ].filter((entry): entry is string => Boolean(entry));
 
-  const remoteExposure = isGatewayRemotelyExposed(cfg);
+  const gatewayBind = options.gatewayBind ?? resolveGatewayDiagnosticBind(cfg.gateway);
+  const remoteExposure = isGatewayRemotelyExposed(cfg, gatewayBind);
   findings.push({
     checkId: "gateway.http.no_auth",
     severity: remoteExposure ? "critical" : "warn",
     title: "Gateway HTTP APIs are reachable without auth",
     detail:
       `gateway.auth.mode="none" leaves ${enabledEndpoints.join(", ")} callable without a shared secret. ` +
-      "Treat this as trusted-local only and avoid exposing the gateway beyond loopback.",
+      "Treat this as trusted-local only and avoid exposing the gateway beyond loopback." +
+      gatewayBind.assumption,
     remediation:
       "Set gateway.auth.mode to token/password (recommended). If you intentionally keep mode=none, keep gateway.bind=loopback and disable optional HTTP endpoints/plugins.",
   });
@@ -769,6 +779,7 @@ export function collectNodeDenyCommandPatternFindings(cfg: OpenClawConfig): Secu
 
 export function collectNodeDangerousAllowCommandFindings(
   cfg: OpenClawConfig,
+  gatewayBind = resolveGatewayDiagnosticBind(cfg.gateway),
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const allowRaw = cfg.gateway?.nodes?.commands?.allow;
@@ -792,11 +803,12 @@ export function collectNodeDangerousAllowCommandFindings(
 
   findings.push({
     checkId: "gateway.nodes.allow_commands_dangerous",
-    severity: isGatewayRemotelyExposed(cfg) ? "critical" : "warn",
+    severity: isGatewayRemotelyExposed(cfg, gatewayBind) ? "critical" : "warn",
     title: "Dangerous node commands explicitly enabled",
     detail:
       `gateway.nodes.commands.allow includes: ${dangerousAllowed.join(", ")}. ` +
-      "These commands can trigger high-impact device actions or read sensitive data (desktop input/camera/screen/contacts/calendar/reminders/health/SMS/file).",
+      "These commands can trigger high-impact device actions or read sensitive data (desktop input/camera/screen/contacts/calendar/reminders/health/SMS/file)." +
+      gatewayBind.assumption,
     remediation:
       "Remove these entries from gateway.nodes.commands.allow (recommended). " +
       "If you keep them, treat gateway auth as full operator access and keep gateway exposure local/tailnet-only.",

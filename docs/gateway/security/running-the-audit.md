@@ -21,6 +21,8 @@ openclaw security audit --json
 
 `--fix` is intentionally narrow: it flips open group policies to allowlists, tightens state/config/include-file permissions (`600` files, `700` dirs), and on Windows uses ACL resets instead of POSIX `chmod`.
 
+For local Gateways, the audit and Doctor evaluate an unset `gateway.bind` using the runtime default: `auto` in a detected container, or `loopback` on a host or with Tailscale Serve/Funnel. For remote-mode configs, they assume `loopback` rather than inferring the remote bind from the CLI environment. An explicit `gateway.bind` takes precedence.
+
 ### What the audit checks (high level)
 
 - **Inbound access** - DM/group policies, allowlists: can strangers trigger the bot?
