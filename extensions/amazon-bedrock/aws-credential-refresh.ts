@@ -1,27 +1,556 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import type { ClientRequest } from "node:http";
 import type { BedrockRuntimeClientConfig } from "@aws-sdk/client-bedrock-runtime";
 import type { DefaultProviderInit, defaultProvider } from "@aws-sdk/credential-provider-node";
 
-/** Keep shared-file refresh on the chain that actually signs the Bedrock request. */
-export function bedrockCredentialDefaultProvider(init: DefaultProviderInit) {
-  // Load credentials lazily so discovery/registration and bearer-token requests do
-  // not resolve AWS credentials. Each SDK client retains its own normal chain cache.
-  let provider: ReturnType<typeof defaultProvider> | undefined;
-  return async (...args: Parameters<ReturnType<typeof defaultProvider>>) => {
-    const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
-    provider ??= defaultProvider({ ...init, ignoreCache: true });
-    return provider(...args);
+type AwsCredentialProvider = ReturnType<typeof defaultProvider>;
+type AwsCredentials = Awaited<ReturnType<AwsCredentialProvider>>;
+
+const CREDENTIAL_RETRY_DELAYS_MS = [200, 600] as const;
+
+const IMDS_TOKEN_PATH = "/latest/api/token";
+const IMDS_CREDENTIALS_PATH_PREFIX = "/latest/meta-data/iam/security-credentials/";
+const TRANSIENT_IMDS_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+]);
+const TRANSIENT_IMDS_ERROR_MESSAGE =
+  /socket hang up|econnreset|etimedout|timed out|timeout|aborted/i;
+
+const TRANSIENT_CREDENTIAL_ERROR =
+  /imds|metadata (?:token|credentials|service)|econnreset|etimedout|timed out|timeout/i;
+const PERMANENT_CREDENTIAL_ERROR =
+  /mfa|multi-?factor|sso|session .*expired|expired.*session|profile .*not found|profile .*does not exist|missing credentials|assume ?role|accessdenied|invalidclienttokenid|unrecognizedclient|reauthenticate|please log ?in/i;
+const EXHAUSTED_CREDENTIAL_CHAIN = /could not load credentials from any providers/i;
+
+const UNCONFIGURED_PROVIDER_ERRORS = [
+  /^AWS_PROFILE is set, skipping fromEnv provider\.$/,
+  /^Unable to find environment variable credentials\.$/,
+  /^Skipping SSO provider in default chain /,
+  /^Could not resolve credentials using profile: \[.*\] in configuration\/credentials file\(s\)\.$/,
+  /^Profile .* could not be found in shared credentials file\.$/,
+  /^Profile .* did not contain credential_process\.$/,
+  /^Web identity configuration not specified$/,
+  /^AWS_EC2_METADATA_V1_DISABLED not set in env, checking config file next\.$/,
+  /^EC2 Instance Metadata Service access disabled$/,
+  /^Could not load credentials from any providers$/,
+];
+
+type SdkLogger = NonNullable<DefaultProviderInit["logger"]>;
+
+type ImdsRequestOutcome = {
+  path: string;
+  statusCode?: number;
+  completed?: boolean;
+  aborted?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  timedOut?: boolean;
+};
+
+type ImdsAttemptObservation = {
+  inRemoteProvider: boolean;
+  earlierProviderFailed: boolean;
+  inInstanceMetadata: boolean;
+  outcomes: ImdsRequestOutcome[];
+  signal?: AbortSignal;
+};
+
+const imdsObservationStorage = new AsyncLocalStorage<ImdsAttemptObservation>();
+const trackedImdsRequests = new WeakMap<ClientRequest, ImdsRequestOutcome>();
+let activeImdsObserverCount = 0;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isClientRequestLike(value: unknown): value is ClientRequest {
+  return (
+    isRecord(value) &&
+    typeof value.path === "string" &&
+    typeof value.once === "function" &&
+    typeof value.destroy === "function"
+  );
+}
+
+function isImdsRequestPath(requestPath: string): boolean {
+  return requestPath === IMDS_TOKEN_PATH || requestPath.startsWith(IMDS_CREDENTIALS_PATH_PREFIX);
+}
+
+function isTransientHttpStatus(statusCode: number): boolean {
+  return statusCode === 408 || statusCode === 429 || (statusCode >= 500 && statusCode <= 599);
+}
+
+function recordOutcomeError(outcome: ImdsRequestOutcome, error: unknown) {
+  if (isRecord(error) && error.name === "TimeoutError") {
+    outcome.timedOut = true;
+  }
+  if (isRecord(error) && typeof error.code === "string") {
+    outcome.errorCode = error.code;
+  } else if (error instanceof Error) {
+    outcome.errorMessage = error.message;
+  }
+}
+
+function hasTransientImdsError(outcome: ImdsRequestOutcome): boolean {
+  if (outcome.errorCode !== undefined) {
+    return TRANSIENT_IMDS_ERROR_CODES.has(outcome.errorCode);
+  }
+  if (outcome.errorMessage !== undefined) {
+    return TRANSIENT_IMDS_ERROR_MESSAGE.test(outcome.errorMessage);
+  }
+  return false;
+}
+
+function isTransientImdsOutcome(outcome: ImdsRequestOutcome): boolean {
+  if (outcome.statusCode !== undefined) {
+    if (isTransientHttpStatus(outcome.statusCode)) {
+      return true;
+    }
+    if (outcome.statusCode >= 200 && outcome.statusCode < 300) {
+      return Boolean(outcome.timedOut || outcome.aborted || hasTransientImdsError(outcome));
+    }
+    return false;
+  }
+  return Boolean(outcome.timedOut || outcome.aborted || hasTransientImdsError(outcome));
+}
+
+function hasRetryableImdsFailure(outcomes: readonly ImdsRequestOutcome[]): boolean {
+  const last = outcomes.at(-1);
+  if (!last) {
+    return false;
+  }
+  if (isTransientImdsOutcome(last)) {
+    return true;
+  }
+  if (last.path.startsWith(IMDS_CREDENTIALS_PATH_PREFIX) && last.statusCode === 401) {
+    const tokenOutcome = outcomes.findLast((outcome) => outcome.path === IMDS_TOKEN_PATH);
+    return Boolean(
+      tokenOutcome && (tokenOutcome.statusCode === 200 || isTransientImdsOutcome(tokenOutcome)),
+    );
+  }
+  return false;
+}
+
+function createAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) {
+    return signal.reason;
+  }
+  const error = new Error(
+    typeof signal.reason === "string" && signal.reason.length > 0
+      ? signal.reason
+      : "Request aborted",
+  );
+  error.name = "AbortError";
+  return error;
+}
+
+function onHttpClientRequestCreated(message: unknown) {
+  const observation = imdsObservationStorage.getStore();
+  if (!observation || !observation.inInstanceMetadata || !isRecord(message)) {
+    return;
+  }
+  const request = message.request;
+  if (!isClientRequestLike(request) || !isImdsRequestPath(request.path)) {
+    return;
+  }
+  const outcome: ImdsRequestOutcome = { path: request.path };
+  observation.outcomes.push(outcome);
+  trackedImdsRequests.set(request, outcome);
+  const settleTruncatedResponse = (cause: unknown) => {
+    if (outcome.aborted || outcome.completed) {
+      return;
+    }
+    outcome.aborted = true;
+    recordOutcomeError(outcome, cause);
+    const error = cause instanceof Error ? cause : new Error("IMDS response was cut short");
+    if (!request.destroyed) {
+      // Destroying the request settles the pinned Smithy provider through its request error.
+      request.destroy(error);
+      return;
+    }
+    // Node reports a body cut short on the response after the request closed, so the SDK
+    // request listener never fires; surface the same failure on the request ourselves.
+    if (request.listenerCount("error") > 0) {
+      request.emit("error", error);
+    }
   };
+  request.once("response", (response) => {
+    outcome.statusCode = response.statusCode;
+    response.once("end", () => {
+      outcome.completed = true;
+    });
+    response.once("aborted", () => {
+      settleTruncatedResponse(new Error("IMDS response was cut short"));
+    });
+    response.once("error", settleTruncatedResponse);
+  });
+  request.once("timeout", () => {
+    outcome.timedOut = true;
+  });
+  const { signal } = observation;
+  if (signal) {
+    if (signal.aborted) {
+      outcome.aborted = true;
+      request.destroy(createAbortError(signal));
+      return;
+    }
+    const onAbort = () => {
+      outcome.aborted = true;
+      request.destroy(createAbortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    request.once("close", () => {
+      signal.removeEventListener("abort", onAbort);
+    });
+  }
+}
+
+function onHttpClientRequestError(message: unknown) {
+  if (!isRecord(message) || !isClientRequestLike(message.request)) {
+    return;
+  }
+  const outcome = trackedImdsRequests.get(message.request);
+  if (!outcome) {
+    return;
+  }
+  recordOutcomeError(outcome, message.error);
+}
+
+async function withImdsAttemptObservation<T>(
+  observation: ImdsAttemptObservation,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (activeImdsObserverCount === 0) {
+    subscribe("http.client.request.created", onHttpClientRequestCreated);
+    subscribe("http.client.request.error", onHttpClientRequestError);
+  }
+  activeImdsObserverCount += 1;
+  try {
+    return await imdsObservationStorage.run(observation, run);
+  } finally {
+    activeImdsObserverCount -= 1;
+    if (activeImdsObserverCount === 0) {
+      unsubscribe("http.client.request.created", onHttpClientRequestCreated);
+      unsubscribe("http.client.request.error", onHttpClientRequestError);
+    }
+  }
+}
+
+function createImdsAttemptObservation(signal?: AbortSignal): ImdsAttemptObservation {
+  return {
+    inRemoteProvider: false,
+    earlierProviderFailed: false,
+    inInstanceMetadata: false,
+    outcomes: [],
+    signal,
+  };
+}
+
+function createCredentialChainLogger(baseLogger?: SdkLogger): SdkLogger {
+  const observeDebug = (content: unknown[]) => {
+    const observation = imdsObservationStorage.getStore();
+    if (!observation) {
+      return;
+    }
+    const first = content[0];
+    if (first === "@aws-sdk/credential-provider-node - defaultProvider::remoteProvider") {
+      observation.inRemoteProvider = true;
+      return;
+    }
+    if (first === "@aws-sdk/credential-provider-node - remoteProvider::fromInstanceMetadata") {
+      observation.inInstanceMetadata = true;
+      return;
+    }
+    if (!observation.inRemoteProvider && typeof first === "string") {
+      const detail = /^@smithy\/property-provider (?:->|\(!\)) (.*)$/s.exec(first)?.[1];
+      if (
+        detail !== undefined &&
+        !UNCONFIGURED_PROVIDER_ERRORS.some((pattern) => pattern.test(detail))
+      ) {
+        observation.earlierProviderFailed = true;
+      }
+    }
+  };
+
+  const logger: SdkLogger = {
+    trace(...content) {
+      baseLogger?.trace?.(...content);
+    },
+    debug(...content) {
+      observeDebug(content);
+      baseLogger?.debug?.(...content);
+    },
+    info(...content) {
+      baseLogger?.info?.(...content);
+    },
+    warn(...content) {
+      if (baseLogger) {
+        baseLogger.warn(...content);
+      } else {
+        console.warn(...content);
+      }
+    },
+    error(...content) {
+      baseLogger?.error?.(...content);
+    },
+  };
+  if (baseLogger) {
+    const proto: unknown = Object.getPrototypeOf(baseLogger);
+    if (proto !== null && typeof proto === "object") {
+      Object.setPrototypeOf(logger, proto);
+    }
+  }
+  return logger;
+}
+
+export function isTransientCredentialError(error: unknown): boolean {
+  if (isRecord(error) && typeof error.statusCode === "number") {
+    return isTransientHttpStatus(error.statusCode);
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (PERMANENT_CREDENTIAL_ERROR.test(message)) {
+    return false;
+  }
+  if (EXHAUSTED_CREDENTIAL_CHAIN.test(message)) {
+    return false;
+  }
+  return (
+    TRANSIENT_CREDENTIAL_ERROR.test(message) ||
+    (isRecord(error) && "name" in error && error.name === "TimeoutError")
+  );
+}
+
+export type CredentialRetryPolicy = {
+  signal?: AbortSignal;
+  beginAttempt?: () => void;
+  shouldRetryExhaustedChain?: () => boolean;
+  /** Confines transient-error retries to attempts that actually reached EC2 metadata. */
+  shouldRetryTransient?: () => boolean;
+};
+
+function shouldRetryCredentialError(error: unknown, policy: CredentialRetryPolicy): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  if (EXHAUSTED_CREDENTIAL_CHAIN.test(message)) {
+    return policy.shouldRetryExhaustedChain?.() ?? false;
+  }
+  if (!isTransientCredentialError(error)) {
+    return false;
+  }
+  return policy.shouldRetryTransient?.() ?? true;
+}
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export async function resolveBedrockCredentialsWithRetry(
+  provider: AwsCredentialProvider,
+  args: Parameters<AwsCredentialProvider>,
+  delays: readonly number[] = CREDENTIAL_RETRY_DELAYS_MS,
+  policy: CredentialRetryPolicy = {},
+): Promise<AwsCredentials> {
+  const { signal } = policy;
+  for (let attempt = 0; ; attempt += 1) {
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    policy.beginAttempt?.();
+    try {
+      return await provider(...args);
+    } catch (error) {
+      if (signal?.aborted) {
+        throw createAbortError(signal);
+      }
+      const retryDelayMs = delays[attempt];
+      if (retryDelayMs === undefined || !shouldRetryCredentialError(error, policy)) {
+        throw error;
+      }
+      await delay(retryDelayMs, signal);
+    }
+  }
+}
+
+type ActiveCredentialResolution = {
+  promise: Promise<AwsCredentials>;
+  controller: AbortController;
+  activeWaiters: number;
+  canceled: boolean;
+};
+
+function waitForResolutionToSettle(promise: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError(signal!));
+    };
+    const settle = () => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    promise.then(settle, settle);
+  });
+}
+
+export function createSharedBedrockCredentialProvider(
+  init: DefaultProviderInit,
+  baseSignal?: AbortSignal,
+) {
+  let provider: AwsCredentialProvider | undefined;
+  let active: ActiveCredentialResolution | undefined;
+
+  return async (
+    options?: Parameters<AwsCredentialProvider>[0],
+    callerSignal?: AbortSignal,
+  ): Promise<AwsCredentials> => {
+    const signal =
+      baseSignal && callerSignal
+        ? AbortSignal.any([baseSignal, callerSignal])
+        : (callerSignal ?? baseSignal);
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    for (;;) {
+      // Keep SDK and wrapper lookup lifetimes aligned: the SDK's force-refresh lock only
+      // clears once the canceled lookup settles, so a new attempt waits for that settle
+      // instead of joining the doomed lookup and inheriting its failure.
+      const pending = active;
+      if (!pending?.canceled) {
+        break;
+      }
+      await waitForResolutionToSettle(pending.promise, signal);
+    }
+    if (!active) {
+      const controller = new AbortController();
+      const promise = (async () => {
+        const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
+        if (!provider) {
+          provider = defaultProvider({
+            ...init,
+            ignoreCache: true,
+            logger: createCredentialChainLogger(init.logger),
+          });
+        }
+        const activeProvider = provider;
+        let attemptObservation = createImdsAttemptObservation(controller.signal);
+        return await resolveBedrockCredentialsWithRetry(
+          (...callArgs) =>
+            withImdsAttemptObservation(attemptObservation, () => activeProvider(...callArgs)),
+          [options],
+          CREDENTIAL_RETRY_DELAYS_MS,
+          {
+            signal: controller.signal,
+            beginAttempt: () => {
+              attemptObservation = createImdsAttemptObservation(controller.signal);
+            },
+            shouldRetryExhaustedChain: () =>
+              !attemptObservation.earlierProviderFailed &&
+              hasRetryableImdsFailure(attemptObservation.outcomes),
+            shouldRetryTransient: () =>
+              attemptObservation.inInstanceMetadata || attemptObservation.outcomes.length > 0,
+          },
+        );
+      })();
+      const resolution: ActiveCredentialResolution = {
+        promise,
+        controller,
+        activeWaiters: 0,
+        canceled: false,
+      };
+      active = resolution;
+      const clearActive = () => {
+        if (active === resolution) {
+          active = undefined;
+        }
+      };
+      promise.then(clearActive, clearActive);
+    }
+    const resolution = active;
+    resolution.activeWaiters += 1;
+    let released = false;
+    const releaseWaiter = (abortReason?: unknown) => {
+      if (released) {
+        return;
+      }
+      released = true;
+      resolution.activeWaiters -= 1;
+      if (resolution.activeWaiters === 0 && abortReason !== undefined) {
+        resolution.canceled = true;
+        resolution.controller.abort(abortReason);
+      }
+    };
+    if (!signal) {
+      try {
+        return await resolution.promise;
+      } finally {
+        releaseWaiter();
+      }
+    }
+    return await new Promise<AwsCredentials>((resolve, reject) => {
+      const onAbort = () => {
+        const abortError = createAbortError(signal);
+        releaseWaiter(abortError);
+        reject(abortError);
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      resolution.promise.then(
+        (credentials) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter();
+          resolve(credentials);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter();
+          reject(error);
+        },
+      );
+    });
+  };
+}
+
+/** Keep shared-file refresh on the chain that actually signs the Bedrock request. */
+export function bedrockCredentialDefaultProvider(init: DefaultProviderInit, signal?: AbortSignal) {
+  const shared = createSharedBedrockCredentialProvider(init, signal);
+  return (options?: Parameters<AwsCredentialProvider>[0]) => shared(options);
 }
 
 /** Preserve explicit proxy and bearer authentication ahead of the default AWS chain. */
 export function resolveBedrockRuntimeAuth(
   bearerToken?: string,
+  signal?: AbortSignal,
 ): Pick<
   BedrockRuntimeClientConfig,
   "credentialDefaultProvider" | "credentials" | "token" | "authSchemePreference"
 > {
   const config: ReturnType<typeof resolveBedrockRuntimeAuth> = {
-    credentialDefaultProvider: bedrockCredentialDefaultProvider,
+    credentialDefaultProvider: signal
+      ? (init) => bedrockCredentialDefaultProvider(init, signal)
+      : bedrockCredentialDefaultProvider,
   };
   if (process.env.AWS_BEDROCK_SKIP_AUTH === "1") {
     if (process.versions?.node || process.versions?.bun) {
