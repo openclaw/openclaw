@@ -94,12 +94,12 @@ public enum OpenClawChatGatewayPayloadCodec {
     }
 
     public static func decodeReactionsList(_ data: Data) throws -> OpenClawChatReactionsListResult {
-        let result = try JSONDecoder().decode(SessionReactionsListResult.self, from: data)
-        return try OpenClawChatReactionsListResult(
-            sessionID: result.sessionid,
-            reactions: result.reactions.mapValues {
-                try GatewayPayloadDecoding.decode($0, as: [OpenClawChatReactionSummary].self)
-            })
+        struct Response: Decodable {
+            let sessionId: String
+            let reactions: [String: [OpenClawChatReactionSummary]]
+        }
+        let result = try JSONDecoder().decode(Response.self, from: data)
+        return OpenClawChatReactionsListResult(sessionID: result.sessionId, reactions: result.reactions)
     }
 
     public static func decodeReactionsSet(_ data: Data) throws -> OpenClawChatReactionsSetResult {
