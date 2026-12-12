@@ -4,8 +4,13 @@ import { isLegacyAuditMigrationBackupPath } from "./backup-audit-paths.js";
 // These live-mutation paths are transient or have durable equivalents in state;
 // archiving their changing bytes would race the size captured by the tar header.
 const CHROMIUM_SINGLETON_FILES = new Set(["SingletonCookie", "SingletonLock", "SingletonSocket"]);
-// Chromium regenerates these caches on launch; archiving them bloats the backup and
-// the SQLite header probe with tens of thousands of dispensable files (issue #217300).
+// Chromium regenerates these disk caches on launch; archiving them bloats the backup
+// and the SQLite header probe with tens of thousands of dispensable files (issue #217300).
+//
+// Matched by layout, not by bare name: only `<user-data>/<cache>` and
+// `<user-data>/<profile>/<cache>` count. `Service Worker/CacheStorage` is deliberately
+// absent: it backs the Cache API, so an application's offline response has no other
+// copy and must stay in the archive. `WebStorage/<bucket>/CacheStorage` stays too.
 const CHROMIUM_REGENERABLE_CACHE_DIRECTORIES = new Set([
   "Cache",
   "Code Cache",
@@ -13,8 +18,6 @@ const CHROMIUM_REGENERABLE_CACHE_DIRECTORIES = new Set([
   "ShaderCache",
   "GrShaderCache",
   "DawnWebGPUCache",
-  // Service Worker cache lives under Default/Service Worker/CacheStorage.
-  "CacheStorage",
 ]);
 const VOLATILE_DIRECTORY_RULES = [
   // Older installs keep the obsolete Control UI cache until Doctor removes it.
@@ -69,6 +72,19 @@ function relativePathParts(filePosix: string, root: string): string[] {
     : [];
 }
 
+/**
+ * True for a Chromium cache root and everything below it. Chromium writes disk
+ * caches either at `<user-data>/<cache>` (GPU and shader caches) or at
+ * `<user-data>/<profileDir>/<cache>`; deeper matches are deliberately ignored so
+ * profile data that merely shares a cache name keeps being archived.
+ */
+function isChromiumCacheRoot(userDataParts: readonly string[]): boolean {
+  const cacheRootDepth = userDataParts.findIndex((part) =>
+    CHROMIUM_REGENERABLE_CACHE_DIRECTORIES.has(part),
+  );
+  return cacheRootDepth === 0 || cacheRootDepth === 1;
+}
+
 type VolatileFilterPlan = {
   /** Canonical state directories the filter should treat as volatile anchors. */
   stateDirs: string[];
@@ -100,15 +116,11 @@ export function isVolatileBackupPath(absolutePath: string, plan: VolatileFilterP
     ) {
       return true;
     }
-    // Chromium regenerable cache directories live anywhere under browser/<profile>/user-data/.
-    if (browserParts.length >= 3 && browserParts[1] === "user-data") {
-      // Walk every directory component below user-data; if the file sits inside a known
-      // regenerable cache directory, it never needs archiving.
-      for (const segment of browserParts.slice(2, -1)) {
-        if (CHROMIUM_REGENERABLE_CACHE_DIRECTORIES.has(segment)) {
-          return true;
-        }
-      }
+    // Chromium disk caches sit either directly under user-data/ or one profile
+    // directory below it. Matching the cache root itself (not only its children)
+    // lets both the tar walker and SQLite discovery skip the directory unopened.
+    if (browserParts[1] === "user-data" && isChromiumCacheRoot(browserParts.slice(2))) {
+      return true;
     }
 
     for (const [directories, extensions] of VOLATILE_DIRECTORY_RULES) {

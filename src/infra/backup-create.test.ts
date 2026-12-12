@@ -734,6 +734,88 @@ describe("createBackupArchive", () => {
     );
   });
 
+  it("prunes Chromium disk caches from a managed browser profile while keeping restorable data", async () => {
+    await withOpenClawTestState(
+      {
+        layout: "split",
+        prefix: "openclaw-backup-chromium-cache-",
+        scenario: "minimal",
+      },
+      async (state) => {
+        const outputDir = state.path("backups");
+        await state.writeConfig({
+          agents: { entries: { main: { workspace: state.workspaceDir } } },
+        });
+        await fs.mkdir(outputDir, { recursive: true });
+        const profile = "browser/openclaw/user-data";
+        const cacheRoots = [
+          `${profile}/Default/Cache`,
+          `${profile}/Default/Code Cache`,
+          `${profile}/GPUCache`,
+          `${profile}/ShaderCache`,
+          `${profile}/GrShaderCache`,
+          `${profile}/DawnWebGPUCache`,
+        ];
+        const pruned = [
+          `${cacheRoots[0]}/index`,
+          `${cacheRoots[0]}/Cache_Data/data_1`,
+          `${cacheRoots[1]}/js/abc.123`,
+          `${cacheRoots[2]}/file_0`,
+          `${cacheRoots[3]}/cache.dat`,
+          `${cacheRoots[4]}/log.txt`,
+          `${cacheRoots[5]}/entry`,
+        ];
+        const retained = [
+          `${profile}/Default/Bookmarks`,
+          `${profile}/Default/Cookies`,
+          `${profile}/Default/Local Storage/leveldb/000003.log`,
+          `${profile}/Default/IndexedDB/example.indexeddb.leveldb/LOG`,
+          // Cache API storage is the only copy of an app's offline response.
+          `${profile}/Default/Service Worker/CacheStorage/index.txt`,
+          `${profile}/Default/Extensions/abc/manifest.json`,
+        ];
+        for (const relativePath of [...pruned, ...retained]) {
+          await state.writeText(relativePath, `${path.basename(relativePath)} payload\n`);
+        }
+
+        const result = await createBackupArchive({
+          output: outputDir,
+          includeWorkspace: false,
+          nowMs: Date.UTC(2026, 4, 9, 8, 0, 0),
+        });
+        const entries = await listArchiveEntries(result.archivePath);
+
+        for (const relativePath of pruned) {
+          expectArchivePath(entries, `/state/${relativePath}`, false);
+        }
+        // A matched cache root is skipped before its children are enumerated, so it
+        // leaves no directory entry in the archive either.
+        for (const cacheRoot of cacheRoots) {
+          expectArchivePath(entries, `/state/${cacheRoot}`, false);
+        }
+        for (const relativePath of retained) {
+          expectArchivePath(entries, `/state/${relativePath}`, true);
+        }
+        expect(result.skippedVolatileCount).toBe(cacheRoots.length);
+
+        await expectVerified(result.archivePath);
+        const restored = await backupRestoreCommand(createTestRuntime(), {
+          archive: result.archivePath,
+          target: state.path("restored"),
+        });
+        const cacheApiEntry = expectDefined(
+          entries.find((entry) =>
+            entry.endsWith(`${profile}/Default/Service Worker/CacheStorage/index.txt`),
+          ),
+          "Cache API entry",
+        );
+        expect(await fs.readFile(path.join(restored.targetPath, cacheApiEntry), "utf8")).toBe(
+          "index.txt payload\n",
+        );
+      },
+    );
+  });
+
   it(
     "creates a verifiable archive for highly compressible sparse state",
     withState(async (state) => {
