@@ -70,11 +70,14 @@ function normalizeOptionalIsoDate(value: string | undefined, label: string): str
 }
 
 // xAI matches handles written without "@" and silently ignores prefixed ones.
-function readXHandlesParam(args: Record<string, unknown>, key: string): string[] | undefined {
-  const handles = readStringArrayParam(args, key)
-    ?.map((handle) => handle.replace(/^@+/u, ""))
-    .filter(Boolean);
-  return handles?.length ? handles : undefined;
+function normalizeXHandles(handles: string[] | undefined, label: string): string[] | undefined {
+  return handles?.map((handle) => {
+    const normalized = handle.replace(/^@+/u, "");
+    if (!normalized.trim()) {
+      throw new PluginToolInputError(`${label} cannot contain an empty handle`);
+    }
+    return normalized;
+  });
 }
 
 export function createXSearchTool(options?: {
@@ -116,8 +119,8 @@ export function createXSearchTool(options?: {
     }
 
     const query = readStringParam(args, "query", { required: true });
-    const allowedXHandles = readXHandlesParam(args, "allowed_x_handles");
-    const excludedXHandles = readXHandlesParam(args, "excluded_x_handles");
+    const allowedXHandles = readStringArrayParam(args, "allowed_x_handles");
+    const excludedXHandles = readStringArrayParam(args, "excluded_x_handles");
     if (allowedXHandles && excludedXHandles) {
       throw new PluginToolInputError(
         "allowed_x_handles and excluded_x_handles cannot be used together",
@@ -141,8 +144,8 @@ export function createXSearchTool(options?: {
 
     const xSearchOptions: XaiXSearchOptions = {
       query,
-      allowedXHandles,
-      excludedXHandles,
+      allowedXHandles: normalizeXHandles(allowedXHandles, "allowed_x_handles"),
+      excludedXHandles: normalizeXHandles(excludedXHandles, "excluded_x_handles"),
       fromDate,
       toDate,
       enableImageUnderstanding: args.enable_image_understanding === true,
