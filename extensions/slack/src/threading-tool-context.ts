@@ -28,8 +28,7 @@ export function buildSlackThreadingToolContext(params: {
   const currentThreadTs =
     messageThreadTs ?? transportThreadTs ?? replyToThreadTs ?? currentMessageTs;
   const hasExplicitThreadTarget =
-    (messageThreadTs != null &&
-      (configuredReplyToMode !== "first" || messageThreadTs !== currentMessageTs)) ||
+    messageThreadTs != null ||
     transportThreadTs != null ||
     (replyToThreadTs != null && currentMessageTs != null && replyToThreadTs !== currentMessageTs);
   const effectiveReplyToMode = hasExplicitThreadTarget ? "all" : configuredReplyToMode;
