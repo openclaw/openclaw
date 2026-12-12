@@ -127,10 +127,9 @@ export async function resolveSlackRoomHistory(params: {
         messageId: message.ts,
       });
       params.assertCurrent();
-      const { render } = await resolveSlackUserMentions([message.text], (id) => {
-        params.assertCurrent();
-        return params.ctx.resolveUserName(id, params.eventScope);
-      });
+      const { render } = await resolveSlackUserMentions([message.text], (id) =>
+        params.ctx.resolveUserName(id, params.eventScope, "cache-only"),
+      );
       params.assertCurrent();
       entries.push({
         sender,
