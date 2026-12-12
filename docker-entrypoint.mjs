@@ -133,9 +133,13 @@ async function activate() {
         throw failure;
       }
       const signal = interrupted ?? outcome.signal;
-      if (signal || outcome.code !== 0) {
-        process.exitCode = signal ? 128 + os.constants.signals[signal] : (outcome.code ?? 1);
+      if (signal) {
+        process.exitCode = 128 + os.constants.signals[signal];
         return;
+      }
+      if (outcome.code !== 0) {
+        // Doctor warnings (for example gateway.mode unset) must not stop the container command from starting.
+        console.error(`OpenClaw doctor exited ${outcome.code ?? 1}; starting the command anyway.`);
       }
     } finally {
       for (const [signal, listener] of listeners) {
