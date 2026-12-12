@@ -9,6 +9,7 @@ import {
 } from "./protocol.js";
 import {
   buildDeveloperInstructions,
+  collectCodexDeferredToolNames,
   prepareCodexThreadPrompt,
   resolveCodexOpenClawBaseInstructions,
   type CodexThreadPromptContext,
@@ -245,7 +246,7 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
           expect(instructions).not.toContain(name);
         }
       } else {
-        expect(instructions.includes("ALL_TOOLS")).toBe(enabled);
+        expect(instructions).toContain("ALL_TOOLS");
         expect(instructions).toContain("openclaw.dashboard");
       }
     },
@@ -332,4 +333,20 @@ describe("buildDeveloperInstructions delivery-mode stability", () => {
     expect(instructions[1]).toBe(instructions[0]);
     expect(instructions[2]).toBe(instructions[0]);
   });
+});
+
+it("renders the same qualified deferred inventory that admission accounts", () => {
+  const dynamicTools = [
+    namespace([tool("read", {}, true), tool("exec")]),
+    namespace([tool("read", {}, true)], "other_server"),
+    tool("plain", {}, true),
+  ];
+  const names = collectCodexDeferredToolNames(dynamicTools);
+  expect(names).toEqual(["openclaw.read", "other_server.read", "plain"]);
+  expect(render({}, { dynamicTools, nativeCodeModeEnabled: false })).toContain(
+    `Deferred searchable OpenClaw dynamic tools available: ${names.join(", ")}.`,
+  );
+  expect(render({}, { dynamicTools, nativeCodeModeEnabled: false })).toContain(
+    "actual runtime name",
+  );
 });
