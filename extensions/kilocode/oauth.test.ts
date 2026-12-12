@@ -441,6 +441,12 @@ describe("loopback login", () => {
     await expect(loginKilocodeOAuth(ctx)).rejects.toThrow(
       /did not return a readable account identity/u,
     );
+    expect(server.complete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 400,
+        body: expect.stringContaining("Kilo Gateway sign-in was not completed."),
+      }),
+    );
     expect(server.close).toHaveBeenCalled();
   });
 

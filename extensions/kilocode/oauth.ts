@@ -589,7 +589,14 @@ async function loginLoopback(
       }
       throw new Error("Kilo Gateway sign-in was rejected. Sign in again.", { cause });
     }
-    const login = await finishLogin(tokens, ctx, assertCurrent);
+    let login: KilocodeOAuthLogin;
+    try {
+      login = await finishLogin(tokens, ctx, assertCurrent);
+    } catch (cause) {
+      assertCurrent();
+      await completeWith(oauthErrorHtml("Kilo Gateway sign-in was not completed."), 400);
+      throw cause;
+    }
     await completeWith(
       pendingAuthorizationHtml("Return to OpenClaw to finish connecting your account."),
       200,
