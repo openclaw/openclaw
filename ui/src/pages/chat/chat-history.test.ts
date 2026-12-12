@@ -265,6 +265,7 @@ it("reconciles committed rewind history without overwriting a replacement draft"
   const state = rewindState({ messages: [canonical] }, pending.promise);
   state.chatMessages = [message("assistant", "stale history")];
   const loading = rewind(state);
+  await vi.waitFor(() => expect(state.sessions.rewind).toHaveBeenCalledOnce());
   state.connectionEpoch += 2;
   state.chatMessage = "new connection draft";
   const attachments = [
