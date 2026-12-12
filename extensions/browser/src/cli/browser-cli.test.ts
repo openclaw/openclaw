@@ -75,6 +75,20 @@ describe("Browser CLI root output", () => {
 });
 
 describe("Browser CLI import boundary", () => {
+  it("registers cookie-sync help without loading browser services or agent/media runtime", async () => {
+    const { registerBrowserCookieSyncCommand } = await import("./browser-cli-cookie-sync.js");
+    const writeOut = vi.fn();
+    const program = new Command().name("openclaw").exitOverride().configureOutput({ writeOut });
+    const browser = program.command("browser");
+    registerBrowserCookieSyncCommand(browser, () => ({}));
+
+    await expect(
+      program.parseAsync(["browser", "cookie-sync", "--help"], { from: "user" }),
+    ).rejects.toMatchObject({ code: "commander.helpDisplayed", exitCode: 0 });
+    expect(writeOut).toHaveBeenCalledWith(expect.stringContaining("--domains"));
+    expect(writeOut).toHaveBeenCalledWith(expect.stringContaining("--watch"));
+  });
+
   it("registers root help without loading browser services or agent/media runtime", () => {
     const program = new Command();
     registerBrowserCli(program, ["node", "openclaw", "browser", "--help"]);
