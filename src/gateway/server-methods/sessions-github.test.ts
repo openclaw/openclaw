@@ -73,7 +73,6 @@ const expectedSystemRequester = {
     grant: null,
   },
   assertCurrent: expect.any(Function),
-  assertInvocationCurrent: expect.any(Function),
 };
 const acceptedPublication = {
   requestId: "publication-1",

@@ -29,8 +29,8 @@ import {
 import { matchesGitHubPublicationIdentityRow } from "./github-publication-receipt.js";
 import {
   captureGitHubPublicationActionAuthority,
-  prepareGitHubPublicationRequesterV2,
-  type GitHubPublicationRequesterPolicyV2,
+  admitGitHubPublicationRequester,
+  type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import type { PublicationSessionIdentity } from "./github-publication-session.types.js";
 import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
@@ -143,7 +143,7 @@ function refFacts(
 export async function inspectOwnGitHubPullRequest(params: {
   pullRequestUrl: string;
   session: PublicationSessionIdentity;
-  requester: GitHubPublicationRequesterPolicyV2;
+  requester: GitHubPublicationRequesterV2;
   assertCurrent: () => void;
 }): Promise<{
   result: Inspection;
@@ -239,7 +239,7 @@ export async function inspectOwnGitHubPullRequest(params: {
 
 /** Execution authorizes reuse before observing another request's PR as this request's result. */
 export async function assertParticipantPullRequestReuse(
-  requester: GitHubPublicationRequesterPolicyV2 | undefined,
+  requester: GitHubPublicationRequesterV2 | undefined,
   pullRequestUrl: string,
   assertCurrent: () => void,
 ) {
@@ -498,7 +498,7 @@ export async function performSelectedGitHubPullRequestAction(
     throw new Error("The GitHub inspection session is unavailable.");
   }
   const session = { agentId: loaded.agentId, sessionKey: loaded.canonicalKey };
-  const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+  const admitted = await admitGitHubPublicationRequester(session, { request: options });
   using _ = { [Symbol.dispose]: admitted.release };
   const inspected = await inspectOwnGitHubPullRequest({
     pullRequestUrl: params.pullRequestUrl,
