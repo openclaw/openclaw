@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { backup } from "node:sqlite";
 import { emitModelTransportError } from "@openclaw/ai/diagnostics";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
@@ -38,6 +39,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerAgentRunContext, clearAgentRunContext } from "../infra/agent-run-registry.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
+import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
@@ -48,7 +50,6 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
-import * as agentExecution from "../state/openclaw-agent-execution.js";
 import { SQLITE_SESSION_WRITER_QUEUES } from "../state/openclaw-agent-write-admission-state.js";
 import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
 import {
@@ -458,36 +459,24 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       const writeEntered = createDeferred();
       const releaseWrite = createDeferred();
       let terminalWrite: Promise<void> | undefined;
-      const captureExecution = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
+      // Hold the worker's staged write before SQLite COMMIT, after generation has finished.
+      const createAdmission = workerAdmission.createSqliteWorkerOperationAdmission;
       const heldWrite = vi
-        .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync")
-        .mockImplementation(async (...args) => {
-          const execution = await captureExecution(...args);
-          return {
-            ...execution,
-            get fileIdentity() {
-              return execution.fileIdentity;
-            },
-            runExisting: (source, run, options) =>
-              execution.runExisting(
-                source,
-                (worker) =>
-                  run({
-                    async execute(command, commandOptions) {
-                      if (
-                        path === "taken terminal completion" &&
-                        command.type === "session.actor.completeTurn"
-                      ) {
-                        writeEntered.resolve();
-                        await withinTest(releaseWrite.promise, testSignal);
-                      }
-                      return worker.execute(command, commandOptions);
-                    },
-                  }),
-                options,
-              ),
-          };
-        });
+        .spyOn(workerAdmission, "createSqliteWorkerOperationAdmission")
+        .mockImplementation((admit, attachment, prepareRequest) =>
+          createAdmission(admit, attachment, async (request) => {
+            await prepareRequest?.(request);
+            const receipt = asOptionalRecord(asOptionalRecord(request.facts)?.publication);
+            if (
+              request.stage === "commit" &&
+              receipt?.kind ===
+                (borrowed ? "session-actor-admission" : "session-entry-patch-committed")
+            ) {
+              writeEntered.resolve();
+              await withinTest(releaseWrite.promise, testSignal);
+            }
+          }),
+        );
       const finishTerminal = async () => {
         const operation = createReplyOperation({ ...scope, resetTriggered: false });
         operation.setPhase("running");
@@ -512,10 +501,12 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         }
       };
       try {
-        if (path === "taken terminal completion") {
+        if (path !== "terminal completion") {
           completion.resolve(result("Revoked owner's result must not be stored."));
-          await nextEventLoopTurn();
-          terminalWrite = finishTerminal();
+          if (borrowed) {
+            await nextEventLoopTurn();
+            terminalWrite = finishTerminal();
+          }
           await withinTest(writeEntered.promise, testSignal);
         }
         const revoked = await dispatchGatewayRequestInProcess(
@@ -529,8 +520,8 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         expect(revoked).toMatchObject({ profile: { id: profile.id, role: "revoked" } });
         expect(view()?.state).toBe("unavailable");
         expect((await prepareCurrentUserProfileIdentity(profile.id)).profile?.role).toBe("revoked");
-        completion.resolve(result("Revoked owner's result must not be stored."));
         if (borrowed && !terminalWrite) {
+          completion.resolve(result("Revoked owner's result must not be stored."));
           await nextEventLoopTurn();
           expect(read()?.activitySummary).toBeUndefined();
           terminalWrite = finishTerminal();

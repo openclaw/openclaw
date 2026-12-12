@@ -176,6 +176,7 @@ export async function prepareSessionPrincipalRunAuthority(
     participationCeiling?: import("../agents/participation-ceiling.js").ParticipationCeiling;
   }
 > {
+  params.assertCurrent?.();
   const getConfig = params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
   let admitted = params.restored;
   let identity: PreparedUserProfileIdentity | undefined;
@@ -187,7 +188,6 @@ export async function prepareSessionPrincipalRunAuthority(
     identity?.release();
   };
   try {
-    params.assertCurrent?.();
     const assertCurrent = () => params.assertCurrent?.();
     // Recaps start as the owner, independently of the last recorded sender.
     const recap = params.operation === "activity-summary";

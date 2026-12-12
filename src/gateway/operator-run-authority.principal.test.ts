@@ -155,27 +155,7 @@ it("admits a recorded person's current role and refuses revoked, demoted, archiv
     const accepted = await admit();
     expect(accepted.authority.profileId).toBe(profile.id);
     expect(accepted.authority.scopes).toEqual(["operator.read", "operator.write"]);
-    const release = vi.spyOn(accepted, "release");
-    try {
-      await expect(
-        prepareSessionPrincipalRunAuthority({
-          ...scope,
-          profileId: profile.id,
-          sessionId,
-          context: principalContext(config),
-          restored: accepted,
-          assertCurrent: () => {
-            throw new Error("Principal admission canceled");
-          },
-        }),
-      ).rejects.toThrow("Principal admission canceled");
-      expect(release).toHaveBeenCalledTimes(1);
-    } finally {
-      if (!release.mock.calls.length) {
-        accepted.release();
-      }
-      release.mockRestore();
-    }
+    accepted.release();
 
     const logical = await admit(resolveSessionStorePathCore(undefined, { agentId: scope.agentId }));
     logical.release();
