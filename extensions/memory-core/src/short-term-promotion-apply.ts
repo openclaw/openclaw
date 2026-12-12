@@ -320,14 +320,13 @@ export async function applyShortTermPromotions(
                       )
                     : true;
   });
-  const selected = eligible.slice(0, limit);
-  for (const candidate of eligible.slice(limit)) {
-    reject(candidate.key, "selection limit", `selection limit (${limit})`);
-  }
-
   const rehydratedSelected: PromotionCandidate[] = [];
   const plannedSourceFingerprints = new Map<string, string>();
-  for (const candidate of selected) {
+  for (const candidate of eligible) {
+    if (rehydratedSelected.length >= limit) {
+      reject(candidate.key, "selection limit", `selection limit (${limit})`);
+      continue;
+    }
     const sourceFingerprintBefore = await promotionSourceFingerprint(workspaceDir, candidate);
     let rehydrated: PromotionCandidate | null;
     try {

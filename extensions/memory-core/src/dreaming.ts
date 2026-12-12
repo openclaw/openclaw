@@ -183,7 +183,6 @@ async function runShortTermDreamingPromotion(params: {
         }
         const candidates = await rankShortTermPromotionCandidates({
           workspaceDir,
-          limit: params.config.limit,
           minScore: params.config.minScore,
           minRecallCount: params.config.minRecallCount,
           minUniqueQueries: params.config.minUniqueQueries,

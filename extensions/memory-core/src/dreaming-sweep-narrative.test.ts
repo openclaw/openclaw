@@ -26,7 +26,10 @@ import type { DreamingCompletion } from "./dreaming-narrative.js";
 import { registerShortTermPromotionDreaming } from "./dreaming.js";
 import { recordMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
-import { recordShortTermRecalls } from "./short-term-promotion.js";
+import {
+  rankShortTermPromotionCandidates,
+  recordShortTermRecalls,
+} from "./short-term-promotion.js";
 import {
   configureMemoryCoreDreamingStateForTests,
   createMemoryCoreTestHarness,
@@ -77,6 +80,7 @@ async function createSweep(
     timeoutSeconds?: number | null;
     managedBackground?: boolean;
     remLookbackDays?: number;
+    promotionLimit?: number;
     storageMode?: "inline" | "separate";
   } = {},
 ) {
@@ -134,6 +138,7 @@ async function createSweep(
                 },
                 deep: {
                   ...execution("openai/gpt-5.4"),
+                  limit: options.promotionLimit ?? 10,
                   minScore: options.promote ? 0 : 1,
                   minRecallCount: options.promote ? 0 : 100,
                   minUniqueQueries: 0,
@@ -368,32 +373,49 @@ describe("dreaming sweep diary publication", () => {
   });
 
   it("isolates malformed inline and recalled sources, then retries corrected files", async () => {
-    const sweep = await createSweep({ promote: true, storageMode: "inline" });
+    const sweep = await createSweep({
+      promote: true,
+      storageMode: "inline",
+      promotionLimit: 1,
+    });
     const today = path.join(sweep.workspaceDir, "memory", `${DAY}.md`);
     const recalledPath = "memory/2026-04-04.md";
     const recalledFile = path.join(sweep.workspaceDir, recalledPath);
     const repaired = "Keep the museum reservation under the project account.";
-    await recordShortTermRecalls({
-      workspaceDir: sweep.workspaceDir,
-      query: "museum reservation",
-      nowMs: NOW_MS,
-      results: [
-        {
-          path: recalledPath,
-          startLine: 1,
-          endLine: 1,
-          score: 0.9,
-          snippet: repaired,
-          source: "memory",
-        },
-      ],
-    });
+    for (let day = 4; day >= 0; day -= 1) {
+      await recordShortTermRecalls({
+        workspaceDir: sweep.workspaceDir,
+        query: `museum reservation ${day}`,
+        nowMs: NOW_MS - day * 86_400_000,
+        results: [
+          {
+            path: recalledPath,
+            startLine: 1,
+            endLine: 1,
+            score: 0.9,
+            snippet: repaired,
+            source: "memory",
+          },
+        ],
+      });
+    }
     const malformed = Buffer.from([0x93, 0x0a]);
     await fs.writeFile(today, malformed);
     await fs.writeFile(recalledFile, malformed);
     await fs.writeFile(path.join(sweep.workspaceDir, "memory", "2026-04-03.md"), `- ${FRAGMENT}\n`);
-
     const outcome = await sweep.run("cron");
+    const ranked = await rankShortTermPromotionCandidates({
+      workspaceDir: sweep.workspaceDir,
+      minScore: 0,
+      minRecallCount: 0,
+      minUniqueQueries: 0,
+      includePromoted: true,
+      nowMs: NOW_MS,
+    });
+    expect(ranked[0]?.path).toBe(recalledPath);
+    expect(ranked.slice(1)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ snippet: FRAGMENT })]),
+    );
     expect(outcome).toMatchObject({
       handled: true,
       reason: "memory-core: short-term dreaming degraded",
@@ -409,6 +431,10 @@ describe("dreaming sweep diary publication", () => {
     const memory = await fs.readFile(memoryPath, "utf8");
     expect(memory).toContain(FRAGMENT);
     expect(memory).not.toContain(repaired);
+    expect(memory.match(/<!-- openclaw-memory-promotion:/g)).toHaveLength(1);
+    const deepReport = await sweep.readDreams();
+    expect(deepReport).toContain("Promoted 1 candidate(s)");
+    expect(deepReport).toContain("source rehydration");
     for (const phase of ["light", "rem"]) {
       expect(await sweep.readReport(phase)).toContain("Skipped memory files");
     }
