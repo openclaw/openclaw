@@ -20,6 +20,7 @@ const SHELL_INSTALLER_INPUTS = [
   "src/cli/daemon-cli/**",
   "src/commands/doctor-gateway*",
   "src/daemon/**",
+  "src/update/git-reinstall.ts",
 ] as const;
 
 export function shouldRunPublishedDriverUpdate(
