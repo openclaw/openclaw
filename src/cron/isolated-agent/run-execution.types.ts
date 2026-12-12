@@ -1,7 +1,6 @@
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import type { RunEntryThinkingInput } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import type { AgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
-import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { CronAgentExecutionPhaseUpdate } from "../types.js";
 import type { RunCronAgentTurnParams } from "./run-prepare-runtime.js";
@@ -57,13 +56,7 @@ export type CronRunExecutionParams = Pick<
     runId: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
     agentVerboseDefault: AgentDefaultsConfig["verboseDefault"];
-    immutableThinkLevel: ThinkLevel | undefined;
-    thinkingCatalog?: ModelCatalogEntry[];
-    loadThinkingCatalog: (
-      provider: string,
-      model: string,
-      agentRuntime: string,
-    ) => Promise<ModelCatalogEntry[]>;
+    thinking: RunEntryThinkingInput;
     persistRunContinuationSession?: CronRunContinuationSession["sync"];
     recordScheduledMemoryParent?: CronRunContinuationSession["recordScheduledMemoryParent"];
     abortSignal?: AbortSignal;

@@ -21,17 +21,24 @@ import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
+import { consumePendingGroupHistory } from "./queue/ambient-context.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
-it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
+it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
+  const changes = new Map<string, string>();
   const makeRequest = (senderId: string, bodies: string[], limit: number) => {
-    const entries = bodies.map((body) => ({ sender: "Room", body }));
+    const entries = bodies.map((captured) => ({
+      sender: "Room",
+      get body() {
+        return changes.get(captured) ?? captured;
+      },
+    }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
       { ChatType: "group", ReplyToBody: "quote-" + senderId, InboundHistory: entries },
       undefined,
@@ -43,6 +50,9 @@ it("carries visible quiet rows across speakers without replacing the queued repl
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
+        ...((senderId === "Alice" || editable) && {
+          retainQueuedRows: () => (entry: { body: string }) => entry.body,
+        }),
       },
     );
     const run = createRun(
@@ -53,7 +63,12 @@ it("carries visible quiet rows across speakers without replacing the queued repl
         originatingChatType: "group",
         currentInboundContext: { text },
       },
-      { agentId: "main", sessionKey: key, senderId, sourceReplyDeliveryMode: "message_tool_only" },
+      {
+        agentId: "main",
+        sessionKey: key,
+        senderId,
+        sourceReplyDeliveryMode: "message_tool_only",
+      },
     );
     bindQueuedGroupHistory(run, pendingGroupHistory);
     return run;
@@ -78,21 +93,28 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
     handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain
+    changes.set("quiet", "changed A");
+    changes.set("newest", "changed B");
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
+      consumePendingGroupHistory(run);
       calls.push(run);
     });
     operation.complete();
     await survivor.controllerInput!.settlement.promise;
     expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
     const context = calls[0]!.currentInboundContext!;
-    expect(context.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
+    expect(context.text).toMatch(
+      editable
+        ? /messages omitted[\s\S]*Room: changed A[\s\S]*Room: changed B/
+        : /messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/,
+    );
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
     expect(context.fragments?.[0]).toMatchObject({
       kind: "conversation-data",
-      text: expect.stringContaining("Room: quiet"),
+      text: expect.stringContaining(editable ? "Room: changed A" : "Room: quiet"),
     });
   } finally {
     operation.complete();

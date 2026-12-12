@@ -1220,6 +1220,24 @@ describe("macOS runtime floor", () => {
 });
 
 describe("CUDA runtime selection", () => {
+  it("selects the pinned Linux runtime only for the speed-up with its required driver", () => {
+    const device = { driverVersion: "570.26", computeCapability: 8.9 };
+    expect(() =>
+      selectLlamaServerAsset("linux", "x64", { kind: "cuda", devices: [device] }),
+    ).toThrow(/Setup can't use your NVIDIA graphics card/u);
+    expect(
+      selectLlamaServerAsset("linux", "x64", { kind: "cuda", devices: [device], speedUp: true })
+        .name,
+    ).toContain("ubuntu-cuda-12.8-x64");
+    expect(() =>
+      selectLlamaServerAsset("linux", "x64", {
+        kind: "cuda",
+        devices: [{ ...device, driverVersion: "570.25" }],
+        speedUp: true,
+      }),
+    ).toThrow(/driver 570\.26/u);
+  });
+
   it("checks the upstream driver and device contract", () => {
     expect(() =>
       selectLlamaServerAsset("win32", "x64", {
