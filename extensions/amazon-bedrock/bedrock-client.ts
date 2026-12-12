@@ -52,7 +52,7 @@ export async function createBedrockStreamClient(
   } else {
     config = {
       profile: options.profile,
-      ...resolveBedrockRuntimeAuth(options.bearerToken),
+      ...resolveBedrockRuntimeAuth(options.bearerToken, options.signal),
     };
     const configuredRegion = getConfiguredBedrockRegion(options);
     const requestRegion = options.region || getBedrockModelArnRegion(model.id) || configuredRegion;

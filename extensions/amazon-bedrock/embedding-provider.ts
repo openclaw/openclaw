@@ -284,6 +284,23 @@ export async function hasAwsCredentials(
   if (env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
     return true;
   }
+  if (loadCredentialProvider === loadDefaultCredentialProvider) {
+    try {
+      const init = {
+        ...(env.AWS_PROFILE?.trim() ? { profile: env.AWS_PROFILE.trim() } : {}),
+        ...(env.AWS_SHARED_CREDENTIALS_FILE?.trim()
+          ? { filepath: env.AWS_SHARED_CREDENTIALS_FILE.trim() }
+          : {}),
+        ...(env.AWS_CONFIG_FILE?.trim() ? { configFilepath: env.AWS_CONFIG_FILE.trim() } : {}),
+      };
+      const credentials = await bedrockCredentialDefaultProvider(init)();
+      return (
+        typeof credentials.accessKeyId === "string" && credentials.accessKeyId.trim().length > 0
+      );
+    } catch {
+      return false;
+    }
+  }
   const defaultProvider = await loadCredentialProvider();
   if (!defaultProvider) {
     return false;
