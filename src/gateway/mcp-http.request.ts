@@ -50,7 +50,6 @@ type McpLoopbackRequestAuth = {
   senderIsOwner: boolean;
   boundSessionKey?: string;
   boundAgentId?: string;
-  boundAttachGrant?: object;
   boundClientGrant?: NonNullable<ReturnType<typeof resolveMcpLoopbackClientGrant>>;
 };
 
@@ -127,7 +126,6 @@ function resolveMcpSender(params: {
   if (grant) {
     return {
       senderIsOwner: false,
-      boundAttachGrant: grant,
       boundSessionKey: grant.sessionKey,
       ...(grant.agentId ? { boundAgentId: grant.agentId } : {}),
     };
