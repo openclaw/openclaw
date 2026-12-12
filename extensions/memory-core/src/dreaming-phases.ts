@@ -1051,6 +1051,9 @@ async function readDreamingPhaseEntries(
   if (phase === "light") {
     entries = await filterFreshLightDreamingEntries({ workspaceDir, nowMs, entries });
   }
+  entries = (await filterLiveShortTermRecallEntries({ workspaceDir, entries })).filter(
+    (entry) => !isPromotionOriginBlocked(entry),
+  );
   if (params.sourceFiles) {
     const readable: ShortTermRecallEntry[] = [];
     for (const entry of entries) {
@@ -1060,12 +1063,7 @@ async function readDreamingPhaseEntries(
     }
     entries = readable;
   }
-  return (
-    await filterLiveShortTermRecallEntries({
-      workspaceDir,
-      entries,
-    })
-  ).filter((entry) => !isPromotionOriginBlocked(entry));
+  return entries;
 }
 
 export async function prepareLightDreaming(

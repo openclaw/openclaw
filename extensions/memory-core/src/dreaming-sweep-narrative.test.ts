@@ -382,6 +382,8 @@ describe("dreaming sweep diary publication", () => {
     const olderPath = "memory/2026-03-01.md";
     const olderFile = path.join(sweep.workspaceDir, olderPath);
     const olderText = "Keep the museum parking receipt with the reservation.";
+    const directoryPath = "memory/2026-03-02.md";
+    const directoryText = "Keep the retired directory-source reminder.";
     const repaired = "Keep the museum reservation under the project account.";
     for (let day = 4; day >= 0; day -= 1) {
       await recordShortTermRecalls({
@@ -413,12 +415,21 @@ describe("dreaming sweep diary publication", () => {
           snippet: olderText,
           source: "memory",
         },
+        {
+          path: directoryPath,
+          startLine: 1,
+          endLine: 1,
+          score: 0.9,
+          snippet: directoryText,
+          source: "memory",
+        },
       ],
     });
     const malformed = Buffer.from([0x93, 0x0a]);
     await fs.writeFile(today, malformed);
     await fs.writeFile(recalledFile, malformed);
     await fs.writeFile(olderFile, malformed);
+    await fs.mkdir(path.join(sweep.workspaceDir, directoryPath));
     await fs.writeFile(path.join(sweep.workspaceDir, "memory", "2026-04-03.md"), `- ${FRAGMENT}\n`);
     const outcome = await sweep.run("cron");
     const ranked = await rankShortTermPromotionCandidates({
@@ -463,6 +474,7 @@ describe("dreaming sweep diary publication", () => {
     expect(modelInputs).toContain(FRAGMENT);
     expect(modelInputs).not.toContain(repaired);
     expect(modelInputs).not.toContain(olderText);
+    expect(modelInputs).not.toContain(directoryText);
     expect(await sweep.readDreams()).toContain(recalledPath);
     expect(logText(sweep.logger.warn)).toContain("failed=1, degraded=0");
     const ingestion = await dreamingTestState.readDailyIngestionState(sweep.workspaceDir);
