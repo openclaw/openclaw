@@ -60,12 +60,6 @@ import { readDatabasePathIdentity } from "./sqlite-worker-identity.js";
 const USAGE_COST_WORKER_TIMEOUT_MS = 5 * 60_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
-export class MissingUsageTranscriptsError extends WorkerTaskError {
-  constructor(readonly sessionFiles: string[]) {
-    super("Chat history for the requested usage is unavailable", "unavailable");
-  }
-}
-
 export type PreparedUsageCostWorker = {
   reportSignal?: AbortSignal;
   location: UsageCostWorkerLocation;
@@ -479,10 +473,6 @@ async function runPreparedUsageCostWorker(
         },
       );
       assertCurrent();
-      if (result.kind === "missing-transcripts") {
-        uncommittedSessionFiles.clear();
-        throw new MissingUsageTranscriptsError(result.sessionFiles);
-      }
       return result;
     } catch (error) {
       let failure = restoreWorkerFailure(error, hostErrors);

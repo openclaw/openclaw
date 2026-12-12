@@ -148,11 +148,11 @@ export type UsageCostWorkerResult =
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
     }
-  | { kind: "missing-transcripts"; sessionFiles: string[] }
   | {
       kind: "refresh";
       changed: boolean;
       remainingFiles?: UsageCostPendingFile[];
+      missingSessionFiles?: string[];
       /** Archives that cannot be decoded; their last rollup is kept and the batch completes. */
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };
