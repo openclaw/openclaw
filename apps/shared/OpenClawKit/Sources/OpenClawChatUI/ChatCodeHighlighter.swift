@@ -350,13 +350,14 @@ public enum ChatCodeHighlightCache {
         }
         let key = "\(languageId ?? "")\u{0}\(code)"
         return self.storage.value(for: key) {
-            var value = AttributedString()
+            var value = AttributedString(code)
+            var start = value.startIndex
             for token in ChatCodeHighlighter.tokens(code: code, language: language) {
-                var piece = AttributedString(token.text)
-                if let color = ChatCodeSyntaxPalette.color(for: token.kind) {
-                    piece.foregroundColor = color
+                let end = value.characters.index(start, offsetBy: token.text.count)
+                if let attributes = ChatCodeSyntaxPalette.attributes(for: token.kind) {
+                    value[start..<end].setAttributes(attributes)
                 }
-                value += piece
+                start = end
             }
             return value
         }
@@ -364,33 +365,40 @@ public enum ChatCodeHighlightCache {
 }
 
 enum ChatCodeSyntaxPalette {
-    static func color(for kind: ChatCodeTokenKind) -> Color? {
+    static func attributes(for kind: ChatCodeTokenKind) -> AttributeContainer? {
         switch kind {
         case .plain: nil
-        case .keyword: self.adaptive(light: (0.68, 0.24, 0.64), dark: (1.00, 0.48, 0.70))
-        case .string: self.adaptive(light: (0.82, 0.18, 0.11), dark: (1.00, 0.51, 0.44))
-        case .number: self.adaptive(light: (0.15, 0.16, 0.85), dark: (0.85, 0.79, 0.49))
-        case .comment: self.adaptive(light: (0.44, 0.50, 0.55), dark: (0.50, 0.55, 0.60))
+        case .keyword: self.keyword
+        case .string: self.string
+        case .number: self.number
+        case .comment: self.comment
         }
     }
 
+    private static let keyword = Self.adaptive(light: (0.68, 0.24, 0.64), dark: (1.00, 0.48, 0.70))
+    private static let string = Self.adaptive(light: (0.82, 0.18, 0.11), dark: (1.00, 0.51, 0.44))
+    private static let number = Self.adaptive(light: (0.15, 0.16, 0.85), dark: (0.85, 0.79, 0.49))
+    private static let comment = Self.adaptive(light: (0.44, 0.50, 0.55), dark: (0.50, 0.55, 0.60))
+
     private static func adaptive(
         light: (Double, Double, Double),
-        dark: (Double, Double, Double)) -> Color
+        dark: (Double, Double, Double)) -> AttributeContainer
     {
+        var attributes = AttributeContainer()
         #if os(macOS)
         // Semantic NSColor resolution is unreliable for arbitrary appearances
         // in SwiftPM (see OpenClawChatTheme); use an explicit dynamic provider.
-        Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+        attributes.foregroundColor = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             let value = isDark ? dark : light
             return NSColor(calibratedRed: value.0, green: value.1, blue: value.2, alpha: 1)
         }))
         #else
-        Color(uiColor: UIColor { traits in
+        attributes.foregroundColor = Color(uiColor: UIColor { traits in
             let value = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: value.0, green: value.1, blue: value.2, alpha: 1)
         })
         #endif
+        return attributes
     }
 }
