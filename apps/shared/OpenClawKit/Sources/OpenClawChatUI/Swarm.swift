@@ -99,20 +99,20 @@ enum OpenClawChatSwarmDotStatus: Int, CaseIterable, Sendable {
     }
 }
 
-struct OpenClawChatSwarmDot: Identifiable, Sendable {
+struct OpenClawChatSwarmDot: Identifiable, Equatable, Sendable {
     let id: String
     let label: String
     let status: OpenClawChatSwarmDotStatus
 }
 
-struct OpenClawChatSwarmPhase: Identifiable, Sendable {
+struct OpenClawChatSwarmPhase: Identifiable, Equatable, Sendable {
     let id: String
     let title: String?
     let dots: [OpenClawChatSwarmDot]
     let hidden: Int
 }
 
-struct OpenClawChatSwarmGroup: Identifiable, Sendable {
+struct OpenClawChatSwarmGroup: Identifiable, Equatable, Sendable {
     let id: String
     let label: String
     let running: Int
