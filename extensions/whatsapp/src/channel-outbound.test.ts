@@ -402,6 +402,7 @@ describe("whatsappChannelOutbound", () => {
       gifPlayback: undefined,
       quotedMessageKey: {
         id: "reply-live-1",
+        lookupTargetJid: "5511999999999@s.whatsapp.net",
         remoteJid: "5511999999999@c.us",
         fromMe: false,
         participant: "5511999999999@s.whatsapp.net",
@@ -443,6 +444,7 @@ describe("whatsappChannelOutbound", () => {
       forceDocument: undefined,
       quotedMessageKey: {
         id: "reply-media-1",
+        lookupTargetJid: "5511999999999@s.whatsapp.net",
         remoteJid: "5511999999999@c.us",
         fromMe: false,
         participant: "5511999999999@s.whatsapp.net",

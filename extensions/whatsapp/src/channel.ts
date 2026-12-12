@@ -1,71 +1,32 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { buildDmGroupAccountAllowlistAdapter } from "openclaw/plugin-sdk/allowlist-config-edit";
-import { createActionGate, readStringParam } from "openclaw/plugin-sdk/channel-actions";
-import type {
-  ChannelAccountSnapshot,
-  ChannelMessageActionName,
-} from "openclaw/plugin-sdk/channel-contract";
-import {
-  buildChannelOutboundSessionRoute,
-  createChatChannelPlugin,
-  type ChannelPlugin,
-} from "openclaw/plugin-sdk/channel-core";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
+import { createChatChannelPlugin, type ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   createComputedAccountStatusAdapter,
   createDefaultChannelRuntimeState,
 } from "openclaw/plugin-sdk/status-helpers";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import {
-  listWhatsAppAccountIds,
-  resolveWhatsAppAccount,
-  type ResolvedWhatsAppAccount,
-} from "./accounts.js";
+import { resolveWhatsAppAccount, type ResolvedWhatsAppAccount } from "./accounts.js";
 import { whatsappApprovalCapability } from "./approval-native.js";
 import { readWebAuthExistsForDecision, WHATSAPP_AUTH_UNSTABLE_CODE } from "./auth-store.js";
 import type { WebChannelStatus } from "./auto-reply/types.js";
+import { whatsappChannelActions } from "./channel-actions.js";
 import { whatsappChannelOutbound, whatsappMessageAdapter } from "./channel-outbound.js";
 import { loadWhatsAppChannelRuntime } from "./channel-runtime-loader.js";
+import { whatsappChannelTargets } from "./channel-target.js";
 import { whatsappCommandPolicy } from "./command-policy.js";
-import { resolveWhatsAppGroupSessionKey } from "./group-session-key.js";
 import {
-  isWhatsAppGroupJid,
-  isWhatsAppNewsletterJid,
-  looksLikeWhatsAppTargetId,
   normalizeWhatsAppAllowFromEntry,
   normalizeWhatsAppAllowFromEntries,
-  normalizeWhatsAppMessagingTarget,
-  normalizeWhatsAppTarget,
 } from "./normalize-target.js";
-import { resolveWhatsAppReactionLevel } from "./reaction-level.js";
 import { getWhatsAppRuntime } from "./runtime.js";
 import { sendTypingWhatsApp } from "./send.js";
 import { createWhatsAppPluginBase } from "./shared.js";
 import { collectWhatsAppStatusIssues } from "./status-issues.js";
 
 const loadWhatsAppDirectoryConfig = createLazyRuntimeModule(() => import("./directory-config.js"));
-const loadWhatsAppChannelReactAction = createLazyRuntimeModule(
-  () => import("./channel-react-action.js"),
-);
-
-function resolveEnabledWhatsAppAgentReactions(cfg: OpenClawConfig, accountId?: string) {
-  if (!cfg.channels?.whatsapp) {
-    return undefined;
-  }
-  const gate = createActionGate(cfg.channels.whatsapp.actions);
-  if (!gate("reactions")) {
-    return undefined;
-  }
-  const resolved = resolveWhatsAppReactionLevel({ cfg, accountId });
-  return resolved.agentReactionsEnabled ? resolved : undefined;
-}
-
-function resolveWhatsAppChatJidDeliveryTarget({ args }: { args: Record<string, unknown> }) {
-  // Use the same spelling and precedence rules as both action handlers.
-  const chatJid = readStringParam(args, "chatJid");
-  return chatJid ? normalizeWhatsAppMessagingTarget(chatJid) : undefined;
-}
 
 function projectWhatsAppRuntimeStatus(runtime?: ChannelAccountSnapshot) {
   return {
@@ -119,78 +80,8 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
         },
       },
       commands: whatsappCommandPolicy,
-      bindings: {
-        compileConfiguredBinding: ({ conversationId }) => {
-          const normalized = normalizeWhatsAppTarget(conversationId);
-          return normalized ? { conversationId: normalized } : null;
-        },
-        matchInboundConversation: ({ compiledBinding, conversationId }) => {
-          const normalizedConversationId = normalizeWhatsAppTarget(conversationId);
-          if (normalizedConversationId === compiledBinding.conversationId) {
-            return { conversationId: compiledBinding.conversationId, matchPriority: 2 };
-          }
-          return null;
-        },
-      },
-      agentPrompt: {
-        reactionGuidance: ({ cfg, accountId }) => {
-          const level = resolveEnabledWhatsAppAgentReactions(
-            cfg,
-            accountId ?? undefined,
-          )?.agentReactionGuidance;
-          return level ? { level, channelLabel: "WhatsApp" } : undefined;
-        },
-      },
-      messaging: {
-        targetPrefixes: ["whatsapp"],
-        normalizeTarget: normalizeWhatsAppMessagingTarget,
-        resolveOutboundSessionRoute: (params) => {
-          const normalized = normalizeWhatsAppTarget(params.target);
-          if (!normalized) {
-            return null;
-          }
-          const isGroup = normalized.endsWith("@g.us");
-          const isNewsletter = normalized.endsWith("@newsletter");
-          const chatType = isGroup ? "group" : isNewsletter ? "channel" : "direct";
-          const route = buildChannelOutboundSessionRoute({
-            cfg: params.cfg,
-            agentId: params.agentId,
-            channel: "whatsapp",
-            accountId: params.accountId,
-            recipientSessionExact: true,
-            peer: {
-              kind: chatType,
-              id: normalized,
-            },
-            chatType,
-            from: normalized,
-            to: normalized,
-          });
-          return isGroup
-            ? {
-                ...route,
-                sessionKey: resolveWhatsAppGroupSessionKey({
-                  sessionKey: route.sessionKey,
-                  accountId: params.accountId,
-                }),
-              }
-            : route;
-        },
-        inferTargetChatType: ({ to }) => {
-          const normalized = normalizeWhatsAppTarget(to);
-          return !normalized
-            ? undefined
-            : isWhatsAppGroupJid(normalized)
-              ? "group"
-              : isWhatsAppNewsletterJid(normalized)
-                ? "channel"
-                : "direct";
-        },
-        targetResolver: {
-          looksLikeId: looksLikeWhatsAppTargetId,
-          hint: "<E.164|group JID|newsletter JID>",
-        },
-      },
+      ...whatsappChannelTargets,
+      ...whatsappChannelActions,
       message: whatsappMessageAdapter,
       directory: {
         self: async ({ cfg, accountId }) => {
@@ -213,58 +104,6 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
           (await loadWhatsAppDirectoryConfig()).listWhatsAppDirectoryGroupsFromConfig(params),
         listGroupsLive: async (params) =>
           (await loadWhatsAppDirectoryConfig()).listWhatsAppDirectoryGroupsLive(params),
-      },
-      actions: {
-        messageActionTargetAliases: {
-          react: {
-            aliases: ["chatJid", "messageId"],
-            deliveryTargetAliases: ["chatJid"],
-            resolveDeliveryTarget: resolveWhatsAppChatJidDeliveryTarget,
-          },
-          "upload-file": {
-            aliases: ["chatJid"],
-            deliveryTargetAliases: ["chatJid"],
-            resolveDeliveryTarget: resolveWhatsAppChatJidDeliveryTarget,
-          },
-        },
-        describeMessageTool: ({ cfg, accountId }) => {
-          if (!cfg.channels?.whatsapp) {
-            return null;
-          }
-          const gate = createActionGate(cfg.channels.whatsapp.actions);
-          const actions: ChannelMessageActionName[] = [];
-          const canReact =
-            accountId != null
-              ? Boolean(resolveEnabledWhatsAppAgentReactions(cfg, accountId))
-              : listWhatsAppAccountIds(cfg).some((listedAccountId) => {
-                  const account = resolveWhatsAppAccount({ cfg, accountId: listedAccountId });
-                  return (
-                    account.enabled &&
-                    Boolean(resolveEnabledWhatsAppAgentReactions(cfg, listedAccountId))
-                  );
-                });
-          if (canReact) {
-            actions.push("react");
-          }
-          if (gate("polls")) {
-            actions.push("poll");
-          }
-          actions.push("upload-file");
-          return {
-            actions,
-            // All-configured keeps the flag for WhatsApp sends from bound or scheduled turns.
-            schema: {
-              actions: ["send", "upload-file"],
-              visibility: "all-configured",
-              properties: { gifPlayback: { type: "boolean" } },
-            },
-          };
-        },
-        supportsAction: ({ action }) => action === "react" || action === "upload-file",
-        resolveExecutionMode: ({ action }) =>
-          action === "react" || action === "upload-file" ? "gateway" : "local",
-        handleAction: async (params) =>
-          await (await loadWhatsAppChannelReactAction()).handleWhatsAppMessageAction(params),
       },
       approvalCapability: whatsappApprovalCapability,
       auth: {

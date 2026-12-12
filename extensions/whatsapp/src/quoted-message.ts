@@ -153,16 +153,16 @@ export function lookupInboundMessageMetaForTarget(
   accountId: string,
   targetJid: string,
   messageId: string,
+  deliveryJid = targetJid,
 ): QuotedMetaLookup | undefined {
   if (!accountId || !messageId || !targetJid) {
     return undefined;
   }
-  const exact = lookupInboundMessageMeta(accountId, targetJid, messageId);
-  if (exact) {
-    return {
-      remoteJid: targetJid,
-      ...exact,
-    };
+  for (const remoteJid of new Set([targetJid, deliveryJid])) {
+    const exact = lookupInboundMessageMeta(accountId, remoteJid, messageId);
+    if (exact) {
+      return { remoteJid, ...exact };
+    }
   }
   const prefix = `${accountId}:`;
   const suffix = `:${messageId}`;
