@@ -455,11 +455,15 @@ creation has a token or password auth path.
 4. The official app connects automatically. If **Pending approval** shows a
    request, review its role and scopes before approving it.
 
-   **Settings → Gateway** shows whether the saved operator connection has
-   **Full** or **Limited** access. Plaintext LAN `ws://` setup is automatically
-   limited for bearer-token safety. If it is limited, configure `wss://` or
-   Tailscale Serve, scan a new full-access code from Control UI or `openclaw qr`,
-   then reconnect to enable settings and upgrades.
+   If **Settings → Gateway** says your role limits access, ask an administrator
+   to change your [role](/gateway/operator-scopes), then reconnect. Pairing
+   again cannot change your role.
+
+   If the device has limited access, choose **Upgrade access** and pair again
+   with a full-access code from Control UI or `openclaw qr`. Plaintext LAN
+   `ws://` setup limits device access, so configure `wss://` or Tailscale Serve
+   first. If the app lists both options and you already used a full-access
+   code, ask an administrator to check your role.
 
    Full-access connections also prepare the **OpenClaw Share** extension
    automatically, so sharing a photo or link does not require a second device
@@ -585,16 +589,18 @@ from their original submission, not the most recent retry. Expiration stops
 automatic delivery and reply replay; it does not cancel remote work or delete
 the Gateway conversation. Expired app-local copies are removed on the next
 delivery operation or when the delivery list opens, not by a background timer.
-Previously saved messages marked **Needs review** remain on iPhone until you
-discard them or forget their Gateway.
+When an older Watch message conflicts with a saved message, the iPhone keeps
+both. Find the disputed text in **Settings → Accessories → Apple Watch →
+Message Delivery → Older copies to review**. The older app may already have sent
+it. Check Chat before sending a copy. You can also recover a note from a
+forgotten connection here. Later Watch messages can send while you review it.
 
-The phone retains hash-only import markers after Discard or Forget so an older
-app's saved queue cannot restore identical deleted text on a later upgrade.
-If older messages conflict with saved delivery data or a forgotten Gateway,
-the app preserves their source and shows a recovery error. Contact support to
-recover those messages. **Reset Onboarding** deliberately erases all local
-client state, including the old queue and its import markers; it is not a
-targeted message deletion.
+**Recover Watch messages** appears beside a connection that needs attention
+before Forget. Pairing again keeps the disputed notes. Import clears old Watch
+reply links and keeps recent message IDs, so a direct downgrade to v2026.8.2
+can recognize duplicates. Opening Message Delivery in v2026.12.7 clears those
+IDs. If you then install v2026.8.2, a repeated message can send again.
+**Reset Onboarding** clears the local journal and the old Watch preferences.
 
 Only the reply belonging to the submitted turn is read aloud. Switching the
 Gateway or chat on iPhone retires the pending spoken reply and clears the old

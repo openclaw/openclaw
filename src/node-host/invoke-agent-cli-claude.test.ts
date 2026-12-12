@@ -165,13 +165,17 @@ async function invokeWithNativeAuth(
   return calls;
 }
 
-async function executableScript(source: string): Promise<string> {
+async function executableScript(source: string, version = "2.1.299"): Promise<string> {
   // realpath: macOS tmpdir is a /var -> /private/var symlink and the approval
   // plan canonicalizes argv[0]; raw mkdtemp paths pass on Linux but fail here.
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-")));
   tempDirs.push(dir);
   const file = path.join(dir, "claude-test.cjs");
-  await fs.writeFile(file, `#!${process.execPath}\n${source}\n`, { mode: 0o700 });
+  await fs.writeFile(
+    file,
+    `#!${process.execPath}\nif (process.argv.at(-1) === "--version") { process.stdout.write(${JSON.stringify(`${version} (Claude Code)\n`)}); process.exit(0); }\n${source}\n`,
+    { mode: 0o700 },
+  );
   return file;
 }
 
@@ -208,6 +212,16 @@ function runCommand(
 }
 
 describe("Claude CLI node command", () => {
+  it("refuses an older node runtime before sending the prompt", async () => {
+    const executable = await executableScript(
+      'process.stdout.write("prompt was consumed");',
+      "2.1.296",
+    );
+    await expect(runCommand(executable, { stdin: "@/private/config.json" })).rejects.toThrow(
+      "requires Claude Code 2.1.299 or newer for managed input; found 2.1.296",
+    );
+  });
+
   it.runIf(process.platform !== "win32").each([true, false])(
     "finishes an admitted launch when node policy changes during Claude prompt staging (revoke=%s)",
     async (revoke) => {
@@ -392,6 +406,7 @@ process.stdout.write(JSON.stringify({
   rawPresent: Object.hasOwn(process.env, "CLAUDE_CODE_OAUTH_TOKEN") || Object.hasOwn(process.env, "ANTHROPIC_API_KEY"),
   scrubPresent: Object.hasOwn(process.env, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"),
   gitInstructionsDisabled: process.env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS,
+  fileMentionsDisabled: process.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS,
 }) + "\\n");`,
         {
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
@@ -415,6 +430,7 @@ process.stdout.write(JSON.stringify({
         rawPresent: false,
         scrubPresent: false,
         gitInstructionsDisabled: "1",
+        fileMentionsDisabled: "1",
       });
       expect(invocationResult(calls)).toMatchObject({
         ok: true,
@@ -688,17 +704,24 @@ process.stdout.write(Buffer.concat([
   });
 
   it.each([
-    { name: "spawn", command: "/definitely/not/a/claude-command", error: "ENOENT" },
-    { name: "secret input", command: process.execPath, error: "secret delivery failed" },
-    { name: "progress", command: process.execPath, error: "progress delivery failed" },
-  ])("surfaces $name failures in the invocation result", async ({ name, command, error }) => {
+    { name: "spawn", error: "ENOENT" },
+    { name: "secret input", error: "secret delivery failed" },
+    { name: "progress", error: "progress delivery failed" },
+  ])("surfaces $name failures in the invocation result", async ({ name, error }) => {
+    const command = await executableScript(
+      'process.stdout.write("progress"); setInterval(() => {}, 1000);',
+    );
     const request = { argv: ["-p"], idleTimeoutMs: 1_000, timeoutMs: 5_000 };
     const fail = () => {
       throw new Error(error);
     };
-    const overrides: Partial<Parameters<typeof runClaudeCliNodeCommand>[0]> = {
-      argv: [command, "-e", 'process.stdout.write("progress"); setInterval(() => {}, 1000)'],
-    };
+    const overrides: Partial<Parameters<typeof runClaudeCliNodeCommand>[0]> = {};
+    if (name === "spawn") {
+      const spawn = vi
+        .spyOn(getProcessSupervisor(), "spawn")
+        .mockRejectedValueOnce(new Error(error));
+      onTestFinished(() => spawn.mockRestore());
+    }
     if (name === "secret input") {
       overrides.secretInput = { fd: 3, createData: fail };
     }

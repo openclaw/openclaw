@@ -52,6 +52,8 @@ const enTemplates = {
     setupRunning: "Setup is still running. This chat will update when it finishes.",
     setupUnconfirmed:
       "OpenClaw couldn’t confirm whether setup finished. Select Check setup status to look for the result without running setup again.",
+    setupRecoveryRequired:
+      "{name} was saved. The Gateway is restarting to finish adding it. When it reconnects, select Retry setup.",
     addFailed: "Couldn’t add the agent. Try again.",
     openChatFailed: "The agent was added, but its chat didn’t open. Select Retry opening chat.",
     retryOpenChat: "Retry opening chat",
@@ -92,8 +94,6 @@ const enTemplates = {
     content: "Content",
     trustReview: "ClawHub flagged this package for review. Read the warning before adding.",
     reviewTitle: "Review before adding",
-    reviewDescription:
-      "Review these changes and any requested plugin or skill permissions before adding.",
     version: "Version {version}",
     dependencyClawHub: "ClawHub · Version {version}",
     dependencyBundled: "Bundled with template",

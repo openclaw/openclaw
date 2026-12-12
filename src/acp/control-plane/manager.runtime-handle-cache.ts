@@ -10,6 +10,7 @@ import type {
 } from "@openclaw/acp-core/runtime/types";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { logVerbose } from "../../globals.js";
+import { isStaleRuntimeHandle } from "../runtime/errors.js";
 import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
 import type { AcpSessionTarget, SessionAcpMeta } from "./manager.types.js";
 import { acpSessionActorKey } from "./manager.utils.js";
@@ -25,27 +26,39 @@ export type CachedRuntimeState = {
   mode: AcpRuntimeSessionMode;
   cwd?: string;
   appliedControlSignature?: string;
+  retired?: boolean;
+  eviction?: Pick<AcpRuntimeHandle, "lastRequestId">;
 };
 
 /** Process-local cache of live ACP runtime handles keyed by canonical session actor. */
 export class ManagerRuntimeHandleCache {
   private readonly runtimeCache = new Map<string, CachedRuntimeState>();
 
-  get(target: AcpSessionTarget): CachedRuntimeState | null {
-    return this.runtimeCache.get(acpSessionActorKey(target)) ?? null;
+  get(target: AcpSessionTarget, includeRetired = false): CachedRuntimeState | null {
+    const cached = this.runtimeCache.get(acpSessionActorKey(target));
+    return cached?.retired && !includeRetired ? null : (cached ?? null);
   }
 
   set(target: AcpSessionTarget, state: CachedRuntimeState): void {
     this.runtimeCache.set(acpSessionActorKey(target), state);
   }
 
-  clear(target: AcpSessionTarget): void {
-    this.runtimeCache.delete(acpSessionActorKey(target));
+  clear(target: AcpSessionTarget, preserveCursor = false): void {
+    const key = acpSessionActorKey(target),
+      cached = this.runtimeCache.get(key);
+    if (preserveCursor && cached) {
+      if (cached.eviction?.lastRequestId === undefined) {
+        cached.eviction = { lastRequestId: cached.handle.lastRequestId };
+      }
+      cached.retired = true;
+    } else {
+      this.runtimeCache.delete(key);
+    }
   }
 
   getObservabilitySnapshot() {
     return {
-      activeSessions: this.runtimeCache.size,
+      activeSessions: [...this.runtimeCache.values()].filter((state) => !state.retired).length,
       idleTtlMs: 0,
       evictedTotal: 0,
     };
@@ -58,18 +71,13 @@ export class ManagerRuntimeHandleCache {
       expectedHandle?: AcpRuntimeHandle;
     },
   ): Promise<void> {
-    const cached = this.get(params);
+    const key = acpSessionActorKey(params),
+      cached = this.runtimeCache.get(key);
     if (!cached || (params.expectedHandle && cached.handle !== params.expectedHandle)) {
       return;
     }
     params.assertActive?.();
-    await this.closeCached(
-      acpSessionActorKey(params),
-      cached,
-      params.reason,
-      params.sessionKey,
-      Boolean(params.expectedHandle),
-    );
+    await this.closeCached(key, cached, params.reason, Boolean(params.expectedHandle));
   }
 
   /** Drains every cached handle behind its session actor before process shutdown. */
@@ -79,7 +87,7 @@ export class ManagerRuntimeHandleCache {
         params.actorQueue.run(actorKey, async () => {
           const cached = this.runtimeCache.get(actorKey);
           if (cached) {
-            await this.closeCached(actorKey, cached, params.reason, cached.handle.sessionKey);
+            await this.closeCached(actorKey, cached, params.reason);
           }
         }),
       ),
@@ -90,16 +98,19 @@ export class ManagerRuntimeHandleCache {
     actorKey: string,
     cached: CachedRuntimeState,
     reason: string,
-    sessionKey: string,
     propagateOwnerRepair = false,
   ): Promise<void> {
     try {
-      await cached.runtime.close({ handle: cached.handle, reason });
+      if (!cached.retired) {
+        await cached.runtime.close({ handle: cached.handle, reason });
+      }
     } catch (error) {
       if (propagateOwnerRepair && isAcpOwnerRepairRequired(error)) {
         throw error;
       }
-      logVerbose(`acp-manager: cached runtime close failed for ${sessionKey}: ${String(error)}`);
+      logVerbose(
+        `acp-manager: cached runtime close failed for ${cached.handle.sessionKey}: ${String(error)}`,
+      );
     } finally {
       if (this.runtimeCache.get(actorKey) === cached) {
         this.runtimeCache.delete(actorKey);
@@ -110,38 +121,40 @@ export class ManagerRuntimeHandleCache {
   /** Clears a cached handle only when the caller still owns the same runtime identifiers. */
   clearIfHandleMatches(params: AcpSessionTarget & { handle: AcpRuntimeHandle }): void {
     const cached = this.get(params);
-    if (!cached || !this.handlesMatch(cached.handle, params.handle)) {
-      return;
+    if (cached && this.handlesMatch(cached.handle, params.handle)) {
+      this.clear(params);
     }
-    this.clear(params);
   }
 
   /** Removes the captured cache entry synchronously before backend cleanup. */
   take(target: AcpSessionTarget): CachedRuntimeState | null {
     const cached = this.get(target);
-    if (cached) {
-      this.clear(target);
-    }
+    this.clear(target);
     return cached;
   }
 
-  async isReusable(params: {
-    sessionKey: string;
-    runtime: AcpRuntime;
-    handle: AcpRuntimeHandle;
-  }): Promise<boolean> {
-    if (!params.runtime.getStatus) {
+  async isReusable(cached: CachedRuntimeState): Promise<boolean | "stale"> {
+    const { runtime, handle } = cached;
+    if (!runtime.getStatus) {
       return true;
     }
     try {
-      const status = await params.runtime.getStatus({
-        handle: params.handle,
-      });
+      const status = await runtime.getStatus({ handle });
+      if (
+        status?.backendSessionId &&
+        handle.backendSessionId &&
+        !sameBackendSession(handle, status)
+      ) {
+        return "stale";
+      }
       if (isRuntimeStatusUnavailable(status)) {
         logVerbose(
-          `acp-manager: evicting cached runtime handle for ${params.sessionKey} after unhealthy status check: ${status.summary ?? "status unavailable"}`,
+          `acp-manager: evicting unhealthy handle for ${handle.sessionKey}: ${status?.summary}`,
         );
         return false;
+      }
+      if (status?.lastRequestId !== undefined) {
+        handle.lastRequestId = status.lastRequestId.trim() || null;
       }
       return true;
     } catch (error) {
@@ -149,25 +162,20 @@ export class ManagerRuntimeHandleCache {
         throw error;
       }
       logVerbose(
-        `acp-manager: evicting cached runtime handle for ${params.sessionKey} after status check failed: ${String(error)}`,
+        `acp-manager: evicting cached handle for ${handle.sessionKey} after status check failed: ${String(error)}`,
       );
-      return false;
+      return isStaleRuntimeHandle(error) ? "stale" : false;
     }
   }
 
   handleMatchesMeta(params: { handle: AcpRuntimeHandle; meta: SessionAcpMeta }): boolean {
     const identity = resolveSessionIdentityFromMeta(params.meta);
     const expectedHandleIds = resolveRuntimeHandleIdentifiersFromIdentity(identity);
-    if ((params.handle.backendSessionId ?? "") !== (expectedHandleIds.backendSessionId ?? "")) {
-      return false;
-    }
-    if ((params.handle.agentSessionId ?? "") !== (expectedHandleIds.agentSessionId ?? "")) {
-      return false;
-    }
-
-    const expectedAcpxRecordId = identity?.acpxRecordId ?? "";
-    const actualAcpxRecordId = normalizeText(params.handle.acpxRecordId) ?? "";
-    return actualAcpxRecordId === expectedAcpxRecordId;
+    return (
+      sameBackendSession(params.handle, expectedHandleIds) &&
+      (params.handle.agentSessionId ?? "") === (expectedHandleIds.agentSessionId ?? "") &&
+      (normalizeText(params.handle.acpxRecordId) ?? "") === (identity?.acpxRecordId ?? "")
+    );
   }
 
   handlesMatch(a: AcpRuntimeHandle, b: AcpRuntimeHandle): boolean {
@@ -178,21 +186,24 @@ export class ManagerRuntimeHandleCache {
       a.runtimeSessionName === b.runtimeSessionName &&
       (a.cwd ?? "") === (b.cwd ?? "") &&
       (a.acpxRecordId ?? "") === (b.acpxRecordId ?? "") &&
-      (a.backendSessionId ?? "") === (b.backendSessionId ?? "") &&
+      sameBackendSession(a, b) &&
       (a.agentSessionId ?? "") === (b.agentSessionId ?? "")
     );
   }
 }
 
+function sameBackendSession(
+  a: AcpRuntimeHandle,
+  b: Pick<AcpRuntimeHandle, "backendSessionId">,
+): boolean {
+  return (a.backendSessionId ?? "") === (b.backendSessionId ?? "");
+}
+
 function isRuntimeStatusUnavailable(status: AcpRuntimeStatus | undefined): boolean {
-  if (!status) {
-    return false;
-  }
-  const detailsStatus = normalizeLowercaseStringOrEmpty(status.details?.status);
-  if (detailsStatus === "dead" || detailsStatus === "no-session") {
-    return true;
-  }
-  const summaryMatch = status.summary?.match(/\bstatus=([^\s]+)/i);
-  const summaryStatus = normalizeLowercaseStringOrEmpty(summaryMatch?.[1]);
-  return summaryStatus === "dead" || summaryStatus === "no-session";
+  const unavailable = (value: unknown) =>
+    ["dead", "no-session"].includes(normalizeLowercaseStringOrEmpty(value));
+  return (
+    unavailable(status?.details?.status) ||
+    unavailable(status?.summary?.match(/\bstatus=([^\s]+)/i)?.[1])
+  );
 }

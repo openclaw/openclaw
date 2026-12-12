@@ -37,6 +37,10 @@ How it maps:
 - `browser screenshot` captures pixels (full page, element, or labeled refs).
   Attached-browser workspace artifacts keep the normalized image's extension;
   a PNG request can produce a `.jpg` artifact when normalization converts it to JPEG.
+  When a viewport screenshot reaches the model at a different size than the
+  viewport, the result says how to scale image positions to `clickCoords`
+  viewport coordinates. Full-page, element and pinch-zoomed captures carry no
+  mapping; use snapshot refs for those.
 - If a screenshot times out while the browser is still capturing or restoring
   page settings, further screenshots, resizing, and device changes on that tab
   return a recovery error. Retry after the capture finishes. If it stays stuck,

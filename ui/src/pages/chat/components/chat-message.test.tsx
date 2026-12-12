@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
-import { describe, expect, it, vi } from "vitest";
+import { flush } from "solid-js";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createPendingSteerLookup, type PendingSteer } from "../chat-pending-input-display.ts";
@@ -214,6 +215,28 @@ describe("grouped chat rendering", () => {
     expect(harness.view.textContent).toContain("Notice details");
   });
 
+  it("keeps a promptly acknowledged send quiet after the delay expires", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    renderGroupedMessage(
+      createUserMessage("Fast", {
+        timestamp: 1_000,
+        __openclaw: { id: "fast", kind: "pending-send", state: "sending" },
+      }),
+      "user",
+    );
+    expectAbsent(".chat-send-status, .chat-group-timestamp");
+    const bubble = element(".chat-bubble");
+    renderGroupedMessage(createUserMessage("Fast", { timestamp: 1_000 }), "user");
+    vi.advanceTimersByTime(500);
+    flush();
+    expectAbsent(".chat-send-status");
+    expectPresent(".chat-group-timestamp");
+    expect(element(".chat-bubble")).toBe(bubble);
+  });
+
   it.each([
     {
       state: "failed",
@@ -230,25 +253,42 @@ describe("grouped chat rendering", () => {
       retry: false,
       discard: true,
     },
-    { state: "submitting", label: undefined, actionLabel: undefined, retry: false, discard: false },
-    { state: "sending", label: undefined, actionLabel: undefined, retry: false, discard: false },
+    {
+      state: "submitting",
+      label: "Waiting to send",
+      actionLabel: undefined,
+      retry: false,
+      discard: true,
+    },
+    { state: "sending", label: "Sending…", actionLabel: undefined, retry: false, discard: false },
+    {
+      state: "waiting-reconnect",
+      label: "Waiting to send",
+      actionLabel: undefined,
+      retry: false,
+      discard: false,
+    },
     {
       state: "waiting-model",
-      label: undefined,
+      label: "Applying session settings",
       actionLabel: undefined,
       retry: false,
       discard: false,
     },
     {
       state: "waiting-idle",
-      label: undefined,
+      label: "Waiting to send",
       actionLabel: undefined,
       retry: false,
       discard: false,
     },
   ] as const)(
-    "shows only actionable $state delivery status ($actionLabel)",
+    "shows $label and the available actions for $state",
     ({ state, label, actionLabel, retry: canRetry, discard: canDiscard }) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       const onRetryQueuedMessage = vi.fn();
       const onDiscardQueuedMessage = vi.fn();
       renderGroupedMessage(
@@ -263,6 +303,7 @@ describe("grouped chat rendering", () => {
         }),
         "user",
         {
+          connected: label !== "Waiting for reconnect",
           onRetryQueuedMessage,
           onDiscardQueuedMessage,
           queuedMessageAction: actionLabel
@@ -271,17 +312,19 @@ describe("grouped chat rendering", () => {
         },
       );
 
-      const status = element(".chat-send-status");
-      if (!label) {
-        expect(status).toBeNull();
-        expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
-          new Date(1_000).toISOString(),
-        );
-        return;
+      if (label === "Waiting to send" || label === "Sending…") {
+        expectAbsent(".chat-send-status, .chat-group-timestamp");
+        vi.advanceTimersByTime(350);
+        flush();
       }
+      const status = element(".chat-send-status");
+      expect(status?.textContent).not.toMatch(/^·/);
       expect(status).not.toBeNull();
       expect(status?.title).toBe("Delivery diagnostic");
-      expect(status?.textContent).toContain(label);
+      const announcement = requireElement('.chat-send-status [role="status"]', HTMLSpanElement);
+      expect(announcement.textContent).toBe(label);
+      expect(announcement.getAttribute("aria-live")).toBe(state === "waiting-model" ? "off" : null);
+      expect(announcement.querySelector("button")).toBeNull();
       expect(status?.textContent).not.toContain("unconfirmed");
       expectAbsent(".chat-group-timestamp");
       const retry = status?.querySelector<HTMLButtonElement>(".chat-send-status__retry");

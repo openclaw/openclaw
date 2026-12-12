@@ -513,6 +513,8 @@ export async function loadUsageOverviewSqlFromCache(params: {
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
   viewer?: UsageOverviewSqlViewer;
+  creatorKeys?: string[];
+  includeUntimestamped?: boolean;
 }): Promise<UsageOverviewSqlLoad> {
   const prepared = prepareUsageCostWorker(params);
   if (prepared.memory) {
@@ -526,6 +528,8 @@ export async function loadUsageOverviewSqlFromCache(params: {
     grouping: params.grouping,
     page: params.page,
     ...(params.viewer ? { viewer: params.viewer } : {}),
+    ...(params.creatorKeys ? { creatorKeys: params.creatorKeys } : {}),
+    ...(params.includeUntimestamped ? { includeUntimestamped: true } : {}),
   });
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");
@@ -862,11 +866,21 @@ async function runQueuedUsageCostRefresh(
           busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
         }
       } catch (error) {
-        if (signal?.aborted && !(error instanceof AggregateError) && isAbortError(error)) {
-          return;
+        const memoryFailure = isUsageCostMemoryFailure(error);
+        if (signal?.aborted && (!memoryFailure || error instanceof AggregateError)) {
+          if (
+            !(error instanceof AggregateError) &&
+            (error === signal.reason || isAbortError(error))
+          ) {
+            return;
+          }
+          for (const completion of state.readingSessionFiles.values()) {
+            completion.reject(error);
+          }
+          state.readingSessionFiles.clear();
         }
         logger.warn(`background refresh failed: ${formatErrorMessage(error)}`, { error });
-        if (isUsageCostMemoryFailure(error)) {
+        if (memoryFailure) {
           const retryAfter = monotonicNow() + USAGE_COST_MEMORY_RETRY_MS;
           const scopeKey = memoryFailureKey(state.databasePath, state);
           // Discovery would select the same failing transcript again.
@@ -910,6 +924,10 @@ async function runQueuedUsageCostRefresh(
   } finally {
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {
+      if (signal?.aborted) {
+        completion.resolve();
+        continue;
+      }
       completion.reject(
         new Error("Usage refresh ended before the requested session was refreshed"),
       );

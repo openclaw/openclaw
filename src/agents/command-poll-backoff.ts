@@ -10,13 +10,12 @@ export function recordCommandPoll(
   state: SessionState,
   commandId: string,
   hasNewOutput: boolean,
-): number {
+): { emptyPolls: number; retryInMs: number } {
   const counts = (state.commandPollCounts ??= new Map());
-  const existing = counts.get(commandId);
-  const now = Date.now();
-  const count = hasNewOutput ? 0 : (existing?.count ?? -1) + 1;
-  counts.set(commandId, { count, lastPollAt: now });
-  return BACKOFF_SCHEDULE_MS[Math.min(count, BACKOFF_SCHEDULE_MS.length - 1)] ?? 60000;
+  const emptyPolls = hasNewOutput ? 0 : (counts.get(commandId)?.count ?? 0) + 1;
+  counts.set(commandId, { count: emptyPolls, lastPollAt: Date.now() });
+  const step = Math.min(Math.max(emptyPolls - 1, 0), BACKOFF_SCHEDULE_MS.length - 1);
+  return { emptyPolls, retryInMs: BACKOFF_SCHEDULE_MS[step] ?? 60000 };
 }
 
 export function resetCommandPollCount(state: SessionState, commandId: string): void {

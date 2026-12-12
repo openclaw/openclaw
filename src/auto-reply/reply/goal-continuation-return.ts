@@ -181,31 +181,33 @@ function activeGoalReturnForTool(params: GoalToolContinuation): GoalReturn | und
   return owner;
 }
 
-/** A Goal created by this execution can use its admitted chat return, never another command's. */
-export function bindCreatedGoalContinuation(params: GoalToolContinuation): void {
+/** A Goal created or resumed by this execution can use its admitted chat return, never another command's. */
+export function bindToolGoalContinuation(params: GoalToolContinuation & { created?: true }): void {
   const owner = activeGoalReturnForTool(params);
   if (!owner) {
     return;
   }
-  recordGoalStarter(
-    { sessionKey: params.sessionKey, goalId: params.goalId },
-    owner.params.base.controllerInput?.sourceAdapter?.initiatingPersonalOperator,
-  );
+  if (params.created) {
+    recordGoalStarter(
+      { sessionKey: params.sessionKey, goalId: params.goalId },
+      owner.params.base.controllerInput?.sourceAdapter?.initiatingPersonalOperator,
+    );
+  }
   if (!owner.continuation) {
     owner.continuation = { ...owner.params.expectedSession, goalId: params.goalId };
   }
 }
 
-/** Only the committed completion of this return's goal permits its next explicit creation. */
-export function releaseCompletedGoalContinuation(params: GoalToolContinuation): void {
+/** Only completion or clear of this return's goal permits its next explicit creation. */
+export function releaseToolGoalContinuation(params: GoalToolContinuation): void {
   const owner = activeGoalReturnForTool(params);
   if (owner?.continuation?.goalId === params.goalId) {
     owner.continuation = undefined;
   }
 }
 
-/** A created successor overrides the old goal fence only within its own execution. */
-export function readCreatedGoalContinuationId(
+/** A tool-bound goal overrides the old goal fence only within its own execution. */
+export function readToolGoalContinuationId(
   runId: string,
   operation: ReplyOperation,
 ): string | undefined {

@@ -98,7 +98,7 @@ export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
     const repair = registryLag
       ? `The registry already serves ${registryLag.registryVersion}; no release reaches ${registryLag.expectedVersion} yet, so no update applies.`
       : updateCommand
-        ? `Run \`${updateCommand}\`, then restart the Gateway.`
+        ? `Stop the Gateway, run \`${updateCommand}\`, then start the Gateway.`
         : "No confirmed repair target is available; check registry availability and rerun this command.";
     findings.push({
       level: "warn",
