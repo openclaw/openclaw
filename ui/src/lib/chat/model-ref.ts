@@ -51,23 +51,14 @@ function hasCatalogQualifiedValue(catalog: ModelCatalogEntry[], value: string): 
   );
 }
 
-function resolveUniqueCatalogValueById(
-  model: string,
-  catalog: ModelCatalogEntry[],
-  normalizedProvider?: string,
-): string {
+function resolveUniqueCatalogValueById(model: string, catalog: ModelCatalogEntry[]): string {
   const normalizedModel = model.trim().toLowerCase();
   if (!normalizedModel) {
     return "";
   }
 
   const values = catalog
-    .filter(
-      (entry) =>
-        entry.id.trim().toLowerCase() === normalizedModel &&
-        (normalizedProvider === undefined ||
-          normalizeChatModelProviderId(entry.provider) === normalizedProvider),
-    )
+    .filter((entry) => entry.id.trim().toLowerCase() === normalizedModel)
     .map((entry) => buildQualifiedChatModelValue(entry.id, entry.provider));
   const first = values[0] ?? "";
   return values.every((value) => value.toLowerCase() === first.toLowerCase()) ? first : "";
@@ -92,15 +83,15 @@ export function resolvePreferredServerChatModelValue(
     return normalizeChatModelOverrideValue(trimmedModel, catalog);
   }
 
-  const normalizedProvider = normalizeChatModelProviderId(trimmedProvider);
   if (!trimmedModel.includes("/")) {
-    return (
-      resolveUniqueCatalogValueById(trimmedModel, catalog, normalizedProvider) ||
-      buildQualifiedChatModelValue(trimmedModel, trimmedProvider)
-    );
+    const normalized = normalizeChatModelOverrideValue(trimmedModel, catalog);
+    return normalized !== trimmedModel
+      ? normalized
+      : buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
   const normalizedModel = trimmedModel.toLowerCase();
+  const normalizedProvider = normalizeChatModelProviderId(trimmedProvider);
   const serverProviderOwnsRawModelId = catalog.some(
     (entry) =>
       entry.id.trim().toLowerCase() === normalizedModel &&

@@ -91,9 +91,6 @@ describe("chat-model-ref helpers", () => {
 
   it.each([
     ["gpt-5-mini", "openai", [], "openai/gpt-5-mini"],
-    ["gpt-5-mini", "openrouter", [OPENAI_GPT5_MINI_MODEL], "openrouter/gpt-5-mini"],
-    ["GPT-5-MINI", "OpenRouter", ambiguous, "openrouter/gpt-5-mini"],
-    ["gpt-5-mini", null, ambiguous, "gpt-5-mini"],
     ["gpt-5-mini", "openai", ambiguous, "openai/gpt-5-mini"],
     [
       "google/gemma-4-26b-a4b-it",
