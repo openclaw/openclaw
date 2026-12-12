@@ -314,7 +314,7 @@ describe("resolveBuildAllSteps", () => {
     }
   });
 
-  it("keeps the worker deploy bundle in full, package and CI artifact builds", () => {
+  it("keeps the worker deploy bundle in full, managed update, package and CI artifact builds", () => {
     const workerFlag = (profile: string, env: NodeJS.ProcessEnv) =>
       resolveBuildAllSteps(profile, env).find(({ label }) => label === "tsdown")?.env
         ?.OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE;
@@ -323,10 +323,10 @@ describe("resolveBuildAllSteps", () => {
       expect(workerFlag(profile, optOut), profile).toBe("1");
     }
     expect(workerFlag("package", { ...optOut, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" })).toBe("1");
-    // Runtime-only builds leave the caller's opt-out in effect.
-    expect(
-      workerFlag("full", { ...optOut, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" }),
-    ).toBeUndefined();
+    const runtimeOnly = { ...optOut, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" };
+    expect(workerFlag("full", { ...runtimeOnly, OPENCLAW_UPDATE_IN_PROGRESS: "1" })).toBe("1");
+    // Local runtime-only builds leave the caller's opt-out in effect.
+    expect(workerFlag("full", runtimeOnly)).toBeUndefined();
     expect(workerFlag("runtime", optOut)).toBeUndefined();
   });
 

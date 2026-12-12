@@ -351,10 +351,12 @@ export function resolveBuildAllSteps(
         ? ["clean:dist", ...RUNTIME_ONLY_STEP_LABELS]
         : profileLabels;
   const envOverrides = BUILD_ALL_PROFILE_STEP_ENV[profile === "runtime" ? "full" : profile] ?? {};
-  // Only runtime-only builds may omit the sealed worker deploy bundle. Full, package and
-  // CI artifact builds run tsdown without declarations too, so pin the bundle on for them.
+  // Managed Git updates run the full profile without declarations, but the
+  // installed Gateway still needs the deploy bundle even if the caller opted out.
   const keepsWorkerBundle =
-    (profile === "full" && !runtimeOnly) || profile === "package" || profile === "ciArtifacts";
+    (profile === "full" && (!runtimeOnly || buildEnv.OPENCLAW_UPDATE_IN_PROGRESS === "1")) ||
+    profile === "package" ||
+    profile === "ciArtifacts";
   return labels.map((label) => {
     const step = BUILD_ALL_STEPS.find((candidate) => candidate.label === label);
     if (!step) {
