@@ -352,6 +352,7 @@ export function createCronRunContinuationSession(params: {
       : normalizeCronToolsAllowExecTargetRequirement(params.toolsAllowExecTargetRequirement);
   const storedToolsAllow = stripCronPinnedExecGrant({
     toolsAllow: toolGrantNames(params.toolsAllow),
+    toolsAllowExact: isExactToolGrant(params.toolsAllow),
     requirement: toolsAllowExecTargetRequirement,
   });
   const continuation: NonNullable<SessionEntry["cronRunContinuation"]> = {

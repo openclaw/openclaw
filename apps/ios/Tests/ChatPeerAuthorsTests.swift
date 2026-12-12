@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
+@testable import OpenClaw
 @testable import OpenClawChatUI
 
 struct ChatPeerAuthorsTests {
@@ -15,7 +16,7 @@ struct ChatPeerAuthorsTests {
         return try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
     }
 
-    @Test func `other people's runs show the avatar and name over the first message only`() throws {
+    @Test func `transcript distinguishes own peer and unattributed messages`() throws {
         let rows = try [
             Self.message("a", sender: ("obviyus", "obviyus")),
             Self.message("b", sender: ("obviyus", "obviyus")),
@@ -23,6 +24,7 @@ struct ChatPeerAuthorsTests {
             Self.message("d", sender: ("you", "Victor")),
             Self.message("e", sender: ("josh", "josh")),
             Self.message("f"),
+            Self.message("g"),
         ].map(ChatTranscriptRow.message)
         let placements = ChatPeerAuthorship.placements(in: rows, viewerProfileID: "you")
         func placement(_ index: Int) -> ChatPeerPlacement? {
@@ -32,16 +34,83 @@ struct ChatPeerAuthorsTests {
         #expect(placement(0)?.showsAuthor == true)
         #expect(placement(1)?.showsAuthor == false)
         #expect(placement(4)?.showsAuthor == true)
-        // Yours, the agent's, and a message with no recorded sender stay where they were.
         #expect(placement(2) == nil)
         #expect(placement(3) == nil)
-        #expect(placement(5) == nil)
+        #expect(placement(5)?.author.name == "Message")
+        #expect(placement(5)?.showsAuthor == false)
         #expect(placement(4)?.author.name == "josh")
+
+        let groups = ChatAssistantRunGroup.build(rows, liveRunID: nil, hasLiveContent: false, searchActive: false)
+        let cells = ChatAssistantListCell.cells(groups[...])
+        let spacing = ChatRowSpacing(cells, peers: placements)
+        func gap(after index: Int) -> CGFloat {
+            spacing.bottom(cells[index]) + spacing.top(cells[index + 1])
+        }
+        #expect(gap(after: 0) == 3)
+        #expect(gap(after: 3) == 18)
+        #expect(gap(after: 4) == gap(after: 3))
+        #expect(gap(after: 5) == gap(after: 3))
+
+        let partial = #"{"role":"user","content":"Hi","__openclaw":{"senderIdentity":{"id":"you"}}}"#
+        let message = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(partial.utf8))
+        #expect(ChatPeerAuthorship
+            .placements(in: [.message(message)], viewerProfileID: "you")[message.presentationID] != nil)
     }
 
-    @Test func `without knowing who you are nothing moves`() throws {
-        let rows = try [Self.message("a", sender: ("obviyus", "obviyus"))].map(ChatTranscriptRow.message)
-        #expect(ChatPeerAuthorship.placements(in: rows, viewerProfileID: nil).isEmpty)
+    @MainActor @Test func `reply and transcript preserve only recorded or local authorship`() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        model.sessionPresence.routeID = UUID()
+        model.sessionPresence.hasMultiplePeople = true
+        let own = try Self.message("a", sender: ("alpha", "Alex"))
+        let peer = try Self.message("b", sender: ("beta", "Blair"))
+        let unattributed = try Self.message("c")
+        let queued = try Self.message("d")
+        model.optimisticSendMessageID = queued.id
+        let rows = [own, peer, unattributed, queued].map(ChatTranscriptRow.message)
+        let beforePresence = ChatPeerAuthorship.placements(in: rows, model: model)
+        #expect(beforePresence[own.presentationID]?.author.name == "Alex")
+        #expect(beforePresence[own.presentationID]?.showsAuthor == false)
+        #expect(beforePresence[peer.presentationID]?.author.name == "Blair")
+        #expect(beforePresence[peer.presentationID]?.showsAuthor == false)
+        #expect(beforePresence[queued.presentationID] == nil)
+        #expect(beforePresence[unattributed.presentationID]?.author.name == "Message")
+        model.sessionPresence.viewerProfileID = "alpha"
+        let placements = ChatPeerAuthorship.placements(in: rows, model: model)
+        #expect(placements[own.presentationID] == nil)
+        #expect(placements[peer.presentationID]?.showsAuthor == true)
+        #expect(placements[peer.presentationID]?.author.name == "Blair")
+        #expect(placements[unattributed.presentationID]?.author == .unattributed)
+        #expect(placements[queued.presentationID] == nil)
+        for (message, label) in [(own, "Alex"), (peer, "Blair"), (unattributed, "Message"), (queued, "You")] {
+            model.setReplyTarget(message, assistantName: nil)
+            #expect(model.replyTarget?.senderLabel == label)
+            #expect(model.replyTarget?.sourceMessageID == message.transcriptMessageID)
+        }
+    }
+
+    @MainActor @Test func `solo history needs a recorded viewer or positive local send evidence`() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        model.sessionPresence.routeID = UUID()
+        model.sessionPresence.viewerProfileID = "alpha"
+        #expect(!model.gatewayHasMultiplePeople)
+        let own = try Self.message("a", sender: ("alpha", "Alex"))
+        let history = try Self.message("b")
+        let saved = try Self.message("c")
+        let echo = try Self.message("d")
+        model.outboxStatesByMessageID[saved.id] = .queued
+        model.pendingLocalUserEchoMessageIDsByRunID["local"] = echo.id
+        let placements = ChatPeerAuthorship.placements(
+            in: [own, history, saved, echo].map(ChatTranscriptRow.message), model: model)
+        #expect(placements.count == 1)
+        #expect(placements[history.presentationID]?.author == .unattributed)
+        for (message, label) in [(own, "Alex"), (history, "Message"), (saved, "You"), (echo, "You")] {
+            model.setReplyTarget(message, assistantName: nil)
+            #expect(model.replyTarget?.senderLabel == label)
+        }
     }
 
     @Test func `the hue matches the web's identity hue`() {
@@ -56,13 +125,18 @@ struct ChatPeerAuthorsTests {
         #expect(OpenClawChatParticipantColors.initials(for: "obviyus") == "O")
     }
 
-    @Test func `a reactions pill takes the color of the bubble it hangs from`() {
+    @Test func `bubble fill distinguishes peer viewer and unattributed messages`() {
         for scheme in [ColorScheme.light, .dark] {
             let josh = OpenClawChatParticipantColors.hue(for: "mock-user-josh")
-            #expect(ChatReactionPillLabel.bubbleFill(peerHue: josh, scheme: scheme, accent: nil)
+            let peer = ChatPeerAuthor.person(ChatMessageSender(key: "profile:josh", name: "Josh"), hue: josh)
+            #expect(OpenClawChatTheme.userBubbleSurface(in: scheme, accent: nil, author: peer)
                 == OpenClawChatParticipantColors.bubble(hue: josh, scheme: scheme))
-            #expect(ChatReactionPillLabel.bubbleFill(peerHue: nil, scheme: scheme, accent: nil)
-                == OpenClawChatTheme.userBubbleSurface(in: scheme, accent: nil))
+            var environment = EnvironmentValues()
+            environment.colorScheme = scheme
+            let neutral = OpenClawChatTheme.userBubbleSurface(in: scheme, accent: nil, author: .unattributed)
+                .resolve(in: environment)
+            #expect(neutral == OpenClawChatTheme.assistantBubble.resolve(in: environment))
+            #expect(neutral != OpenClawChatTheme.userBubbleSurface(in: scheme, accent: nil).resolve(in: environment))
         }
     }
 }

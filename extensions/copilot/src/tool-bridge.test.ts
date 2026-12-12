@@ -131,6 +131,11 @@ describe("createCopilotToolBridge", () => {
     expect(bridge.promptToolPolicy.apply().callableToolNames.toSorted()).toEqual(
       granted.toSorted(),
     );
+    expect(
+      bridge.promptToolPolicy.apply({ toolsAllow: ["skills_read", "apply_patch"] })
+        .callableToolNames,
+    ).toEqual(["skills_read"]);
+    expect(bridge.promptToolPolicy.apply({ toolsAllow: [] }).callableToolNames).toEqual([]);
   });
 
   it("filters the hidden tool_search catalog before compacting narrowed tools", async () => {

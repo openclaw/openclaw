@@ -1,8 +1,9 @@
+/** Captured destination identity and live generation facts for ordinary session events. */
+
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
-/** Captured destination identity and live generation facts for ordinary session events. */
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";

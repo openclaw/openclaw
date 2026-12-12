@@ -35,8 +35,8 @@ type KeysIn<T extends unknown[], K extends PropertyKey> = {
 const execute = async () => ({ content: [], details: {} });
 const factories = { sync: createSync, async: createAsync };
 async function surface(mode: "sync" | "async", config: SurfaceParams["config"]) {
-  const params = { modelToolsEnabled: true, config, executeTool: execute };
-  const runtime = await factories[mode](params);
+  const params: SurfaceParams = { modelToolsEnabled: true, config, executeTool: execute };
+  const runtime: Surface = await factories[mode](params);
   onTestFinished(runtime.cleanup);
   return runtime;
 }

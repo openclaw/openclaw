@@ -72,26 +72,27 @@ export type AgentHarnessToolSurfaceRuntime = Omit<ToolSurfaceRuntime, "runtimeTo
   runtimeToolAllowlist: string[] | undefined;
 };
 
-export type AgentHarnessToolSurfaceRuntimeParams = Omit<
+type ToolSurfaceParams = Omit<
   Parameters<typeof createAgentHarnessToolSurfaceRuntimeCore>[0],
   "executeTool" | "disableToolSearch" | "preparedToolOverrideAllowlist" | "loadsOnDemandTools"
 > & {
   executeTool: NonNullable<OpenClawCodingToolsOptions["toolSearchCatalogExecutor"]>;
 };
 
-type ListToolSurfaceParams = AgentHarnessToolSurfaceRuntimeParams & {
+export type AgentHarnessToolSurfaceRuntimeParams = Omit<
+  ToolSurfaceParams,
+  "runtimeToolAllowlist"
+> & {
   runtimeToolAllowlist?: readonly string[];
 };
 
 /** @deprecated Await createAgentHarnessToolSurfaceRuntimeAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function createAgentHarnessToolSurfaceRuntime(
-  params: ListToolSurfaceParams,
+  params: AgentHarnessToolSurfaceRuntimeParams,
 ): AgentHarnessToolSurfaceRuntime;
+export function createAgentHarnessToolSurfaceRuntime(params: ToolSurfaceParams): ToolSurfaceRuntime;
 export function createAgentHarnessToolSurfaceRuntime(
-  params: AgentHarnessToolSurfaceRuntimeParams,
-): ToolSurfaceRuntime;
-export function createAgentHarnessToolSurfaceRuntime(
-  params: AgentHarnessToolSurfaceRuntimeParams,
+  params: ToolSurfaceParams,
 ): ToolSurfaceRuntime {
   warnPluginSdkDeprecation({
     family: "agent-harness-tool-surface",
@@ -105,13 +106,13 @@ export function createAgentHarnessToolSurfaceRuntime(
 }
 
 export function createAgentHarnessToolSurfaceRuntimeAsync(
-  params: ListToolSurfaceParams,
+  params: AgentHarnessToolSurfaceRuntimeParams,
 ): Promise<AgentHarnessToolSurfaceRuntime>;
 export function createAgentHarnessToolSurfaceRuntimeAsync(
-  params: AgentHarnessToolSurfaceRuntimeParams,
+  params: ToolSurfaceParams,
 ): Promise<ToolSurfaceRuntime>;
 export async function createAgentHarnessToolSurfaceRuntimeAsync(
-  params: AgentHarnessToolSurfaceRuntimeParams,
+  params: ToolSurfaceParams,
 ): Promise<ToolSurfaceRuntime> {
   const profile = isLocalModelLeanEnabled(params)
     ? await prepareConversationCapabilityProfile({

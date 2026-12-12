@@ -119,13 +119,23 @@ export function applyEmbeddedToolEntryCap<E, T extends { name: string }>(
   }, entries);
 }
 
+type ForcedToolOptions = { forceMessageTool?: boolean; forceToolNames?: readonly string[] };
+
 /**
  * Adds host-required tools to a narrowed runtime allowlist. Wildcard and
  * undefined allowlists already cover every required tool.
  */
 export function mergeForcedEmbeddedAttemptToolsAllow(
+  toolsAllow: readonly string[] | undefined,
+  params: ForcedToolOptions,
+): string[] | undefined;
+export function mergeForcedEmbeddedAttemptToolsAllow(
   toolsAllow: ToolGrant<readonly string[]> | undefined,
-  params: { forceMessageTool?: boolean; forceToolNames?: readonly string[] },
+  params: ForcedToolOptions,
+): ToolGrant | undefined;
+export function mergeForcedEmbeddedAttemptToolsAllow(
+  toolsAllow: ToolGrant<readonly string[]> | undefined,
+  params: ForcedToolOptions,
 ): ToolGrant | undefined {
   if (toolsAllow === undefined) {
     return undefined;

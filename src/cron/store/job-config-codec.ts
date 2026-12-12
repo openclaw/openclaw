@@ -33,6 +33,7 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     : undefined;
   const storedToolsAllow = stripCronPinnedExecGrant({
     toolsAllow,
+    toolsAllowExact: payload?.kind === "agentTurn" && payload.toolsAllowExact === true,
     requirement: rest.toolsAllowExecTargetRequirement,
   });
   if (

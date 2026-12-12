@@ -436,7 +436,7 @@ export async function applySessionEntryPatch(
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
   return {
     fallbackEntry: params.fallbackEntry
-      ? projectPluginSessionEntryPatch(params.fallbackEntry)
+      ? projectPluginSessionEntry(params.fallbackEntry)
       : undefined,
     maintenanceConfig:
       params.maintenanceConfig !== undefined
@@ -538,7 +538,7 @@ export async function updateSessionStoreEntry(
 
 /** Replaces or creates one session entry by agent/session identity. */
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
-  const publicEntry = projectPluginSessionEntryPatch(params.entry);
+  const publicEntry = projectPluginSessionEntry(params.entry);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
     { kind: "public-fields", patch: publicEntry },
@@ -612,6 +612,7 @@ async function createSessionStoreBackup(params: {
     await import("../infra/backup-sqlite-source-groups.js");
   const { embedSessionColdArchivesInSnapshot } =
     await import("../config/sessions/session-cold-storage-backup.js");
+  const { withSessionColdBackupCustody } = await import("../infra/session-cold-backup-custody.js");
   const storePath = path.resolve(params.storePath);
   const sqlitePath = resolveSqliteTargetFromSessionStorePath(storePath, {
     agentId: params.agentId,
@@ -636,13 +637,15 @@ async function createSessionStoreBackup(params: {
     const physicalPath = await fs.realpath(sourcePath);
     const groups = await planBackupSqliteSourceGroups([{ path: physicalPath, identity }]);
     await captureBackupSqliteSourceGroup(groups.get(physicalPath)!, () =>
-      createVerifiedSqliteSnapshot({
-        sourcePath: physicalPath,
-        targetPath,
-        preserveRowIds: true,
-        transform: (database) =>
-          embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
-      }),
+      withSessionColdBackupCustody(() =>
+        createVerifiedSqliteSnapshot({
+          sourcePath: physicalPath,
+          targetPath,
+          preserveRowIds: true,
+          transform: (database) =>
+            embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
+        }),
+      ),
     );
   }
 }

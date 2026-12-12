@@ -15,7 +15,6 @@ import {
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../context-engine/types.js";
-import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import {
   resetAgentRunRegistryForTest,
@@ -38,7 +37,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { projectToolGrant } from "../../shared/tool-grant.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
@@ -1852,18 +1851,7 @@ describe("runAgentHarnessAttempt", () => {
       runAttempt,
     });
 
-    for (const toolsAllow of [
-      undefined,
-      ["Read", "Bash"],
-      resolveCronRunToolsAllow({
-        payload: {
-          kind: "agentTurn",
-          message: "Inventory",
-          toolsAllow: ["read"],
-          toolsAllowExact: true,
-        },
-      }),
-    ]) {
+    for (const toolsAllow of [undefined, ["Read", "Bash"], exactToolGrant(["read"])]) {
       await runAgentHarnessAttempt({
         ...createAttemptParams(),
         conversationToolPolicy: { deny: ["exec"] },

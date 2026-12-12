@@ -37,6 +37,15 @@ Check that Google's consent screen shows **OpenClaw**, never Antigravity. Don't 
 
 <Tabs>
   <Tab title="Control UI">
+    <iframe
+      style={{ width: "100%", height: "auto", aspectRatio: "16 / 9", border: 0, borderRadius: "8px" }}
+      src="https://www.youtube-nocookie.com/embed/wD-XggdTrJg"
+      title="Sign in with Google AI Ultra in the OpenClaw Control UI (51 seconds)"
+      allow="encrypted-media; picture-in-picture"
+      referrerPolicy="strict-origin-when-cross-origin"
+      allowFullScreen
+    ></iframe>
+
     <Steps>
       <Step title="Open the Google provider">
         Go to **Models → Add a provider → Google → Sign in with Google (AI Ultra)**.
@@ -48,6 +57,7 @@ Check that Google's consent screen shows **OpenClaw**, never Antigravity. Don't 
         The account appears under **Models → Providers**. Signing in does not change your default model; choose a plan model in the next section.
       </Step>
     </Steps>
+
   </Tab>
 
   <Tab title="CLI">

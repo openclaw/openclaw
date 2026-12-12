@@ -40,7 +40,6 @@ import {
   matchesGitHubPublicationIdentityRow,
   projectGitHubPublicationResult as projectReceipt,
 } from "./github-publication-receipt.js";
-import type { GitHubPublicationRecoveryBackoff } from "./github-publication-recovery.js";
 import { insertRepositoryGitHubPublicationAsync } from "./github-publication-request-async.js";
 import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
 import type { PublicationSessionIdentity as SessionIdentity } from "./github-publication-session.types.js";
@@ -54,7 +53,10 @@ import {
   reopenRepositoryGitHubPublicationAsync,
 } from "./github-publication-store-async.js";
 import { createRepositoryGitHubPublicationExecution } from "./github-repository-publication-execution.js";
-import { createRepositoryGitHubPublicationRecovery } from "./github-repository-publication-recovery.js";
+import {
+  createRepositoryGitHubPublicationRecovery,
+  type GitHubRepositoryPublicationRecoveryBackoff,
+} from "./github-repository-publication-recovery.js";
 import {
   readPendingRepositoryGitHubPublication,
   repositoryGitHubPublicationDigest,
@@ -66,7 +68,6 @@ import {
   prepareRepositoryOwner,
   type RepositoryDiskPublicationSource,
 } from "./github-repository-publication-workspace.js";
-import { matchesRepositoryGitHubPublicationClaim } from "./github-repository-publication.kernel.js";
 import { prepareRepositoryGitHubPublicationTarget } from "./github-repository-target.js";
 import { resolvePlacementTurnEnvironment } from "./worker-environments/placement-record.js";
 import type {
@@ -81,7 +82,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
   getCommittedRuntimeConfig: () => OpenClawConfig;
   assertCurrent: () => void;
   signal: AbortSignal;
-  recovery?: GitHubPublicationRecoveryBackoff;
+  recovery?: GitHubRepositoryPublicationRecoveryBackoff;
 }) {
   const { placements, getCommittedRuntimeConfig } = params;
   const projectGitHubPublicationResult = (row: RepositoryGitHubPublicationRow) => {
@@ -544,40 +545,6 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
       return await placements.withWorkspaceExclusion(prepared.session_id, (assertCustody) =>
         execute(prepared, { assertCustody, assertCurrent: action.assertCurrent, action }),
       );
-    },
-    async processClaim(claim: WorkerSessionTurnClaim) {
-      const results = [];
-      const selected = (
-        await listRepositoryGitHubPublicationsAsync({
-          sessionId: claim.sessionId,
-          ownerProfileId: null,
-          pending: true,
-        })
-      ).filter(
-        (candidate) =>
-          candidate.claim_id === null || matchesRepositoryGitHubPublicationClaim(candidate, claim),
-      );
-      for (const row of selected) {
-        await placements.prepareWorkspaceResultClaim(claim);
-        results.push(
-          await placements.withWorkspaceExclusion(
-            row.session_id,
-            async (assertOwned) =>
-              await execute(row, {
-                captureRequestIds: selected
-                  .filter((entry) => !entry.checkpoint_ref)
-                  .map((entry) => entry.request_id),
-                assertCustody: () => {
-                  assertOwned();
-                  if (!placements.validateWorkspaceResultClaim(claim)) {
-                    throw new Error("GitHub publication lost its workspace result claim.");
-                  }
-                },
-              }),
-          ),
-        );
-      }
-      return results;
     },
     ...createRepositoryGitHubPublicationRecovery({
       placements,

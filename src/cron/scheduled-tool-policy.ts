@@ -123,22 +123,33 @@ function resolveMatchingCronExecTarget(params: {
     : undefined;
 }
 
+function isCronExecName(name: string, exact: boolean | undefined): boolean {
+  return (exact ? name.trim().toLowerCase() : name) === "exec";
+}
+
+export function findCronPinnedExecGrantIndex(tools: readonly string[], exact: boolean): number {
+  const index = tools.findIndex((name) => isCronExecName(name, exact));
+  return index < 0 && !exact && tools.includes("*") ? 0 : index;
+}
+
 /** Removes a pinned exec grant from the generic persisted cap; the private envelope owns it. */
 export function stripCronPinnedExecGrant(params: {
   toolsAllow?: readonly string[];
+  toolsAllowExact?: boolean;
   requirement?: unknown;
 }): string[] | undefined {
   if (!params.toolsAllow) {
     return undefined;
   }
   return normalizeCronToolsAllowExecTargetRequirement(params.requirement)
-    ? params.toolsAllow.filter((tool) => tool !== "exec")
+    ? params.toolsAllow.filter((tool) => !isCronExecName(tool, params.toolsAllowExact))
     : [...params.toolsAllow];
 }
 
 /** Rehydrates canonical exec only after the persisted grant and restriction agree. */
 export function restoreCronPinnedExecGrant(params: {
   toolsAllow?: readonly string[];
+  toolsAllowExact?: boolean;
   requirement?: unknown;
   execTarget?: unknown;
 }): string[] | undefined {
@@ -146,11 +157,14 @@ export function restoreCronPinnedExecGrant(params: {
     return undefined;
   }
   const requirement = resolveMatchingCronExecTarget(params);
-  if (!requirement || params.toolsAllow.includes("exec") || params.toolsAllow.includes("*")) {
-    return [...params.toolsAllow];
-  }
   const restored = [...params.toolsAllow];
-  restored.splice(Math.min(requirement.grantIndex, restored.length), 0, "exec");
+  if (
+    requirement &&
+    !restored.includes("exec") &&
+    (params.toolsAllowExact || !restored.includes("*"))
+  ) {
+    restored.splice(Math.min(requirement.grantIndex, restored.length), 0, "exec");
+  }
   return restored;
 }
 

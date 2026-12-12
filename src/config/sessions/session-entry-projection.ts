@@ -86,6 +86,9 @@ function stripPrivateSessionEntryFields(
     }
   }
   if (identity === "public") {
+    if (entry.cronRunContinuation && Object.hasOwn(entry.cronRunContinuation, "exact")) {
+      throw new TypeError("Invalid public cron continuation");
+    }
     delete projected.delegatedOperatorSource;
     delete projected.inheritedTelegramPostingRestrictions;
     if (projected.createdActor) {
@@ -112,17 +115,10 @@ export function projectPublicSessionEntry(entry: InternalSessionEntry): SessionE
   return stripPrivateSessionEntryFields(entry, "public");
 }
 
-export function projectPublicSessionEntryPatch(entry: InternalSessionEntry): SessionEntry;
 export function projectPublicSessionEntryPatch(
-  entry: Partial<InternalSessionEntry>,
-): Partial<SessionEntry>;
-export function projectPublicSessionEntryPatch(
-  entry: Partial<InternalSessionEntry>,
+  patch: Partial<InternalSessionEntry>,
 ): Partial<SessionEntry> {
-  if (entry.cronRunContinuation && Object.hasOwn(entry.cronRunContinuation, "exact")) {
-    throw new TypeError("Invalid public cron continuation");
-  }
-  return stripPrivateSessionEntryFields(entry, "public");
+  return stripPrivateSessionEntryFields(patch, "public");
 }
 
 // A completed context rewrite invalidates the previous run snapshot, not the transcript ledger.
