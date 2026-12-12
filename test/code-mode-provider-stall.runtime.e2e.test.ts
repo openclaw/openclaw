@@ -153,6 +153,7 @@ it(
             path: gateway.state.path("stall-client", "client", "credentials.sqlite"),
           }),
           signal,
+          caps: ["tool-events"],
           onEvent: (event) => events.push(event),
         });
         recordPhase("startupSettledMs");
@@ -214,7 +215,24 @@ it(
         const serialized = JSON.stringify(history.messages);
         const correctedOutput = outputs[3]?.[1]?.output;
         assert.ok(correctedOutput);
-        expect(JSON.parse(correctedOutput)).toMatchObject({ status: "completed", value: 42 });
+        expect(correctedOutput).toBe("42");
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            event: "agent",
+            payload: expect.objectContaining({
+              stream: "tool",
+              data: expect.objectContaining({
+                phase: "result",
+                name: "exec",
+                toolCallId: expect.stringContaining("call_corrected"),
+                isError: false,
+                result: expect.objectContaining({
+                  details: expect.objectContaining({ status: "completed", value: 42 }),
+                }),
+              }),
+            }),
+          }),
+        );
         expect(
           requests.map(
             (body) => body.input?.filter((item) => item.type === "function_call").length ?? 0,

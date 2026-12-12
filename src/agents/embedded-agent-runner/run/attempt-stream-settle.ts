@@ -15,9 +15,11 @@ import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
+import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
+import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
 import { configuredModelSupportsNativeVideo } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
@@ -25,11 +27,16 @@ import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { AgentSession, SessionManager, SettingsManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withPreparedSessionCapabilityRead } from "../../subagents/spawn/subagent-session-store.js";
 import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
 import { hasNonzeroUsage, normalizeUsage } from "../../usage.js";
 import { isRunnerAbortError } from "../abort.js";
-import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
+import {
+  isCacheTtlEligibleProvider,
+  readLastCacheTtlTimestamp,
+  resolvePromptCacheLifetimeMs,
+} from "../cache-ttl.js";
 import {
   applyExtraParamsToAgent,
   resolveAgentTransportOverride,
@@ -111,6 +118,7 @@ export async function settleEmbeddedAttemptStream(input: {
   cache: {
     getObservation?: () => PromptCacheRequestObservation | undefined;
     retention: PromptCacheRetention;
+    promptCacheTtl: unknown;
   };
   shouldFlushForContextEngine: boolean;
 }) {
@@ -230,15 +238,30 @@ export async function settleEmbeddedAttemptStream(input: {
       { provider: attempt.provider, modelId: attempt.modelId },
       attempt.promptCacheKeepWarm,
     );
+    const lastCacheTouchAt = resolvePromptCacheTouchTimestamp({
+      lastCallUsage,
+      assistantTimestamp: usageAssistant?.timestamp,
+      fallbackLastCacheTouchAt,
+    });
+    const cacheLifetimeMs =
+      lastCacheTouchAt === null || compactionOccurredThisAttempt
+        ? undefined
+        : resolvePromptCacheLifetimeMs({
+            model: attempt.model,
+            route: { provider: attempt.provider, model: attempt.modelId },
+            readBranch: () => sessionManager[sessionManagerReadTranscriptBranch](),
+            retention: input.cache.retention,
+            promptCacheTtl: input.cache.promptCacheTtl,
+          });
     const promptCache = buildContextEnginePromptCacheInfo({
       retention: input.cache.retention,
       lastCallUsage,
       observation: input.cache.getObservation?.(),
-      lastCacheTouchAt: resolvePromptCacheTouchTimestamp({
-        lastCallUsage,
-        assistantTimestamp: usageAssistant?.timestamp,
-        fallbackLastCacheTouchAt,
-      }),
+      lastCacheTouchAt,
+      expiresAt:
+        lastCacheTouchAt !== null && cacheLifetimeMs !== undefined
+          ? lastCacheTouchAt + cacheLifetimeMs
+          : undefined,
     });
     return {
       compactionOccurredThisAttempt,
@@ -358,6 +381,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   sandboxSessionKey: string;
   sandbox?: SandboxContext | null;
   codeModeControlsEnabled: boolean;
+  preparedRequesterPolicy: NativeWebSearchToolPolicyParams["preparedRequesterPolicy"];
   /** Hidden catalog entries that a direct call hydrates in this run. */
   getDeferredToolEntries?: () => readonly { name: string }[] | undefined;
   providerPromptState: {
@@ -563,6 +587,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
     streamFn: session.agent.streamFn,
     ...input.providerPromptState,
+    persistent: attempt.thinkLevel === "persistent",
+    readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),
     transformPayload: createAttemptModelRequestTransformer(attempt, input.sessionAgentId),
     ...(sessionFork
       ? {
@@ -615,7 +641,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     sandboxToolPolicy: input.sandbox?.tools,
     messageProvider: attempt.messageProvider ?? attempt.messageChannel,
     agentAccountId: attempt.agentAccountId,
-    groupId: attempt.groupId,
+    preparedRequesterPolicy: input.preparedRequesterPolicy,
     groupChannel: attempt.groupChannel,
     groupSpace: attempt.groupSpace,
     spawnedBy: attempt.spawnedBy,
@@ -625,6 +651,36 @@ export async function prepareEmbeddedAttemptTransport(input: {
     senderE164: attempt.senderE164,
   };
 
+  const policyModel = await applyAccountModelServiceTiers({
+    model: attempt.model,
+    runtime,
+    profileId,
+    credential,
+    route: attempt.runtimePlan?.auth.modelRoute,
+  });
+  if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
+    session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
+      session.agent.streamFn,
+      (model, observation) =>
+        !input.abortSignal.aborted &&
+        recordServiceTier({
+          modelId: model.id,
+          runtimeId: "openclaw",
+          api: model.api,
+          baseUrl: model.baseUrl,
+          ...observation,
+        }),
+      {
+        runId: attempt.runId,
+        sessionId: attempt.sessionId,
+        authScope: input.agentDir,
+        accountRoute: selectedCredential.identityKey,
+      },
+      policyModel.compat && "supportedServiceTiers" in policyModel.compat
+        ? policyModel.compat.supportedServiceTiers
+        : undefined,
+    );
+  }
   const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
@@ -635,7 +691,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       input.providerThinkingLevel,
       input.sessionAgentId,
       input.workspaceDir,
-      attempt.model,
+      policyModel,
       input.agentDir,
       resolvedTransport,
       {
@@ -686,26 +742,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
   // Agent turns carry no credential, and provider wrappers classify auth from
   // options.apiKey (for example Anthropic OAuth identity), so attach it outermost.
   session.agent.streamFn = wrapApiKey(session.agent.streamFn);
-  if (recordServiceTier && selectedCredential && selectedCredential.source !== "harness") {
-    session.agent.streamFn = createOpenAIServiceTierObservationWrapper(
-      session.agent.streamFn,
-      (model, observation) =>
-        !input.abortSignal.aborted &&
-        recordServiceTier({
-          modelId: model.id,
-          runtimeId: "openclaw",
-          api: model.api,
-          baseUrl: model.baseUrl,
-          ...observation,
-        }),
-      {
-        runId: attempt.runId,
-        sessionId: attempt.sessionId,
-        authScope: input.agentDir,
-        accountRoute: selectedCredential.identityKey,
-      },
-    );
-  }
   return {
     serverToolClearingEnabled,
     effectiveAgentTransport,

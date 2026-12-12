@@ -186,6 +186,15 @@ AI CLI backend such as `claude-cli` or `my-cli`.
   `high`, `xhigh`, `adaptive`, or `max` selection for backends that apply the
   level through launch environment or staged configuration. It also receives
   the core-prepared `ctx.env` when backend staging must extend bundled MCP settings.
+- Use `validateExecution` to check the resolved executable before a local run.
+  It receives the exact command, leading and configured arguments, working directory, environment,
+  and abort signal. Throw an actionable error when the installed runtime cannot
+  enforce the backend's contract.
+- Use `encodeInput` when the CLI accepts structured input. OpenClaw supplies the
+  prepared text and authorized image bytes; the backend returns stdin, input-format
+  arguments, and an optional matching output format, or leaves the configured
+  transport unchanged by returning `undefined`. Plugin-owned execution receives the same images through
+  `CliBackendExecuteContext.images`.
 - Backends that can disable all native tools for a specific run may declare
   `nativeToolMode: "selectable"`. Restricted calls pass an exact
   `ctx.toolAvailability.native` list plus standard

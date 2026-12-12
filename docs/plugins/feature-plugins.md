@@ -38,6 +38,13 @@ Native browser UI is available by default for enabled plugins, including
 user-installed and local development plugins. There is no Custom plugin UI
 Labs switch. Install and enable only plugins you trust: their browser code runs
 inside the Control UI with each signed-in viewer's Gateway permissions.
+The browser catalog and assets load for any viewer with session access
+(`operator.sessions.read`, which `operator.read`, `operator.write`, and
+`operator.sessions.write` include), so a guest limited to session scopes also
+gets plugin composer actions and pages. Contributions that declare
+`requiredScopes` stay hidden from viewers without those scopes, tabs served by
+Gateway-authenticated plugin routes still require `operator.read`, and each
+plugin method still checks its own scope.
 Plugin details list declared UI contributions under **Extensions**, with a short
 description of what each adds and where it appears. Existing enable reviews
 disclose a native UI entry when the inspected manifest declares one. Catalog
@@ -207,6 +214,15 @@ after a newer refresh or view disposal. It does not poll.
 Export `defineControlUiPlugin({ id, activate(host) })` from the browser entry.
 Its id must match the plugin manifest. Register contributions through
 `host.ui`; each registration returns a disposer.
+
+Use `host.ui.showToast({ message, severity, placement })` for a transient
+plain-text outcome. Choose `severity: "error"` for failures or `"info"` for
+informational results, and `placement: "action"` for a user action or
+`"background"` for an unsolicited notice. The host owns placement (including
+inside host dialogs), announcements, dismissal, and timing. Report each outcome
+once; don't report it again when a view redraws or a dialog closes. Supply an
+optional `signal` to remove a notice on recovery. Keep field validation and
+recovery for unusable views in the view itself.
 
 | Registration                            | Host placement                                                                                                                          |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |

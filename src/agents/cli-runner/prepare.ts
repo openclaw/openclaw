@@ -92,6 +92,7 @@ import { createMemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { findModelByNativeAlias } from "../model-catalog-lookup.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
+import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
 import {
   resolveRuntimeChannelPromptContext,
   resolveSessionPromptRoute,
@@ -167,7 +168,7 @@ import {
 } from "./prompt-context.js";
 import { admitCliRunParams, prepareCliRunModelAuthority } from "./run-admission.js";
 import {
-  buildCliSessionHistoryInput,
+  prepareCliSessionHistoryInput,
   hasCliSessionTranscript,
   loadCliSessionHistoryMessages,
   loadCliSessionPromptContext,
@@ -211,6 +212,11 @@ async function prepareCliRunContextWithinReadFence(
   inputParams: RunCliAgentParams,
 ): Promise<PreparedCliRunContext> {
   let params = inputParams.config ? inputParams : { ...inputParams, config: getRuntimeConfig() };
+  const cliSessionResumeAt =
+    params.cliSessionResumeAt ?? params.cliSessionBinding?.resumeCheckpointId;
+  if (cliSessionResumeAt !== params.cliSessionResumeAt) {
+    params = { ...params, cliSessionResumeAt };
+  }
   if (params.sessionManager) {
     // Caller-owned memory is authoritative even when empty. Correlation and native
     // bindings survive; borrowed durable paths, writers, and turn leases do not.
@@ -723,17 +729,25 @@ async function prepareCliRunContextWithinReadFence(
         ? { ...params.skillLibraryAuthoring, defaultTarget: "personal" }
         : params.skillLibraryAuthoring,
     );
+  const nativeWebSearchSelected =
+    resolveCliNativeWebSearchEnabled(params, backendResolved) &&
+    managedNativeTools.some((name) =>
+      backendResolved.projectNativeToolAuthority?.([name]).includes("web_search"),
+    );
   const mcpContextBase =
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
-      ? buildCliMcpGrantContext({
-          run: { ...params, workspaceDir },
-          config: runConfig,
-          requireExplicitMessageTarget,
-          agentId: sessionAgentId,
-          runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
-          modelProvider,
-          modelId,
-        })
+      ? {
+          ...buildCliMcpGrantContext({
+            run: { ...params, workspaceDir },
+            config: runConfig,
+            requireExplicitMessageTarget,
+            agentId: sessionAgentId,
+            runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
+            modelProvider,
+            modelId,
+          }),
+          ...(nativeWebSearchSelected ? { webSearchDisabled: true as const } : {}),
+        }
       : undefined;
   const mcpToolAuthAgentDir = mcpContextBase
     ? resolveRuntimeAuthProfileAgentDir(agentDir)
@@ -799,7 +813,7 @@ async function prepareCliRunContextWithinReadFence(
       })
     : { params, tools: [], grantAudience: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
-    mcpProjection,
+    mcpProjection.params,
     managedNativeTools,
     backendResolved,
     resolveNativeMcpCapabilityProfile,
@@ -833,7 +847,11 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  params = capCliToolAvailability(params, promptBuildToolsAllow);
+  params = capCliToolAvailability(
+    params,
+    promptBuildToolsAllow,
+    backendResolved.projectNativeToolAuthority,
+  );
   const projectedTools = applyEmbeddedAttemptToolsAllow(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,
@@ -1012,12 +1030,17 @@ async function prepareCliRunContextWithinReadFence(
       revokeProcessToken: () => {
         revokeMcpLoopbackClientGrant(activeToken);
       },
-      activate: (captureKey: string, assertCurrent: () => void) => {
+      activate: (
+        captureKey: string,
+        assertCurrent: () => void,
+        getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"],
+      ) => {
         const activated = activateMcpLoopbackClientGrantCapture({
           token: activeToken,
           runtimeOwnerToken: runtime.ownerToken,
           captureKey,
           userTurnEntryId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
+          getCurrentUserMessages,
           assertCurrent,
         });
         if (!activated) {
@@ -1382,6 +1405,7 @@ async function prepareCliRunContextWithinReadFence(
       (await claudeCliSessionTranscriptHasOrphanedToolUse({
         sessionId: candidateClaudeCliSessionId,
         workspaceDir: cwd,
+        throughCheckpointId: params.forkCliSessionOnResume ? params.cliSessionResumeAt : undefined,
       }));
     const claudeCliInvalidatedReason: "missing-transcript" | "orphaned-tool-use" | undefined =
       claudeCliTranscriptMissing && !hasManagedClaudeLiveSession
@@ -1502,6 +1526,11 @@ async function prepareCliRunContextWithinReadFence(
             nativeSessionId: reusableCliSessionId,
             forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
             liveForkRequester: cliHistoryAdmission?.liveForkRequester,
+            recoverForkImages:
+              Boolean(forkSource) &&
+              !reusableCliSessionId &&
+              !cliHistoryAdmission?.forkRequesterUserEntryId &&
+              executionTarget.kind === "plugin",
             forkImageInput:
               (params.forkCliSessionOnResume ||
                 (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
@@ -1615,12 +1644,15 @@ async function prepareCliRunContextWithinReadFence(
         promptForHooks = current.renderPrompt(promptForHooks, preferResumableText);
       }
     }
-    const openClawHistoryPrompt = shouldPrepareOpenClawHistoryPrompt
-      ? buildCliSessionHistoryInput({
+    const historyInput = shouldPrepareOpenClawHistoryPrompt
+      ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
           prompt: historyPromptCurrentTurn,
           maxHistoryChars: autoReseedHistoryChars,
-        }).prompt
+          workspaceDir,
+          config: runConfig,
+          abortSignal: params.abortSignal,
+        })
       : undefined;
     systemPrompt = skipsSystemPromptBuild
       ? systemPrompt
@@ -1843,7 +1875,7 @@ async function prepareCliRunContextWithinReadFence(
       ...(promptContext ? { promptContext } : {}),
       ...(promptForHooks !== undefined ? { promptForHooks } : {}),
       ...(nodeSkillWorkshop ? { nodeSkillWorkshop } : {}),
-      ...(openClawHistoryPrompt ? { openClawHistoryPrompt } : {}),
+      ...historyInput,
     });
   } catch (err) {
     // Keep caller authority alive until the composed preparation cleanup settles.

@@ -150,16 +150,19 @@ function renderHistoryMessage(entry: CliSessionReseedMessage, fallback = ""): st
   return `${timestamp ? `[${timestamp}] ` : ""}${role}: ${text}`;
 }
 
-export function buildCliSessionHistoryInput(params: {
-  messages: CliSessionReseedMessage[];
-  prompt: string;
-  maxHistoryChars?: number;
-}) {
+export async function prepareCliSessionHistoryInput(
+  params: CliForkImageInput & {
+    messages: CliSessionReseedMessage[];
+    prompt: string;
+    maxHistoryChars?: number;
+    abortSignal?: AbortSignal;
+  },
+) {
   const images: { kind: "image"; url: string; start: number }[] = [];
   const maxHistoryChars = params.maxHistoryChars ?? MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
   const historyBudget = maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length;
   if (historyBudget <= 0) {
-    return { prompt: undefined, images: [] };
+    return undefined;
   }
 
   // Pin the leading compaction summary; tail-slicing the whole transcript would
@@ -226,7 +229,7 @@ export function buildCliSessionHistoryInput(params: {
   }
   const firstKept = tailRaw.length - kept.length;
   if (!renderedHistory) {
-    return { prompt: undefined, images: [] };
+    return undefined;
   }
   const prompt = [
     "Continue this conversation using the OpenClaw transcript below as prior session history.",
@@ -241,14 +244,15 @@ export function buildCliSessionHistoryInput(params: {
     params.prompt,
     "</next_user_message>",
   ].join("\n");
-  return {
-    prompt,
-    images: images.map(({ kind, url, start }, i) => ({
-      kind,
-      url,
-      hydrationSuppressed: start < firstKept || i < images.length - MAX_CLI_FORK_IMAGES,
-    })),
-  };
+  const media = images.map(({ kind, url, start }, i) => ({
+    kind,
+    url,
+    hydrationSuppressed: start < firstKept || i < images.length - MAX_CLI_FORK_IMAGES,
+  }));
+  const historyImages = media.some((image) => !image.hydrationSuppressed)
+    ? (await loadCliForkImages(params, media, params.abortSignal)).images
+    : undefined;
+  return { openClawHistoryPrompt: prompt, historyImages };
 }
 
 function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): SessionEntry[] {
@@ -516,7 +520,7 @@ function savedCliForkImages(message: object) {
 }
 
 type CliForkImageInput = Pick<RunCliAgentParams, "workspaceDir" | "config">;
-export function loadCliForkImages(
+function loadCliForkImages(
   input: CliForkImageInput,
   media: { kind: "image"; url: string }[],
   signal?: AbortSignal,

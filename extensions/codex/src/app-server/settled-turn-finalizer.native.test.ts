@@ -329,7 +329,7 @@ it.skipIf(process.platform === "win32")(
         expect.objectContaining({
           type: "custom_tool_call_output",
           call_id: "denied-patch",
-          output: expect.stringContaining("No usable execution environment is available"),
+          output: "No execution environment is selected for this turn.",
         }),
       ]),
     );

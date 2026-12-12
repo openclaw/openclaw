@@ -1,14 +1,17 @@
 /* @vitest-environment jsdom */
 
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import type { ApprovalHistoryResult } from "../../../../packages/gateway-protocol/src/schema/approvals.js";
 import type {
   ExecApprovalGrantsListResult,
   ExecApprovalStandingGrant,
 } from "../../../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { i18n } from "../../i18n/index.ts";
+import * as toast from "../../lib/toast.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
@@ -26,6 +29,7 @@ const operatorHello = (scopes?: string[], recoveryScope?: string) =>
   ({ auth: { role: "operator", scopes, recoveryScope } }) as ApplicationGatewaySnapshot["hello"];
 const grantReply = (name: string) => ({ grants: [standingGrant(name)] });
 const emptyHistory = () => Promise.resolve({ items: [] });
+afterEach(() => vi.restoreAllMocks());
 const historyReply = (id: string, time: number, nextCursor?: string) => ({
   items: [terminal(id, time)],
   ...(nextCursor ? { nextCursor } : {}),
@@ -447,6 +451,49 @@ it.each([
     expect(p.button()).toBeNull();
   },
 );
+
+it.each([
+  { kind: "confirmed pre-dispatch refusal", correlated: true, startTimeout: true },
+  { kind: "uncorrelated lookalike", correlated: false, startTimeout: true },
+  { kind: "correlated reply without a start receipt", correlated: true, startTimeout: false },
+])("separates revoke feedback for $kind", async ({ correlated, startTimeout }) => {
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const message = "The server could not start the request within 30 seconds. Please try again.";
+  const error = new GatewayRequestError({
+    code: "UNAVAILABLE",
+    message,
+    retryable: true,
+    ...(startTimeout ? { details: { reason: "request-start-timeout" } } : {}),
+  });
+  if (correlated) {
+    retainGatewayResponsePayload(error, undefined);
+  }
+  const pending = createDeferred<never>();
+  const page = createPage({
+    grants: async () => grantReply("Display grant"),
+    revoke: () => pending.promise,
+  });
+  await page.waitText(".standing-grants__row", "Display grant");
+  const revoke = page.button(".standing-grants__revoke")!;
+  revoke.click();
+  flush();
+  expectButton(revoke, true, "Revoking");
+  expect(notify).not.toHaveBeenCalled();
+  pending.reject(error);
+  await waitForSolid(() => expectButton(revoke, false, "Revoke"));
+
+  if (correlated && startTimeout) {
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ severity: "error", message });
+    expect(page.query('.standing-grants__row [role="alert"]')).toBeNull();
+  } else {
+    expect(notify).not.toHaveBeenCalled();
+    expect(page.text('.standing-grants__row [role="alert"]')).toContain(message);
+  }
+  expect(page.text(".standing-grants__row")).toContain("Until revoked");
+  expect(
+    page.request.mock.calls.filter(([method]) => method === "exec.approval.grants.revoke"),
+  ).toEqual([["exec.approval.grants.revoke", { grantId: "grant-1" }]]);
+});
 
 it("retries a failed revoke without losing the row or accepting a stale ledger refresh", async () => {
   const pendingRefresh = createDeferred<ExecApprovalGrantsListResult>();

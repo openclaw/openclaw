@@ -763,6 +763,7 @@ test("lists native CLI-bound models through Telegram polling and provider callba
             alternateModel: boundRef,
             runtimeEnvPatch: {
               PATH: `${fixtureRoot}${path.delimiter}${process.env.PATH ?? ""}`,
+              OPENCLAW_PATH_BOOTSTRAPPED: "1",
               ANTHROPIC_API_KEY: undefined,
               ANTHROPIC_AUTH_TOKEN: undefined,
               CLAUDE_CODE_OAUTH_TOKEN: undefined,

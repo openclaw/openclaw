@@ -28,6 +28,12 @@ import { emitAgentEvent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { AssistantMessage, ToolResultMessage, Usage } from "../llm/types.js";
 
+export { resolveCompatibleCyberAccessProgram } from "../shared/model-access-program.js";
+export {
+  consumesCyberAccessPrograms,
+  resolveTurnCyberAccessProgram,
+} from "../agents/model-catalog-access-programs.js";
+
 // Official harness runtime-update failures share the host lifecycle error identity.
 export { AgentHarnessRuntimeUpdateRequiredError };
 
@@ -207,6 +213,7 @@ export async function emitAgentHarnessAttemptEvent(
       runId: attempt.runId,
       stream: event.stream,
       data: event.data,
+      assistantAppendBase: event.assistantAppendBase,
       ...(attempt.sessionKey ? { sessionKey: attempt.sessionKey } : {}),
     });
   } catch (error) {

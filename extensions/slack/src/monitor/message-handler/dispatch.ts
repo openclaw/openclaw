@@ -14,6 +14,7 @@ import {
   getReplyPayloadTtsSupplement,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
+import { stripImplicitReplyToId } from "openclaw/plugin-sdk/reply-reference";
 import type { ReplyPayload, ReplyDispatchRuntimeInfo } from "openclaw/plugin-sdk/reply-runtime";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveSlackMarkdownOptions } from "../../accounts.js";
@@ -160,7 +161,10 @@ async function dispatchSlackMessageWithSetup(
     incomingPayload: ReplyPayload,
     info: ReplyDispatchRuntimeInfo,
   ): Promise<LivePreviewDeliveryResult> => {
-    let payload = incomingPayload;
+    let payload =
+      setup.replyDeliveryMode === "first"
+        ? stripImplicitReplyToId(incomingPayload)
+        : incomingPayload;
     if (info.participant && (payload.text || payload.mediaUrl || payload.mediaUrls?.length)) {
       payload = {
         ...payload,
@@ -187,7 +191,8 @@ async function dispatchSlackMessageWithSetup(
             : delivery.deliverNormally({
                 payload: reply,
                 kind: info.kind,
-                forcedThreadTs: delivery.usedReplyThreadTs,
+                forcedThreadTs:
+                  setup.replyDeliveryMode === "first" ? undefined : delivery.usedReplyThreadTs,
               }),
         onNormalDelivered: progress.useDraftProgressCard
           ? async () => {
@@ -267,7 +272,7 @@ async function dispatchSlackMessageWithSetup(
           const finalThreadTs = resolveSlackReplyThreadTs({
             replyToMode: setup.replyDeliveryMode,
             replyToId: payload.replyToId,
-            threadId: threadTs,
+            threadId: replyPlan.peekThreadTs(),
             replyToCurrent: payload.replyToCurrent,
           });
           if (
