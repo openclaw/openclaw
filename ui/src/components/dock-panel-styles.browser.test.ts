@@ -1,5 +1,8 @@
 import { afterEach, expect, it } from "vitest";
+import { page } from "vitest/browser";
+import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { nativeDockPanelCss as dockStyles } from "./dock-panel-styles.ts";
+import assistantStyles from "../styles/assistant-panel.css?inline";
 import layoutStyles from "../styles/layout.css?inline";
 import browserStyles from "./browser/browser-panel.css?inline";
 import desktopStyles from "./desktop/desktop-panel.css?inline";
@@ -61,7 +64,7 @@ it("reserves the restored width immediately until the Browser publishes its own 
   document.body.append(style, shell);
   expect(content.offsetWidth).toBe(1280);
   shell.classList.add("shell--browser-restore");
-  shell.style.setProperty("--shell-browser-restore", "748px");
+  shell.style.setProperty("--oc-browser-reserve-right", "748px");
   expect(content.clientWidth).toBe(480);
   shell.style.setProperty("--oc-browser-reserve-right", "648px");
   expect(content.clientWidth).toBe(580);
@@ -88,4 +91,29 @@ it("keeps the drawer layout's main frame anchored as Chat takes over the topbar"
   expect(content.clientHeight).toBe(930);
   expect(content.clientWidth).toBe(820);
   expect(content.getBoundingClientRect().top).toBe(before.top);
+});
+
+it("offsets Home by the same restored Browser width as the page before mount", async () => {
+  const { innerWidth, innerHeight } = window;
+  await page.viewport(1540, 930);
+  const style = document.createElement("style");
+  style.textContent = layoutStyles + assistantStyles;
+  const shell = document.createElement("div");
+  shell.className = "shell shell--browser-restore";
+  shell.style.cssText = "width:1540px;--shell-nav-width:52px;--oc-assistant-reserve-right:400px";
+  const content = document.createElement("main");
+  content.className = "content";
+  const home = document.createElement("section");
+  home.className = "assistant-panel assistant-panel--right";
+  home.style.width = "400px";
+  shell.append(content, home);
+  document.body.append(style, shell);
+  try {
+    setShellSidebarWidth(52, 608);
+    expect(content.clientWidth).toBe(480);
+    expect(home.getBoundingClientRect().left).toBe(532);
+  } finally {
+    setShellSidebarWidth(0);
+    await page.viewport(innerWidth, innerHeight);
+  }
 });

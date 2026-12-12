@@ -1041,3 +1041,19 @@ it("releases auto-collapse on entry to Chat only when no right dock stays", asyn
   reserveRightDock(terminal, true);
   expect(readShellView(owner).navCollapsed).toBe(true);
 });
+
+it("reserves Browser on a new shell while reconnecting a previously ready Gateway", async () => {
+  vi.stubGlobal("innerWidth", 1540);
+  const { owner, gateway } = await mountShell();
+  const publish = gateway();
+  publish({ phase: "connected" });
+  expect(readShellView(owner).presentationScope.readyOnce).toBe(true);
+  owner.routeState = { routeId: "new-session" };
+  const key = "openclaw.browser.panel.v1";
+  localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1230 }));
+  onTestFinished(() => localStorage.removeItem(key));
+  publish({ phase: "connecting", offlineStable: false });
+  expect(readShellView(owner).browserRestoreWidth).toBe(1230);
+  publish({ phase: "offline", offlineStable: true });
+  expect(readShellView(owner).browserRestoreWidth).toBe(0);
+});

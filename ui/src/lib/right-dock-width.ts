@@ -38,24 +38,20 @@ function fitDocks(changed?: RightDock) {
   if (pendingBrowserWidth) {
     const limit = browserPanelLayout.minWidth + Math.max(0, available);
     document.documentElement.style.setProperty(
-      "--shell-browser-restore",
+      "--oc-browser-reserve-right",
       Math.min(pendingBrowserWidth, limit) + "px",
     );
   }
-}
-
-function setPendingBrowser(width: number) {
-  if (pendingBrowserWidth && !width) {
-    document.documentElement.style.removeProperty("--shell-browser-restore");
-  }
-  pendingBrowserWidth = width;
 }
 
 export function setShellSidebarWidth(width: number, browserWidth = 0) {
   const pending =
     browserWidth && ![...openDocks].some((dock) => dock.prefix === "browser") ? browserWidth : 0;
   if (width !== sidebarWidth || pending !== pendingBrowserWidth || pending > 0) {
-    setPendingBrowser(pending);
+    if (pendingBrowserWidth && !pending) {
+      document.documentElement.style.removeProperty("--oc-browser-reserve-right");
+    }
+    pendingBrowserWidth = pending;
     sidebarWidth = width;
     fitDocks();
   }
@@ -64,7 +60,7 @@ export function setShellSidebarWidth(width: number, browserWidth = 0) {
 export function reserveRightDock(dock: RightDock, visible: boolean) {
   if (visible) {
     if (dock.prefix === "browser") {
-      setPendingBrowser(0);
+      pendingBrowserWidth = 0;
     }
     openDocks.add(dock);
   } else if (openDocks.delete(dock)) {

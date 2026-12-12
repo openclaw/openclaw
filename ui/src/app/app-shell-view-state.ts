@@ -226,7 +226,9 @@ export function readShellView(host: ShellViewHost) {
     !sessionRoute &&
     !nativeEmbed &&
     host.workspaceChromeVisible &&
-    ((!gatewayConnected && !gatewaySnapshot.offlineStable && !presentationScope.readyOnce) ||
+    ((!gatewayConnected &&
+      !gatewaySnapshot.offlineStable &&
+      (!presentationScope.readyOnce || gatewaySnapshot.phase === "connecting")) ||
       isBrowserPanelSurfaceAvailable(gatewaySnapshot))
       ? host.browserRestoreWidth
       : 0;

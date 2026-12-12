@@ -369,28 +369,44 @@ it("shares the page budget with a pending Browser until its live reservation tak
   const browser = createDock("browser", {
     layout: createLayout("right", { minWidth: 380, defaultWidth: 1230 }),
   });
-  const pending = () => document.documentElement.style.getPropertyValue("--shell-browser-restore");
   try {
     setShellSidebarWidth(52, 1230);
-    expect(pending()).toBe("1008px");
+    expect(reserve("browser")).toBe("1008px");
     vi.stubGlobal("innerWidth", 1530);
     setShellSidebarWidth(52, 1230);
-    expect(pending()).toBe("998px");
+    expect(reserve("browser")).toBe("998px");
     vi.stubGlobal("innerWidth", 1540);
     setShellSidebarWidth(52, 1230);
     terminal.connect();
     terminal.setOpen(true, false);
     expect(reserve("terminal")).toBe("520px");
-    expect(pending()).toBe("488px");
+    expect(reserve("browser")).toBe("488px");
     browser.connect();
     browser.setOpen(true, false);
-    expect(pending()).toBe("");
     expect(reserve("browser")).toBe("488px");
     expect(reserve("terminal")).toBe("520px");
     terminal.dispose();
     expect(reserve("browser")).toBe("1008px");
   } finally {
     terminal.dispose();
+    browser.dispose();
+    setShellSidebarWidth(0);
+  }
+});
+
+it("replaces a disposed Browser's zero reservation on remount and clears a cancelled restore", () => {
+  vi.stubGlobal("innerWidth", 1540);
+  const browser = createDock("browser");
+  try {
+    browser.connect();
+    browser.setOpen(true, false);
+    browser.dispose();
+    expect(reserve("browser")).toBe("0px");
+    setShellSidebarWidth(52, 1230);
+    expect(reserve("browser")).toBe("1008px");
+    setShellSidebarWidth(52);
+    expect(reserve("browser")).toBe("");
+  } finally {
     browser.dispose();
     setShellSidebarWidth(0);
   }

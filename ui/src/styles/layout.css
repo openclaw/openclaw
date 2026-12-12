@@ -61,8 +61,7 @@
       var(--oc-link-reader-reserve-bottom, 0px) + var(--oc-assistant-reserve-bottom, 0px)
   );
   --shell-dock-reserve-right: calc(
-    var(--oc-terminal-reserve-right, 0px) +
-      var(--oc-browser-reserve-right, var(--shell-browser-restore, 0px)) +
+    var(--oc-terminal-reserve-right, 0px) + var(--oc-browser-reserve-right, 0px) +
       var(--oc-link-reader-reserve-right, 0px) + var(--oc-assistant-reserve-right, 0px)
   );
   --shell-focus-duration: 200ms;
