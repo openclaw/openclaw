@@ -4,6 +4,7 @@ import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
 import type {
   createGitHubPublicationOwner,
   GitHubPublicationBinding,
+  GitHubPublicationInvocation,
 } from "./github-publication-owner.ts";
 import { readSessionChangedEvent } from "./reconcile.ts";
 import { isUiGlobalSessionKey, resolveUiConversationIdentity } from "./session-key.ts";
@@ -44,6 +45,13 @@ export function createSessionGitHubPublication(host: Host) {
     current: () => boolean;
   };
   const entries = new Map<string, Entry>();
+  // An unacknowledged publish outlives its panes and connection, so returning to the session
+  // resends the same key. It is released by its acknowledgement, a found receipt or a
+  // definitive rejection; one per session, replaced by the session's next publish.
+  const held = new Map<
+    string,
+    { viewer: string; rowAuthority: string; invocation: GitHubPublicationInvocation }
+  >();
   const keyFor = (sessionKey: string, agentId?: string | null) => {
     const route = resolveUiConversationIdentity(host.snapshot(), sessionKey, agentId);
     return `${route.agentId ?? ""}\0${route.sessionKey}`;
@@ -90,6 +98,15 @@ export function createSessionGitHubPublication(host: Host) {
               keyFor(next.key, next.agentId) === key &&
               authority(next) === rowAuthority,
             retire: () => retire(key, created),
+            // Another viewer or a changed branch or workspace never inherits the invocation.
+            held: () => {
+              const value = held.get(key);
+              return value?.viewer === viewer && value.rowAuthority === rowAuthority
+                ? value.invocation
+                : null;
+            },
+            hold: (invocation) =>
+              invocation ? held.set(key, { viewer, rowAuthority, invocation }) : held.delete(key),
           }),
         };
         entry = created;
@@ -113,6 +130,7 @@ export function createSessionGitHubPublication(host: Host) {
     },
     clear() {
       entries.clear();
+      held.clear();
     },
   };
 }

@@ -112,6 +112,7 @@ const enGitHub = {
     statusConfirm: "Confirmation needed",
     statusRequested: "Publication queued",
     statusPublishing: "Publication in progress",
+    checkStatus: "Check status",
     statusUnavailable: "Couldn’t load publication status",
     target: "Pull request: {repository} \u2192 {base}",
     pushTarget: "Push: {repository} \u00b7 {branch}",

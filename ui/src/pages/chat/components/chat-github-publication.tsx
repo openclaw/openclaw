@@ -34,7 +34,10 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
     return { label: t("common.retry"), run: view.retry };
   }
   if (result?.status === "requested" || result?.status === "publishing") {
-    return { label: t("chat.pullRequests.publishing"), busy: true };
+    // My GitHub writes send no publication events; a status read is how another view settles.
+    return recordedSource(result) === "personal"
+      ? { label: t("githubPublication.checkStatus"), run: view.refresh }
+      : { label: t("chat.pullRequests.publishing"), busy: true };
   }
   if (result?.status === "needs_confirmation") {
     const ready = view.confirmation && view.canPublishPersonal && view.personalReady;
@@ -85,7 +88,11 @@ function statusLine(view: GitHubPublicationView) {
       return { text: t("githubPublication.statusRequested") };
     case "publishing":
       return { text: t("githubPublication.statusPublishing") };
+    case "published":
+      // Open PR is the action; there is nothing left to report.
+      return null;
     case "needs_confirmation":
+      // The original account and checkpoint tell apart two requests on the same branch.
       return {
         text: confirmation
           ? `${t("githubPublication.statusConfirm")} · ${t("githubPublication.target", {
@@ -94,7 +101,7 @@ function statusLine(view: GitHubPublicationView) {
             })} · ${t("githubPublication.pushTarget", {
               repository: confirmation.pushRepository,
               branch: confirmation.branch,
-            })}`
+            })} · @${confirmation.account.login} · ${confirmation.sourceHeadCommit.slice(0, 7)}`
           : t("githubPublication.statusConfirm"),
       };
     case undefined:

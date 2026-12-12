@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createGitHubPublicationOwner } from "./github-publication-owner.ts";
@@ -71,8 +72,13 @@ function setup(replies: Record<string, (params?: unknown) => unknown>) {
   };
   const calls = (method: string) =>
     request.mock.calls.filter(([name]) => name === `sessions.github.${method}`);
-  return { binding, harness, settled, calls };
+  return { binding, harness, sessions, settled, calls };
 }
+
+const sentPublishes = (calls: ReturnType<typeof setup>["calls"]) =>
+  calls("publish").map(
+    ([, params]) => params as { idempotencyKey: string; selection: { source: string } },
+  );
 
 it("renders the Gateway's latest receipt and retries a failure as a new request", async () => {
   const publishes: unknown[] = [];
@@ -156,6 +162,72 @@ it("looks up a lost shared publish by its key and releases the key once found", 
   harness.emitEvent(publicationEvent);
   await vi.waitFor(() => expect(calls("options")).toHaveLength(3));
   expect(calls("options")[2]?.[1]).not.toHaveProperty("idempotencyKey");
+});
+
+it("keeps a lost publish's key after the last pane closes and resends it on return", async () => {
+  let attempt = 0;
+  const { binding, sessions, settled, calls } = setup({
+    "sessions.github.options": () => options,
+    "sessions.github.publish": () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error("connection lost");
+      }
+      return published;
+    },
+  });
+  (await settled()).publish();
+  await vi.waitFor(async () => expect((await settled()).error).toContain("connection lost"));
+  const [lost] = sentPublishes(calls);
+  binding.detach();
+
+  const returned = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
+  onTestFinished(() => returned.detach());
+  returned.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
+  await vi.waitFor(() => expect(returned.view()?.busy).toBeNull());
+  expect(calls("options").at(-1)?.[1]).toMatchObject({ idempotencyKey: lost?.idempotencyKey });
+  returned.view()!.publish();
+  await vi.waitFor(() => expect(returned.view()?.result).toEqual(published));
+  const [, resent] = sentPublishes(calls);
+  expect(resent).toEqual(lost);
+});
+
+it("drops a definitively rejected account and publishes the next choice with a new key", async () => {
+  let attempt = 0;
+  const { binding, settled, calls } = setup({
+    "sessions.github.options": () => options,
+    "sessions.github.publish": (params) => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new GatewayRequestError({
+          code: "UNAVAILABLE",
+          message: "My GitHub changed. Choose an account again.",
+          details: {
+            code: "GITHUB_PUBLICATION_SELECTION_REJECTED",
+            idempotencyKey: (params as { idempotencyKey: string }).idempotencyKey,
+          },
+        });
+      }
+      return published;
+    },
+  });
+  (await settled()).select("personal");
+  binding.view()!.publish();
+  const rejected = await settled();
+  expect(rejected.error).toContain("My GitHub changed");
+  rejected.select("shared");
+  expect(binding.view()?.source).toBe("shared");
+
+  // Retry reads the current accounts; it never replays the rejected one.
+  binding.view()!.retry();
+  expect((await settled()).error).toBeNull();
+  expect(calls("options").at(-1)?.[1]).not.toHaveProperty("idempotencyKey");
+  binding.view()!.publish();
+  expect((await settled()).result).toEqual(published);
+  const [first, second] = sentPublishes(calls);
+  expect(first?.selection.source).toBe("personal");
+  expect(second?.selection.source).toBe("shared");
+  expect(second?.idempotencyKey).not.toBe(first?.idempotencyKey);
 });
 
 it("retries a failed status read as a read, never as a publish", async () => {

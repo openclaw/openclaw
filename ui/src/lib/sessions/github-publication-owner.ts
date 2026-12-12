@@ -1,3 +1,4 @@
+import { readGitHubPublicationSelectionRejectedError } from "@openclaw/gateway-protocol/gateway-error-details";
 import type {
   GitHubPublicationSelection,
   SessionGitHubOptionsResult,
@@ -11,6 +12,9 @@ import type { resolveUiConversationIdentity } from "./session-key.ts";
 import type { SessionConnectionScope } from "./session-types.ts";
 
 export type GitHubPublicationSource = "shared" | "personal";
+
+/** A publish whose acknowledgement never arrived; its retry resends the same key and selection. */
+export type GitHubPublicationInvocation = { key: string; selection: GitHubPublicationSelection };
 
 /** Pane facts that decide which publishers this viewer may use right now. */
 export type GitHubPublicationScope = {
@@ -95,15 +99,16 @@ export type GitHubPublicationContext = {
   current: () => boolean;
   matches: (row: GatewaySessionRow) => boolean;
   retire: () => void;
+  /** The session's unacknowledged publish; the registry keeps it past the last pane. */
+  held: () => GitHubPublicationInvocation | null;
+  hold: (invocation: GitHubPublicationInvocation | null) => void;
 };
 
 /** Chat-only operation state for one session; the registry keeps it out of the shared boot chunk. */
 export function createGitHubPublicationOwner(context: GitHubPublicationContext) {
-  const { connection, target, current } = context;
+  const { connection, target, current, held, hold } = context;
   const listeners = new Set<() => void>();
   const scopes = new Map<object, GitHubPublicationScope | null>();
-  // A publish whose acknowledgement never arrived retries with the same key and selection.
-  let unacknowledged: { key: string; selection: GitHubPublicationSelection } | null = null;
   // A hidden receipt stays hidden when the Gateway reports it again.
   let dismissed: string | null = null;
   // A receipt change seen during another operation; read once when it settles.
@@ -166,7 +171,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       const options = await connection.client.request<SessionGitHubOptionsResult>(
         "sessions.github.options",
         // The key narrows shared recovery to the lost invocation's own receipt.
-        unacknowledged ? { ...target, idempotencyKey: unacknowledged.key } : target,
+        held() ? { ...target, idempotencyKey: held()!.key } : target,
       );
       const latest =
         options.latestShared?.result.requestId === dismissed ? null : options.latestShared;
@@ -174,8 +179,8 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       // Only this browser saw a finished My GitHub publication; shared receipts come back.
       const kept = state.result?.publisher?.source === "personal" ? state.result : null;
       // The keyed read returns only the lost invocation's receipt; finding it settles custody.
-      if (unacknowledged?.selection.source === "shared" && options.latestShared) {
-        unacknowledged = null;
+      if (held()?.selection.source === "shared" && options.latestShared) {
+        hold(null);
       }
       return {
         options,
@@ -198,17 +203,29 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
   }
 
   function publish() {
-    const chosen = unacknowledged?.selection ?? selection();
+    const chosen = held()?.selection ?? selection();
     if (!chosen) {
       return;
     }
     void run("publishing", "publish", async () => {
-      unacknowledged ??= { key: generateUUID(), selection: chosen };
-      const result = await connection.client.request<SessionGitHubPublicationResult>(
-        "sessions.github.publish",
-        { ...target, idempotencyKey: unacknowledged.key, selection: unacknowledged.selection },
-      );
-      unacknowledged = null;
+      const invocation = held() ?? { key: generateUUID(), selection: chosen };
+      hold(invocation);
+      let result: SessionGitHubPublicationResult;
+      try {
+        result = await connection.client.request<SessionGitHubPublicationResult>(
+          "sessions.github.publish",
+          { ...target, idempotencyKey: invocation.key, selection: invocation.selection },
+        );
+      } catch (error) {
+        // The Gateway admitted nothing for this key: drop the rejected account and read the
+        // current choices instead of replaying it.
+        if (readGitHubPublicationSelectionRejectedError(error)?.idempotencyKey === invocation.key) {
+          hold(null);
+          return { error: formatUiError(error), failed: "read", choice: null };
+        }
+        throw error;
+      }
+      hold(null);
       // The confirmation details are a read; its failure must not resend the publish.
       stale ||= result.status === "needs_confirmation";
       return { result, confirmation: null };
@@ -244,7 +261,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     const { shared, personal } = publicationChoices({ ...facts, options: state.options });
     // The recorded publisher wins only while it is still available to this viewer.
     const source =
-      unacknowledged?.selection.source ??
+      held()?.selection.source ??
       [state.choice, recordedSource(state.result), "shared" as const, "personal" as const].find(
         (choice) => (choice === "shared" && shared) || (choice === "personal" && personal),
       ) ??
@@ -258,7 +275,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       confirmation: state.confirmation,
       error: state.error,
       // An unacknowledged publish keeps its account until its outcome is known.
-      select: (choice) => !state.busy && !unacknowledged && update({ choice }),
+      select: (choice) => !state.busy && !held() && update({ choice }),
       publish,
       confirm,
       refresh,

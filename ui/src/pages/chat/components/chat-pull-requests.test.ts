@@ -163,6 +163,7 @@ describe("ChatPullRequests", () => {
     "keeps %s publication recovery exposed beside merged history",
     (status) => {
       const confirm = vi.fn();
+      const refresh = vi.fn();
       paint({
         pullRequests: [pullRequest({ state: "merged" })],
         publication: publication({
@@ -174,13 +175,16 @@ describe("ChatPullRequests", () => {
           },
           confirmation: status === "needs_confirmation" ? confirmation : null,
           confirm,
+          refresh,
         }),
       });
       expect(query(".chat-pr__publication-recovery .chat-pr__publication-status")).not.toBeNull();
+      // A pending My GitHub receipt sends no events, so its action reads status; it never publishes.
       const action = container.querySelector<HTMLButtonElement>(".chat-pr__create");
-      expect(action?.disabled).toBe(status !== "needs_confirmation");
+      expect(action?.disabled).toBe(false);
       action?.click();
       expect(confirm).toHaveBeenCalledTimes(status === "needs_confirmation" ? 1 : 0);
+      expect(refresh).toHaveBeenCalledTimes(status === "needs_confirmation" ? 0 : 1);
     },
   );
 

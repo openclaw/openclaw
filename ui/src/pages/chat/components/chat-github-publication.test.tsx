@@ -152,6 +152,50 @@ it("disables the control while the Gateway is publishing", () => {
   expect(view.status()?.textContent).toBe("Publication in progress");
 });
 
+it("lets another view check a pending My GitHub publication, which sends no events", () => {
+  const refresh = vi.fn();
+  const view = render(
+    publication({
+      refresh,
+      result: {
+        requestId: "request-1",
+        publisher: { source: "personal", accountId: 2, login: "alice-tools" },
+        status: "publishing",
+        message: "Publishing",
+      },
+    }),
+  );
+  expect(view.button()?.textContent).toBe("Check status");
+  expect(view.status()?.textContent).toBe("Publication in progress");
+  view.button()!.click();
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it("names the original account and checkpoint before confirmation", () => {
+  const view = render(
+    publication({
+      result: {
+        requestId: "request-1",
+        publisher: { source: "personal", accountId: 2, login: "alice-tools" },
+        status: "needs_confirmation",
+        message: "Review the original publication.",
+      },
+      confirmation: {
+        account: { accountId: 2, login: "alice-tools" },
+        generation: "bdca439a-e787-4f9f-b5f3-a878c662cc76",
+        requestDigest: "a".repeat(64),
+        pushRepository: "alice/demo",
+        repository: "team/demo",
+        branch: "feature/one",
+        baseBranch: "main",
+        sourceHeadCommit: "1234567".padEnd(40, "0"),
+        workspaceTree: "3".repeat(40),
+      },
+    }),
+  );
+  expect(view.status()?.textContent).toContain("· @alice-tools · 1234567");
+});
+
 it("retries a failed options read and names the reason", () => {
   const retry = vi.fn();
   const view = render(publication({ options: null, error: "Gateway unavailable", retry }));
