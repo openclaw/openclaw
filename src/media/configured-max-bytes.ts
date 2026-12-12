@@ -153,12 +153,16 @@ export function formatChannelMediaLimitExceeded(limit: ChannelMediaLimit): strin
   return `larger than the ${mb} MB limit; send a smaller file or share it another way, or an operator can raise ${limit.configKey}`;
 }
 
-/** Staging follows explicit admission limits without lowering the existing floor. */
+/**
+ * Staging follows explicit admission limits without lowering the existing floor. Reads the current
+ * runtime config so a limit raised during a turn applies to its next staged file.
+ */
 export function resolveStagedInputMaxBytes(
-  cfg: OpenClawConfig,
+  inputCfg: OpenClawConfig,
   channel?: string,
   accountId?: string,
 ): number {
+  const cfg = createRuntimeConfigReader(inputCfg)();
   const channelMb = resolveChannelAccountMediaMaxMb({ cfg, channel, accountId });
   const channelBytes =
     typeof channelMb === "number" && Number.isFinite(channelMb) && channelMb > 0

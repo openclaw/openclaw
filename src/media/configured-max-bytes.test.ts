@@ -16,6 +16,7 @@ import {
   formatChannelMediaLimitExceeded,
   resolveChannelMediaLimit,
   resolveOutboundMediaMaxBytes,
+  resolveStagedInputMaxBytes,
 } from "./configured-max-bytes.js";
 
 const MB = 1024 * 1024;
@@ -175,6 +176,14 @@ describe("resolveChannelMediaLimit", () => {
     expect(resolveChannelMediaLimit({ cfg: turnConfig, channel: "roomchat" }).maxBytes).toBe(
       250 * MB,
     );
+  });
+
+  it("stages with a limit raised in the runtime config after the turn captured its config", () => {
+    setRuntimeConfigSnapshot({ channels: { roomchat: { mediaMaxMb: 20 } } } as OpenClawConfig);
+    const turnConfig = expectDefined(getRuntimeConfigSnapshot({ capture: true }), "turn config");
+    setRuntimeConfigSnapshot({ channels: { roomchat: { mediaMaxMb: 250 } } } as OpenClawConfig);
+
+    expect(resolveStagedInputMaxBytes(turnConfig, "roomchat")).toBe(250 * MB);
   });
 
   it.each([
