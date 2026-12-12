@@ -245,7 +245,9 @@ export function buildChatItems(
         ),
         description:
           [
-            fallbackSpeedLabel(fallback.requestedFastMode),
+            fallback.phase === "restored"
+              ? fallbackSpeedLabel(fallback.requestedFastMode)
+              : undefined,
             fallback.reason
               ? t("chat.composer.fallbackReason", {
                   reason: fallback.reason.replace(/_/g, " "),
