@@ -296,6 +296,30 @@ describe("Code Mode MCP namespace model", () => {
     expect(Object.hasOwn(input, "page_token")).toBe(false);
   });
 
+  it("still injects a null default when the property schema accepts null", async () => {
+    const runtime = createCodeModeNamespaceRuntime([
+      mcpCatalogEntry({
+        id: "github__list_calendars",
+        toolName: "list_calendars",
+        parameters: {
+          type: "object",
+          properties: {
+            union_value: { type: ["string", "null"], default: null },
+            keyword_value: { type: "string", nullable: true, default: null },
+            enum_value: { enum: ["keep", null], default: null },
+          },
+          required: ["union_value"],
+        },
+      }),
+    ]);
+    const executeTool = vi.fn(async ({ input }: { input: unknown }) => input);
+
+    await expect(
+      runtime.invoke("mcp", ["github", "listCalendars"], [{}], executeTool),
+    ).resolves.toEqual({ union_value: null, keyword_value: null, enum_value: null });
+    expect(executeTool).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps forbidden and JavaScript-keyword namespace identifiers callable and escaped", async () => {
     const catalog = [
       mcpCatalogEntry({
