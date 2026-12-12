@@ -121,7 +121,8 @@ type RecoveryOptions = {
   log: RecoveryLogger;
   stateDir?: string;
   shouldContinue?: () => boolean;
-  onPending?: () => void;
+  /** Earliest instant a matched row can make progress; undefined means work is actionable now. */
+  onPending?: (nextAttemptAtMs?: number) => void;
 };
 
 type EntryRecoveryOptions = RecoveryOptions & {
@@ -1221,6 +1222,39 @@ export async function recoverLiveFinalDelivery(
   return outcome.value;
 }
 
+/** The earliest instant a matched row can make progress, for the caller's wake-up owner. */
+function resolveQueuedRecoveryNextAttemptAt(entry: QueuedDelivery, now: number): number {
+  // Settled and budget-exhausted rows are terminalized by the next scan, not deferred.
+  if (entry.settlement) {
+    return now;
+  }
+  if (
+    resolveDeliveryQueueAttemptCount(entry) >= resolveMaxRetries(entry) &&
+    !needsUnknownSendReconciliation(entry)
+  ) {
+    return now;
+  }
+  const eligibility = isDeliveryRecoveryRetryEligible(entry, now);
+  return eligibility.eligible ? now : now + eligibility.remainingBackoffMs;
+}
+
+/**
+ * Reports the backoff boundary only when every matched row still waits on one.
+ * An immediately actionable row reports `undefined` so the caller keeps its base
+ * cadence: a failed attempt must still get its own follow-up scan.
+ */
+function reportQueuedRecoveryPending(
+  entries: readonly QueuedDelivery[],
+  now: number,
+  onPending: RecoveryOptions["onPending"],
+): void {
+  const nextAttemptAtMs = entries.reduce(
+    (earliest, entry) => Math.min(earliest, resolveQueuedRecoveryNextAttemptAt(entry, now)),
+    Number.POSITIVE_INFINITY,
+  );
+  onPending?.(nextAttemptAtMs > now ? nextAttemptAtMs : undefined);
+}
+
 export async function drainPendingDeliveriesCore(
   params: RecoveryOptions & {
     drainKey: string;
@@ -1237,8 +1271,10 @@ export async function drainPendingDeliveriesCore(
       (entry) => Boolean(entry.settlement) || opts.selectEntry(entry, now).match,
     );
     // Leased matches still need a later scan, but cannot acquire an inspection claim yet.
+    // Report when the earliest of them can progress so the owner arms one wake instead of
+    // re-scanning the whole backoff window.
     if (matchingEntries.length > 0) {
-      opts.onPending?.();
+      reportQueuedRecoveryPending(matchingEntries, now, opts.onPending);
     }
     await recoveryCoordinator.scan({
       entries: matchingEntries.filter((entry) => shouldInspectQueuedDelivery(entry, now)),
@@ -1285,8 +1321,7 @@ export async function recoverPendingDeliveries(
   if (pending.length === 0) {
     return createEmptyDeliveryRecoverySummary();
   }
-  opts.onPending?.();
-
+  reportQueuedRecoveryPending(pending, Date.now(), opts.onPending);
   opts.log.info(`Found ${pending.length} pending delivery entries — starting recovery`);
 
   const deadline = resolveDeliveryRecoveryDeadlineMs(opts.maxRecoveryMs);

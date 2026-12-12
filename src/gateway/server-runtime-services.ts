@@ -266,6 +266,7 @@ function startPendingOutboundDeliveryRecovery(params: {
   const { signal } = scheduler;
   let initialPass = true;
   let pending = false;
+  let pendingNextAttemptAtMs: number | undefined;
   let inFlight: Promise<void> | null = null;
   let stopPromise: Promise<void> | null = null;
   let logRecovery: ReturnType<GatewayRuntimeServiceLogger["child"]> | undefined;
@@ -383,24 +384,44 @@ function startPendingOutboundDeliveryRecovery(params: {
     const settled: Promise<void> = recovery.finally(() => {
       inFlight = null;
       if (pending) {
-        schedule();
+        armScheduledRecovery();
       }
     });
     inFlight = settled;
     return settled;
   };
 
-  const schedule = () => {
+  const schedule = (nextAttemptAtMs?: number) => {
     // Keep enqueues arriving during a scan for its successor, even if that scan was empty.
     pending = true;
+    pendingNextAttemptAtMs =
+      nextAttemptAtMs === undefined
+        ? pendingNextAttemptAtMs
+        : Math.min(pendingNextAttemptAtMs ?? nextAttemptAtMs, nextAttemptAtMs);
     if (!inFlight) {
-      scheduler.schedule({
-        id: "delivery:outbound-recovery",
-        delayMs: computeBackoffMs(1),
-        mode: "earliest",
-        run: () => (isGatewayWorkAdmissionClosed() ? schedule() : recover()),
-      });
+      armScheduledRecovery();
     }
+  };
+
+  const armScheduledRecovery = () => {
+    // Wake when the queue owner reports the earliest actionable row instead of
+    // re-scanning the whole backoff window every base interval. The owner reports
+    // wall-clock instants, so convert through this scheduler scope's clock.
+    const nextAttemptAtMs = pendingNextAttemptAtMs;
+    pendingNextAttemptAtMs = undefined;
+    const delayMs =
+      nextAttemptAtMs === undefined
+        ? computeBackoffMs(1)
+        : Math.max(0, nextAttemptAtMs - scheduler.now());
+    scheduler.schedule({
+      id: "delivery:outbound-recovery",
+      delayMs,
+      mode: "earliest",
+      run: () =>
+        // A suspension makes the reported boundary stale; resume on the base cadence.
+        // Return the scan so the scheduler keeps its completion and arms the successor.
+        isGatewayWorkAdmissionClosed() ? schedule() : recover(),
+    });
   };
   outboundDeliveryNotifications.onEnqueued = (stateDir) => {
     if (stateDir === recoveryContext.stateDir) {

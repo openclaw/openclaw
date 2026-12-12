@@ -567,6 +567,41 @@ describe("server-runtime-services", () => {
     expect(hoisted.drainPendingDeliveries).toHaveBeenCalledTimes(2);
   });
 
+  it("wakes at the reported recovery boundary instead of re-scanning the backoff window", async () => {
+    vi.useFakeTimers();
+    const startedAt = new Date("2026-07-25T00:00:00.000Z").getTime();
+    vi.setSystemTime(startedAt);
+    const clock = createGatewaySchedulerClock(startedAt);
+    const scheduler = createTestGatewayScheduler(clock.clock);
+    const advance = async (ms: number) => {
+      vi.setSystemTime(Date.now() + ms);
+      await clock.advanceBy(ms);
+    };
+    // Every scan finds one row that cannot progress for ten minutes.
+    hoisted.drainPendingDeliveries.mockImplementation(async (options) => {
+      options.onPending?.(Date.now() + 600_000);
+    });
+    const { services } = activateScheduledServicesForTest({ scheduler });
+    try {
+      await vi.dynamicImportSettled();
+      notifyOutboundDeliveryEnqueued(captureDeliveryQueueStateContext().stateDir);
+      await advance(5_000);
+      expect(hoisted.drainPendingDeliveries).toHaveBeenCalledOnce();
+      expect(scheduler.nextWakeAtMs).toBe(startedAt + 605_000);
+
+      await advance(120_000);
+      expect(hoisted.drainPendingDeliveries).toHaveBeenCalledOnce();
+
+      await advance(startedAt + 605_000 - Date.now());
+      expect(hoisted.drainPendingDeliveries).toHaveBeenCalledTimes(2);
+      expect(scheduler.nextWakeAtMs).toBe(clock.clock.now() + 600_000);
+    } finally {
+      await services.stopScheduledServices();
+      await services.stopDeliveryRecovery();
+      await scheduler.stop();
+    }
+  });
+
   it("coalesces late outbound recovery and stops retries with the gateway lifecycle", async () => {
     vi.useFakeTimers();
     hoisted.drainPendingDeliveries.mockImplementation(async (options) => {
