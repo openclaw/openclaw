@@ -249,6 +249,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
       | ChannelIngressQueueClaimRef,
   ): Promise<boolean>;
   recoverStaleClaims(options?: {
+    clearCorruptClaimMetadata?: boolean;
     staleMs?: number;
     now?: number;
     shouldRecover?: (

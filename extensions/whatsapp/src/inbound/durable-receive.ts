@@ -121,6 +121,8 @@ export function createWhatsAppIngressMonitor(params: {
     queue: {
       ...params.queue,
       fail: (claim, options) => params.queue.fail(claim, { ...options, clearMetadata: true }),
+      recoverStaleClaims: (options) =>
+        params.queue.recoverStaleClaims({ ...options, clearCorruptClaimMetadata: true }),
     },
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
     payload: {

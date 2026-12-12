@@ -23,10 +23,11 @@ import type {
 export type GroupHistoryEntry = WhatsAppGroupHistoryEntry;
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
+const restoredHistory = new WeakSet<GroupHistoryEntry>();
 type PendingWindow = () => readonly HistoryEntry[];
 type GroupHistoryCheckpoint = {
   rows: () => readonly GroupHistoryEntry[];
-  refresh: () => void | Promise<void>;
+  refresh: () => Promise<void>;
 };
 type GroupHistoryOwner = {
   id: symbol;
@@ -86,8 +87,17 @@ export function restoreGroupHistoryCheckpoints(
   const rows = new Map(
     [...incoming, ...(histories.get(key) ?? [])].map((row) => [row.id ?? row, row]),
   );
+  // At equal WhatsApp timestamps, earlier replays precede this batch, then live rows.
+  const ordered = [...rows.values()].toSorted(
+    (a, b) =>
+      (a.timestamp ?? 0) - (b.timestamp ?? 0) ||
+      Number(restoredHistory.has(b)) - Number(restoredHistory.has(a)),
+  );
+  for (const entry of incoming) {
+    restoredHistory.add(entry);
+  }
   histories.delete(key);
-  histories.set(key, [...rows.values()].slice(-limit));
+  histories.set(key, ordered.slice(-limit));
   evictOldHistoryKeys(histories);
 }
 
@@ -216,15 +226,20 @@ export function editGroupHistory(
   const refreshes: Promise<unknown>[] = [];
   for (const checkpoint of activeCheckpoints ?? []) {
     if (checkpoint.rows().some((row) => editedRows.has(row))) {
-      const result = checkpoint.refresh();
-      if (result) {
-        refreshes.push(result);
-      }
+      // Retry a rejected write once while the original claim is live. Further errors
+      // must reach the ingress owner so it can abandon the edit for redelivery.
+      refreshes.push(
+        checkpoint.refresh().catch(async () => {
+          if (activeCheckpoints?.has(checkpoint)) {
+            await checkpoint.refresh();
+          }
+        }),
+      );
     }
   }
   return {
     ...edited,
-    refreshed: refreshes.length > 0 ? Promise.allSettled(refreshes) : undefined,
+    refreshed: refreshes.length > 0 ? Promise.all(refreshes) : undefined,
   };
 }
 

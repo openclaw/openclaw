@@ -660,9 +660,18 @@ describe("WhatsApp queued followup group context across restart", () => {
     expect(recovered[0]?.body).toContain("@123 What is the code?");
   });
 
-  it("refreshes the durable checkpoint after an accepted quiet group history edit before restart", async () => {
+  it("retries a failed quiet history edit write before restart", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
+    const update = queue.updateMetadata!;
+    let rejectEdit = true;
+    queue.updateMetadata = async (claim, options) => {
+      if (rejectEdit && options.metadata?.admittedGroupHistory?.[0]?.body === "Delivery: Friday") {
+        rejectEdit = false;
+        throw new Error("transient edit write failure");
+      }
+      return update(claim, options);
+    };
     const seen: Array<string[] | undefined> = [];
     const first = await startMonitor(cfg, queue, deferTurns(seen));
     try {
@@ -697,7 +706,8 @@ describe("WhatsApp queued followup group context across restart", () => {
           },
         ],
       });
-      await settle();
+      await waitForInboundWorkDrained();
+      expect(rejectEdit).toBe(false);
     } finally {
       await first.listener.close();
     }
@@ -859,13 +869,15 @@ describe("WhatsApp queued followup group context across restart", () => {
     expect(recovered[1]?.body).toContain("@123 Question B?");
   });
 
-  it.each(["split", "sole"])(
+  it.each(["split", "sole", "independent"])(
     "keeps history for the next mention after a blocked %s replay",
     async (replay) => {
       const cfg = makeGroupConfig();
       const queue = createTestDurableInboundQueue();
       const seen: Array<string[] | undefined> = [];
-      const first = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 60 });
+      const first = await startMonitor(cfg, queue, deferTurns(seen), {
+        debounceMs: replay === "split" ? 60 : 0,
+      });
       try {
         await sendNote(first, "msg-blk-note-1", "Delivery: Thursday", 1_700_000_060);
         sendQuestion(first, "msg-blk-q-1", "@123 Blocked question?", 1_700_000_061);
@@ -873,6 +885,11 @@ describe("WhatsApp queued followup group context across restart", () => {
           sendQuestion(first, "msg-blk-q-2", "@123 Allowed question?", 1_700_000_062);
         }
         await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
+        if (replay === "independent") {
+          await sendNote(first, "msg-blk-note-2", "Delivery: Friday", 1_700_000_062);
+          sendQuestion(first, "msg-blk-q-2", "@123 Allowed question?", 1_700_000_063);
+          await vi.waitFor(() => expect(seen).toHaveLength(2), { timeout: 5_000 });
+        }
         await settle();
       } finally {
         await first.listener.close();
@@ -892,7 +909,7 @@ describe("WhatsApp queued followup group context across restart", () => {
           attempt += 1;
           return attempt === 1 ? { ...NO_REPLY, beforeAgentRunBlocked: true } : NO_REPLY;
         },
-        { debounceMs: 0 },
+        { debounceMs: 0, groupHistoryLimit: 1 },
       );
       try {
         if (replay === "sole") {
@@ -908,7 +925,7 @@ describe("WhatsApp queued followup group context across restart", () => {
 
       expect(recovered.map((entry) => entry.history)).toEqual([
         ["Delivery: Thursday"],
-        ["Delivery: Thursday"],
+        [replay === "independent" ? "Delivery: Friday" : "Delivery: Thursday"],
       ]);
       expect(recovered[0]?.body).toContain("@123 Blocked question?");
       expect(recovered[1]?.body).toContain("@123 Allowed question?");

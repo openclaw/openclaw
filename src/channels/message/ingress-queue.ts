@@ -240,7 +240,13 @@ export function createChannelIngressQueue<
         }
       }
       assertQueueCurrent(context);
-      if (await execute("channelIngress.recover", { row, cutoff, now: current }, context)) {
+      if (
+        await execute(
+          "channelIngress.recover",
+          { row, cutoff, now: current, clearMetadata: recoverOptions?.clearCorruptClaimMetadata },
+          context,
+        )
+      ) {
         recovered++;
       }
     }
