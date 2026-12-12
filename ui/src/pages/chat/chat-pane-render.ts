@@ -55,7 +55,7 @@ import { dismissRealtimeTalkError } from "./chat-realtime.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
-import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
+import { refreshChatCommands } from "./chat-session-commands.ts";
 import { readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
@@ -594,7 +594,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       mediaOwner: state,
       onHistoryKeydown: state.handleChatInputHistoryKey,
       onSlashIntent: () => refreshChatCommands(state),
-      getSkillCommands: () => readChatSessionCommands(state) ?? [],
       onSlashCommand: nativeConversation
         ? (command) => void state.handleSendChat(command)
         : undefined,

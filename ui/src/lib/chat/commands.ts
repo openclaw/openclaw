@@ -498,14 +498,10 @@ function isReferenceableSkill(command: SlashCommandDef): boolean {
   return command.source === "skill" && command.skillReferenceable === true;
 }
 
-export function getSkillCommandCompletions(
-  filter: string,
-  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
-): SlashCommandDef[] {
+export function getSkillCommandCompletions(filter: string): SlashCommandDef[] {
   const lower = normalizeLowercaseStringOrEmpty(filter).normalize("NFC");
   const normalized = lower.replace(/[\s_]+/gu, "-");
-  return commands
-    .filter(isReferenceableSkill)
+  return SLASH_COMMANDS.filter(isReferenceableSkill)
     .filter((command) => {
       const displayName = normalizeLowercaseStringOrEmpty(getSkillDisplayName(command)).normalize(
         "NFC",

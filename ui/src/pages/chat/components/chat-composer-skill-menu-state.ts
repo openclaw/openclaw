@@ -36,7 +36,6 @@ export type SkillMenuHost = {
   commitDraft: (next: string) => void;
   getTextarea: () => HTMLTextAreaElement | null;
   refreshCommands?: () => void | Promise<void>;
-  getSkillCommands?: () => readonly SlashCommandDef[];
 };
 
 function isEscapedReference(value: string, dollar: number): boolean {
@@ -176,7 +175,7 @@ export function createSkillMenu() {
       refreshTargetStart = target.start;
       requestSkillCommandRefresh(state, host);
     }
-    const items = getSkillCommandCompletions(target.query, host.getSkillCommands?.());
+    const items = getSkillCommandCompletions(target.query);
     state.skillMenuTarget = target;
     state.skillMenuItems = items;
     state.skillMenuIndex = Math.min(state.skillMenuIndex, Math.max(0, items.length - 1));
