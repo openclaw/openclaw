@@ -59,6 +59,10 @@ export type ServiceConfigAudit = {
   definitionDriftError?: string;
   definitionUnmanaged?: true;
 };
+
+export function reportableDefinitionError(audit: ServiceConfigAudit): string | undefined {
+  return audit.definitionUnmanaged ? undefined : audit.definitionDriftError;
+}
 export const SERVICE_AUDIT_CODES = {
   ...SERVICE_RUNTIME_AUDIT_CODES,
   ...SYSTEMD_SERVICE_AUDIT_CODES,

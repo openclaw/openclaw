@@ -705,9 +705,10 @@ the shell's CLI version. Check `openclaw status`, `openclaw doctor`, or
 the Node executable in a service definition does not update its OpenClaw package.
 
 Gateway startup warns when the `openclaw` command on the Gateway's own `PATH`
-reports a different version than the Gateway. The Gateway searches `/usr/bin` and
-`/bin` first, so a root-installed copy there is found before the service's own
-npm prefix. A second copy of the same version does not warn.
+reports a different version than the Gateway. The Gateway puts the directory of
+its own Node executable first on that `PATH`, so with Node in `/usr/bin` a
+root-installed copy there is found before the service's own npm prefix. The
+warning names the copy it found. A second copy of the same version does not warn.
 
 ```bash
 openclaw update

@@ -288,7 +288,10 @@ vi.mock("../../daemon/restart-storm.js", () => ({
   readGatewayForcedRestartSummary: () => ({ count: 3, windowMs: 600_000 }),
 }));
 
-vi.mock("../../daemon/service-audit.js", () => ({
+vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (
+    await importOriginal<typeof import("../../daemon/service-audit.js")>()
+  ).reportableDefinitionError,
   auditGatewayServiceConfig: (opts: unknown) => auditGatewayServiceConfig(opts),
 }));
 
@@ -969,6 +972,29 @@ describe("gatherDaemonStatus", () => {
     expect(output.logs).toContain("Gateway version: 2026.5.7");
     expect(output.errors).toContain(`this OpenClaw command is version ${VERSION}`);
   });
+
+  it.each([
+    { definitionUnmanaged: true as const, reported: undefined },
+    { definitionUnmanaged: undefined, reported: "Could not inspect a service drop-in." },
+  ])(
+    "reports the definition error $reported in text and JSON",
+    async ({ definitionUnmanaged, reported }) => {
+      auditGatewayServiceConfig.mockResolvedValueOnce({
+        ok: true,
+        issues: [],
+        definitionDriftError: "Could not inspect a service drop-in.",
+        ...(definitionUnmanaged ? { definitionUnmanaged } : {}),
+      });
+
+      const status = await gatherStatus();
+
+      const text = capturePrintedDaemonStatus(status, { json: false });
+      expect(status.service.configAudit?.definitionDriftError).toBe(reported);
+      expect(text.errors.includes("Service definition inspection incomplete")).toBe(
+        reported !== undefined,
+      );
+    },
+  );
 
   it.each([
     { args: ["--port", "19001"], port: 19002, role: "diagnostic-only" },

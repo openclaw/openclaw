@@ -140,7 +140,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   printInfo("Host desktop:", formatHostDesktopStatus(status.hostDesktop));
   spacer();
 
-  if (service.configAudit?.definitionDriftError && !service.configAudit.definitionUnmanaged) {
+  if (service.configAudit?.definitionDriftError) {
     printWarning(
       terminalText`Service definition inspection incomplete: ${service.configAudit.definitionDriftError}`,
     );

@@ -332,7 +332,9 @@ vi.mock("../daemon/inspect.js", () => ({
   renderGatewayServiceCleanupHints,
 }));
 
-vi.mock("../daemon/service-audit.js", () => ({
+vi.mock("../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (await importOriginal<typeof import("../daemon/service-audit.js")>())
+    .reportableDefinitionError,
   auditGatewayServiceConfig,
   needsNodeRuntimeMigration: vi.fn(() => false),
   readEmbeddedGatewayToken: readEmbeddedGatewayTokenForTest,

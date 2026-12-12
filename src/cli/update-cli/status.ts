@@ -17,6 +17,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import {
   auditGatewayServiceConfig,
+  reportableDefinitionError,
   type ServiceDefinitionDrift,
 } from "../../daemon/service-audit.js";
 import { resolveGatewayService } from "../../daemon/service.js";
@@ -343,13 +344,12 @@ async function inspectUpdateStatus(
         )
       : undefined;
     if (audit) {
+      const definitionError = reportableDefinitionError(audit);
       serviceDefinition = {
         drift: audit.definitionDrift ?? [],
         warnings: [
           ...(audit.definitionDrift ?? []).map((fact) => fact.message),
-          ...(audit.definitionDriftError && !audit.definitionUnmanaged
-            ? [audit.definitionDriftError]
-            : []),
+          ...(definitionError ? [definitionError] : []),
         ].map(safeMessage),
       };
     }
