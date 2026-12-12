@@ -176,6 +176,22 @@ it.each([
   expect(deliverRepliesMock).not.toHaveBeenCalled();
 });
 
+it.each([true, false])(
+  "uses the queued turn's own delivery receipt (delivered=%s)",
+  async (delivered) => {
+    vi.useFakeTimers();
+    trackStreamSessions();
+    await dispatchNativeProgressScenario({ progress: QUIET_PROGRESS, events: [] });
+    const reply = harness.capturedReplyOptions;
+    await reply?.onQueuedFollowupAdmitted?.();
+    await reply?.onItemEvent?.({ progressText: "Checking the follow-up" });
+    await settle.run();
+    await reply?.onQueuedFollowupSettled?.("completed", delivered);
+    const messages = expectStreamMessages(1);
+    expect(planTitlesOf(messages[0] ?? []).at(-1)).toBe(delivered ? "Completed" : "No final reply");
+  },
+);
+
 it("ends a quiet card Stopped, not Completed or Failed, when the user stops the run mid-tool", async () => {
   vi.useFakeTimers();
   trackStreamSessions();

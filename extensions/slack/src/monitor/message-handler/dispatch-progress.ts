@@ -823,12 +823,12 @@ export function createSlackProgressRuntime(runtimeParams: {
   const onQueuedFollowupSettled: GetReplyOptions["onQueuedFollowupSettled"] =
     !draftStream && !useNativeProgressStreaming
       ? undefined
-      : async (outcome) => {
+      : async (outcome, delivered) => {
           if (useNativeProgressStreaming) {
             progressDraft.markFinalReplyStarted();
             await cancelNativeUpdates();
             await drainNativeProgressBeforeClose();
-            await finishNativeProgressTurn(terminalChunks(outcome));
+            await finishNativeProgressTurn(terminalChunks(outcome, delivered));
             return;
           }
           if (!useDraftProgressCard) {

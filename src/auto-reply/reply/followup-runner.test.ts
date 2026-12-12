@@ -199,7 +199,14 @@ describe("createFollowupRunner", () => {
       state.completedSourceDelivery = visible;
       state.execute.mockResolvedValue(createExecution(failed ? "rejected" : "settled"));
       state.deliver.mockResolvedValue({ kind, payloads: [] });
-      await createRunner({ opts: { onObservedReplyDelivery } })(turn.queued);
+      const onQueuedFollowupSettled = vi.fn();
+      await createRunner({ opts: { onObservedReplyDelivery, onQueuedFollowupSettled } })(
+        turn.queued,
+      );
+      expect(onQueuedFollowupSettled).toHaveBeenCalledExactlyOnceWith(
+        failed ? "failed" : "completed",
+        visible,
+      );
       expect(onObservedReplyDelivery).toHaveBeenCalledTimes(visible ? 1 : 0);
       expect(end).toHaveBeenCalledExactlyOnceWith(
         kind === "source-retry" && !failed

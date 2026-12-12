@@ -640,6 +640,7 @@ export function createFollowupRunner(
           await settleQueuedFollowupPresentation(
             defaults.opts?.onQueuedFollowupSettled,
             completion.kind,
+            visibleReplySent,
           );
         }
       } finally {

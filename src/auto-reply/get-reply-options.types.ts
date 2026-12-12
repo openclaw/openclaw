@@ -505,7 +505,10 @@ export type GetReplyOptions = {
   /** Called after a queued followup owns the reply lane, before its model run starts. */
   onQueuedFollowupAdmitted?: () => Promise<void> | void;
   /** Called after an admitted queued followup finishes, including failed attempts. */
-  onQueuedFollowupSettled?: (outcome?: RecordedAgentRunTerminalOutcome) => Promise<void> | void;
+  onQueuedFollowupSettled?: (
+    outcome?: RecordedAgentRunTerminalOutcome,
+    delivered?: boolean,
+  ) => Promise<void> | void;
   adoptQueuedFollowupProgressDraft?: (
     payload: ReplyPayload,
     adopt: ProgressContinuationCapability["adopt"],
