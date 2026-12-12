@@ -184,7 +184,7 @@ export async function downloadGoogleChatMedia(params: {
 
 // Invalid or cross-space thread names make Chat reject the entire send. Drop
 // them so the message still reaches the space as a new thread.
-function isUsableGoogleChatThreadName(thread: string, space: string): boolean {
+export function isUsableGoogleChatThreadName(thread: string, space: string): boolean {
   return /^spaces\/[^/]+\/threads\/[^/]+$/.test(thread) && thread.startsWith(`${space}/threads/`);
 }
 

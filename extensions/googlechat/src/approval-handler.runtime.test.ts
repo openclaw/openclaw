@@ -109,7 +109,11 @@ function followupSuppressed(text = "Please reply with:\n`/approve approval-1 all
   return shouldSuppressGoogleChatManualExecApprovalFollowupText(text);
 }
 
-async function preparePendingDelivery(view = createPendingView(), context = handlerContext) {
+async function preparePendingDelivery(
+  view = createPendingView(),
+  context = handlerContext,
+  threadId: string | null = "threads/T1",
+) {
   const nowMs = Date.now();
   const request = {
     id: view.approvalId,
@@ -124,7 +128,7 @@ async function preparePendingDelivery(view = createPendingView(), context = hand
   });
   const plannedTarget = {
     surface: "origin" as const,
-    target: { to: "spaces/AAA", threadId: "threads/T1" },
+    target: { to: "spaces/AAA", threadId: threadId ?? undefined },
     reason: "preferred" as const,
   };
   const prepared = await transport.prepareTarget({
@@ -222,17 +226,19 @@ it.each([undefined, "spaces/AAA/threads/wrong"])(
 );
 
 it.each([
-  { spaceType: "DIRECT_MESSAGE" },
-  { spaceType: "GROUP_CHAT" },
-  { spaceType: "SPACE", spaceThreadingState: "UNTHREADED_MESSAGES" },
-])("keeps confirmed overflow approvals in a flat destination %o", async (space) => {
+  { space: { spaceType: "DIRECT_MESSAGE" }, threadId: null },
+  { space: { spaceType: "GROUP_CHAT" }, threadId: null },
+  { space: { spaceType: "SPACE", spaceThreadingState: "UNTHREADED_MESSAGES" }, threadId: null },
+  { space: { spaceType: "DIRECT_MESSAGE" }, threadId: "spaces/OTHER/threads/origin" },
+  { space: { spaceType: "DIRECT_MESSAGE" }, threadId: "threads/T1" },
+])("keeps confirmed overflow approvals in a flat destination %o", async ({ space, threadId }) => {
   getGoogleChatSpace.mockResolvedValue({ name: "spaces/AAA", ...space });
   const view = createPendingView();
   view.commandText = "&".repeat(16_384);
   sendGoogleChatMessage.mockImplementation(async () => ({
     messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
   }));
-  const { pendingPayload, deliver } = await preparePendingDelivery(view);
+  const { pendingPayload, deliver } = await preparePendingDelivery(view, handlerContext, threadId);
   const entry = await deliver();
   expect(entry?.detailMessageNames).toHaveLength(pendingPayload.detailCards.length);
   const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
@@ -245,6 +251,31 @@ it.each([
     ),
   ).toBe(true);
   expect(JSON.stringify(sent.slice(0, -1))).not.toContain("buttonList");
+  expect(JSON.stringify(sent.at(-1)?.cardsV2)).toContain("buttonList");
+});
+
+it("preserves an explicit same-space origin thread in a DM without sessions", async () => {
+  getGoogleChatSpace.mockResolvedValue({ name: "spaces/AAA", spaceType: "DIRECT_MESSAGE" });
+  const view = createPendingView();
+  view.commandText = "&".repeat(16_384);
+  sendGoogleChatMessage.mockImplementation(async () => ({
+    messageName: `spaces/AAA/messages/${sendGoogleChatMessage.mock.calls.length}`,
+    threadName: "spaces/AAA/threads/origin",
+  }));
+  const { deliver } = await preparePendingDelivery(
+    view,
+    handlerContext,
+    "spaces/AAA/threads/origin",
+  );
+  const entry = await deliver();
+  const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
+  expect(sent[0].thread).toBe("spaces/AAA/threads/origin");
+  expect(sent[0].messageReplyOption).toBeUndefined();
+  for (const payload of sent.slice(1)) {
+    expect(payload.thread).toBe("spaces/AAA/threads/origin");
+    expect(payload.messageReplyOption).toBe("REPLY_MESSAGE_OR_FAIL");
+  }
+  expect(entry?.threadName).toBe("spaces/AAA/threads/origin");
   expect(JSON.stringify(sent.at(-1)?.cardsV2)).toContain("buttonList");
 });
 
@@ -295,7 +326,7 @@ it.each([
   { phase: "decision", failure: "ambiguous" },
   { phase: "decision", failure: "rejected" },
 ] as const)(
-  "reports uncertainty only for an actionable $phase $failure",
+  "keeps manual fallback available after an unbound $phase $failure",
   async ({ phase, failure }) => {
     const view = createPendingView();
     view.commandText = "&".repeat(16_384);
@@ -326,7 +357,7 @@ it.each([
     if (phase === "detail") {
       expect(JSON.stringify(sendGoogleChatMessage.mock.calls)).not.toContain("buttonList");
     }
-    expect(uncertain).toHaveBeenCalledTimes(phase === "decision" && failure !== "rejected" ? 1 : 0);
+    expect(uncertain).not.toHaveBeenCalled();
     expect(followupSuppressed()).toBe(false);
   },
 );

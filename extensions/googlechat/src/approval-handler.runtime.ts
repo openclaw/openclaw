@@ -18,6 +18,7 @@ import { resolveGoogleChatAccount, type ResolvedGoogleChatAccount } from "./acco
 import {
   getGoogleChatSpace,
   GoogleChatApiError,
+  isUsableGoogleChatThreadName,
   sendGoogleChatMessage,
   updateGoogleChatMessage,
 } from "./api.js";
@@ -322,14 +323,7 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
           plannedTarget.target.threadId != null ? String(plannedTarget.target.threadId) : undefined,
       },
     }),
-    deliverPending: async ({
-      cfg,
-      accountId,
-      context,
-      preparedTarget,
-      pendingPayload,
-      onDeliveryUncertain,
-    }) => {
+    deliverPending: async ({ cfg, accountId, context, preparedTarget, pendingPayload }) => {
       const account = resolveHandlerAccount({ cfg, accountId, context });
       if (!account) {
         return null;
@@ -338,12 +332,16 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         account,
         target: preparedTarget.to,
       });
-      // Reply options are unavailable in flat DMs/group conversations. Resolve
-      // that provider contract once before sending any overflow evidence.
+      // Even a DM without sessions can have an explicit origin reply thread.
+      // Reuse the send owner's validation before choosing flat overflow.
       const overflowSpace = pendingPayload.detailCards.length
         ? await getGoogleChatSpace({ account, spaceName })
         : undefined;
       const flatOverflow =
+        !(
+          preparedTarget.threadName &&
+          isUsableGoogleChatThreadName(preparedTarget.threadName, spaceName)
+        ) &&
         overflowSpace?.sessionState !== "THREAD" &&
         (overflowSpace?.spaceType === "DIRECT_MESSAGE" ||
           overflowSpace?.spaceType === "GROUP_CHAT" ||
@@ -359,7 +357,6 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         expiresAtMs: pendingPayload.expiresAtMs,
       });
       let sent: Awaited<ReturnType<typeof sendGoogleChatMessage>>;
-      let decisionAttempted = false;
       const detailMessageNames: string[] = [];
       let thread = flatOverflow ? undefined : preparedTarget.threadName;
       // Chat permits one write per second per space. Retry only explicit quota
@@ -401,20 +398,10 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
             thread = detail.threadName;
           }
         }
-        decisionAttempted = true;
         sent = await sendCard(pendingPayload.cardsV2);
       } catch (error) {
-        if (
-          decisionAttempted &&
-          !(
-            error instanceof GoogleChatApiError &&
-            error.status >= 400 &&
-            error.status < 500 &&
-            error.status !== 408
-          )
-        ) {
-          onDeliveryUncertain?.();
-        }
+        // Without a confirmed receipt, opaque controls cannot be bound. Keep
+        // the supported manual approval route available after any failed send.
         unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
         throw error;
       }
@@ -422,7 +409,6 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         !sent?.messageName ||
         (!flatOverflow && detailMessageNames.length > 0 && sent.threadName !== thread)
       ) {
-        onDeliveryUncertain?.();
         unregisterGoogleChatManualApprovalFollowupSuppression(pendingPayload.approvalId);
         return null;
       }
