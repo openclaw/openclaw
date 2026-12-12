@@ -3,6 +3,8 @@
 import { describe, expect, it } from "vitest";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";
+import { deriveSessionTitle } from "../../gateway/session-utils-core.js";
+import { resolveGatewaySessionDisplayName } from "../../gateway/session-utils-display.js";
 import { sessionDeliveryOrigin } from "../../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { projectLastRoutePatch } from "./metadata-projection.js";
@@ -326,5 +328,75 @@ describe("session origin across a non-delivery turn", () => {
       kind: "external",
       context: { channel: "telegram", to: "telegram:42", accountId: "telegram-bot-1" },
     });
+  });
+
+  it("preserves a learned direct-chat sender label across route-identity fallback turns", () => {
+    const dmKey = "agent:main:whatsapp:direct:+15550001111";
+    const applyForKey = (existing: SessionEntry | undefined, ctx: Partial<MsgContext>) => {
+      const patch = deriveSessionMetaPatch({
+        ctx: ctx as MsgContext,
+        sessionKey: dmKey,
+        existing,
+      });
+      const entry = { ...existing, ...patch } as SessionEntry;
+      return { ...entry, origin: sessionDeliveryOrigin(entry) };
+    };
+    const namedTurn = applyForKey(undefined, {
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      ChatType: "direct",
+      AccountId: "default",
+      From: "+15550001111",
+      To: "+15550009999",
+      ConversationLabel: "Alice",
+      SenderName: "Alice",
+    });
+    expect(namedTurn.origin?.label).toBe("Alice");
+    const namedDisplay = resolveGatewaySessionDisplayName(dmKey, namedTurn);
+    expect(namedDisplay).toBe("Alice");
+    expect(deriveSessionTitle(namedTurn, "ok", namedDisplay)).toBe("Alice");
+
+    const fallbackTurn = applyForKey(namedTurn, {
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      ChatType: "direct",
+      AccountId: "default",
+      From: "+15550001111",
+      To: "+15550009999",
+      ConversationLabel: "+15550001111",
+    });
+    expect(fallbackTurn.origin?.label).toBe("Alice");
+    const preservedDisplay = resolveGatewaySessionDisplayName(dmKey, fallbackTurn);
+    expect(preservedDisplay).toBe("Alice");
+    expect(deriveSessionTitle(fallbackTurn, "ok", preservedDisplay)).toBe("Alice");
+
+    const renamedContactTurn = applyForKey(fallbackTurn, {
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      ChatType: "direct",
+      AccountId: "default",
+      From: "+15550001111",
+      To: "+15550009999",
+      ConversationLabel: "Alicia",
+      SenderName: "Alicia",
+    });
+    expect(renamedContactTurn.origin?.label).toBe("Alicia");
+    expect(resolveGatewaySessionDisplayName(dmKey, renamedContactTurn)).toBe("Alicia");
+
+    expect(
+      resolveGatewaySessionDisplayName(dmKey, { ...renamedContactTurn, label: "VIP Client" }),
+    ).toBe("VIP Client");
+
+    const switchedPeer = applyOrigin(namedTurn, {
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      ChatType: "direct",
+      AccountId: "default",
+      From: "+15550002222",
+      To: "+15550009999",
+      ConversationLabel: "+15550002222",
+    });
+    expect(switchedPeer.origin?.label).toBe("+15550002222");
+    expect(resolveGatewaySessionDisplayName(sessionKey, switchedPeer)).toBeUndefined();
   });
 });

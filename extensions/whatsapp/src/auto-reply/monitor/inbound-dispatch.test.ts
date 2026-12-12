@@ -293,6 +293,66 @@ describe("prepared WhatsApp inbound boundary", () => {
     expect(target).toMatchObject({ replyToId: null });
     expect(buildWhatsAppInboundTransportContext(msg).correlationId).toBeUndefined();
   });
+
+  it("uses a non-empty sender name for incoming direct-message conversation labels", async () => {
+    const named = await prepare({
+      msg: message({
+        platform: { chatJid: "15550001111@s.whatsapp.net", fromMe: false },
+        admission: { conversation: { kind: "direct", id: "+15550001111" } },
+      }),
+      route: route({ sessionKey: "agent:main:whatsapp:direct:+15550001111" }),
+      sender: { id: "+15550001111", name: "  Alice  ", e164: "+15550001111" },
+    });
+    expect(named.inbound.conversation.label).toBe("Alice");
+    expect(named.ctxPayload.ConversationLabel).toBe("Alice");
+    expect(named.ctxPayload.SenderName).toBe("  Alice  ");
+  });
+
+  it.each([
+    {
+      label: "missing sender name",
+      fromMe: false,
+      kind: "direct" as const,
+      conversationId: "+15550001111",
+      senderName: undefined,
+    },
+    {
+      label: "blank sender name",
+      fromMe: false,
+      kind: "direct" as const,
+      conversationId: "+15550001111",
+      senderName: "   ",
+    },
+    {
+      label: "self-sent direct message",
+      fromMe: true,
+      kind: "direct" as const,
+      conversationId: "+15550001111",
+      senderName: "Owner",
+    },
+    {
+      label: "incoming group message",
+      fromMe: false,
+      kind: "group" as const,
+      conversationId: "123@g.us",
+      senderName: "Alice",
+    },
+  ])(
+    "keeps conversationId as ConversationLabel for $label",
+    async ({ fromMe, kind, conversationId, senderName }) => {
+      const prepared = await prepare({
+        msg: message({
+          platform: { chatJid: conversationId, fromMe },
+          admission: { conversation: { kind, id: conversationId } },
+          ...(kind === "group" ? { group: { subject: "Team Room" } } : {}),
+        }),
+        route: route({ sessionKey: `agent:main:whatsapp:${kind}:${conversationId}` }),
+        sender: { id: "+15550001111", name: senderName, e164: "+15550001111" },
+      });
+      expect(prepared.inbound.conversation.label).toBe(conversationId);
+      expect(prepared.ctxPayload.ConversationLabel).toBe(conversationId);
+    },
+  );
 });
 
 describe("WhatsApp reply delivery", () => {

@@ -11,6 +11,7 @@ import {
   type InternalSessionEntry as SessionEntry,
 } from "../config/sessions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
+import { isRouteIdentityOriginLabel } from "../config/sessions/metadata-projection.js";
 import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
@@ -89,15 +90,7 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     return undefined;
   }
   const originLabel = origin?.label;
-  const normalizedOriginFrom = normalizeOptionalString(origin?.from);
-  const routeIdentityTail = normalizedOriginFrom?.split(":").at(-1);
-  const routeIdentityTailIsOpaque =
-    routeIdentityTail != null &&
-    (routeIdentityTail.includes("@") || /^[+]?[\d\s().-]+$/.test(routeIdentityTail));
-  const originIsRouteIdentity =
-    originLabel != null &&
-    (originLabel === normalizedOriginFrom ||
-      (routeIdentityTailIsOpaque && originLabel === routeIdentityTail));
+  const originIsRouteIdentity = isRouteIdentityOriginLabel(originLabel, origin?.from);
   const originIsGenericGroupFallback =
     channel === "imessage" &&
     isGroupSession &&
