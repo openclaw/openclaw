@@ -261,7 +261,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     { type: "image", data: png.toString("base64"), mimeType: "image/png" },
   ]);
   expect(selected.openClawHistoryPrompt).toMatch(
-    /User: Earlier text only\.[\s\S]*User: \[Image attachment\]/u,
+    /User: Earlier text only\.[\s\S]*User: \[Image message 1\]/u,
   );
   await expect(
     prepare({ sessionId, version: 1, state: "known", authFingerprint: "a".repeat(64) }),
@@ -298,7 +298,9 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
   expect(sent.map((input) => input.useResume)).toEqual([true, false, true]);
 
   await fs.promises.unlink(saved.path);
-  expect((await prepare()).resumeContext).toBe("[Some requester images could not be included.]");
+  const unavailable = (await prepare()).resumeContext;
+  expect(unavailable).toContain('"images":[1]');
+  expect(unavailable).toContain("[Some requester images could not be included.]");
 
   const screenshot = createNoisyPngBuffer(880, 880);
   const fitsWithoutHistory = createNoisyPngBuffer(895, 889);
