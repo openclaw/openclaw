@@ -1018,6 +1018,54 @@ describe("agent event handler", () => {
     h.nowSpy?.mockRestore();
   });
 
+  it.each([
+    { name: "live", saved: false },
+    { name: "saved", saved: true },
+  ])("drops a rejected ACP draft from both final message fields ($name)", async ({ saved }) => {
+    const h = createHarness({ now: 11_900 });
+    h.registerNamed("revised");
+    const runId = "run-revised";
+    await h.emit(runId, "assistant", {
+      itemId: "request-1:acp:assistant",
+      text: "DRAFTMARK 1.",
+      delta: "DRAFTMARK 1.",
+    });
+    // before_agent_finalize asked for a revision; the ACP harness retracts its draft.
+    await h.emit(
+      runId,
+      "assistant",
+      { itemId: "request-1:acp:assistant", text: "", delta: "" },
+      { seq: 2 },
+    );
+    await h.emit(
+      runId,
+      "assistant",
+      { itemId: "request-2:acp:assistant", text: "FINALMARK 2.", delta: "FINALMARK 2." },
+      { seq: 3 },
+    );
+    if (saved) {
+      h.handler.retireTranscript({
+        sessionKey: "session-revised",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "FINALMARK 2." }],
+          idempotencyKey: "request-2:acp:assistant",
+          __openclaw: { runId },
+        },
+      });
+    }
+    await h.end(runId, 4);
+
+    const final = h.chat().at(-1)?.[1] as { state: string; message: Record<string, unknown> };
+    expect(final.state).toBe("final");
+    const accepted = [{ type: "text", text: "FINALMARK 2." }];
+    expect(final.message.content).toEqual(accepted);
+    // A saved answer leaves the live tail empty; an unsaved one is the tail.
+    expect(final.message.openclawDisplayContent ?? accepted).toEqual(saved ? [] : accepted);
+    expect(JSON.stringify(final.message)).not.toContain("DRAFTMARK");
+    h.nowSpy?.mockRestore();
+  });
+
   it("keeps chat frames identical for native appends, item switches, and corrections", async () => {
     const rows = [
       { itemId: "one", text: "Start\n", delta: "Start\n" },
