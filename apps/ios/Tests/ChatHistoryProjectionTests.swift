@@ -503,6 +503,43 @@ final class ChatHistoryProjectionTests: XCTestCase {
         }
     }
 
+    func testToolDiffUpdatesTheStepWithoutInvalidatingHistory() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let call = OpenClawChatPendingToolCall(
+            toolCallId: "edit", name: "apply_patch", args: nil, startedAt: 1, isError: nil, runID: "run")
+        model.turnToolCallsById[call.id] = call
+        let changed = Mutex(false)
+        let inputs = withObservationTracking { self.inputs(model) } onChange: { changed.withLock { $0 = true } }
+        let stat = ChatToolDiffStat(added: 3, removed: 1)
+        model.turnToolCallsById[call.id]?.diffStat = stat
+        let steps = self.checked(inputs).toolItems(for: "run", live: model.toolActivities)
+        XCTAssertEqual(steps.first?.liveDiffStat, stat)
+        XCTAssertFalse(changed.withLock { $0 })
+        model.turnToolCallsById[call.id]?.isComplete = true
+        XCTAssertTrue(changed.withLock { $0 })
+    }
+
+    func testInlineToolsReadOnlyTheNamedCallsFromTheirRun() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        for (id, run) in [("first", "run"), ("other", "parallel"), ("edit", "run")] {
+            model.turnToolCallsById[id] = .init(
+                toolCallId: id, name: "apply_patch", args: nil, startedAt: 1, isError: nil, runID: run)
+        }
+        let message = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "toolCall", id: "other"), .init(type: "toolCall", id: "edit")],
+            timestamp: 1,
+            transcriptRunID: "run")
+        let inputs = ChatRowPassInputs(
+            contextWindowTokens: nil,
+            liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(model.transcriptTools))
+        model.turnToolCallsById["edit"]?.diffStat = .init(added: 3, removed: 1)
+        let edit = try XCTUnwrap(model.turnToolCallsById["edit"])
+        XCTAssertEqual(inputs.tools(for: message, model: model), [edit])
+    }
+
     func testToolUpdatesReuseClosedReceiptsUntilHistoryChangesOutsideTheTurn() throws {
         let model = self.model()
         defer { model.detachTransport() }
