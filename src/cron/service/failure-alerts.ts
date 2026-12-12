@@ -20,6 +20,7 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
+import { resolveSessionDeliveryTarget } from "../../infra/outbound/targets-session.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import {
   resolveCronDeliveryDefaultsScope,
@@ -81,7 +82,9 @@ function hasStoredFailureThread(job: CronStoredJob) {
 }
 
 export function failureThreadSessionKey(job: CronStoredJob, patch: CronJobPatch) {
-  return patch.delivery?.to && !job.delivery?.to && hasStoredFailureThread(job)
+  return patch.delivery &&
+    ("to" in patch.delivery || "channel" in patch.delivery) &&
+    hasStoredFailureThread(job)
     ? resolveCronDeliverySessionKey({
         sessionKey: job.sessionKey,
         sessionTarget: job.sessionTarget,
@@ -99,10 +102,10 @@ export function retargetFailureThreads(
     !hasStoredFailureThread(previous) ||
     !(patch.delivery || "agentId" in patch || "sessionKey" in patch)
   ) {
-    return;
+    return undefined;
   }
-  const route = (source: CronStoredJob, nested: boolean) =>
-    resolveFailureAlert(
+  const recipient = (source: CronStoredJob, nested: boolean) => {
+    const route = resolveFailureAlert(
       { deps },
       {
         ...source,
@@ -113,18 +116,26 @@ export function retargetFailureThreads(
         failureAlert: nested ? {} : source.failureAlert,
       },
     );
-  const moved = (nested: boolean) => {
-    const before = route(previous, nested);
-    const after = route(job, nested);
-    if (before?.mode !== "announce" || after?.mode !== "announce" || !after.to) {
-      return false;
+    if (route?.mode !== "announce" || route.target === "owner") {
+      return undefined;
     }
-    const remembered = before.to ? undefined : deps.rememberedDelivery;
-    const channel = before.channel === "last" ? (remembered?.channel ?? "last") : before.channel;
-    const to = before.to ?? (channel === remembered?.channel ? remembered?.to : undefined);
-    const nextChannel = after.channel === "last" ? (remembered?.channel ?? "last") : after.channel;
-    return (
-      channel !== nextChannel || !to || !canKeepRecipientThread(to, after.to, channel, "failure")
+    return resolveSessionDeliveryTarget({
+      requestedChannel: route.channel,
+      explicitTo: route.to,
+      turnSourceChannel: deps.rememberedDelivery?.channel,
+      turnSourceTo: deps.rememberedDelivery?.to,
+      allowMismatchedLastTo: route.channel === "last",
+    });
+  };
+  const moved = (nested: boolean) => {
+    const before = recipient(previous, nested);
+    const after = recipient(job, nested);
+    return Boolean(
+      before &&
+      after?.to &&
+      (before.channel !== after.channel ||
+        !before.to ||
+        !canKeepRecipientThread(before.to, after.to, after.channel, "failure")),
     );
   };
   const alert = job.failureAlert;
@@ -142,7 +153,7 @@ export function retargetFailureThreads(
     !(patch.failureAlert && "threadId" in patch.failureAlert) &&
     moved(false);
   if (!moveDestination && !moveAlert) {
-    return;
+    return undefined;
   }
   const move = { alert: Boolean(moveAlert), destination: Boolean(moveDestination) };
   applyFailureThreadMove(job, move);

@@ -24,10 +24,10 @@ import type {
   CronStoredJob,
   CronToolsAllowExecTarget,
   CronToolsAllowProvenance,
+  FailureThreadMove,
 } from "../types.js";
 import {
   applyFailureThreadMove,
-  type FailureThreadMove,
   mergeCronDelivery,
   mergeCronFailureAlert,
 } from "./delivery-merge.js";

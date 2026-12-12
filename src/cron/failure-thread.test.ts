@@ -1,8 +1,10 @@
 // Failure destinations accept explicit threads without changing legacy routes.
 import assert from "node:assert/strict";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../config/types.cron.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { resolveFailureDestination } from "./delivery-plan.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { normalizeCronJobPatch } from "./normalize.js";
@@ -17,6 +19,7 @@ import {
 import { mergeCronDelivery, mergeCronFailureAlert } from "./service/delivery-merge.js";
 import { finalizeCronFailureNotifications, resolveFailureAlert } from "./service/failure-alerts.js";
 import type { DeferredCronNotifications } from "./service/state.js";
+import { loadCronJobsStore } from "./store.js";
 import { deliveryToJson } from "./store/delivery-codec.js";
 import type { CronDelivery, CronJob, CronJobPatch } from "./types.js";
 
@@ -48,23 +51,30 @@ describe("failure destination threads", () => {
           sessionKey === `agent:main:telegram:group:${target.to}` ? target : undefined,
       }),
     );
-    return await cron.update(job.id, patch);
+    await cron.update(job.id, patch);
+    cron.stop();
+    await closeOpenClawAgentDatabasesAsync(path.dirname(path.dirname(storePath)));
+    const [saved] = (await loadCronJobsStore(storePath)).jobs;
+    assert(saved);
+    return saved;
   }
 
   it.each([
-    [target.to, 41],
-    ["-1002222222222", 77],
+    ["telegram", undefined, target.to, 41],
+    ["telegram", undefined, "-1002222222222", 77],
+    ["last", target.to, target.to, 41],
+    ["telegram", "-1002222222222", null, undefined],
   ] as const)(
-    "routes failures when making a remembered Telegram recipient explicit: %s",
-    async (chat, threadId) => {
+    "routes failures from %s recipient %s to %s",
+    async (channel, before, chat, threadId) => {
       const job = makeCronJob({
         sessionKey: `agent:main:telegram:group:${target.to}`,
-        delivery: { mode: "announce", channel: "telegram" },
+        delivery: { mode: "announce", channel, to: before },
         failureAlert: { threadId: 41 },
       });
-      const to = `telegram:${chat}`;
-      const updated = await update(job, { delivery: { to, threadId: 77 } });
-      expect(alert({}, updated)).toMatchObject({ to, threadId });
+      const to = chat ? `telegram:${chat}` : null;
+      const updated = await update(job, { delivery: { to, threadId: chat ? 77 : null } });
+      expect(alert({}, updated)).toMatchObject({ to: to ?? undefined, threadId });
     },
   );
 

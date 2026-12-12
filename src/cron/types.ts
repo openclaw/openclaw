@@ -59,6 +59,8 @@ export type CronMessageChannel = ChannelId;
 /** Delivery mode for job completion output. */
 type CronDeliveryMode = "none" | "announce" | "webhook";
 
+export type FailureThreadMove = { alert: boolean; destination: boolean };
+
 /** Completion delivery configuration for cron job output. */
 export type CronDelivery = {
   mode: CronDeliveryMode;

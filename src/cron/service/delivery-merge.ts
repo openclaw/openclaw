@@ -11,6 +11,7 @@ import type {
   CronFailureAlert,
   CronFailureAlertPatch,
   CronStoredJob,
+  FailureThreadMove,
 } from "../types.js";
 
 export function clearRetargetedCronDeliveryAccount(
@@ -209,8 +210,6 @@ export function mergeCronDelivery(
 
   return next;
 }
-
-export type FailureThreadMove = { alert: boolean; destination: boolean };
 
 export function applyFailureThreadMove(job: CronStoredJob, move: FailureThreadMove) {
   const destination = job.delivery?.failureDestination;
